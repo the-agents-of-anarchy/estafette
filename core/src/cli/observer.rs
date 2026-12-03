@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
@@ -27,7 +28,7 @@ use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::GateKey;
 use crate::dirs::{CardsDirectoryOverride, Directories};
 use crate::errors::ErrorCode;
-use crate::event::{Event, RunRecord};
+use crate::event::{Event, ProcessEvent, RunRecord};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
 use crate::mcp::EndpointBinding;
@@ -62,6 +63,8 @@ const DEPARTURE_KIND: &str = "departure";
 const UNREACHABLE_KIND: &str = "unreachable";
 const INFRASTRUCTURE_KIND: &str = "infrastructure";
 const PRESENCE_REQUEST_KIND: &str = "presence-request";
+/// The longest an observer command waits for its router to shut down: the departure wait, the longest wait at exit the limits table names.
+const ROUTER_SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 
 type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 type BindEndpoint = Box<
@@ -568,7 +571,7 @@ async fn start_observation(
             })
         }
         Err(failure) => {
-            drop(router.shutdown().await);
+            drop(shut_down_within(router.shutdown(), &*effects.report).await);
             Err(Failure::Topic(failure))
         }
     }
@@ -667,6 +670,29 @@ struct Observation {
     key: SecretKey,
 }
 
+/// Awaits the router's shutdown for at most the bound, then drops it and records on the run record that the bound ran out.
+async fn shut_down_within(
+    shutdown: impl Future<Output = Result<(), JoinError>>,
+    report: &(dyn Fn(Event) + Send + Sync),
+) -> Result<(), JoinError> {
+    match tokio::time::timeout(ROUTER_SHUTDOWN_BOUND, shutdown).await {
+        Ok(result) => result,
+        Err(_bound_ran_out) => {
+            report(
+                ProcessEvent::CommandFailed(
+                    format!(
+                        "the router did not finish shutting down within {} ms",
+                        ROUTER_SHUTDOWN_BOUND.as_millis()
+                    )
+                    .into(),
+                )
+                .into(),
+            );
+            Ok(())
+        }
+    }
+}
+
 /// What an observer loop wakes for.
 enum Step {
     Topic(Option<Result<GossipEvent, GossipError>>),
@@ -680,7 +706,7 @@ impl Observation {
     /// Handles events until the observer wait is over, the topic closes or the run is interrupted, shuts the listeners down, then returns the peers.
     async fn collect_peers(mut self) -> Result<Vec<Peer>, Failure> {
         let outcome = self.collect_until_done().await;
-        let shutdown = self.router.shutdown().await;
+        let shutdown = shut_down_within(self.router.shutdown(), &*self.report).await;
         let peers = outcome?;
         shutdown.map_err(Failure::RouterShutdown)?;
         Ok(peers)
@@ -712,7 +738,7 @@ impl Observation {
     /// Prints each payload as it arrives until the run is interrupted, ending in failure when the topic closes by itself.
     async fn tail(mut self, stdout: &mut impl Write) -> Result<(), Failure> {
         let outcome = self.tail_until_done(stdout).await;
-        let shutdown = self.router.shutdown().await;
+        let shutdown = shut_down_within(self.router.shutdown(), &*self.report).await;
         outcome?;
         shutdown.map_err(Failure::RouterShutdown)
     }
@@ -3582,6 +3608,67 @@ mod tests {
             LAGGED_TOPIC_MESSAGE
         );
         drop(lab);
+    }
+
+    const ROUTER_SHUTDOWN_UNFINISHED_LINE: &str =
+        "the router did not finish shutting down within 5000 ms";
+
+    /// A run record that keeps the standard error line of each event it is handed.
+    fn standard_error_lines_kept() -> (RunRecord, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&lines);
+        let record: RunRecord = Arc::new(move |event: Event| {
+            if let Some(line) = event.run_record_line() {
+                kept.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(line);
+            }
+        });
+        (record, lines)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn spec_3_13_an_observer_command_leaves_a_router_shutdown_that_never_ends_at_the_bound_and_says_so_on_standard_error()
+     {
+        let (report, lines) = standard_error_lines_kept();
+        let started = Instant::now();
+        let mut shutdown = std::pin::pin!(shut_down_within(
+            std::future::pending::<Result<(), JoinError>>(),
+            &*report
+        ));
+
+        let before_the_bound = tokio::time::timeout(
+            ROUTER_SHUTDOWN_BOUND.saturating_sub(Duration::from_millis(1)),
+            &mut shutdown,
+        )
+        .await;
+        assert!(before_the_bound.is_err(), "returned before the bound");
+        assert!(lines.lock().unwrap().is_empty());
+
+        let at_the_bound = tokio::time::timeout(Duration::from_millis(1), &mut shutdown)
+            .await
+            .expect("did not return at the bound");
+
+        assert!(at_the_bound.is_ok(), "{at_the_bound:?}");
+        assert_eq!(started.elapsed(), ROUTER_SHUTDOWN_BOUND);
+        assert_eq!(
+            *lines.lock().unwrap(),
+            vec![ROUTER_SHUTDOWN_UNFINISHED_LINE.to_owned()]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn spec_3_13_an_observer_command_whose_router_shut_down_in_time_keeps_the_shutdowns_own_result_and_says_nothing()
+     {
+        let (report, lines) = standard_error_lines_kept();
+        let aborted = tokio::spawn(std::future::pending::<()>());
+        aborted.abort();
+        let shutdown_failure = aborted.await.unwrap_err();
+
+        let result = shut_down_within(async { Err::<(), _>(shutdown_failure) }, &*report).await;
+
+        assert!(result.unwrap_err().is_cancelled());
+        assert!(lines.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
