@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use iroh::endpoint::{BindError, PathId};
 use serde_json::Value;
 use tokio::task::JoinError;
@@ -26,6 +28,7 @@ const CONNECTED_FIELD: &str = "connected";
 const ANSWERED_FIELD: &str = "answered";
 const PORT_FIELD: &str = "port";
 const LOCATION_FIELD: &str = "location";
+const BOUND_FIELD: &str = "bound_ms";
 
 super::event_names! {
     /// The names of the transport events.
@@ -43,6 +46,7 @@ super::event_names! {
         RelayMapEdited => "transport.relay_map_edited",
         KnownHostSkipped => "transport.known_host_skipped",
         RouterShutdownFailed => "transport.router_shutdown_failed",
+        RouterShutdownLeftAtItsBound => "transport.router_shutdown_left_at_its_bound",
         RebindFailed => "transport.rebind_failed",
         GateClosed => "transport.gate_closed",
     }
@@ -98,6 +102,8 @@ pub enum TransportEvent {
     KnownHostSkipped(SkippedHost),
     /// The old endpoint's listeners did not shut down cleanly before the rebind.
     RouterShutdownFailed(JoinError),
+    /// A command stopped waiting for its router's shutdown at the bound, and left the shutdown unfinished.
+    RouterShutdownLeftAtItsBound { bound: Duration },
     /// The endpoint was not bound again, so the node announces nothing more.
     RebindFailed(BindError),
     /// A gossip connection was closed at the network secret gate: which connection, its peer, the side that opened it, and why.
@@ -124,6 +130,9 @@ impl AreaEvent for TransportEvent {
             Self::RelayMapEdited { .. } => TransportEventName::RelayMapEdited,
             Self::KnownHostSkipped(_) => TransportEventName::KnownHostSkipped,
             Self::RouterShutdownFailed(_) => TransportEventName::RouterShutdownFailed,
+            Self::RouterShutdownLeftAtItsBound { .. } => {
+                TransportEventName::RouterShutdownLeftAtItsBound
+            }
             Self::RebindFailed(_) => TransportEventName::RebindFailed,
             Self::GateClosed(_) => TransportEventName::GateClosed,
         }
@@ -147,6 +156,10 @@ impl AreaEvent for TransportEvent {
             Self::RebindFailed(source) => format!(
                 "the endpoint was not bound again, so this node announces nothing more: {source}"
             ),
+            Self::RouterShutdownLeftAtItsBound { bound } => format!(
+                "the router did not finish shutting down within {} ms",
+                bound.as_millis()
+            ),
             Self::GateClosed(failure) => format!(
                 "a gossip connection was closed at the network secret gate: {}",
                 failure.reason
@@ -158,6 +171,7 @@ impl AreaEvent for TransportEvent {
         match self {
             Self::Rebinding(cause) => vec![(CAUSE_FIELD, Value::from(cause_text(*cause)))],
             Self::RouterShutdownFailed(_) | Self::RebindFailed(_) => Vec::new(),
+            Self::RouterShutdownLeftAtItsBound { bound } => bound_fields(*bound),
             Self::GateClosed(failure) => vec![
                 connection_field(failure.connection),
                 failure.peer.field(),
@@ -314,6 +328,14 @@ const fn protocol_text(protocol: Protocol) -> &'static str {
     }
 }
 
+/// The one field of a router shutdown left at its bound: the bound in whole milliseconds.
+fn bound_fields(bound: Duration) -> EventFields {
+    vec![(
+        BOUND_FIELD,
+        Value::from(u64::try_from(bound.as_millis()).unwrap_or(u64::MAX)),
+    )]
+}
+
 /// A close reason as fields: its name when estafette writes it, else its length alone.
 fn reason_fields(reason: CloseReason) -> EventFields {
     match reason {
@@ -376,6 +398,7 @@ mod tests {
     const REBIND_FAILED_PREFIX: &str =
         "the endpoint was not bound again, so this node announces nothing more: ";
     const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
+    const ROUTER_SHUTDOWN_BOUND_MS: u64 = 4321;
 
     fn run_record_of(event: &crate::event::Event) -> String {
         let mut standard_error = Vec::new();
@@ -410,6 +433,24 @@ mod tests {
         assert!(line.starts_with(ROUTER_SHUTDOWN_FAILED_PREFIX), "{line}");
         assert!(line.ends_with("cancelled\n"), "{line}");
         assert_eq!(event.fields(), Vec::new());
+    }
+
+    #[test]
+    fn observability_decision_9_a_router_shutdown_left_at_its_bound_writes_the_bound_alone_and_holds_no_address_id_or_key()
+     {
+        let event: crate::event::Event = TransportEvent::RouterShutdownLeftAtItsBound {
+            bound: std::time::Duration::from_millis(ROUTER_SHUTDOWN_BOUND_MS),
+        }
+        .into();
+
+        assert_eq!(
+            run_record_of(&event),
+            "the router did not finish shutting down within 4321 ms\n"
+        );
+        assert_eq!(
+            event.fields(),
+            [(BOUND_FIELD, Value::from(ROUTER_SHUTDOWN_BOUND_MS))]
+        );
     }
 
     #[tokio::test]
