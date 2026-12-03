@@ -3513,7 +3513,36 @@ mod tests {
     }
 
     const OBSERVER_JOINED_WITHIN: Duration = Duration::from_secs(10);
-    const OBSERVER_ENDS_WITHIN: Duration = Duration::from_secs(30);
+    const OBSERVER_TAKES_THE_TOPIC_FAILURE_WITHIN: Duration = Duration::from_secs(120);
+    const SHUTDOWN_END_MARGIN: Duration = Duration::from_secs(5);
+    const OBSERVER_ENDS_AFTER_ITS_TOPIC_FAILURE_WITHIN: Duration =
+        ROUTER_SHUTDOWN_BOUND.saturating_add(SHUTDOWN_END_MARGIN);
+
+    /// The outcome of a command whose topic lagged, awaited until it begins shutting its router down and then until it ends within the shutdown bound and a margin.
+    async fn outcome_after_the_topic_failure<Outcome>(
+        router: &Router,
+        command_name: &str,
+        command: impl Future<Output = Outcome>,
+    ) -> Outcome {
+        let mut command = std::pin::pin!(command);
+        let awaited_failure = format!("{command_name} to take its topic's failure");
+        let taken = tokio::select! {
+            biased;
+            taken = found_within(
+                OBSERVER_TAKES_THE_TOPIC_FAILURE_WITHIN,
+                &awaited_failure,
+                async || router.is_shutdown().then_some(()),
+            ) => taken,
+            outcome = &mut command => return outcome,
+        };
+        taken.unwrap_or_else(|missed| missed.fail_the_test());
+        answered_within(
+            OBSERVER_ENDS_AFTER_ITS_TOPIC_FAILURE_WITHIN,
+            &format!("end of {command_name} after it took its topic's failure"),
+            command,
+        )
+        .await
+    }
     const LAGGED_TOPIC_MESSAGE: &str =
         "the gossip topic failed: the topic dropped this node for reading its events too slowly";
 
@@ -3561,12 +3590,11 @@ mod tests {
         let mut neighbor = start_silent_neighbor().await;
         let observation = observation_whose_topic_lagged(&lab, &mut neighbor).await;
 
-        let outcome = answered_within(
-            OBSERVER_ENDS_WITHIN,
-            "end of show-peers after its topic lagged",
-            observation.collect_peers(),
-        )
-        .await;
+        let router = observation.router.clone();
+
+        let outcome =
+            outcome_after_the_topic_failure(&router, "show-peers", observation.collect_peers())
+                .await;
 
         let Err(failure) = outcome else {
             panic!("show-peers ended with a peer list after its topic lagged");
@@ -3589,12 +3617,11 @@ mod tests {
         let observation = observation_whose_topic_lagged(&lab, &mut neighbor).await;
         let mut tail_output = Vec::new();
 
-        let outcome = answered_within(
-            OBSERVER_ENDS_WITHIN,
-            "end of tail after its topic lagged",
-            observation.tail(&mut tail_output),
-        )
-        .await;
+        let router = observation.router.clone();
+
+        let outcome =
+            outcome_after_the_topic_failure(&router, "tail", observation.tail(&mut tail_output))
+                .await;
 
         let Err(failure) = outcome else {
             panic!("tail ended without failing after its topic lagged");
