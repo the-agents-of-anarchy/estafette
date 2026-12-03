@@ -28,7 +28,7 @@ use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::GateKey;
 use crate::dirs::{CardsDirectoryOverride, Directories};
 use crate::errors::ErrorCode;
-use crate::event::{Event, ProcessEvent, RunRecord};
+use crate::event::{Event, RunRecord, TransportEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
 use crate::mcp::EndpointBinding;
@@ -679,13 +679,9 @@ async fn shut_down_within(
         Ok(result) => result,
         Err(_bound_ran_out) => {
             report(
-                ProcessEvent::CommandFailed(
-                    format!(
-                        "the router did not finish shutting down within {} ms",
-                        ROUTER_SHUTDOWN_BOUND.as_millis()
-                    )
-                    .into(),
-                )
+                TransportEvent::RouterShutdownLeftAtItsBound {
+                    bound: ROUTER_SHUTDOWN_BOUND,
+                }
                 .into(),
             );
             Ok(())
@@ -3640,24 +3636,33 @@ mod tests {
     const ROUTER_SHUTDOWN_UNFINISHED_LINE: &str =
         "the router did not finish shutting down within 5000 ms";
 
-    /// A run record that keeps the standard error line of each event it is handed.
-    fn standard_error_lines_kept() -> (RunRecord, Arc<Mutex<Vec<String>>>) {
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&lines);
+    const ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND: &str = "transport.router_shutdown_left_at_its_bound";
+    const BOUND_FIELD: &str = "bound_ms";
+
+    type KeptEvent = (
+        &'static str,
+        Vec<(&'static str, serde_json::Value)>,
+        Option<String>,
+    );
+
+    /// A run record that keeps the name, fields and standard error line of each event it is handed.
+    fn events_kept() -> (RunRecord, Arc<Mutex<Vec<KeptEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&events);
         let record: RunRecord = Arc::new(move |event: Event| {
-            if let Some(line) = event.run_record_line() {
-                kept.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(line);
-            }
+            kept.lock().unwrap_or_else(PoisonError::into_inner).push((
+                event.name(),
+                event.fields(),
+                event.run_record_line(),
+            ));
         });
-        (record, lines)
+        (record, events)
     }
 
     #[tokio::test(start_paused = true)]
     async fn spec_3_13_an_observer_command_leaves_a_router_shutdown_that_never_ends_at_the_bound_and_says_so_on_standard_error()
      {
-        let (report, lines) = standard_error_lines_kept();
+        let (report, lines) = events_kept();
         let started = Instant::now();
         let mut shutdown = std::pin::pin!(shut_down_within(
             std::future::pending::<Result<(), JoinError>>(),
@@ -3680,14 +3685,18 @@ mod tests {
         assert_eq!(started.elapsed(), ROUTER_SHUTDOWN_BOUND);
         assert_eq!(
             *lines.lock().unwrap(),
-            vec![ROUTER_SHUTDOWN_UNFINISHED_LINE.to_owned()]
+            vec![(
+                ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND,
+                vec![(BOUND_FIELD, serde_json::Value::from(5000_u64))],
+                Some(ROUTER_SHUTDOWN_UNFINISHED_LINE.to_owned())
+            )]
         );
     }
 
     #[tokio::test(start_paused = true)]
     async fn spec_3_13_an_observer_command_whose_router_shut_down_in_time_keeps_the_shutdowns_own_result_and_says_nothing()
      {
-        let (report, lines) = standard_error_lines_kept();
+        let (report, lines) = events_kept();
         let aborted = tokio::spawn(std::future::pending::<()>());
         aborted.abort();
         let shutdown_failure = aborted.await.unwrap_err();
