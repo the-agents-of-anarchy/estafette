@@ -3547,10 +3547,21 @@ mod tests {
         lab: &Lab,
         neighbor: &mut SilentNeighbor,
     ) -> Observation {
+        observation_whose_topic_lagged_reporting_to(lab, neighbor, Arc::new(|_event: Event| {}))
+            .await
+    }
+
+    /// An observation whose topic lagged as above, handing every event the command records to the report.
+    async fn observation_whose_topic_lagged_reporting_to(
+        lab: &Lab,
+        neighbor: &mut SilentNeighbor,
+        report: RunRecord,
+    ) -> Observation {
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let (mut effects, _operator_effects) =
             lab.effects(vec![neighbor.address.clone()], never_interrupted());
         effects.monotonic = StandingClock::standing_an_hour_ahead().monotonic();
+        effects.report = report;
         let observation = start_observation(&setup_of(lab), effects).await.unwrap();
         found_within(
             OBSERVER_JOINED_WITHIN,
@@ -3578,6 +3589,107 @@ mod tests {
         .await;
         flood_received_by(&observation.gossip).await;
         observation
+    }
+
+    const HANGING_ROUTER_SEED: u8 = 91;
+
+    /// A direct-protocol handler that accepts every connection and never finishes shutting down.
+    #[derive(Debug)]
+    struct ShutdownNeverEnds;
+
+    impl iroh::protocol::ProtocolHandler for ShutdownNeverEnds {
+        fn accept(
+            &self,
+            _connection: iroh::endpoint::Connection,
+        ) -> impl Future<Output = Result<(), iroh::protocol::AcceptError>> + Send {
+            std::future::ready(Ok(()))
+        }
+
+        async fn shutdown(&self) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// A router on an endpoint of its own whose shutdown never ends.
+    async fn router_whose_shutdown_never_ends() -> Router {
+        bind_endpoint(secret_key(HANGING_ROUTER_SEED))
+            .await
+            .endpoint()
+            .router_builder()
+            .accept(crate::net::endpoint::DIRECT_ALPN, ShutdownNeverEnds)
+            .spawn()
+    }
+
+    /// Fails unless the events hold the router's shutdown left at its bound exactly once, with the bound and the line.
+    fn assert_router_shutdown_left_at_its_bound_once(events: &Mutex<Vec<KeptEvent>>) {
+        let left: Vec<KeptEvent> = events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _fields, _line)| *name == ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND)
+            .cloned()
+            .collect();
+        assert_eq!(
+            left,
+            vec![(
+                ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND,
+                vec![(BOUND_FIELD, serde_json::Value::from(5000_u64))],
+                Some(ROUTER_SHUTDOWN_UNFINISHED_LINE.to_owned())
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn spec_3_13_show_peers_whose_router_shutdown_never_ends_ends_at_the_bound_in_the_topic_failure_and_records_the_bound_once()
+     {
+        let lab = Lab::new("hanging-show-peers").await;
+        let mut neighbor = start_silent_neighbor().await;
+        let (report, events) = events_kept();
+        let mut observation =
+            observation_whose_topic_lagged_reporting_to(&lab, &mut neighbor, report).await;
+        observation.router = router_whose_shutdown_never_ends().await;
+        let router = observation.router.clone();
+
+        let outcome =
+            outcome_after_the_topic_failure(&router, "show-peers", observation.collect_peers())
+                .await;
+
+        let Err(failure) = outcome else {
+            panic!("show-peers ended with a peer list after its topic lagged");
+        };
+        assert!(
+            matches!(failure, Failure::Topic(GossipError::Lagged)),
+            "{failure}"
+        );
+        assert_router_shutdown_left_at_its_bound_once(&events);
+        drop(lab);
+    }
+
+    #[tokio::test]
+    async fn spec_3_13_tail_whose_router_shutdown_never_ends_ends_at_the_bound_in_the_topic_failure_and_records_the_bound_once()
+     {
+        let lab = Lab::new("hanging-tail").await;
+        let mut neighbor = start_silent_neighbor().await;
+        let (report, events) = events_kept();
+        let mut observation =
+            observation_whose_topic_lagged_reporting_to(&lab, &mut neighbor, report).await;
+        observation.router = router_whose_shutdown_never_ends().await;
+        let router = observation.router.clone();
+        let mut tail_output = Vec::new();
+
+        let outcome =
+            outcome_after_the_topic_failure(&router, "tail", observation.tail(&mut tail_output))
+                .await;
+
+        let Err(failure) = outcome else {
+            panic!("tail ended without failing after its topic lagged");
+        };
+        assert!(
+            matches!(failure, Failure::Topic(GossipError::Lagged)),
+            "{failure}"
+        );
+        assert_router_shutdown_left_at_its_bound_once(&events);
+        drop(lab);
     }
 
     #[tokio::test]
