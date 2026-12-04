@@ -11,13 +11,14 @@ use crate::clock::{MonotonicClock, later_by};
 use crate::errors::ErrorCode;
 use crate::event::{ProcessEvent, RunRecord};
 use crate::handle::{Handle, LocalHandle};
+use crate::net::endpoint::SHUTDOWN_BOUND;
 use crate::node::presence::Node;
 use crate::sidecar::HeldSidecar;
 
 const STANDARD_INPUT_CHUNK_BYTES: usize = 8192;
 
 /// How long a stopping node stays up after handing over its Departure (spec 3.14).
-pub const DEPARTURE_WAIT: Duration = Duration::from_millis(5000);
+pub const DEPARTURE_WAIT: Duration = SHUTDOWN_BOUND;
 
 /// A signal that starts Stopping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
