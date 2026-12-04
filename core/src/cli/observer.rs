@@ -2788,6 +2788,7 @@ mod tests {
     const CONNECTION_OPENED_EVENT: &str = "transport.connection_opened";
     const CONNECTION_CLOSED_EVENT: &str = "transport.connection_closed";
     const CONNECTION_FIELD: &str = "connection";
+    const PATH_SELECTED_EVENT: &str = "transport.path_selected";
     const PEER_FIELD: &str = "peer";
     const PROTOCOL_FIELD: &str = "protocol";
     const KIND_FIELD: &str = "kind";
@@ -3028,12 +3029,12 @@ mod tests {
         }
     }
 
-    /// Has the neighbor broadcast a Presence of that seq and waits until the observer records it as accepted, failing by the event's name when it does not within the payload wait.
+    /// Has the neighbor broadcast a Presence of that seq and waits until the observer records it as accepted, failing by the event's name when it does not within the payload wait, and returns every event recorded before the acceptance.
     async fn neighbor_announces_with_seq_and_the_observer_accepts_it(
         neighbor: &SilentNeighbor,
         recorded: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         seq: u64,
-    ) {
+    ) -> Vec<RecordedEvent> {
         neighbor
             .topic
             .broadcast(
@@ -3051,7 +3052,17 @@ mod tests {
             },
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .0
+    }
+
+    /// Whether the events hold a path selected on the connection, which iroh records only when it moves its selection onto one of that connection's paths.
+    fn selects_a_path_of(events: &[RecordedEvent], connection: ConnectionId) -> bool {
+        events.iter().any(|(name, fields)| {
+            *name == PATH_SELECTED_EVENT
+                && field(fields, CONNECTION_FIELD)
+                    == Some(&serde_json::Value::from(connection.value()))
+        })
     }
 
     /// What the observer did and showed in one restart of the neighbor's process that iroh left with every live connection of the card on a selected path.
@@ -3114,7 +3125,7 @@ mod tests {
         drop(earlier.connection_end_within(Duration::ZERO).await);
     }
 
-    /// One restart of the neighbor's process observed from a fresh observer, none when iroh left a live connection of the card without a selected path before the clock moved or before the second Presence.
+    /// One restart of the neighbor's process observed from a fresh observer, none when iroh left a live connection of the card without a selected path before the clock moved or before the second Presence, or recorded a path selected on the gone process's connection before that Presence was accepted.
     async fn attempt_restart_observation() -> Option<RestartObserved> {
         let lab = Lab::new("observer-restart").await;
         let mut neighbor = start_silent_neighbor().await;
@@ -3176,12 +3187,20 @@ mod tests {
                 abandon_attempt(earlier, interrupt).await;
                 return None;
             }
-            neighbor_announces_with_seq_and_the_observer_accepts_it(
-                &neighbor,
-                &mut recorded,
-                first_seq.saturating_add(1),
-            )
-            .await;
+            let recorded_before_the_second_presence_was_accepted =
+                neighbor_announces_with_seq_and_the_observer_accepts_it(
+                    &neighbor,
+                    &mut recorded,
+                    first_seq.saturating_add(1),
+                )
+                .await;
+            if selects_a_path_of(
+                &recorded_before_the_second_presence_was_accepted,
+                gone_process_connection,
+            ) {
+                abandon_attempt(earlier, interrupt).await;
+                return None;
+            }
             let earlier_closed = earlier.connection_end_within(SUPERSEDED_CLOSE_WAIT).await;
             let live_direct_answered_after_the_close =
                 probe_answered_on(&live_direct, probe_from_neighbor()).await;
@@ -3218,7 +3237,7 @@ mod tests {
             }
         }
         panic!(
-            "setup: iroh left a live connection of the card without a selected path in each of {RESTART_ATTEMPTS} attempts"
+            "setup: iroh left a live connection of the card without a selected path, or selected the gone process's path, in each of {RESTART_ATTEMPTS} attempts"
         )
     }
 
