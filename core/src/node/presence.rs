@@ -214,7 +214,7 @@ impl Node {
 
     /// Notes that the departure wait has ended, so a Departure still held goes out no more.
     pub(super) fn end_departure_wait(&self) {
-        self.state.departure_wait_over.store(true, Ordering::SeqCst);
+        self.state.end_departure_wait();
     }
 
     /// Drops every direct connection the client holds, whether or not its card is in the table.
@@ -311,9 +311,14 @@ pub(super) struct NodeState {
     attached: Attached,
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
-    stopping: AtomicBool,
-    departure_wait_over: AtomicBool,
+    stop: OnceLock<Stop>,
     rows: PeerRows,
+}
+
+/// A stop once begun and whether its departure wait has ended, so that no wait ends before a stop begins.
+#[derive(Default)]
+struct Stop {
+    departure_wait_over: AtomicBool,
 }
 
 impl NodeState {
@@ -335,8 +340,7 @@ impl NodeState {
             attached: effects.inbox.attached(),
             clock: Arc::clone(&effects.clock),
             to_loop,
-            stopping: AtomicBool::new(false),
-            departure_wait_over: AtomicBool::new(false),
+            stop: OnceLock::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
         }
     }
@@ -370,15 +374,24 @@ impl NodeState {
 
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
+        drop(self.stop.set(Stop::default()));
         self.hand_to_loop(LoopEvent::Depart {
             stopped_at_ms: self.now_ms(),
         });
     }
 
+    /// Notes that the stop's departure wait has ended, when a stop has begun.
+    fn end_departure_wait(&self) {
+        if let Some(stop) = self.stop.get() {
+            stop.departure_wait_over.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Whether the stop's departure wait has ended, after which no Departure goes out.
     fn is_departure_wait_over(&self) -> bool {
-        self.departure_wait_over.load(Ordering::SeqCst)
+        self.stop
+            .get()
+            .is_some_and(|stop| stop.departure_wait_over.load(Ordering::SeqCst))
     }
 
     /// Hands an event to the presence loop, which is gone only once the node is.
@@ -409,7 +422,7 @@ impl NodeState {
 
 impl DirectHost for Arc<NodeState> {
     fn is_stopping(&self) -> bool {
-        self.stopping.load(Ordering::SeqCst)
+        self.stop.get().is_some()
     }
 
     fn own_card(&self) -> Option<wire::PublicKey> {
