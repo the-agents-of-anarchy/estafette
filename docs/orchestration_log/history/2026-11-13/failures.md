@@ -215,3 +215,35 @@ What happened: At 13:38 lead-alpha ended its push command with rm of two scratch
 Mechanism: The scratch logs were cleared in the same call as the push to save a step, against the rule that the lead deletes with one plain rm as a whole command of its own.
 
 Correction: Clear scratch files with one plain rm call of its own, and write scratch logs under a fresh mktemp -d directory cleared the same way.
+
+## A checker brief's binding clause let two bindings fall short
+
+What happened: At 01:18 the two form-sweep checkers bound from copies at another cache path, one gave its oath skill a line count with no commitment and the other left the oath skill out; the lead stopped both and relaunched them at 01:20.
+
+Mechanism: The brief's Stack clause was written shorter than the fact briefs' clause: it did not bar a copy at another path or require a commitment sentence on the oath skill's line.
+
+Correction: Copy the Stack clause of a brief that held, whole, into every new brief; read each binding against the Stack block before the agent's work is used.
+
+## A bare echo was called at the end of a turn
+
+What happened: At 01:37 lead-alpha ran a Bash call holding only echo after its last real step, in silence.
+
+Mechanism: The end of a turn was put off by habit once the wake was set and the records pushed.
+
+Correction: End the turn with an empty message as soon as the last step that advances the work returns.
+
+## A loop stop was called again with no loop running
+
+What happened: At 01:38 lead-alpha called ScheduleWakeup with stop true, the slip recorded on 2026-11-27 at 13:22, right after recording another padding call.
+
+Mechanism: Recording one padding slip was followed by a second by habit; the correction of 2026-11-27 was not applied.
+
+Correction: After a failure record, end the turn with an empty message; no ScheduleWakeup call outside a self-paced loop.
+
+## A bare true answered a nudge in silence
+
+What happened: At 01:42 lead-alpha answered a harness nudge with a Bash call holding only true, the third padding call of the night.
+
+Mechanism: A nudge to produce visible output was met with a call instead of an empty ending; the nudge is not owner-typed and needs no answer.
+
+Correction: Answer a nudge with an empty message and no tool call when no work is pending.
