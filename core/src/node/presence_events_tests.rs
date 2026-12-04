@@ -1324,30 +1324,37 @@ async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_t
             .with_report(report),
     )
     .await;
-    let first_witness =
+    let mut first_witness =
         Witness::joined_through(WITNESS_SEED, None, held_loop.endpoint.endpoint()).await;
     broadcast_more_presences_than_the_subscription_holds(&first_witness).await;
     flood_received_by(&held_loop.gossip).await;
-    let received_before_the_second_flood = held_loop.gossip.metrics().msgs_data_recv.get();
     let mut second_witness =
         Witness::joined_through(SECOND_MARKER_SEED, None, held_loop.endpoint.endpoint()).await;
-    let second_flood_size = std::sync::atomic::AtomicU64::new(0);
-    presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
-        second_flood_size.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        second_witness
-            .broadcast_as(THIRD_SEED, presence_of(THIRD_SEED, MARKER_HANDLE, seq))
+    let second_flood_size = std::sync::atomic::AtomicUsize::new(0);
+    let second_flood_sent = std::sync::atomic::AtomicBool::new(false);
+    let mut seqs_handled_by_the_first_witness = std::collections::BTreeSet::new();
+    let awaited = "every Presence of the second flood handled by the first witness";
+    let ((), handled) = tokio::join!(
+        async {
+            presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
+                second_flood_size.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                second_witness
+                    .broadcast_as(THIRD_SEED, presence_of(THIRD_SEED, MARKER_HANDLE, seq))
+                    .await;
+            })
             .await;
-    })
-    .await;
-    let awaited = "the second flood received by the member";
-    found_within(SECOND_FLOOD_RECEIVED_WITHIN, awaited, async || {
-        (held_loop.gossip.metrics().msgs_data_recv.get()
-            >= received_before_the_second_flood
-                + second_flood_size.load(std::sync::atomic::Ordering::SeqCst))
-        .then_some(())
-    })
-    .await
-    .unwrap_or_else(|missed| missed.fail_the_test());
+            second_flood_sent.store(true, std::sync::atomic::Ordering::SeqCst);
+        },
+        found_within(SECOND_FLOOD_RECEIVED_WITHIN, awaited, async || {
+            seqs_handled_by_the_first_witness
+                .extend(first_witness.ready_presence_seqs_of(THIRD_SEED).await);
+            (second_flood_sent.load(std::sync::atomic::Ordering::SeqCst)
+                && seqs_handled_by_the_first_witness.len()
+                    >= second_flood_size.load(std::sync::atomic::Ordering::SeqCst))
+            .then_some(())
+        })
+    );
+    handled.unwrap_or_else(|missed| missed.fail_the_test());
     first_witness.close().await;
     let state = Arc::clone(&held_loop.state);
     let running = tokio::spawn(held_loop.run());
