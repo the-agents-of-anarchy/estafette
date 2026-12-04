@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, VarInt};
-use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh_gossip::ALPN as GOSSIP_ALPN;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -24,7 +24,9 @@ use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
 use crate::event::{EventFields, RunRecord};
 use crate::net::direct::tests::{StandingClock, test_salt, unrecorded_register};
 use crate::net::direct::{ClientTimeouts, DirectClient, HeldConnections};
-use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, LocationHash, TransportRecord};
+use crate::net::endpoint::{
+    BoundEndpoint, DIRECT_ALPN, LocationHash, StartedRouter, TransportRecord,
+};
 use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
 use crate::net::gossip::{GossipEvent, NetworkTopic};
 use crate::node::addresses::wire_addr;
@@ -1039,7 +1041,7 @@ async fn observability_decision_9_a_member_records_an_entry_a_probe_answer_and_a
     neighbors.until_recorded(WITNESS_SEED).await;
     let answering = witness.leave_topic();
     let answered = next_recorded(&mut recorded, ENTRY_CHANGED).await;
-    answering.shutdown().await.unwrap();
+    answering.shut_down_within_bound().await.unwrap();
     member
         .node
         .send(WITNESS_HANDLE, SENT_BODY)
@@ -1641,7 +1643,7 @@ impl ProtocolHandler for ScriptedDirectHost {
 
 /// A peer that joins the topic through the member and answers its direct requests as scripted, kept alive by its router.
 struct ScriptedWitness {
-    _router: Router,
+    _router: StartedRouter,
     topic: Option<NetworkTopic>,
 }
 
@@ -1655,12 +1657,11 @@ impl ScriptedWitness {
         node_endpoint.replace_address(through.addr());
         let gossip = node_endpoint.endpoint().spawn_gossip();
         let own_address = wire_addr(&node_endpoint.endpoint().addr());
-        let router = node_endpoint
-            .endpoint()
-            .router_builder()
-            .accept(DIRECT_ALPN, ScriptedDirectHost(answers(own_address)))
-            .accept(GOSSIP_ALPN, gossip.clone())
-            .spawn();
+        let router = node_endpoint.endpoint().start_router(|protocols| {
+            protocols
+                .accept(DIRECT_ALPN, ScriptedDirectHost(answers(own_address)))
+                .accept(GOSSIP_ALPN, gossip.clone())
+        });
         let mut topic = NetworkTopic::join(
             &gossip,
             keys(),

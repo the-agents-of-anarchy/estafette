@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use estafette::crypto::GateKey;
 use estafette::net::endpoint::DIRECT_ALPN;
-use estafette::net::endpoint::{GateFailure, NodeEndpoint};
+use estafette::net::endpoint::{GateFailure, NodeEndpoint, StartedRouter};
 use estafette::stream_items::StreamExt;
 use estafette::wire::WIRE_LIMIT_BYTES;
 use iroh::address_lookup::MemoryLookup;
@@ -89,11 +89,18 @@ impl Reach {
         }
     }
 
-    /// Starts a router of the node's protocol handlers.
-    fn router_builder(&self) -> RouterBuilder {
+    /// Starts a router of the protocol handlers the closure registers.
+    fn start_router(
+        &self,
+        register_protocols: impl FnOnce(RouterBuilder) -> RouterBuilder,
+    ) -> ScriptedRouter {
         match self {
-            Self::Gated(node_endpoint) => node_endpoint.endpoint().router_builder(),
-            Self::Ungated { endpoint, .. } => Router::builder(endpoint.clone()),
+            Self::Gated(node_endpoint) => {
+                ScriptedRouter::Gated(node_endpoint.endpoint().start_router(register_protocols))
+            }
+            Self::Ungated { endpoint, .. } => ScriptedRouter::Ungated(
+                register_protocols(Router::builder(endpoint.clone())).spawn(),
+            ),
         }
     }
 
@@ -108,11 +115,27 @@ impl Reach {
     }
 }
 
+/// The router of a scripted node: bounded in its shutdown when the node's endpoint is gated, iroh's own router when the node has no gate.
+enum ScriptedRouter {
+    Gated(StartedRouter),
+    Ungated(Router),
+}
+
+impl ScriptedRouter {
+    /// Shuts the router down, ignoring how it ended.
+    async fn shut_down(&self) {
+        match self {
+            Self::Gated(router) => drop(router.shut_down_within_bound().await),
+            Self::Ungated(router) => drop(router.shutdown().await),
+        }
+    }
+}
+
 /// An iroh node the test drives on the network topic: it links the nodes it admits, and plays a host, a forger or an outsider.
 pub struct ScriptedNode {
     runtime: DrivenRuntime,
     reach: Reach,
-    router: Option<Router>,
+    router: Option<ScriptedRouter>,
     topic: GossipSender,
     admitted: Admitted,
     events: Events,
@@ -199,14 +222,15 @@ impl ScriptedNode {
         let events = Arc::new(watch::Sender::new(Vec::new()));
         let _inside_runtime = runtime.enter();
         let gossip = reach.spawn_gossip();
-        let router = extend(reach.router_builder().accept(
-            GOSSIP_ALPN,
-            AdmittedOnly {
-                gossip: gossip.clone(),
-                admitted: Arc::clone(&admitted),
-            },
-        ))
-        .spawn();
+        let router = reach.start_router(|protocols| {
+            extend(protocols.accept(
+                GOSSIP_ALPN,
+                AdmittedOnly {
+                    gossip: gossip.clone(),
+                    admitted: Arc::clone(&admitted),
+                },
+            ))
+        });
         let (topic, receiver) = runtime
             .block_on(gossip.subscribe(topic, Vec::new()))
             .unwrap()
@@ -317,7 +341,7 @@ impl ScriptedNode {
 impl Drop for ScriptedNode {
     fn drop(&mut self) {
         if let Some(router) = self.router.take() {
-            drop(self.runtime().block_on(router.shutdown()));
+            self.runtime().block_on(router.shut_down());
         }
     }
 }

@@ -318,9 +318,9 @@ impl PresenceLoop {
         })
     }
 
-    /// Closes the endpoint with the direct listener and the gossip instance on it, and with them every connection, recording a shutdown that failed.
+    /// Closes the endpoint with the direct listener and the gossip instance on it, and with them every connection, recording a shutdown that failed or ran past its bound.
     async fn close_endpoint(&self) {
-        if let Err(failure) = self.router.shutdown().await {
+        if let Err(failure) = self.router.shut_down_within_bound().await {
             (self.report)(TransportEvent::RouterShutdownFailed(failure).into());
         }
     }
@@ -458,15 +458,14 @@ fn without_relays(address: EndpointAddr, down: &BTreeSet<RelayUrl>) -> EndpointA
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::sync::Arc;
+    use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
-    use iroh::protocol::Router;
     use iroh::{EndpointAddr, EndpointId, RelayUrl};
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use tokio::sync::watch;
     use tokio::task::JoinHandle;
-    use tokio::time::Instant;
+    use tokio::time::{Instant, timeout};
 
     use super::{MemberJoins, RebindSchedule, Rebinding, RelayProbe, relay_answers};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
@@ -480,8 +479,13 @@ mod tests {
         was_taken_at,
     };
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer};
+    use crate::net::endpoint::tests::{
+        ROUTER_SHUTDOWN_FAILED_EVENT, ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE,
+        router_whose_shutdown_never_ends,
+    };
     use crate::net::endpoint::{
-        BoundEndpoint, DIRECT_ALPN, LocationHash, NodeEndpoint, RebindCause, TransportRecord,
+        BoundEndpoint, DIRECT_ALPN, LocationHash, NodeEndpoint, RebindCause, SHUTDOWN_BOUND,
+        StartedRouter, TransportRecord,
     };
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::node::known_hosts::KnownHosts;
@@ -499,8 +503,8 @@ mod tests {
     use crate::seeded_draws::Draws;
     use crate::stream_items::StreamExt;
     use crate::test_waits::{
-        RecordedEvent, WaitMissed, found_within, next_recorded, recorded_events, recorded_until,
-        secret_key, wall_clock_ms,
+        KeptEvent, RecordedEvent, WaitMissed, events_kept, found_within, next_recorded,
+        recorded_events, recorded_until, secret_key, wall_clock_ms,
     };
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
 
@@ -617,7 +621,7 @@ mod tests {
         introduction: Addr,
         presences: Heard<(Instant, u64)>,
         neighbors_up: Heard<(Instant, EndpointId)>,
-        _router: Router,
+        _router: StartedRouter,
         _listening: JoinHandle<()>,
     }
 
@@ -659,23 +663,23 @@ mod tests {
                 endpoint.endpoint().addr().ip_addrs().copied(),
             );
             let gossip = endpoint.endpoint().spawn_gossip();
-            let mut router = endpoint
-                .endpoint()
-                .router_builder()
-                .accept(GOSSIP_ALPN, gossip.clone());
-            if introduced_with_relays.is_some() {
-                router = router.accept(
-                    DIRECT_ALPN,
-                    DirectServer::new(
-                        keys(),
-                        AnsweringPeer {
-                            addr: introduction.clone(),
-                        },
-                        &endpoint,
-                    ),
-                );
-            }
-            let router = router.spawn();
+            let router = endpoint.endpoint().start_router(|protocols| {
+                let protocols = protocols.accept(GOSSIP_ALPN, gossip.clone());
+                if introduced_with_relays.is_some() {
+                    protocols.accept(
+                        DIRECT_ALPN,
+                        DirectServer::new(
+                            keys(),
+                            AnsweringPeer {
+                                addr: introduction.clone(),
+                            },
+                            &endpoint,
+                        ),
+                    )
+                } else {
+                    protocols
+                }
+            });
             let mut topic = NetworkTopic::join(
                 &gossip,
                 keys(),
@@ -1215,6 +1219,56 @@ mod tests {
                 ("reason", serde_json::Value::from("relay")),
             ]
         );
+        drop(scratch);
+    }
+
+    /// Past the shutdown bound on the paused clock, by which a rebind whose old router never shuts down must have ended.
+    const REBIND_ENDS_WITHIN: Duration = SHUTDOWN_BOUND.saturating_add(REBIND_SLACK);
+
+    #[tokio::test]
+    async fn spec_3_8_a_rebind_whose_old_router_never_shuts_down_gives_it_up_at_the_bound_and_goes_on_to_its_fresh_endpoint()
+     {
+        let scratch = Scratch::new("rb-hung-router").await;
+        let (report, kept) = events_kept();
+        let mut presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(report),
+        )
+        .await;
+        presence_loop.router = router_whose_shutdown_never_ends(presence_loop.endpoint.endpoint());
+        let peer = QuietNode::answering(PEER_SEED, &KNOWN_HOST_RELAYS).await;
+        tokio::time::pause();
+
+        let flow = timeout(REBIND_ENDS_WITHIN, presence_loop.rebind(RebindCause::Deaf))
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!("no end of the rebind within {REBIND_ENDS_WITHIN:?}")
+            });
+        tokio::time::resume();
+
+        assert_eq!(flow, std::ops::ControlFlow::Continue(()));
+        let (failed_shutdowns, counters_at_rebound) = {
+            let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                kept.iter()
+                    .filter(|(name, _fields, _line)| *name == ROUTER_SHUTDOWN_FAILED_EVENT)
+                    .cloned()
+                    .collect::<Vec<KeptEvent>>(),
+                kept.iter().any(|(name, fields, _line)| {
+                    *name == STATE_COUNTERS && was_taken_at(fields, REBOUND_MOMENT)
+                }),
+            )
+        };
+        assert_eq!(
+            failed_shutdowns,
+            vec![(
+                ROUTER_SHUTDOWN_FAILED_EVENT,
+                Vec::new(),
+                Some(ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE.to_owned())
+            )]
+        );
+        assert!(counters_at_rebound, "no counters at moment rebound");
+        peer.introduce_to(presence_loop.endpoint.endpoint()).await;
         drop(scratch);
     }
 

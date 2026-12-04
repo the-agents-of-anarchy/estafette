@@ -4,13 +4,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
 use iroh::SecretKey;
 use iroh::endpoint::BindError;
-use iroh::protocol::Router;
 use iroh_gossip::Gossip;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinError;
@@ -33,7 +31,9 @@ use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
 use crate::mcp::EndpointBinding;
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, message_id_text};
-use crate::net::endpoint::{BoundEndpoint, NodeEndpoint, SnapshotMoment};
+use crate::net::endpoint::{
+    BoundEndpoint, NodeEndpoint, RouterShutdownFailure, SnapshotMoment, StartedRouter,
+};
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::node::{
     Clock, DEPARTURE_WAIT, Delivery, DirectAnswer, DirectRequest, DirectRequester, Identity,
@@ -63,8 +63,6 @@ const DEPARTURE_KIND: &str = "departure";
 const UNREACHABLE_KIND: &str = "unreachable";
 const INFRASTRUCTURE_KIND: &str = "infrastructure";
 const PRESENCE_REQUEST_KIND: &str = "presence-request";
-/// The longest an observer command waits for its router to shut down: the departure wait, the longest wait at exit the limits table names.
-const ROUTER_SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 
 type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 type BindEndpoint = Box<
@@ -591,7 +589,7 @@ async fn start_observation(
             })
         }
         Err(failure) => {
-            drop(shut_down_within(router.shutdown(), &*effects.report).await);
+            drop(shut_down_within_bound(&router, &*effects.report).await);
             Err(Failure::Topic(failure))
         }
     }
@@ -679,7 +677,7 @@ pub(crate) struct Observation {
     endpoint: NodeEndpoint,
     client: Arc<DirectClient>,
     topic: NetworkTopic,
-    router: Router,
+    router: StartedRouter,
     gossip: Gossip,
     from_loop: mpsc::UnboundedReceiver<ObserverEvent>,
     monotonic: MonotonicClock,
@@ -690,20 +688,16 @@ pub(crate) struct Observation {
     key: SecretKey,
 }
 
-/// Awaits the router's shutdown for at most the bound, then drops it and records on the run record that the bound ran out.
-async fn shut_down_within(
-    shutdown: impl Future<Output = Result<(), JoinError>>,
+/// Shuts the router down within its bound, recording on the run record that the bound ran out and going on as a shutdown that finished.
+async fn shut_down_within_bound(
+    router: &StartedRouter,
     report: &(dyn Fn(Event) + Send + Sync),
 ) -> Result<(), JoinError> {
-    match tokio::time::timeout(ROUTER_SHUTDOWN_BOUND, shutdown).await {
-        Ok(result) => result,
-        Err(_bound_ran_out) => {
-            report(
-                TransportEvent::RouterShutdownLeftAtItsBound {
-                    bound: ROUTER_SHUTDOWN_BOUND,
-                }
-                .into(),
-            );
+    match router.shut_down_within_bound().await {
+        Ok(()) => Ok(()),
+        Err(RouterShutdownFailure::TaskFailed(failure)) => Err(failure),
+        Err(RouterShutdownFailure::LeftAtItsBound { bound }) => {
+            report(TransportEvent::RouterShutdownLeftAtItsBound { bound }.into());
             Ok(())
         }
     }
@@ -722,7 +716,7 @@ impl Observation {
     /// Handles events until the observer wait is over, the topic closes or the run is interrupted, shuts the listeners down, then returns the peers.
     async fn collect_peers(mut self) -> Result<Vec<Peer>, Failure> {
         let outcome = self.collect_until_done().await;
-        let shutdown = shut_down_within(self.router.shutdown(), &*self.report).await;
+        let shutdown = shut_down_within_bound(&self.router, &*self.report).await;
         let peers = outcome?;
         shutdown.map_err(Failure::RouterShutdown)?;
         Ok(peers)
@@ -754,7 +748,7 @@ impl Observation {
     /// Prints each payload as it arrives until the run is interrupted, ending in failure when the topic closes by itself.
     async fn tail(mut self, stdout: &mut impl Write) -> Result<(), Failure> {
         let outcome = self.tail_until_done(stdout).await;
-        let shutdown = shut_down_within(self.router.shutdown(), &*self.report).await;
+        let shutdown = shut_down_within_bound(&self.router, &*self.report).await;
         outcome?;
         shutdown.map_err(Failure::RouterShutdown)
     }
@@ -1025,16 +1019,17 @@ pub mod tests {
         field, recorded_until_introduce_sent_to, was_taken_at,
     };
     use crate::net::direct::{DirectServer, HeldConnections};
-    use crate::net::endpoint::{ConnectionId, Direction};
+    use crate::net::endpoint::tests::router_whose_shutdown_never_ends;
+    use crate::net::endpoint::{ConnectionId, Direction, SHUTDOWN_BOUND, StartedRouter};
     use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
     use crate::stream_items::StreamExt;
     use crate::test_waits::{
-        RecordedEvent, answered_within, found_within, gossip_events_recorded_until,
-        next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
-        wall_clock_ms,
+        KeptEvent, RecordedEvent, answered_within, events_kept, found_within,
+        gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
+        secret_key, short_id_field, wall_clock_ms,
     };
     use crate::wire::{Addr, Nonce, Payload};
 
@@ -1971,7 +1966,7 @@ pub mod tests {
     }
 
     struct SilentNeighbor {
-        _router: iroh::protocol::Router,
+        _router: StartedRouter,
         endpoint: BoundEndpoint,
         topic: NetworkTopic,
         address: EndpointAddr,
@@ -2002,18 +1997,17 @@ pub mod tests {
             endpoint.replace_address(address);
         }
         let gossip = endpoint.endpoint().spawn_gossip();
-        let router = endpoint
-            .endpoint()
-            .router_builder()
-            .accept(
-                crate::net::endpoint::DIRECT_ALPN,
-                WatchedServer {
-                    server: DirectServer::new(network_keys(), neighbor, &endpoint),
-                    accepted: accepted.clone(),
-                },
-            )
-            .accept(iroh_gossip::ALPN, gossip.clone())
-            .spawn();
+        let router = endpoint.endpoint().start_router(|protocols| {
+            protocols
+                .accept(
+                    crate::net::endpoint::DIRECT_ALPN,
+                    WatchedServer {
+                        server: DirectServer::new(network_keys(), neighbor, &endpoint),
+                        accepted: accepted.clone(),
+                    },
+                )
+                .accept(iroh_gossip::ALPN, gossip.clone())
+        });
         let topic = NetworkTopic::join(
             &gossip,
             network_keys(),
@@ -3689,11 +3683,11 @@ pub mod tests {
     const OBSERVER_TAKES_THE_TOPIC_FAILURE_WITHIN: Duration = Duration::from_secs(120);
     const SHUTDOWN_END_MARGIN: Duration = Duration::from_secs(5);
     const OBSERVER_ENDS_AFTER_ITS_TOPIC_FAILURE_WITHIN: Duration =
-        ROUTER_SHUTDOWN_BOUND.saturating_add(SHUTDOWN_END_MARGIN);
+        SHUTDOWN_BOUND.saturating_add(SHUTDOWN_END_MARGIN);
 
     /// The outcome of a command whose topic lagged, awaited until it begins shutting its router down and then until it ends within the shutdown bound and a margin.
     pub async fn outcome_after_the_topic_failure<Outcome>(
-        router: &Router,
+        router: &StartedRouter,
         command_name: &str,
         command: impl Future<Output = Outcome>,
     ) -> Outcome {
@@ -3704,7 +3698,7 @@ pub mod tests {
             taken = found_within(
                 OBSERVER_TAKES_THE_TOPIC_FAILURE_WITHIN,
                 &awaited_failure,
-                async || router.is_shutdown().then_some(()),
+                async || router.is_shut_down().then_some(()),
             ) => taken,
             outcome = &mut command => return outcome,
         };
@@ -3722,7 +3716,7 @@ pub mod tests {
     /// An observation whose topic lagged, with the router to await its failure on and the lab and neighbor that keep it alive.
     pub struct LaggedObservation {
         pub(crate) observation: Observation,
-        pub(crate) router: Router,
+        pub(crate) router: StartedRouter,
         pub(crate) keepers: LabAndNeighbor,
     }
 
@@ -3798,31 +3792,13 @@ pub mod tests {
 
     const HANGING_ROUTER_SEED: u8 = 91;
 
-    /// A direct-protocol handler that accepts every connection and never finishes shutting down.
-    #[derive(Debug)]
-    struct ShutdownNeverEnds;
-
-    impl iroh::protocol::ProtocolHandler for ShutdownNeverEnds {
-        fn accept(
-            &self,
-            _connection: iroh::endpoint::Connection,
-        ) -> impl Future<Output = Result<(), iroh::protocol::AcceptError>> + Send {
-            std::future::ready(Ok(()))
-        }
-
-        async fn shutdown(&self) {
-            std::future::pending::<()>().await;
-        }
-    }
-
     /// A router on an endpoint of its own whose shutdown never ends.
-    async fn router_whose_shutdown_never_ends() -> Router {
-        bind_endpoint(secret_key(HANGING_ROUTER_SEED))
-            .await
-            .endpoint()
-            .router_builder()
-            .accept(crate::net::endpoint::DIRECT_ALPN, ShutdownNeverEnds)
-            .spawn()
+    async fn router_on_an_endpoint_of_its_own_whose_shutdown_never_ends() -> StartedRouter {
+        router_whose_shutdown_never_ends(
+            bind_endpoint(secret_key(HANGING_ROUTER_SEED))
+                .await
+                .endpoint(),
+        )
     }
 
     /// Fails unless the events hold the router's shutdown left at its bound exactly once, with the bound and the line.
@@ -3852,7 +3828,7 @@ pub mod tests {
         let (report, events) = events_kept();
         let mut observation =
             observation_whose_topic_lagged_reporting_to(&lab, &mut neighbor, report).await;
-        observation.router = router_whose_shutdown_never_ends().await;
+        observation.router = router_on_an_endpoint_of_its_own_whose_shutdown_never_ends().await;
         let router = observation.router.clone();
 
         let outcome =
@@ -3878,7 +3854,7 @@ pub mod tests {
         let (report, events) = events_kept();
         let mut observation =
             observation_whose_topic_lagged_reporting_to(&lab, &mut neighbor, report).await;
-        observation.router = router_whose_shutdown_never_ends().await;
+        observation.router = router_on_an_endpoint_of_its_own_whose_shutdown_never_ends().await;
         let router = observation.router.clone();
         let mut tail_output = Vec::new();
 
@@ -3992,74 +3968,6 @@ pub mod tests {
 
     const ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND: &str = "transport.router_shutdown_left_at_its_bound";
     const BOUND_FIELD: &str = "bound_ms";
-
-    type KeptEvent = (
-        &'static str,
-        Vec<(&'static str, serde_json::Value)>,
-        Option<String>,
-    );
-
-    /// A run record that keeps the name, fields and standard error line of each event it is handed.
-    fn events_kept() -> (RunRecord, Arc<Mutex<Vec<KeptEvent>>>) {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&events);
-        let record: RunRecord = Arc::new(move |event: Event| {
-            kept.lock().unwrap_or_else(PoisonError::into_inner).push((
-                event.name(),
-                event.fields(),
-                event.run_record_line(),
-            ));
-        });
-        (record, events)
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn spec_3_13_an_observer_command_leaves_a_router_shutdown_that_never_ends_at_the_bound_and_says_so_on_standard_error()
-     {
-        let (report, lines) = events_kept();
-        let started = Instant::now();
-        let mut shutdown = std::pin::pin!(shut_down_within(
-            std::future::pending::<Result<(), JoinError>>(),
-            &*report
-        ));
-
-        let before_the_bound = tokio::time::timeout(
-            ROUTER_SHUTDOWN_BOUND.saturating_sub(Duration::from_millis(1)),
-            &mut shutdown,
-        )
-        .await;
-        assert!(before_the_bound.is_err(), "returned before the bound");
-        assert!(lines.lock().unwrap().is_empty());
-
-        let at_the_bound = tokio::time::timeout(Duration::from_millis(1), &mut shutdown)
-            .await
-            .expect("did not return at the bound");
-
-        assert!(at_the_bound.is_ok(), "{at_the_bound:?}");
-        assert_eq!(started.elapsed(), ROUTER_SHUTDOWN_BOUND);
-        assert_eq!(
-            *lines.lock().unwrap(),
-            vec![(
-                ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND,
-                vec![(BOUND_FIELD, serde_json::Value::from(5000_u64))],
-                Some(ROUTER_SHUTDOWN_UNFINISHED_LINE.to_owned())
-            )]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn spec_3_13_an_observer_command_whose_router_shut_down_in_time_keeps_the_shutdowns_own_result_and_says_nothing()
-     {
-        let (report, lines) = events_kept();
-        let aborted = tokio::spawn(std::future::pending::<()>());
-        aborted.abort();
-        let shutdown_failure = aborted.await.unwrap_err();
-
-        let result = shut_down_within(async { Err::<(), _>(shutdown_failure) }, &*report).await;
-
-        assert!(result.unwrap_err().is_cancelled());
-        assert!(lines.lock().unwrap().is_empty());
-    }
 
     #[tokio::test]
     async fn spec_3_13_a_network_without_a_configuration_file_is_refused_naming_the_file() {

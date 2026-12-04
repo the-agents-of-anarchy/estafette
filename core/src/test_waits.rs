@@ -1,6 +1,6 @@
 //! The bounded waits a test of an in-process node uses in place of a sleep, on the events its run record was handed and on a condition it can look at, and the field those events name a card by.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::{PublicKey, SecretKey};
@@ -48,6 +48,23 @@ pub fn recorded_events() -> (RunRecord, UnboundedReceiver<RecordedEvent>) {
         drop(sender.send((event.name(), event.fields())));
     });
     (record, receiver)
+}
+
+/// The name, fields and standard error line of one event a run record was handed.
+pub type KeptEvent = (&'static str, EventFields, Option<String>);
+
+/// A run record that keeps the name, fields and standard error line of each event it is handed.
+pub fn events_kept() -> (RunRecord, Arc<Mutex<Vec<KeptEvent>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&events);
+    let record: RunRecord = Arc::new(move |event: Event| {
+        kept.lock().unwrap_or_else(PoisonError::into_inner).push((
+            event.name(),
+            event.fields(),
+            event.run_record_line(),
+        ));
+    });
+    (record, events)
 }
 
 /// Waits for the next recorded event of the name, within the bound, failing with the name and the events seen.

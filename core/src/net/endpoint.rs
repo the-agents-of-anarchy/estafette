@@ -1,4 +1,5 @@
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use iroh::{
 };
 use iroh_gossip::ALPN as GOSSIP_ALPN;
 use iroh_gossip::Gossip;
+use tokio::task::JoinError;
 
 use super::direct::{HeldConnections, SUPERSEDED_CONNECTION_CLOSE_REASON};
 use super::gate::{
@@ -33,6 +35,8 @@ pub const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_millis(
     QUIC_IDLE_TIMEOUT_MILLIS.into_inner() / QUIC_KEEP_ALIVES_PER_IDLE_TIMEOUT,
 );
 const LOCATION_HASH_BYTES: usize = 8;
+/// The longest a router's shutdown or an endpoint's close is awaited: the departure wait, the longest wait at exit the limits table names.
+pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 
 /// The node's iroh endpoint, gated on the network secret for every gossip connection, with the address lookup the node feeds and the relay map it edits, both kept across rebinds.
 pub struct NodeEndpoint {
@@ -171,7 +175,7 @@ impl NodeEndpoint {
     }
 }
 
-/// A bound iroh endpoint as every caller outside the relay guard sees it: it dials, accepts, names itself and carries gossip and routers, and offers no relay edit of its own, though the router it starts hands out iroh's own endpoint.
+/// A bound iroh endpoint as every caller outside the relay guard sees it: it dials, accepts, names itself and carries gossip and routers, and offers no relay edit of its own.
 #[derive(Clone)]
 pub struct BoundEndpoint {
     iroh: Endpoint,
@@ -275,11 +279,72 @@ impl BoundEndpoint {
         Gossip::builder().spawn(self.iroh.clone())
     }
 
-    /// Starts a router of protocol handlers on this endpoint.
+    /// Starts a router on this endpoint serving the protocols the closure registers.
     #[must_use]
-    pub fn router_builder(&self) -> RouterBuilder {
-        Router::builder(self.iroh.clone())
+    pub fn start_router(
+        &self,
+        register_protocols: impl FnOnce(RouterBuilder) -> RouterBuilder,
+    ) -> StartedRouter {
+        StartedRouter {
+            router: register_protocols(Router::builder(self.iroh.clone())).spawn(),
+        }
     }
+}
+
+/// A router serving protocols on a bound endpoint, which its holder shuts down within the shutdown bound and in no other way.
+#[cfg_attr(test, derive(Clone))]
+pub struct StartedRouter {
+    router: Router,
+}
+
+/// Why a router's shutdown ended without finishing cleanly.
+#[derive(Debug)]
+pub enum RouterShutdownFailure {
+    /// The router's task failed or was cancelled before it finished shutting down.
+    TaskFailed(JoinError),
+    /// The shutdown was still running at the bound, so the wait ended and the router's task with it.
+    LeftAtItsBound { bound: Duration },
+}
+
+impl fmt::Display for RouterShutdownFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TaskFailed(failure) => failure.fmt(formatter),
+            Self::LeftAtItsBound { bound } => write!(
+                formatter,
+                "the shutdown was still running at its bound of {} ms",
+                bound.as_millis()
+            ),
+        }
+    }
+}
+
+impl StartedRouter {
+    /// Shuts the router down, waiting for the shutdown to finish no longer than the shutdown bound and ending the router's task when the bound runs out.
+    ///
+    /// # Errors
+    /// `RouterShutdownFailure` when the router's task failed or the shutdown was still running at the bound.
+    pub async fn shut_down_within_bound(&self) -> Result<(), RouterShutdownFailure> {
+        within_the_bound(self.router.shutdown()).await.map_or_else(
+            || {
+                Err(RouterShutdownFailure::LeftAtItsBound {
+                    bound: SHUTDOWN_BOUND,
+                })
+            },
+            |finished| finished.map_err(RouterShutdownFailure::TaskFailed),
+        )
+    }
+
+    /// Whether the router has been told to shut down.
+    #[cfg(test)]
+    pub(crate) fn is_shut_down(&self) -> bool {
+        self.router.is_shutdown()
+    }
+}
+
+/// Awaits the future for at most the shutdown bound, none when the bound ran out, so a wait that never ends is given up.
+async fn within_the_bound<Output>(future: impl Future<Output = Output>) -> Option<Output> {
+    tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
 /// Binds an endpoint with the binding's key and gate, the relay map, and the lookup as its only address source.
@@ -691,7 +756,7 @@ impl CounterSnapshot {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::time::{Duration, Instant};
@@ -700,6 +765,7 @@ mod tests {
         ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
         ReadExactError, WriteError,
     };
+    use iroh::protocol::{AcceptError, ProtocolHandler};
     use iroh::{EndpointId, TransportAddr};
     use tokio::time::timeout;
 
@@ -760,6 +826,46 @@ mod tests {
     const UNANSWERED_DIAL_ENDS_WITHIN: Duration =
         QUIC_IDLE_TIMEOUT.saturating_mul(UNANSWERED_DIAL_IDLE_TIMEOUTS);
     const PEER_STOP_CODE: VarInt = VarInt::from_u32(59);
+
+    /// A direct-protocol handler that accepts every connection and never finishes shutting down.
+    #[derive(Debug)]
+    pub struct ShutdownNeverEnds;
+
+    impl ProtocolHandler for ShutdownNeverEnds {
+        fn accept(
+            &self,
+            _connection: Connection,
+        ) -> impl Future<Output = Result<(), AcceptError>> + Send {
+            std::future::ready(Ok(()))
+        }
+
+        async fn shutdown(&self) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// The name of the event a rebind or a host's stop records for a router shutdown that failed.
+    pub const ROUTER_SHUTDOWN_FAILED_EVENT: &str = "transport.router_shutdown_failed";
+
+    /// The standard error line of a router shutdown still running at its bound, which a rebind or a host's stop records.
+    pub const ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE: &str = "the old endpoint's listeners did not shut down cleanly before the rebind: the shutdown was still running at its bound of 5000 ms";
+
+    /// How far past a deadline set on the paused clock tokio's timer may fire, which rounds a deadline up to its next millisecond.
+    const TIMER_TICK: Duration = Duration::from_millis(1);
+
+    /// Fails unless the paused clock read the shutdown bound between a wait's start and its end, to the timer's tick.
+    #[track_caller]
+    pub fn assert_ended_at_the_shutdown_bound(elapsed: Duration) {
+        assert!(
+            (SHUTDOWN_BOUND..=SHUTDOWN_BOUND.saturating_add(TIMER_TICK)).contains(&elapsed),
+            "ended after {elapsed:?}, not at the bound {SHUTDOWN_BOUND:?}"
+        );
+    }
+
+    /// A router on the endpoint whose shutdown never ends.
+    pub fn router_whose_shutdown_never_ends(endpoint: &BoundEndpoint) -> StartedRouter {
+        endpoint.start_router(|protocols| protocols.accept(DIRECT_ALPN, ShutdownNeverEnds))
+    }
 
     /// The nonce a node's source fills at its `draw`-th gate challenge: no two bytes alike, and no two draws alike.
     fn drawn_nonce(draw: u8) -> GateNonce {
@@ -873,19 +979,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_6_a_router_serving_gossip_on_the_bound_endpoint_reports_the_nodes_own_id_and_shuts_down()
-     {
+    async fn spec_3_6_a_router_serving_gossip_on_the_bound_endpoint_shuts_down_within_the_bound() {
         let member = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
 
         let gossip = member.endpoint().spawn_gossip();
         let router = member
             .endpoint()
-            .router_builder()
-            .accept(GOSSIP_ALPN, gossip)
-            .spawn();
+            .start_router(|protocols| protocols.accept(GOSSIP_ALPN, gossip));
 
-        assert_eq!(router.endpoint().id(), member.endpoint().id());
-        router.shutdown().await.unwrap();
+        router.shut_down_within_bound().await.unwrap();
+        assert!(member.endpoint().is_closed());
+    }
+
+    #[tokio::test]
+    async fn spec_3_13_a_router_whose_shutdown_never_ends_is_left_at_the_shutdown_bound_and_not_before()
+     {
+        let member = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+        let router = router_whose_shutdown_never_ends(member.endpoint());
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let mut shutdown = std::pin::pin!(router.shut_down_within_bound());
+
+        let before_the_bound =
+            timeout(SHUTDOWN_BOUND.saturating_sub(JUST_UNDER), &mut shutdown).await;
+        assert!(before_the_bound.is_err(), "returned before the bound");
+        let at_the_bound = timeout(JUST_UNDER, &mut shutdown)
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!("no end of the shutdown at the bound {SHUTDOWN_BOUND:?}")
+            });
+
+        assert!(
+            matches!(
+                at_the_bound,
+                Err(RouterShutdownFailure::LeftAtItsBound { bound }) if bound == SHUTDOWN_BOUND
+            ),
+            "{at_the_bound:?}"
+        );
+        assert_ended_at_the_shutdown_bound(started.elapsed());
     }
 
     #[tokio::test]
@@ -2001,7 +2132,7 @@ mod tests {
         };
         let cancelled = tokio::spawn(std::future::pending::<()>());
         cancelled.abort();
-        let join_error = cancelled.await.unwrap_err();
+        let shutdown_failure = RouterShutdownFailure::TaskFailed(cancelled.await.unwrap_err());
         let bind_failure = bind_failure_on_a_taken_socket().await;
         let cases: Vec<(crate::event::Event, &str)> = vec![
             (
@@ -2073,7 +2204,7 @@ mod tests {
                 "transport.relay_probed",
             ),
             (
-                TransportEvent::RouterShutdownFailed(join_error).into(),
+                TransportEvent::RouterShutdownFailed(shutdown_failure).into(),
                 "transport.router_shutdown_failed",
             ),
             (

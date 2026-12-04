@@ -2,13 +2,12 @@ use std::time::Duration;
 
 use iroh::endpoint::{BindError, PathId};
 use serde_json::Value;
-use tokio::task::JoinError;
 
 use super::short_id::ShortId;
 use super::{AreaEvent, CAUSE_FIELD, CODE_FIELD, EventFields, KIND_FIELD};
 use crate::net::endpoint::{
     Close, CloseReason, ConnectionId, Direction, GateFailure, GateFailureReason, Location,
-    LocationKind, PathChange, Protocol, RebindCause, RelayMapEdit,
+    LocationKind, PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
 };
 use crate::node::{HostUnparsed, SkippedHost};
 
@@ -100,8 +99,8 @@ pub enum TransportEvent {
     },
     /// A rebind left out a configured host because its id or relay does not parse, naming its place in the configuration and the part.
     KnownHostSkipped(SkippedHost),
-    /// The old endpoint's listeners did not shut down cleanly before the rebind.
-    RouterShutdownFailed(JoinError),
+    /// The old endpoint's listeners did not shut down cleanly before the rebind: the router's task failed, or its shutdown ran past the bound.
+    RouterShutdownFailed(RouterShutdownFailure),
     /// A command stopped waiting for its router's shutdown at the bound, and left the shutdown unfinished.
     RouterShutdownLeftAtItsBound { bound: Duration },
     /// The endpoint was not bound again, so the node announces nothing more.
@@ -425,13 +424,35 @@ mod tests {
      {
         let cancelled = tokio::spawn(std::future::pending::<()>());
         cancelled.abort();
-        let event: crate::event::Event =
-            TransportEvent::RouterShutdownFailed(cancelled.await.unwrap_err()).into();
+        let event: crate::event::Event = TransportEvent::RouterShutdownFailed(
+            RouterShutdownFailure::TaskFailed(cancelled.await.unwrap_err()),
+        )
+        .into();
 
         let line = run_record_of(&event);
 
         assert!(line.starts_with(ROUTER_SHUTDOWN_FAILED_PREFIX), "{line}");
         assert!(line.ends_with("cancelled\n"), "{line}");
+        assert_eq!(event.fields(), Vec::new());
+    }
+
+    #[test]
+    fn observability_decision_8_a_listener_shutdown_left_at_its_bound_renders_the_bound_as_its_cause_and_writes_no_field()
+     {
+        let event: crate::event::Event =
+            TransportEvent::RouterShutdownFailed(RouterShutdownFailure::LeftAtItsBound {
+                bound: Duration::from_millis(ROUTER_SHUTDOWN_BOUND_MS),
+            })
+            .into();
+
+        let line = run_record_of(&event);
+
+        assert_eq!(
+            line,
+            format!(
+                "{ROUTER_SHUTDOWN_FAILED_PREFIX}the shutdown was still running at its bound of {ROUTER_SHUTDOWN_BOUND_MS} ms\n"
+            )
+        );
         assert_eq!(event.fields(), Vec::new());
     }
 
