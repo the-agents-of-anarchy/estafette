@@ -660,9 +660,12 @@ impl PresenceLoop {
                 return ControlFlow::Break(());
             }
             Wake::Topic(Some(Err(failure))) => {
-                if matches!(failure, GossipError::Lagged) {
-                    self.rebinding.topic_lagged();
-                    self.broadcast_held_departure().await;
+                match &failure {
+                    GossipError::Lagged => {
+                        self.rebinding.topic_lagged();
+                        self.broadcast_held_departure().await;
+                    }
+                    GossipError::Seal(_) | GossipError::Topic(_) => {}
                 }
                 (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
             }
