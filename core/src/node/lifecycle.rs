@@ -1757,6 +1757,14 @@ mod tests {
 
     /// The member started alone, its wall clock moved to the stop's moment, stopped, and awaited until its counters of the stop are recorded.
     async fn lone_member_stopped(scratch: &Scratch) -> LoneMemberStopped {
+        lone_member_stopped_after(scratch, |_node| {}).await
+    }
+
+    /// The member of `lone_member_stopped`, with `before_the_stop` run on its node after the claim and before the stop.
+    async fn lone_member_stopped_after(
+        scratch: &Scratch,
+        before_the_stop: impl FnOnce(&Node),
+    ) -> LoneMemberStopped {
         let (record, mut recorded) = recorded_events();
         let started_ms = wall_clock_ms();
         let (clock, wall_clock) = settable_clock(started_ms);
@@ -1779,6 +1787,7 @@ mod tests {
         let node = session
             .claim(card_named(FIRST_CARD), member.node, lock)
             .unwrap();
+        before_the_stop(&node);
         let stopping = run(&session, DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
         let (until_the_stop_counters, _fields) = recorded_until(
@@ -1864,6 +1873,23 @@ mod tests {
             1,
             "the Departure was broadcast other than once"
         );
+        pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
+        stopped.exit.await.unwrap();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_wait_ended_before_any_stop_leaves_the_departure_of_the_later_stop_held_for_its_first_neighbor()
+     {
+        let scratch = Scratch::new("end-before-stop").await;
+        let stopped = lone_member_stopped_after(&scratch, Node::end_departure_wait).await;
+
+        let mut witness = Witness::joined_through(WITNESS_SEED, None, &stopped.endpoint).await;
+        witness
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
+            .await
+            .expect("a Departure from the stopped first, whose departure wait an earlier end did not mark over");
+
         pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
         stopped.exit.await.unwrap();
         drop(scratch);
