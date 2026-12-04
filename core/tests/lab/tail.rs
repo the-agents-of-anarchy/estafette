@@ -6,12 +6,18 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use serde_json::Value;
 
+use crate::mcp_server::{HANDLE_KEY, ONLINE};
 use crate::scratch_machine::ScratchMachine;
 use crate::scratch_machine::owned_process::{OwnedProcess, reaped_within};
 
 /// The column separator of the lines `tail` and `show-peers` print (spec 3.13).
 pub const COLUMN_SEPARATOR: char = '\t';
+/// The key of a peers entry and of a send result saying whether the peer's inbox socket has a client (spec 3.10).
+pub const ATTACHED_KEY: &str = "attached";
+/// The key of a peers entry holding the peer's public mapping (spec 3.10).
+const PUBLIC_KEY: &str = "public";
 /// The kind word that opens a presence line of `tail` (spec 3.13).
 pub const PRESENCE_KIND: &str = "presence";
 /// The column of a presence line holding its card, after the kind and `v` (spec 3.7 order).
@@ -165,6 +171,17 @@ pub fn announced_relays(addr_column: &str) -> Option<Vec<String>> {
         .map(|addr| addr.relays)
 }
 
+/// The line `show-peers` prints for a peer the peers tool lists online: handle, status, attached and public, tab-separated (spec 3.13).
+pub fn online_peer_line_of(listed: &Value) -> String {
+    [
+        listed[HANDLE_KEY].as_str().unwrap().to_owned(),
+        ONLINE.to_owned(),
+        listed[ATTACHED_KEY].as_bool().unwrap().to_string(),
+        listed[PUBLIC_KEY].to_string(),
+    ]
+    .join(&COLUMN_SEPARATOR.to_string())
+}
+
 /// Whether the lines `show-peers` printed are exactly the lines the scene fixes, in any order, a missing line and a second line both refused.
 pub fn peer_lines_fault(printed: &str, expected: &[String]) -> Result<(), String> {
     let mut printed_lines: Vec<&str> = printed.lines().collect();
@@ -300,7 +317,8 @@ impl Tail {
 mod tests {
     use super::{
         INFRASTRUCTURE_KIND, PRESENCE_KIND, PrintedAddr, PrintedPresence, announced_relays,
-        columns_of_kind, columns_of_presence_of, peer_lines_fault, printed_presence,
+        columns_of_kind, columns_of_presence_of, online_peer_line_of, peer_lines_fault,
+        printed_presence,
     };
 
     const AMY_LINE: &str = "amy\tonline\tfalse\t{}";
@@ -408,6 +426,36 @@ mod tests {
                 "column {column} holding {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn spec_3_13_the_line_of_an_online_peer_has_its_handle_status_attached_and_public_in_order() {
+        let listed = serde_json::json!({
+            "handle": "amy",
+            "status": "online",
+            "attached": true,
+            "public": { "description": "d" },
+            "last_seen": 5
+        });
+
+        assert_eq!(
+            online_peer_line_of(&listed),
+            "amy\tonline\ttrue\t{\"description\":\"d\"}"
+        );
+    }
+
+    #[test]
+    fn spec_3_13_the_line_of_an_unattached_peer_with_an_empty_public_says_false_and_an_empty_mapping()
+     {
+        let listed = serde_json::json!({
+            "handle": "bob",
+            "status": "online",
+            "attached": false,
+            "public": {},
+            "last_seen": 5
+        });
+
+        assert_eq!(online_peer_line_of(&listed), "bob\tonline\tfalse\t{}");
     }
 
     #[test]
