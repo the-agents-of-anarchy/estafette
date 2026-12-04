@@ -330,14 +330,14 @@ impl Files for OperatingSystemFiles {
 }
 
 /// Names the config directory the way core resolves it, from the config base variable or else the home directory.
-fn core_config_directory(environment: &Environment) -> Result<PathBuf, CommandError> {
+fn core_config_directory(
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<PathBuf, CommandError> {
     xdg_base_directory(
         &|name| match name {
-            CONFIG_HOME_VARIABLE => environment
-                .xdg_config_home
-                .clone()
-                .map(PathBuf::into_os_string),
-            HOME_VARIABLE => environment.home.clone().map(PathBuf::into_os_string),
+            CONFIG_HOME_VARIABLE => xdg_config_home.map(|path| path.as_os_str().to_owned()),
+            HOME_VARIABLE => home.map(|path| path.as_os_str().to_owned()),
             _ => None,
         },
         CONFIG_HOME_VARIABLE,
@@ -349,36 +349,39 @@ fn core_config_directory(environment: &Environment) -> Result<PathBuf, CommandEr
 
 /// Creates the config directory as core does, so a bridge started before core's first run finds it.
 fn create_config_directory(
-    environment: &Environment,
-    files: &impl Files,
+    xdg_config_home: Option<&Path>,
+    home: Option<&Path>,
+    create_private_directory: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<(), CommandError> {
-    let config_directory = core_config_directory(environment)?;
-    files
-        .create_private_directory(&config_directory)
-        .map_err(|source| CommandError::ConfigDirectoryCreationFailed {
+    let config_directory = core_config_directory(xdg_config_home, home)?;
+    create_private_directory(&config_directory).map_err(|source| {
+        CommandError::ConfigDirectoryCreationFailed {
             path: config_directory,
             source,
-        })
+        }
+    })
 }
 
 /// Names the runtime directory inputs, taking the user id from the user the process runs as.
-fn runtime_inputs(environment: &Environment, files: &impl Files) -> RuntimeDirectoryInputs {
+fn runtime_inputs(
+    xdg_runtime_dir: Option<&Path>,
+    temporary_dir: &Path,
+    user_id: u32,
+) -> RuntimeDirectoryInputs {
     RuntimeDirectoryInputs {
-        xdg_runtime_dir: environment.xdg_runtime_dir.clone(),
-        temporary_dir: environment.temporary_dir.clone(),
-        user_id: files.user_id(),
+        xdg_runtime_dir: xdg_runtime_dir.map(Path::to_path_buf),
+        temporary_dir: temporary_dir.to_path_buf(),
+        user_id,
     }
 }
 
 /// Refuses the runtime directory when it exists and is not a directory of the user that grants nothing to group or other; a missing one holds no socket to connect to.
 fn require_usable_runtime_directory(
-    files: &impl Files,
     inputs: &RuntimeDirectoryInputs,
+    entry_facts: impl FnOnce(&Path) -> io::Result<EntryFacts>,
 ) -> Result<(), CommandError> {
-    check_runtime_directory(inputs.user_id, &runtime_directory(inputs), |directory| {
-        files.entry_facts(directory)
-    })
-    .map_err(CommandError::RuntimeDirectoryRefused)
+    check_runtime_directory(inputs.user_id, &runtime_directory(inputs), entry_facts)
+        .map_err(CommandError::RuntimeDirectoryRefused)
 }
 
 /// Takes a mutex whether or not a panicking holder poisoned it, which the abort-on-panic release profile makes unreachable.
@@ -705,13 +708,24 @@ fn bridge_effects<F: Files>(
         .messaging_token
         .clone()
         .ok_or(CommandError::MissingVariable(MESSAGING_TOKEN_VARIABLE))?;
-    let claude_config_directory =
-        claude_config_directory(environment).ok_or(CommandError::MissingVariable(HOME_VARIABLE))?;
-    create_config_directory(environment, &files)?;
+    let claude_config_directory = claude_config_directory(
+        environment.claude_config_dir.as_deref(),
+        environment.home.as_deref(),
+    )
+    .ok_or(CommandError::MissingVariable(HOME_VARIABLE))?;
+    create_config_directory(
+        environment.xdg_config_home.as_deref(),
+        environment.home.as_deref(),
+        |directory| files.create_private_directory(directory),
+    )?;
     let started = environment.started;
     Ok(BridgeEffects {
         own_pid: environment.own_pid,
-        runtime_inputs: runtime_inputs(environment, &files),
+        runtime_inputs: runtime_inputs(
+            environment.xdg_runtime_dir.as_deref(),
+            &environment.temporary_dir,
+            files.user_id(),
+        ),
         session_connector: UnixSocketConnector::new(socket),
         session_token,
         claude_config_directory,
@@ -742,7 +756,9 @@ where
     if let Some(bridge_pid) = running_bridge_for(harness_pid, effects.own_pid, &entries) {
         return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
     }
-    require_usable_runtime_directory(&effects.files, &effects.runtime_inputs)?;
+    require_usable_runtime_directory(&effects.runtime_inputs, |directory| {
+        effects.files.entry_facts(directory)
+    })?;
     let session = Arc::new(BridgeSession {
         notifier: Mutex::new(SessionNotifier::new(
             effects.session_connector,
@@ -810,7 +826,9 @@ fn follow_new_sockets<S, B, F>(
         if lock(&session.followed_sockets).contains(socket.path()) {
             continue;
         }
-        if let Err(refusal) = require_usable_runtime_directory(&session.files, runtime_inputs) {
+        if let Err(refusal) = require_usable_runtime_directory(runtime_inputs, |directory| {
+            session.files.entry_facts(directory)
+        }) {
             (session.record)(BridgeEvent::CommandFailed(refusal));
             break;
         }
@@ -822,10 +840,10 @@ fn follow_new_sockets<S, B, F>(
 
 /// Reads one settings file, treating a missing file as absent.
 fn read_settings_file(
-    files: &impl Files,
+    read_text: impl FnOnce(&Path) -> io::Result<String>,
     path: PathBuf,
 ) -> Result<Option<SettingsFile>, CommandError> {
-    match files.read_text(&path) {
+    match read_text(&path) {
         Ok(text) => Ok(Some(SettingsFile { path, text })),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(CommandError::SettingsUnreadable { path, source }),
@@ -833,18 +851,17 @@ fn read_settings_file(
 }
 
 /// Names the directory Claude Code keeps its settings, session registry and transcripts in.
-fn claude_config_directory(environment: &Environment) -> Option<PathBuf> {
-    environment.claude_config_dir.clone().or_else(|| {
-        environment
-            .home
-            .as_ref()
-            .map(|home| home.join(CLAUDE_DIRECTORY))
-    })
+fn claude_config_directory(
+    claude_config_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    claude_config_dir
+        .map(Path::to_path_buf)
+        .or_else(|| home.map(|home| home.join(CLAUDE_DIRECTORY)))
 }
 
 /// Lists the user, project and local settings files in the order Claude Code reads them.
-fn settings_file_paths(environment: &Environment, project_dir: &Path) -> Vec<PathBuf> {
-    let user_config_dir = claude_config_directory(environment);
+fn settings_file_paths(user_config_dir: Option<PathBuf>, project_dir: &Path) -> Vec<PathBuf> {
     let project_claude_dir = project_dir.join(CLAUDE_DIRECTORY);
     user_config_dir
         .into_iter()
@@ -873,13 +890,13 @@ fn is_visible_settings_file(path: &Path) -> bool {
 
 /// Lists the managed settings file and the visible JSON files of its drop-in directory in name order, noting an unreadable drop-in directory.
 fn managed_settings_paths(
-    files: &impl Files,
+    list_directory: impl FnOnce(&Path) -> io::Result<Vec<PathBuf>>,
     directory: &Path,
     unreadable: &mut Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let drop_in_directory = directory.join(MANAGED_DROP_IN_DIRECTORY);
     let mut paths = vec![directory.join(MANAGED_SETTINGS_FILE)];
-    match files.list_directory(&drop_in_directory) {
+    match list_directory(&drop_in_directory) {
         Ok(listing) => {
             paths.extend(
                 listing
@@ -897,7 +914,11 @@ fn managed_settings_paths(
 /// Reads every managed settings file, separating the unreadable ones.
 fn read_managed_settings(files: &impl Files, directory: &Path) -> ManagedSettings {
     let mut managed = ManagedSettings::default();
-    for path in managed_settings_paths(files, directory, &mut managed.unreadable) {
+    for path in managed_settings_paths(
+        |drop_in_directory| files.list_directory(drop_in_directory),
+        directory,
+        &mut managed.unreadable,
+    ) {
         match files.read_text(&path) {
             Ok(text) => managed.files.push(SettingsFile { path, text }),
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
@@ -908,11 +929,14 @@ fn read_managed_settings(files: &impl Files, directory: &Path) -> ManagedSetting
 }
 
 /// Tells whether the session messaging socket is unset, missing or present.
-fn messaging_socket_state(environment: &Environment, files: &impl Files) -> MessagingSocket {
-    match &environment.messaging_socket {
+fn messaging_socket_state(
+    socket: Option<&Path>,
+    exists: impl FnOnce(&Path) -> bool,
+) -> MessagingSocket {
+    match socket {
         None => MessagingSocket::Unset,
-        Some(path) if files.exists(path) => MessagingSocket::Present(path.clone()),
-        Some(path) => MessagingSocket::Missing(path.clone()),
+        Some(path) if exists(path) => MessagingSocket::Present(path.to_path_buf()),
+        Some(path) => MessagingSocket::Missing(path.to_path_buf()),
     }
 }
 
@@ -924,9 +948,13 @@ fn run_doctor_command(
     processes: &impl ProcessTable,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
-    let mut settings_files: Vec<SettingsFile> = settings_file_paths(environment, working_dir)
+    let user_config_dir = claude_config_directory(
+        environment.claude_config_dir.as_deref(),
+        environment.home.as_deref(),
+    );
+    let mut settings_files: Vec<SettingsFile> = settings_file_paths(user_config_dir, working_dir)
         .into_iter()
-        .map(|path| read_settings_file(files, path))
+        .map(|path| read_settings_file(|file| files.read_text(file), path))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
@@ -935,10 +963,17 @@ fn run_doctor_command(
     settings_files.extend(managed.files);
     let inputs = DoctorInputs {
         own_pid: environment.own_pid,
-        messaging_socket: messaging_socket_state(environment, files),
+        messaging_socket: messaging_socket_state(
+            environment.messaging_socket.as_deref(),
+            |socket| files.exists(socket),
+        ),
         settings_files,
         unreadable_settings: managed.unreadable,
-        runtime_inputs: runtime_inputs(environment, files),
+        runtime_inputs: runtime_inputs(
+            environment.xdg_runtime_dir.as_deref(),
+            &environment.temporary_dir,
+            files.user_id(),
+        ),
     };
     let report = run_doctor(
         &inputs,
