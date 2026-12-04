@@ -34,10 +34,10 @@ use estafette_bridge_claude::session_files::{
 
 use estafette_private_entry::{EntryFacts, ProcessUserUnknown, process_user_id};
 use estafette_trace::{
-    BaseDirectoryUnresolvable, Program, ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES,
+    BaseDirectoryUnresolvable, PRODUCT_NAME, Program, ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES,
     TRACE_DIRECTORY_MAX_BYTES, TRACE_FILE_ROLLOVER_BYTES, TRACE_FRESHNESS,
     TRACE_RUN_FILE_MAX_BYTES, TraceBounds, TraceClocks, TraceDirectory, TraceEffects, TraceRefused,
-    events_trace_file_name, run_name_pattern,
+    events_trace_file_name, non_empty_variable, run_name_pattern, xdg_base_directory,
 };
 
 use crate::debug_trace::{DebugTrace, TraceInputs, Tracing};
@@ -75,7 +75,6 @@ const MESSAGING_TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
 const HOME_VARIABLE: &str = "HOME";
 const CONFIG_HOME_VARIABLE: &str = "XDG_CONFIG_HOME";
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
-const PRODUCT_DIRECTORY: &str = "estafette";
 const CLAUDE_CONFIG_DIR_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
 const TEMPORARY_DIRECTORY_VARIABLE: &str = "TMPDIR";
@@ -173,23 +172,23 @@ struct Environment {
     started: Instant,
 }
 
-/// Reads an environment variable, treating an empty value as unset.
-fn non_empty_variable(name: &str) -> Option<OsString> {
-    std::env::var_os(name).filter(|value| !value.is_empty())
+/// Reads an environment variable of this process.
+fn process_variable(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
 }
 
 /// Captures the process environment, the own pid and the start time once at the entry.
 fn read_environment() -> Environment {
     Environment {
-        messaging_socket: non_empty_variable(MESSAGING_SOCKET_VARIABLE).map(PathBuf::from),
-        messaging_token: non_empty_variable(MESSAGING_TOKEN_VARIABLE)
-            .and_then(|token| token.into_string().ok()),
-        home: non_empty_variable(HOME_VARIABLE).map(PathBuf::from),
-        xdg_config_home: non_empty_variable(CONFIG_HOME_VARIABLE).map(PathBuf::from),
-        claude_config_dir: non_empty_variable(CLAUDE_CONFIG_DIR_VARIABLE).map(PathBuf::from),
-        xdg_runtime_dir: non_empty_variable(RUNTIME_DIRECTORY_VARIABLE).map(PathBuf::from),
-        temporary_dir: non_empty_variable(TEMPORARY_DIRECTORY_VARIABLE)
-            .map_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY), PathBuf::from),
+        messaging_socket: non_empty_variable(&process_variable, MESSAGING_SOCKET_VARIABLE),
+        messaging_token: non_empty_variable(&process_variable, MESSAGING_TOKEN_VARIABLE)
+            .and_then(|token| token.into_os_string().into_string().ok()),
+        home: non_empty_variable(&process_variable, HOME_VARIABLE),
+        xdg_config_home: non_empty_variable(&process_variable, CONFIG_HOME_VARIABLE),
+        claude_config_dir: non_empty_variable(&process_variable, CLAUDE_CONFIG_DIR_VARIABLE),
+        xdg_runtime_dir: non_empty_variable(&process_variable, RUNTIME_DIRECTORY_VARIABLE),
+        temporary_dir: non_empty_variable(&process_variable, TEMPORARY_DIRECTORY_VARIABLE)
+            .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY)),
         own_pid: Pid(std::process::id()),
         started: Instant::now(),
     }
@@ -198,7 +197,7 @@ fn read_environment() -> Environment {
 #[derive(Debug)]
 enum CommandError {
     MissingVariable(&'static str),
-    ConfigBaseUnresolvable,
+    ConfigBaseUnresolvable(BaseDirectoryUnresolvable),
     ConfigDirectoryCreationFailed { path: PathBuf, source: io::Error },
     ProcessUserUnknown(ProcessUserUnknown),
     SettingsUnreadable { path: PathBuf, source: io::Error },
@@ -216,10 +215,7 @@ impl fmt::Display for CommandError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingVariable(name) => write!(formatter, "{name} is not set"),
-            Self::ConfigBaseUnresolvable => write!(
-                formatter,
-                "{CONFIG_HOME_VARIABLE} and {HOME_VARIABLE} are both unset or empty: set one of them"
-            ),
+            Self::ConfigBaseUnresolvable(source) => source.fmt(formatter),
             Self::ConfigDirectoryCreationFailed { path, source } => {
                 write!(formatter, "cannot create {}: {source}", path.display())
             }
@@ -354,17 +350,20 @@ impl Files for OperatingSystemFiles {
 
 /// Names the config directory the way core resolves it, from the config base variable or else the home directory.
 fn core_config_directory(environment: &Environment) -> Result<PathBuf, CommandError> {
-    environment
-        .xdg_config_home
-        .clone()
-        .or_else(|| {
-            environment
-                .home
-                .as_ref()
-                .map(|home| home.join(CONFIG_HOME_UNDER_HOME))
-        })
-        .map(|base| base.join(PRODUCT_DIRECTORY))
-        .ok_or(CommandError::ConfigBaseUnresolvable)
+    xdg_base_directory(
+        &|name| match name {
+            CONFIG_HOME_VARIABLE => environment
+                .xdg_config_home
+                .clone()
+                .map(PathBuf::into_os_string),
+            HOME_VARIABLE => environment.home.clone().map(PathBuf::into_os_string),
+            _ => None,
+        },
+        CONFIG_HOME_VARIABLE,
+        CONFIG_HOME_UNDER_HOME,
+    )
+    .map(|base| base.join(PRODUCT_NAME))
+    .map_err(CommandError::ConfigBaseUnresolvable)
 }
 
 /// Creates the config directory as core does, so a bridge started before core's first run finds it.
@@ -1064,7 +1063,7 @@ fn main() -> ExitCode {
                 harness_pid,
                 tracing,
                 &TraceInputs {
-                    environment: &non_empty_variable,
+                    environment: &process_variable,
                     draw_run_id: &secure_random_run_id,
                     create_private_directory: &|path| files.create_private_directory(path),
                     effects: TraceEffects::of_the_operating_system(trace_clocks_since(
@@ -1421,7 +1420,7 @@ mod tests {
     #[test]
     fn spec_3_3_a_bridge_starting_before_core_creates_the_missing_config_directory_as_core_does() {
         let scratch = scratch_directory("config-creation");
-        let config_directory = scratch.join("missing-base").join(PRODUCT_DIRECTORY);
+        let config_directory = scratch.join("missing-base").join(PRODUCT_NAME);
         let environment = Environment {
             messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
             messaging_token: Some("token".to_owned()),
