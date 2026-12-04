@@ -217,8 +217,7 @@ mod tests {
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer, message_id_text};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint};
     use crate::node::addresses::wire_addr;
-    use crate::node::direct_requests::DirectContact;
-    use crate::node::direct_requests::{DirectOutcome, RequestCause};
+    use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::tests::{
         DUPLICATE_KEY_PUBLIC, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, INTEGER_PAST_64_BITS_PUBLIC,
         INTRODUCE_ROUND_TRIP, Member, MemberPlan, PAYLOAD_WAIT, PEER, SECOND_HANDLE, SECOND_PUBLIC,
@@ -419,10 +418,6 @@ mod tests {
             crate::net::direct::tests::unrecorded_register(),
         );
         let introduction = message_to(FIRST_SEED, WITNESS_HANDLE);
-        let introduced_by = RequestCause::Message {
-            sender: card(WITNESS_SEED),
-            id: introduction.id,
-        };
         let introduce_answers_before = match introduce_applied {
             IntroduceApplied::ChangedNothing => {
                 settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await
@@ -469,7 +464,6 @@ mod tests {
                     WITNESS_SEED,
                     DirectContact::Introduce,
                     introduce_answers_before,
-                    introduced_by,
                     DirectOutcome::Acknowledged,
                     INTRODUCE_ROUND_TRIP,
                 )
