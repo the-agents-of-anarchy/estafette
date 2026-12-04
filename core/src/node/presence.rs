@@ -19,8 +19,6 @@ use super::addresses::{lookup_replaced_event, replace_lookup_entry, wire_addr};
 use super::announcements::{
     Announcer, HeardPresenceRequests, ReannounceStep, RequestSeqs, rumor_admission,
 };
-#[cfg(test)]
-use super::direct_requests::RequestCause;
 use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_in_background};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
@@ -348,11 +346,7 @@ impl NodeState {
         let effects = self
             .rows
             .change(|table| table.direct_contact_failed(card, now_ms, FailedContactKind::Send));
-        self.hand_to_loop(LoopEvent::Effects {
-            effects,
-            #[cfg(test)]
-            cause: RequestCause::SendFailed(card),
-        });
+        self.hand_to_loop(LoopEvent::Effects { effects });
     }
 
     /// Sets the peer Online after a send to it was acknowledged, and wakes the presence loop, since an Online peer lets this member rebind.
@@ -389,14 +383,7 @@ impl NodeState {
                 changes,
             }
         });
-        self.hand_to_loop(LoopEvent::Effects {
-            effects,
-            #[cfg(test)]
-            cause: RequestCause::Message {
-                sender,
-                id: message.id,
-            },
-        });
+        self.hand_to_loop(LoopEvent::Effects { effects });
         from
     }
 }
@@ -433,11 +420,7 @@ impl DirectHost for Arc<NodeState> {
         let effects = self
             .rows
             .change(|table| table.receive_introduce(sender, &introduce, now_ms));
-        self.hand_to_loop(LoopEvent::Effects {
-            effects,
-            #[cfg(test)]
-            cause: RequestCause::Introduce(sender),
-        });
+        self.hand_to_loop(LoopEvent::Effects { effects });
         IntroduceAck::from(self.introduction())
     }
 }
@@ -462,8 +445,6 @@ impl NodeState {
 /// The node's requester for the requests of one wake of its loop, handing each answer back to the loop.
 struct LoopRequests {
     state: Arc<NodeState>,
-    #[cfg(test)]
-    cause: Option<RequestCause>,
 }
 
 impl DirectRequester for LoopRequests {
@@ -476,28 +457,16 @@ impl DirectRequester for LoopRequests {
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {
-        self.state.hand_to_loop(LoopEvent::Answered {
-            answer,
-            #[cfg(test)]
-            cause: self.cause,
-        });
+        self.state.hand_to_loop(LoopEvent::Answered { answer });
     }
 }
 
 /// What reaches the presence loop from the direct server and from the requests it spawned.
 enum LoopEvent {
     Depart,
-    Effects {
-        effects: Vec<Effect>,
-        #[cfg(test)]
-        cause: RequestCause,
-    },
+    Effects { effects: Vec<Effect> },
     PeerReached,
-    Answered {
-        answer: DirectAnswer,
-        #[cfg(test)]
-        cause: Option<RequestCause>,
-    },
+    Answered { answer: DirectAnswer },
 }
 
 /// Whether the presence loop still watches the inbox's attached flag, which it stops doing once the inbox is gone.
@@ -551,8 +520,6 @@ struct PresenceLoop {
     monotonic: MonotonicClock,
     report: RunRecord,
     snapshot_due: Instant,
-    #[cfg(test)]
-    cause: Option<RequestCause>,
 }
 
 impl PresenceLoop {
@@ -609,8 +576,6 @@ impl PresenceLoop {
             monotonic: effects.monotonic,
             report: effects.report,
             snapshot_due: subscribed,
-            #[cfg(test)]
-            cause: None,
         };
         for card in seeded {
             presence_loop.record_lookup_of(&card);
@@ -662,10 +627,6 @@ impl PresenceLoop {
 
     /// Acts on one wake, stopping once the topic has closed or a rebind left no endpoint or topic.
     async fn take(&mut self, wake: Wake) -> ControlFlow<()> {
-        #[cfg(test)]
-        {
-            self.cause = None;
-        }
         match wake {
             Wake::Topic(None) => {
                 (self.report)(crate::event::GossipEvent::TopicClosed.into());
@@ -705,25 +666,11 @@ impl PresenceLoop {
             GossipEvent::Joined => self.take_joined().await,
             GossipEvent::JoinTimedOut => self.take_join_timeout().await,
             GossipEvent::NeighborUp(node) => {
-                #[cfg(test)]
-                {
-                    self.cause = Some(RequestCause::NeighborUp(wire::PublicKey::from(node)));
-                }
                 self.rebinding.neighbor_up(node);
                 let effects = self.state.rows.take_neighbor_up(node, now_ms);
                 self.perform(effects).await;
             }
             GossipEvent::NeighborDown(node) => {
-                #[cfg(test)]
-                {
-                    self.cause = Some(RequestCause::NeighborDown {
-                        card: wire::PublicKey::from(node),
-                        earlier_probes: self
-                            .state
-                            .rows
-                            .probes_for_neighbor_downs_of(wire::PublicKey::from(node)),
-                    });
-                }
                 self.rebinding.neighbor_down(node);
                 let effects = self.state.rows.take_neighbor_down(node, now_ms);
                 self.perform(effects).await;
@@ -765,10 +712,6 @@ impl PresenceLoop {
 
     /// Moves init on by the event and does what that step asks: assigns the handle, announces, or both in that order, then sends the Introduces init held.
     async fn advance_init(&mut self, event: InitEvent) {
-        #[cfg(test)]
-        {
-            self.cause = Some(RequestCause::HandleAssigned);
-        }
         let (init, action) = std::mem::replace(&mut self.init, Init::Done).after(event);
         self.init = init;
         match action {
@@ -801,15 +744,11 @@ impl PresenceLoop {
     /// Sends the direct requests in their order, in one task.
     fn send_requests(&self, requests: Vec<DirectRequest>) {
         #[cfg(test)]
-        self.state.rows.note_direct_exchanges(
-            requests
-                .iter()
-                .filter_map(|request| request.made(self.cause)),
-        );
+        self.state
+            .rows
+            .note_direct_exchanges(requests.iter().filter_map(DirectRequest::made));
         let requester = LoopRequests {
             state: Arc::clone(&self.state),
-            #[cfg(test)]
-            cause: self.cause,
         };
         send_in_background(requester, &self.client, requests);
     }
@@ -829,18 +768,10 @@ impl PresenceLoop {
     async fn take_payload(&mut self, payload: OpenedPayload, now_ms: u64) {
         match payload {
             OpenedPayload::Presence(presence) => {
-                #[cfg(test)]
-                {
-                    self.cause = Some(RequestCause::Presence(presence.card));
-                }
                 let effects = self.state.rows.take_presence(&presence, now_ms);
                 self.perform(effects).await;
             }
             OpenedPayload::Departure(departure) => {
-                #[cfg(test)]
-                {
-                    self.cause = Some(RequestCause::Departure(departure.card));
-                }
                 let effects = self.state.rows.take_departure(&departure, now_ms);
                 self.perform(effects).await;
             }
@@ -908,29 +839,11 @@ impl PresenceLoop {
         let now_ms = self.state.now_ms();
         match event {
             LoopEvent::Depart => self.depart(now_ms).await,
-            LoopEvent::Effects {
-                effects,
-                #[cfg(test)]
-                cause,
-            } => {
-                #[cfg(test)]
-                {
-                    self.cause = Some(cause);
-                }
-                self.perform(effects).await;
-            }
+            LoopEvent::Effects { effects } => self.perform(effects).await,
             LoopEvent::PeerReached => {}
-            LoopEvent::Answered {
-                answer,
+            LoopEvent::Answered { answer } => {
                 #[cfg(test)]
-                cause,
-            } => {
-                #[cfg(test)]
-                let answered = answer.answered(cause);
-                #[cfg(test)]
-                {
-                    self.cause = Some(answer.as_cause());
-                }
+                let answered = answer.answered();
                 if let Some(record) = answer.failure_record() {
                     (self.report)(record);
                 }
@@ -3142,11 +3055,6 @@ pub(super) mod tests {
         let probe_answers_before =
             settled_direct_answers(&member, WITNESS_SEED, DirectContact::Probe).await;
         marker_reaches(&member, &witness, MARKER_SEED).await;
-        let probes_for_earlier_downs = member
-            .node
-            .state
-            .rows
-            .probes_for_neighbor_downs_of(card(WITNESS_SEED));
         let probes_before = witness
             .probes_answered
             .load(std::sync::atomic::Ordering::SeqCst);
@@ -3170,10 +3078,6 @@ pub(super) mod tests {
             WITNESS_SEED,
             DirectContact::Probe,
             probe_answers_before,
-            RequestCause::NeighborDown {
-                card: card(WITNESS_SEED),
-                earlier_probes: probes_for_earlier_downs,
-            },
             DirectOutcome::Acknowledged,
             AFTER_PROBE_ACK,
         )
@@ -5015,12 +4919,12 @@ pub(super) mod tests {
     const DIRECT_ANSWERS_SETTLED_WITHIN: Duration =
         ANY_DIRECT_ANSWER_WITHIN.saturating_add(ANY_DIRECT_ANSWER_WITHIN);
 
-    /// How many requests of the kind the member made to the seed's card, and the outcome and request cause of each answer to them it applied, in order.
+    /// How many requests of the kind the member made to the seed's card, and the outcome of each answer to them it applied, in order.
     fn exchanges_with(
         member: &Member,
         seed: u8,
         kind: DirectContact,
-    ) -> (usize, Vec<(DirectOutcome, Option<RequestCause>)>) {
+    ) -> (usize, Vec<DirectOutcome>) {
         let exchanges = member.node.state.rows.direct_exchanges();
         let made = exchanges
             .iter()
@@ -5028,7 +4932,6 @@ pub(super) mod tests {
                 DirectExchange::Made {
                     card: to,
                     kind: made_kind,
-                    ..
                 } => to == card(seed) && made_kind == kind,
                 DirectExchange::Answered { .. } => false,
             })
@@ -5040,8 +4943,7 @@ pub(super) mod tests {
                     card: from,
                     kind: answered_kind,
                     outcome,
-                    cause,
-                } if from == card(seed) && answered_kind == kind => Some((outcome, cause)),
+                } if from == card(seed) && answered_kind == kind => Some(outcome),
                 DirectExchange::Made { .. } | DirectExchange::Answered { .. } => None,
             })
             .collect();
@@ -5068,25 +4970,24 @@ pub(super) mod tests {
         })
     }
 
-    /// Waits until the member applies an answer of the outcome to a request of the kind to the seed's card that the cause made, after its settled answers, failing with every answer it applied when none comes within the wait.
+    /// Waits until the member applies an answer of the outcome to a request of the kind to the seed's card after its settled answers, failing with every answer it applied when none comes within the wait.
     pub(in crate::node) async fn direct_answer_after(
         member: &Member,
         seed: u8,
         kind: DirectContact,
         settled: usize,
-        cause: RequestCause,
         outcome: DirectOutcome,
         within: Duration,
     ) {
         let awaited = format!(
-            "{outcome:?} answer to a {kind:?} to the card of seed {seed} made by {cause:?} after its {settled} settled answers"
+            "{outcome:?} answer to a {kind:?} to the card of seed {seed} after its {settled} settled answers"
         );
         found_within(within, &awaited, async || {
             exchanges_with(member, seed, kind)
                 .1
                 .iter()
                 .skip(settled)
-                .any(|answered| *answered == (outcome, Some(cause)))
+                .any(|answered| *answered == outcome)
                 .then_some(())
         })
         .await

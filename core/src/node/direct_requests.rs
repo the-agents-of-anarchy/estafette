@@ -7,20 +7,18 @@ use crate::event::{DirectEvent, Event};
 use crate::net::direct::{DirectClient, DirectError};
 use crate::wire::{self, Introduce, IntroduceAck, Nonce};
 
-/// A direct request the loop queued, which a stopping node skips before sending it, or the answer to one that it applied, each with the cause of the request, as a test of the node reads them.
+/// A direct request the loop queued, which a stopping node skips before sending it, or the answer to one that it applied, as a test of the node reads them.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectExchange {
     Made {
         card: wire::PublicKey,
         kind: DirectContact,
-        cause: Option<RequestCause>,
     },
     Answered {
         card: wire::PublicKey,
         kind: DirectContact,
         outcome: DirectOutcome,
-        cause: Option<RequestCause>,
     },
 }
 
@@ -30,30 +28,6 @@ pub enum DirectExchange {
 pub enum DirectContact {
     Introduce,
     Probe,
-}
-
-/// What the presence loop was taking when it made a direct request.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RequestCause {
-    NeighborUp(wire::PublicKey),
-    NeighborDown {
-        card: wire::PublicKey,
-        earlier_probes: usize,
-    },
-    Presence(wire::PublicKey),
-    Departure(wire::PublicKey),
-    Message {
-        sender: wire::PublicKey,
-        id: wire::MessageId,
-    },
-    Introduce(wire::PublicKey),
-    SendFailed(wire::PublicKey),
-    Answer {
-        card: wire::PublicKey,
-        kind: DirectContact,
-    },
-    HandleAssigned,
 }
 
 /// Whether a direct request was acknowledged or failed.
@@ -84,19 +58,17 @@ pub enum DirectRequest {
 
 #[cfg(test)]
 impl DirectRequest {
-    /// The request made for the cause as a test reads it, or none for a request that sends nothing.
-    pub(super) fn made(&self, cause: Option<RequestCause>) -> Option<DirectExchange> {
+    /// The request made as a test reads it, or none for a request that sends nothing.
+    pub(super) fn made(&self) -> Option<DirectExchange> {
         match self {
             Self::DropHeldConnection(_) => None,
             Self::SendIntroduce(card) => Some(DirectExchange::Made {
                 card: *card,
                 kind: DirectContact::Introduce,
-                cause,
             }),
             Self::SendProbe(card, _nonce) => Some(DirectExchange::Made {
                 card: *card,
                 kind: DirectContact::Probe,
-                cause,
             }),
         }
     }
@@ -115,36 +87,19 @@ pub enum DirectAnswer {
 }
 
 impl DirectAnswer {
-    /// The answer to a request made for the cause as a test reads it once applied: the card, the kind of request and whether it was acknowledged.
+    /// The answer to a request as a test reads it once applied: the card, the kind of request and whether it was acknowledged.
     #[cfg(test)]
-    pub(super) fn answered(&self, cause: Option<RequestCause>) -> DirectExchange {
+    pub(super) fn answered(&self) -> DirectExchange {
         match self {
             Self::Introduce { card, answer } => DirectExchange::Answered {
                 card: *card,
                 kind: DirectContact::Introduce,
                 outcome: DirectOutcome::of(answer),
-                cause,
             },
             Self::Probe { card, answer } => DirectExchange::Answered {
                 card: *card,
                 kind: DirectContact::Probe,
                 outcome: DirectOutcome::of(answer),
-                cause,
-            },
-        }
-    }
-
-    /// The cause of the requests this answer calls for.
-    #[cfg(test)]
-    pub(super) const fn as_cause(&self) -> RequestCause {
-        match self {
-            Self::Introduce { card, .. } => RequestCause::Answer {
-                card: *card,
-                kind: DirectContact::Introduce,
-            },
-            Self::Probe { card, .. } => RequestCause::Answer {
-                card: *card,
-                kind: DirectContact::Probe,
             },
         }
     }

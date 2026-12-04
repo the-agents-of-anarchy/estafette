@@ -6,7 +6,7 @@ use iroh::EndpointId;
 
 use super::direct_requests::DirectAnswer;
 #[cfg(test)]
-use super::direct_requests::{DirectContact, DirectExchange, RequestCause};
+use super::direct_requests::DirectExchange;
 use super::payload_records::admission_record;
 use crate::event::{PeerTableEvent, RunRecord};
 use crate::net::direct::HeldConnections;
@@ -107,26 +107,6 @@ impl PeerRows {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    /// How many probes to the card the node has made for neighbor-downs of that card.
-    #[cfg(test)]
-    pub(crate) fn probes_for_neighbor_downs_of(&self, card: wire::PublicKey) -> usize {
-        self.direct_exchanges
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|exchange| {
-                matches!(
-                    exchange,
-                    DirectExchange::Made {
-                        kind: DirectContact::Probe,
-                        cause: Some(RequestCause::NeighborDown { card: down, .. }),
-                        ..
-                    } if *down == card
-                )
-            })
-            .count()
     }
 
     /// The peer table, locked for one operation.
