@@ -722,6 +722,8 @@ fn bridge_effects<F: Files>(
         .messaging_token
         .clone()
         .ok_or(CommandError::MissingVariable(MESSAGING_TOKEN_VARIABLE))?;
+    let claude_config_directory =
+        claude_config_directory(environment).ok_or(CommandError::MissingVariable(HOME_VARIABLE))?;
     create_config_directory(environment, &files)?;
     let started = environment.started;
     Ok(BridgeEffects {
@@ -729,8 +731,7 @@ fn bridge_effects<F: Files>(
         runtime_inputs: runtime_inputs(environment, &files),
         session_connector: UnixSocketConnector::new(socket),
         session_token,
-        claude_config_directory: claude_config_directory(environment)
-            .ok_or(CommandError::MissingVariable(HOME_VARIABLE))?,
+        claude_config_directory,
         connect_binary_socket: UnixSocketConnector::new,
         files,
         elapsed: Arc::new(move || started.elapsed()),
