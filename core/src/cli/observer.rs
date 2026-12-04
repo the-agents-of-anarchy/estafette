@@ -1864,7 +1864,7 @@ pub mod tests {
 
         let (refusal, output) = crate::test_waits::ended_on_a_thread_within(
             "end of a test-send whose operator sidecar is a FIFO",
-            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
+            crate::test_waits::QUEUED_LAB_WORK_ENDS_WITHIN,
             &fifo,
             async move || {
                 let lab = Lab::new("send-fifo").await;

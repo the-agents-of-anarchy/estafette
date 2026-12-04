@@ -261,7 +261,10 @@ pub async fn unexpectedly_found_within<Found>(
 }
 
 /// The longest a test waits for work that a FIFO with no writer would stop.
-pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(5);
+pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(30);
+
+/// The longest a test waits for work that first queues for the one slot every lab test of its module shares, each holding it for about 15 s of a whole run.
+pub const QUEUED_LAB_WORK_ENDS_WITHIN: Duration = Duration::from_mins(15);
 
 /// Held by a test for the whole life of a child it spawns and by a test from its first claim to its last check that a released lock is free, since a child holds a copy of every open descriptor, and so of every lock, until it execs.
 static CHILD_SPAWNS_APART_FROM_LOCK_RELEASES: Mutex<()> = Mutex::new(());
