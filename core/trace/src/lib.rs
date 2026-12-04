@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod debug_flag;
 mod directory;
 mod files;
 mod line;
@@ -13,6 +14,7 @@ mod operating_system;
 mod run;
 mod writer;
 
+pub use debug_flag::{BoundsInHelpUnits, DEBUG_FLAG_SUMMARY, Tracing};
 pub use directory::{
     BaseDirectoryUnresolvable, ROLLED_OVER_TRACE_SUFFIX, TraceDirectory, TraceFileKind, TraceFiles,
     data_base_directory, events_trace_file_name, non_empty_variable, raw_trace_file_name,
