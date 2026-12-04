@@ -72,18 +72,22 @@ impl LabMachine {
         machine
     }
 
-    /// The events an observer command run on this machine records, in the trace directory the binary derives from the machine's own environment.
-    pub fn observer_events(&self, label: &str) -> MemberEvents {
+    /// The trace directory an observer command run on this machine writes in, as the binary derives it from the machine's own environment.
+    pub fn observer_traces_directory(&self) -> PathBuf {
         let command = self.scratch().command();
-        let traces = TraceDirectory::resolve(&|name: &str| {
+        TraceDirectory::resolve(&|name: &str| {
             command
                 .get_envs()
                 .find(|(variable, _value)| *variable == name)
                 .and_then(|(_variable, value)| value.map(OsStr::to_os_string))
         })
         .unwrap()
-        .path();
-        MemberEvents::new(label, &traces)
+        .path()
+    }
+
+    /// The events an observer command run on this machine records, in the trace directory the binary derives from the machine's own environment.
+    pub fn observer_events(&self, label: &str) -> MemberEvents {
+        MemberEvents::new(label, &self.observer_traces_directory())
     }
 
     /// Starts the binary's MCP server for the network, handshaken and with no card claimed.

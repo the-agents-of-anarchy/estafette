@@ -61,6 +61,9 @@ mod message_body;
 #[path = "support/new_presence_window.rs"]
 mod new_presence_window;
 #[cfg(test)]
+#[path = "lab/observer_commands.rs"]
+mod observer_commands;
+#[cfg(test)]
 #[path = "lab/off_topic_sender.rs"]
 mod off_topic_sender;
 #[cfg(test)]
