@@ -799,25 +799,42 @@ where
         processes,
         &mut |pause| alive_line_due = session.wait_between_polls(pause, alive_line_due),
         &mut |sockets| {
-            session.forget_handled_seqs_except(sockets);
-            for socket in sockets {
-                if lock(&session.followed_sockets).contains(socket.path()) {
-                    continue;
-                }
-                if let Err(refusal) =
-                    require_usable_runtime_directory(&session.files, &effects.runtime_inputs)
-                {
-                    (session.record)(BridgeEvent::CommandFailed(refusal));
-                    break;
-                }
-                lock(&session.followed_sockets).insert(socket.path().to_owned());
-                let connector = (effects.connect_binary_socket)(socket.path().to_owned());
-                follow_binary_socket(&session, socket.clone(), connector);
-            }
+            follow_new_sockets(
+                &session,
+                sockets,
+                &effects.runtime_inputs,
+                &effects.connect_binary_socket,
+            );
         },
     )
     .map_err(CommandError::ProcessTable)?;
     Ok(BridgeOutcome::HarnessExited)
+}
+
+/// Starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
+fn follow_new_sockets<S, B, F>(
+    session: &Arc<BridgeSession<S, F>>,
+    sockets: &[BinarySocket],
+    runtime_inputs: &RuntimeDirectoryInputs,
+    connect_binary_socket: &impl Fn(PathBuf) -> B,
+) where
+    S: InboxConnector + Send + 'static,
+    B: InboxConnector + Send + 'static,
+    F: Files + Send + Sync + 'static,
+{
+    session.forget_handled_seqs_except(sockets);
+    for socket in sockets {
+        if lock(&session.followed_sockets).contains(socket.path()) {
+            continue;
+        }
+        if let Err(refusal) = require_usable_runtime_directory(&session.files, runtime_inputs) {
+            (session.record)(BridgeEvent::CommandFailed(refusal));
+            break;
+        }
+        lock(&session.followed_sockets).insert(socket.path().to_owned());
+        let connector = connect_binary_socket(socket.path().to_owned());
+        follow_binary_socket(session, socket.clone(), connector);
+    }
 }
 
 /// Reads one settings file, treating a missing file as absent.
