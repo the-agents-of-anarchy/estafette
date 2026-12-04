@@ -1146,6 +1146,9 @@ pub(super) mod tests {
         .saturating_add(PAYLOAD_WAIT);
     const PROBE_ANSWERED_WAIT: Duration = Duration::from_secs(5);
     const AFTER_PROBE_ACK: Duration = Duration::from_millis(300);
+    const LOOKUP_REPLACED: &str = "peers.lookup_replaced";
+    /// The records of its peer's lookup a member writes once it has taken the peer's Introduce and applied the ack to its own: one for each.
+    const LOOKUP_RECORDS_OF_A_PEER_INTRODUCING_BOTH_WAYS: usize = 2;
     pub(in crate::node) const KIND: &str = "kind";
     pub(in crate::node) const PRESENCE_KIND: &str = "presence";
     pub(in crate::node) const PRESENCE_REQUEST_KIND: &str = "presence_request";
@@ -1163,6 +1166,7 @@ pub(super) mod tests {
     pub(in crate::node) const SEQ: &str = "seq";
     pub(in crate::node) const TS: &str = "ts";
     const NEIGHBOR_UP: &str = "gossip.neighbor_up";
+    const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
     /// The longest the member takes to record a peer a gossip neighbor once the peer joined the topic through it.
     const NEIGHBOR_UP_RECORDED_WITHIN: Duration = Duration::from_secs(5);
 
@@ -1674,10 +1678,11 @@ pub(super) mod tests {
     async fn test_8_message_from_a_card_whose_presence_was_never_seen_is_accepted_and_lists_the_sender_online()
      {
         let scratch = Scratch::new("t8").await;
+        let (record, mut recorded) = recorded_events();
         let mut members = start_members(
             &scratch,
             vec![
-                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
                 MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC).reaching(&[FIRST_SEED]),
             ],
         )
@@ -1692,8 +1697,6 @@ pub(super) mod tests {
             crate::net::direct::tests::unrecorded_register(),
         );
 
-        let introduce_answers_before =
-            settled_direct_answers(&first, SECOND_SEED, DirectContact::Introduce).await;
         let message = message_to(FIRST_SEED, SECOND_HANDLE);
         let ack = sender
             .send_message(first.endpoint.id(), message)
@@ -1712,15 +1715,15 @@ pub(super) mod tests {
         assert_eq!(frame["body"], MESSAGE_BODY);
         assert_eq!(frame["id"], MESSAGE_ID_TEXT);
         assert_eq!(frame["sent_at"], MESSAGE_SENT_AT);
-        direct_answer_after(
-            &first,
-            SECOND_SEED,
-            DirectContact::Introduce,
-            introduce_answers_before,
-            DirectOutcome::Acknowledged,
-            INTRODUCE_ROUND_TRIP,
-        )
-        .await;
+        for _ in 0..LOOKUP_RECORDS_OF_A_PEER_INTRODUCING_BOTH_WAYS {
+            next_recorded_meeting(
+                &mut recorded,
+                LOOKUP_REPLACED,
+                |fields| fields.contains(&(PEER, short_peer_id(SECOND_SEED))),
+                INTRODUCE_ROUND_TRIP,
+            )
+            .await;
+        }
         let after_introduce = listed_within(&first, SECOND_SEED, Duration::ZERO)
             .await
             .unwrap_or_else(|missed| missed.fail_the_test());
@@ -3036,7 +3039,8 @@ pub(super) mod tests {
     async fn spec_3_8_a_neighbor_down_whose_probe_is_acknowledged_stays_online_on_the_connection_the_introduce_ack_came_on()
      {
         let scratch = Scratch::new("probe-ack").await;
-        let (report, mut neighbors) = noting_neighbors(Arc::new(|_event: Event| {}));
+        let (record, mut recorded) = recorded_events();
+        let (report, mut neighbors) = noting_neighbors(record);
         let (member, witness) = start_witnessed(
             &scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(report),
@@ -3060,6 +3064,15 @@ pub(super) mod tests {
         let probes_before = witness
             .probes_answered
             .load(std::sync::atomic::Ordering::SeqCst);
+        let neighbor_downs_before_the_shutdown =
+            crate::net::direct::tests::recorded_so_far(&mut recorded)
+                .iter()
+                .filter(|(name, _fields)| *name == NEIGHBOR_DOWN)
+                .count();
+        assert_eq!(
+            neighbor_downs_before_the_shutdown, 0,
+            "a probe made for an earlier neighbor-down could answer the wait for this one"
+        );
 
         witness.gossip.shutdown().await.unwrap();
         found_within(
