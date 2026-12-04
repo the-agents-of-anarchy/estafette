@@ -170,7 +170,6 @@ struct Environment {
     xdg_runtime_dir: Option<PathBuf>,
     temporary_dir: PathBuf,
     own_pid: Pid,
-    working_dir: PathBuf,
     started: Instant,
 }
 
@@ -179,9 +178,9 @@ fn non_empty_variable(name: &str) -> Option<OsString> {
     std::env::var_os(name).filter(|value| !value.is_empty())
 }
 
-/// Captures the process environment, the own pid, the working directory and the start time once at the entry.
-fn read_environment() -> Result<Environment, CommandError> {
-    Ok(Environment {
+/// Captures the process environment, the own pid and the start time once at the entry.
+fn read_environment() -> Environment {
+    Environment {
         messaging_socket: non_empty_variable(MESSAGING_SOCKET_VARIABLE).map(PathBuf::from),
         messaging_token: non_empty_variable(MESSAGING_TOKEN_VARIABLE)
             .and_then(|token| token.into_string().ok()),
@@ -192,9 +191,8 @@ fn read_environment() -> Result<Environment, CommandError> {
         temporary_dir: non_empty_variable(TEMPORARY_DIRECTORY_VARIABLE)
             .map_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY), PathBuf::from),
         own_pid: Pid(std::process::id()),
-        working_dir: std::env::current_dir().map_err(CommandError::WorkingDirectoryUnreadable)?,
         started: Instant::now(),
-    })
+    }
 }
 
 #[derive(Debug)]
@@ -919,18 +917,18 @@ fn messaging_socket_state(environment: &Environment, files: &impl Files) -> Mess
 /// Gathers the doctor inputs, writes the report to the output and tells whether every check passed.
 fn run_doctor_command(
     environment: &Environment,
+    working_dir: &Path,
     files: &impl Files,
     processes: &impl ProcessTable,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
-    let mut settings_files: Vec<SettingsFile> =
-        settings_file_paths(environment, &environment.working_dir)
-            .into_iter()
-            .map(|path| read_settings_file(files, path))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+    let mut settings_files: Vec<SettingsFile> = settings_file_paths(environment, working_dir)
+        .into_iter()
+        .map(|path| read_settings_file(files, path))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
     let managed = read_managed_settings(files, Path::new(MANAGED_SETTINGS_DIRECTORY));
     settings_files.extend(managed.files);
     let inputs = DoctorInputs {
@@ -1050,10 +1048,7 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let errors = Arc::new(Mutex::new(std::io::stderr()));
     let record = run_record_on(Arc::clone(&errors), None);
-    let environment = match read_environment() {
-        Ok(environment) => environment,
-        Err(error) => return exit_code_of(Err(error), &record),
-    };
+    let environment = read_environment();
     match parse_command(&arguments) {
         Some(Command::Run {
             harness_pid,
@@ -1085,8 +1080,11 @@ fn main() -> ExitCode {
         }
         Some(Command::Doctor) => {
             let outcome = OperatingSystemFiles::of_this_process().and_then(|files| {
+                let working_dir =
+                    std::env::current_dir().map_err(CommandError::WorkingDirectoryUnreadable)?;
                 run_doctor_command(
                     &environment,
+                    &working_dir,
                     &files,
                     &PsProcessTable,
                     &mut std::io::stdout(),
@@ -1222,7 +1220,6 @@ mod tests {
             xdg_runtime_dir: None,
             temporary_dir: PathBuf::from("/tmp"),
             own_pid: Pid(900),
-            working_dir: PathBuf::from("/work"),
             started: Instant::now(),
         }
     }
@@ -2590,6 +2587,7 @@ mod tests {
     }
 
     const USER_SETTINGS: &str = "/home/ana/.claude/settings.json";
+    const TEST_WORKING_DIR: &str = "/work";
     const PROJECT_SETTINGS: &str = "/work/.claude/settings.json";
     const LOCAL_PROJECT_SETTINGS: &str = "/work/.claude/settings.local.json";
 
@@ -2605,6 +2603,7 @@ mod tests {
         let mut output = Vec::new();
         let outcome = run_doctor_command(
             &doctor_environment(),
+            Path::new(TEST_WORKING_DIR),
             files,
             &FixedProcessTable(Vec::new()),
             &mut output,
@@ -2650,6 +2649,7 @@ mod tests {
     fn spec_3_12_a_doctor_report_that_cannot_be_written_ends_the_doctor_with_the_write_error() {
         let outcome = run_doctor_command(
             &doctor_environment(),
+            Path::new(TEST_WORKING_DIR),
             &StandInFiles::default(),
             &FixedProcessTable(Vec::new()),
             &mut UnwritableOutput,
@@ -3777,6 +3777,7 @@ mod tests {
         let mut output = Vec::new();
         run_doctor_command(
             &environment,
+            Path::new(TEST_WORKING_DIR),
             &files,
             &FixedProcessTable(vec![
                 ProcessEntry {

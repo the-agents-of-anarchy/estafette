@@ -35,6 +35,10 @@ const SETTINGS_FILE: &str = "settings.json";
 const MESSAGING_SOCKET_FILE: &str = "messaging.sock";
 const BINARY_NOT_BUILT: &str = "build it first: cargo build -p estafette (cargo test at the workspace root builds it through the integration tests of core)";
 const SUCCESS_EXIT_CODE: i32 = 0;
+const SHELL: &str = "sh";
+const REMOVED_WORKING_DIRECTORY: &str = "removed-working-directory";
+const ENTER_REMOVE_AND_EXEC_SCRIPT: &str =
+    "directory=$1; shift; cd \"$directory\" && rmdir \"$directory\" && exec \"$@\"";
 const MISSING_PIPE: &str = "the spawned member has no piped standard stream";
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 type MemberLine = Result<Value, String>;
@@ -130,6 +134,27 @@ impl Fixture {
             command.env("CLAUDE_CONFIG_DIR", claude_config_dir);
         }
         command
+    }
+
+    /// Runs the bridge with a working directory that was removed after the bridge's shell entered it.
+    pub fn run_bridge_from_a_removed_directory(&self, words: &[&str]) -> io::Result<Output> {
+        let removed_directory = self.root.join(REMOVED_WORKING_DIRECTORY);
+        fs::create_dir(&removed_directory)?;
+        let bridge = self.bridge();
+        let mut shell = Command::new(SHELL);
+        shell.env_clear();
+        for (name, value) in bridge.get_envs() {
+            if let Some(value) = value {
+                shell.env(name, value);
+            }
+        }
+        shell
+            .args(["-c", ENTER_REMOVE_AND_EXEC_SCRIPT, SHELL])
+            .arg(&removed_directory)
+            .arg(BRIDGE)
+            .args(words)
+            .current_dir(&self.root)
+            .output()
     }
 
     pub fn run_estafette(&self, arguments: &[&str]) -> io::Result<Output> {

@@ -201,6 +201,24 @@ fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_
     assert!(!fixture.root.join(common::CONFIG_HOME).exists());
 }
 
+#[test]
+fn spec_3_12_the_binary_prints_the_help_of_run_though_its_working_directory_was_removed() {
+    let fixture = Fixture::new().unwrap();
+
+    let output = fixture
+        .run_bridge_from_a_removed_directory(&["run", "--help"])
+        .unwrap();
+
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{errors}");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .starts_with("usage: estafette-bridge-claude run"),
+        "{errors}"
+    );
+}
+
 const WINDOW_ENDS_WALL_MS: u64 = 1_763_400_000_123;
 const BRIDGE_RUN: &str = "20251117T172000Z-a1b2c3d4e5f60718-bridge";
 const MEMBER_RUN: &str = "20251117T172000Z-0718a1b2c3d4e5f6-estafette";
