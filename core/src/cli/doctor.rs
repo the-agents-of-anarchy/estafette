@@ -13,7 +13,9 @@ use iroh::{PublicKey, RelayUrl};
 use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::cards::{CardRegistryReader, RegistryArgs, card_files_in, card_name_of};
 use crate::cli::lines::tab_separated_line;
-use crate::cli::observer::{self, Interruption, ObserverEffects};
+use crate::cli::observer::{
+    self, Interruption, Observation, ObserverCommandError, ObserverEffects,
+};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::dirs::{Directories, OperatingSystemFilesystem};
@@ -175,14 +177,16 @@ pub async fn run(
         Check::KnownRelays,
         &known_relays_verdict(filesystem, &config_path, &probe_relay, &*effects.monotonic).await,
     )?;
-    let visible_peer = visible_peer_verdict(
-        &arguments.registry.network,
-        directories,
-        filesystem,
-        effects,
-    )
-    .await;
-    report.record(Check::VisiblePeer, &visible_peer)?;
+    let started = observer::start_observing(directories, network, effects, filesystem).await;
+    finish_with_visible_peer_check(report, started).await
+}
+
+/// Records the peers check from the started observation and returns the exit status of the whole report.
+async fn finish_with_visible_peer_check(
+    mut report: Report<'_, impl Write>,
+    started: Result<Observation, ObserverCommandError>,
+) -> Result<ExitStatus, DoctorError> {
+    report.record(Check::VisiblePeer, &visible_peer_verdict(started).await)?;
     Ok(report.exit_status())
 }
 
@@ -378,13 +382,13 @@ impl fmt::Display for KnownRelaysUnreadable {
     }
 }
 
-async fn visible_peer_verdict(
-    network: &Handle,
-    directories: &Directories,
-    filesystem: &(impl CardRegistryReader + Sync),
-    effects: ObserverEffects,
-) -> Verdict {
-    match observer::count_visible_peers(directories, network, effects, filesystem).await {
+/// The doctor's verdict on its started observation: failed when it saw no peer or its topic failed.
+async fn visible_peer_verdict(started: Result<Observation, ObserverCommandError>) -> Verdict {
+    let counted = match started {
+        Ok(observation) => observer::count_peers_seen(observation).await,
+        Err(refusal) => Err(refusal),
+    };
+    match counted {
         Ok(0) => Verdict::Failed(String::from("the observer saw no peer")),
         Ok(peers) => Verdict::Passed(format!("peers seen by the observer: {peers}")),
         Err(refusal) => Verdict::Failed(refusal.to_string()),
@@ -407,6 +411,10 @@ mod tests {
 
     use super::*;
     use crate::cli::observer::ObserverEffects;
+    use crate::cli::observer::tests::{
+        LAGGED_TOPIC_MESSAGE, LaggedObservation, lagged_observation,
+        outcome_after_the_topic_failure,
+    };
     use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
@@ -997,5 +1005,31 @@ mod tests {
         assert_eq!(verdict_word_of_check(&lines, "config"), "fail");
         assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
         assert_eq!(verdict_word_of_check(&lines, "peers"), "fail");
+    }
+
+    #[tokio::test]
+    async fn spec_3_13_doctor_fails_the_peers_check_with_the_topic_failure_and_exits_3_when_the_observers_topic_lagged()
+     {
+        let LaggedObservation {
+            observation,
+            router,
+            keepers,
+        } = lagged_observation("lagged-doctor").await;
+        let mut output = Vec::new();
+
+        let status = outcome_after_the_topic_failure(
+            &router,
+            "doctor",
+            finish_with_visible_peer_check(Report::new(&mut output), Ok(observation)),
+        )
+        .await
+        .unwrap();
+        drop(keepers);
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!("peers\tfail\t{LAGGED_TOPIC_MESSAGE}\n")
+        );
     }
 }
