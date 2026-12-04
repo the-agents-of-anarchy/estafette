@@ -3080,6 +3080,8 @@ pub(crate) mod tests {
             .iter()
             .filter_map(|path| port_and_location_of_direct(path.remote_addr()))
             .collect();
+        let snapshot_paths = direct_paths.len();
+        let mut drained_events = 0_u32;
 
         let opened = next_recorded_meeting(
             &mut link.this_side,
@@ -3097,20 +3099,30 @@ pub(crate) mod tests {
         .await;
 
         while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, path_events.next()).await {
+            drained_events = drained_events.saturating_add(1);
             match event {
                 PathEvent::Opened { remote_addr, .. } | PathEvent::Selected { remote_addr, .. } => {
                     direct_paths.extend(port_and_location_of_direct(&remote_addr));
                 }
                 PathEvent::Lagged { missed, .. } => {
+                    eprintln!(
+                        "OWEDLOOP a lagged=true missed={missed} items_read_before_the_lag_item={}",
+                        drained_events.saturating_sub(1)
+                    );
                     panic!("setup: the test's own path events lagged by {missed}")
                 }
                 _ => {}
             }
         }
-        for recorded in [&opened, &selected] {
+        for (event, recorded) in [("opened", &opened), ("selected", &selected)] {
             let port_and_location = (
                 field(recorded, "port").cloned().unwrap(),
                 field(recorded, "location").cloned().unwrap(),
+            );
+            eprintln!(
+                "OWEDLOOP a event={event} port={} in_snapshot_or_stream={} snapshot_paths={snapshot_paths} drained_events={drained_events} lagged=false",
+                port_and_location.0,
+                direct_paths.contains(&port_and_location),
             );
             assert!(
                 direct_paths.contains(&port_and_location),
