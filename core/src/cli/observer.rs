@@ -1857,6 +1857,41 @@ pub mod tests {
         drop(lab);
     }
 
+    #[test]
+    fn spec_864_test_send_refuses_an_operator_sidecar_that_is_a_fifo() {
+        let fifo = crate::test_waits::FifoWithNoWriter::made("test-send");
+        let fifo_path = fifo.path();
+
+        let (refusal, output) = crate::test_waits::ended_on_a_thread_within(
+            "end of a test-send whose operator sidecar is a FIFO",
+            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
+            &fifo,
+            async move || {
+                let lab = Lab::new("send-fifo").await;
+                lab.write_network_config(&[]);
+                let sidecar_file = register_operator_card(&lab);
+                fs::rename(&sidecar_file, lab.root.join("sidecar-set-aside")).unwrap();
+                std::os::unix::fs::symlink(&fifo_path, &sidecar_file).unwrap();
+                let mut output = Vec::new();
+                let refusal = run(
+                    &operator_test_send(),
+                    &lab.directories,
+                    operating_system_filesystem(),
+                    lab.effects(Vec::new(), never_interrupted()),
+                    &mut output,
+                )
+                .await
+                .unwrap_err()
+                .to_string();
+                drop(lab);
+                (refusal, output)
+            },
+        );
+
+        assert!(refusal.ends_with("is not a regular file"), "{refusal}");
+        assert_eq!(String::from_utf8(output).unwrap(), "");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn spec_3_13_test_send_refuses_while_another_process_holds_the_operator_card() {
         let lab = Lab::new("send-held").await;

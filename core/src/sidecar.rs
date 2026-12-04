@@ -99,6 +99,7 @@ pub async fn claim(
     card_public_key: &[u8; PUBLIC_KEY_BYTES],
     clock: &dyn MonotonicTime,
 ) -> Result<HeldSidecar, SidecarError> {
+    require_regular_file(sidecar_path)?;
     let mut file = open_sidecar(sidecar_path)?;
     require_owner_read_write_only(&file)?;
     let secret_key = read_secret_key(&mut file)?;
@@ -248,6 +249,22 @@ fn open_sidecar(sidecar_path: &Path) -> Result<File, SidecarError> {
     })
 }
 
+/// Refuses a path that, followed through any link, is not a regular file, by looking at it without opening it, so that no open can wait on another process.
+fn require_regular_file(sidecar_path: &Path) -> Result<(), SidecarError> {
+    let kind = std::fs::metadata(sidecar_path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => SidecarError::Invalid(InvalidSidecar::Missing),
+        _ => SidecarError::Io(error),
+    })?;
+    if kind.is_file() {
+        Ok(())
+    } else {
+        Err(SidecarError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", sidecar_path.display()),
+        )))
+    }
+}
+
 fn require_owner_read_write_only(file: &File) -> Result<(), SidecarError> {
     let mode = file.metadata()?.permissions().mode() & PERMISSION_BITS_MASK;
     if mode == OWNER_ONLY_FILE_MODE {
@@ -308,6 +325,10 @@ mod tests {
     use crate::dirs::scratch::{self, ScratchDirectory, names_in, scratch_directory};
     use crate::net::direct::tests::StandingClock;
     use crate::seeded_draws::Draws;
+    use crate::test_waits::{
+        FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter, ended_on_a_thread_within,
+        kept_apart_from_child_spawns,
+    };
     use data_encoding::HEXLOWER;
     use std::future::Future;
     use std::path::PathBuf;
@@ -340,16 +361,6 @@ mod tests {
 
     fn public_key_of(seed: &[u8; SEED_BYTES]) -> [u8; PUBLIC_KEY_BYTES] {
         *SecretKey::from_bytes(seed).public().as_bytes()
-    }
-
-    /// Held by a test for the whole life of a child it spawns and by a test from its first claim to its last check that a released lock is free, since a child holds a copy of every open descriptor, and so of every lock, until it execs.
-    static CHILD_SPAWNS_APART_FROM_LOCK_RELEASES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Waits until no child spawn and no lock release of another test is under way, and keeps both away until the guard drops.
-    fn kept_apart_from_child_spawns() -> std::sync::MutexGuard<'static, ()> {
-        CHILD_SPAWNS_APART_FROM_LOCK_RELEASES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn write_sidecar(path: &Path, contents: &str, mode: u32) {
@@ -469,6 +480,45 @@ mod tests {
             outcome.err().unwrap().to_string(),
             "another process holds this card"
         );
+    }
+
+    #[test]
+    fn claim_refuses_a_sidecar_that_is_a_fifo_without_opening_it_spec_864() {
+        let fifo = FifoWithNoWriter::made("claim");
+        let fifo_path = fifo.path();
+
+        let outcome = ended_on_a_thread_within(
+            "end of the claim of a sidecar that is a FIFO",
+            FIFO_WORK_ENDS_WITHIN,
+            &fifo,
+            async move || {
+                claim(&fifo_path, &[0; PUBLIC_KEY_BYTES], &unmoved_clock())
+                    .await
+                    .map(|_held| ())
+            },
+        );
+
+        let refusal = outcome.unwrap_err();
+        assert!(matches!(refusal, SidecarError::Io(_)), "{refusal:?}");
+        assert!(
+            refusal.to_string().ends_with("is not a regular file"),
+            "{refusal}"
+        );
+    }
+
+    #[tokio::test]
+    async fn claim_follows_a_link_to_a_regular_sidecar_spec_864() {
+        let directory = fresh_directory("linked");
+        let seed = seed_of(12);
+        let target = sidecar_of(&directory, "target.key", &seed);
+        let link = directory.join("link.key");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let held = claim(&link, &public_key_of(&seed), &unmoved_clock())
+            .await
+            .unwrap();
+
+        assert_eq!(held.secret_key().to_bytes(), seed);
     }
 
     #[tokio::test]
