@@ -1,12 +1,14 @@
+use std::fmt::Display;
+use std::fs::File;
 use std::net::SocketAddr;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use crate::scratch_machine::ScratchMachine;
-use crate::scratch_machine::owned_process::OwnedProcess;
+use crate::scratch_machine::owned_process::{OwnedProcess, reaped_within};
 
 /// The column separator of the lines `tail` and `show-peers` print (spec 3.13).
 pub const COLUMN_SEPARATOR: char = '\t';
@@ -18,8 +20,6 @@ pub const PRESENCE_CARD_COLUMN: usize = 2;
 pub const PRESENCE_ADDR_COLUMN: usize = 6;
 /// The column of a presence line holding its seq.
 pub const PRESENCE_SEQ_COLUMN: usize = 7;
-/// The column of a `show-peers` line holding the peer's status, after its handle (spec 3.13).
-pub const PEER_STATUS_COLUMN: usize = 1;
 /// The kind word that opens an infrastructure line of `tail` (spec 3.13).
 pub const INFRASTRUCTURE_KIND: &str = "infrastructure";
 /// The column of an infrastructure line holding the host's node id.
@@ -30,6 +30,36 @@ pub const HOST_RELAY_COLUMN: usize = 3;
 pub const RECORD_TS_COLUMN: usize = 5;
 /// How long `tail` may take to print its first payload, a host record every 5 seconds once joined (spec 3.14).
 const FIRST_LINE_WAIT: Duration = Duration::from_secs(60);
+/// How long an interrupted `tail` may take to exit: the observer's router shutdown bound of 5000 ms doubled; chosen, not measured.
+const INTERRUPTED_EXITS_WITHIN: Duration = Duration::from_secs(10);
+/// The command that sends a signal to a process.
+const SIGNAL_COMMAND: &str = "kill";
+/// The `kill` flag of SIGINT, the signal that ends an observer command.
+const INTERRUPT_SIGNAL_FLAG: &str = "-INT";
+/// The columns of a presence line of `tail` (spec 3.13).
+const PRESENCE_COLUMN_COUNT: usize = 10;
+/// The text of the wire version every payload prints (spec 3.7).
+const WIRE_VERSION_TEXT: &str = "1";
+/// The characters of a key printed as lowercase hexadecimal (32 bytes).
+const KEY_HEX_LENGTH: usize = 64;
+/// The characters of a mac printed as lowercase hexadecimal (32 bytes, spec 3.4).
+const MAC_HEX_LENGTH: usize = 64;
+/// The characters of a signature printed as lowercase hexadecimal (64 bytes).
+const SIGNATURE_HEX_LENGTH: usize = 128;
+/// The name of the column of a presence line holding the wire version.
+const VERSION_NAME: &str = "v";
+/// The name of the column of a presence line holding the card.
+const CARD_NAME: &str = "card";
+/// The name of the column of a presence line holding the attached flag.
+const ATTACHED_NAME: &str = "attached";
+/// The name of the column of a presence line holding the address.
+const ADDR_NAME: &str = "addr";
+/// The name of the column of a presence line holding the seq.
+const SEQ_NAME: &str = "seq";
+/// The name of the column of a presence line holding the mac.
+const MAC_NAME: &str = "mac";
+/// The name of the column of a presence line holding the signature.
+const SIGNATURE_NAME: &str = "sig";
 /// How a failed end of a `tail` process is marked beside what its machine keeps.
 const TAIL_LABEL: &str = "tail";
 
@@ -46,10 +76,86 @@ pub fn columns_of_presence_of<'line>(line: &'line str, card: &str) -> Option<Vec
 }
 
 /// The `addr` of a Presence as a presence line of `tail` prints it (spec 3.7).
-#[derive(Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 pub struct PrintedAddr {
     pub relays: Vec<String>,
     pub direct: Vec<SocketAddr>,
+}
+
+/// Every column of a presence line of `tail`, the mac and the signature checked for their shape alone (spec 3.7 order).
+#[derive(Debug, PartialEq, Eq)]
+pub struct PrintedPresence {
+    pub card: String,
+    pub handle: String,
+    pub public: String,
+    pub attached: bool,
+    pub addr: PrintedAddr,
+    pub seq: u64,
+}
+
+/// The presence a `tail` line prints, refused with the column at fault unless the line has exactly the ten columns of spec 3.13 and each holds what its name says.
+pub fn printed_presence(line: &str) -> Result<PrintedPresence, String> {
+    let columns = columns_of_kind(line, PRESENCE_KIND)
+        .ok_or_else(|| format!("the kind column is not {PRESENCE_KIND}: {line}"))?;
+    let [
+        _kind,
+        version,
+        card,
+        handle,
+        public,
+        attached,
+        addr,
+        seq,
+        mac,
+        signature,
+    ] = columns[..]
+    else {
+        return Err(format!(
+            "a presence line has {PRESENCE_COLUMN_COUNT} columns, this one has {}: {line}",
+            columns.len()
+        ));
+    };
+    require_column(VERSION_NAME, version == WIRE_VERSION_TEXT, version)?;
+    lowercase_hex_column(CARD_NAME, card, KEY_HEX_LENGTH)?;
+    lowercase_hex_column(MAC_NAME, mac, MAC_HEX_LENGTH)?;
+    lowercase_hex_column(SIGNATURE_NAME, signature, SIGNATURE_HEX_LENGTH)?;
+    Ok(PrintedPresence {
+        card: card.to_owned(),
+        handle: handle.to_owned(),
+        public: public.to_owned(),
+        attached: parsed_column(ATTACHED_NAME, attached, attached.parse())?,
+        addr: parsed_column(ADDR_NAME, addr, serde_json::from_str(addr))?,
+        seq: parsed_column(SEQ_NAME, seq, seq.parse())?,
+    })
+}
+
+/// The parsed column, the refusal naming the column, what it holds and why it does not parse when it does not.
+fn parsed_column<Parsed, Failure: Display>(
+    name: &str,
+    text: &str,
+    parsed: Result<Parsed, Failure>,
+) -> Result<Parsed, String> {
+    parsed.map_err(|failure| format!("the {name} column holds {text:?}: {failure}"))
+}
+
+/// The refusal naming the column and what it holds.
+fn column_refusal(name: &str, text: &str) -> String {
+    format!("the {name} column holds {text:?}, which is not what a presence line prints there")
+}
+
+/// Whether the column holds what the check says, the refusal naming the column when it does not.
+fn require_column(name: &str, holds: bool, text: &str) -> Result<(), String> {
+    holds
+        .then_some(())
+        .ok_or_else(|| column_refusal(name, text))
+}
+
+/// Whether the column holds exactly that many lowercase hexadecimal characters, the refusal naming the column when it does not.
+fn lowercase_hex_column(name: &str, text: &str, length: usize) -> Result<(), String> {
+    let hexadecimal = text
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    require_column(name, hexadecimal && text.len() == length, text)
 }
 
 /// The relay URLs a printed `addr` column lists, none when it is no printed `addr`.
@@ -59,25 +165,73 @@ pub fn announced_relays(addr_column: &str) -> Option<Vec<String>> {
         .map(|addr| addr.relays)
 }
 
+/// Whether the lines `show-peers` printed are exactly the lines the scene fixes, in any order, a missing line and a second line both refused.
+pub fn peer_lines_fault(printed: &str, expected: &[String]) -> Result<(), String> {
+    let mut printed_lines: Vec<&str> = printed.lines().collect();
+    let mut expected_lines: Vec<&str> = expected.iter().map(String::as_str).collect();
+    printed_lines.sort_unstable();
+    expected_lines.sort_unstable();
+    if printed_lines == expected_lines {
+        Ok(())
+    } else {
+        Err(format!(
+            "show-peers printed {printed_lines:?} where the scene fixes exactly {expected_lines:?}"
+        ))
+    }
+}
+
 /// A running `estafette tail`, its payload lines read as they arrive, each with the instant it arrived.
 pub struct Tail {
-    _process: OwnedProcess,
+    process: OwnedProcess,
     lines: Receiver<(Instant, String)>,
 }
 
 impl Tail {
-    /// Starts the command, a `tail` of the network, on the observer's machine, owning it before anything can fail so a failure ends it, and waits for its first payload line, the sign it has joined the topic, leaving that line to be read.
+    /// Starts the command, a `tail` of the network, on the observer's machine, its standard error discarded, owning it before anything can fail so a failure ends it, and waits for its first payload line, the sign it has joined the topic, leaving that line to be read.
     #[track_caller]
-    pub fn start(observer: &ScratchMachine, mut command: Command) -> Self {
+    pub fn start(observer: &ScratchMachine, command: Command) -> Self {
+        Self::started(observer, command, Stdio::null())
+    }
+
+    /// Starts the command as `start` does, its standard error written to the file for the test to read once the command ended.
+    #[track_caller]
+    pub fn start_recording_standard_error(
+        observer: &ScratchMachine,
+        command: Command,
+        standard_error: File,
+    ) -> Self {
+        Self::started(observer, command, Stdio::from(standard_error))
+    }
+
+    /// Starts the command with its standard error as given, owning it before anything can fail, and waits for its first payload line.
+    #[track_caller]
+    fn started(observer: &ScratchMachine, mut command: Command, standard_error: Stdio) -> Self {
         let (process, lines) = observer.start_printing_lines(
-            command.stdin(Stdio::null()).stderr(Stdio::null()),
+            command.stdin(Stdio::null()).stderr(standard_error),
             TAIL_LABEL,
             FIRST_LINE_WAIT,
         );
-        Self {
-            _process: process,
-            lines,
-        }
+        Self { process, lines }
+    }
+
+    /// Sends the command SIGINT and returns its exit status, requiring it to exit within the bound and naming the signal and the bound when it does not.
+    #[track_caller]
+    pub fn interrupted_exit(mut self) -> ExitStatus {
+        let child = self.process.child_mut();
+        let process_id = child.id();
+        let sent = Command::new(SIGNAL_COMMAND)
+            .args([INTERRUPT_SIGNAL_FLAG, &process_id.to_string()])
+            .status()
+            .unwrap();
+        assert!(
+            sent.success(),
+            "{SIGNAL_COMMAND} {INTERRUPT_SIGNAL_FLAG} {process_id}: {sent}"
+        );
+        reaped_within(child, INTERRUPTED_EXITS_WITHIN)
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!("tail did not exit within {INTERRUPTED_EXITS_WITHIN:?} of SIGINT")
+            })
     }
 
     /// The next line printed with the instant it arrived, none when no line arrives before the deadline.
@@ -145,9 +299,151 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::{
-        INFRASTRUCTURE_KIND, PRESENCE_KIND, announced_relays, columns_of_kind,
-        columns_of_presence_of,
+        INFRASTRUCTURE_KIND, PRESENCE_KIND, PrintedAddr, PrintedPresence, announced_relays,
+        columns_of_kind, columns_of_presence_of, peer_lines_fault, printed_presence,
     };
+
+    const AMY_LINE: &str = "amy\tonline\tfalse\t{}";
+    const BOB_LINE: &str = "bob\tunreachable\ttrue\t{\"description\":\"b\"}";
+
+    fn scene_lines() -> Vec<String> {
+        vec![AMY_LINE.to_owned(), BOB_LINE.to_owned()]
+    }
+
+    const CARD: &str = "abababababababababababababababababababababababababababababababab";
+    const MAC: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    const SIGNATURE: &str = "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\
+                             fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe";
+    const ADDR: &str = r#"{"relays":["https://relay.example/"],"direct":["192.0.2.7:4000"]}"#;
+    const NAMES: [&str; 10] = [
+        "kind", "v", "card", "handle", "public", "attached", "addr", "seq", "mac", "sig",
+    ];
+
+    fn presence_columns() -> Vec<String> {
+        [
+            PRESENCE_KIND,
+            "1",
+            CARD,
+            "amy",
+            r#"{"description":"a"}"#,
+            "true",
+            ADDR,
+            "7",
+            MAC,
+            SIGNATURE,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    fn presence_line_with(column: usize, text: &str) -> String {
+        let mut columns = presence_columns();
+        columns[column] = text.to_owned();
+        columns.join("\t")
+    }
+
+    fn refusal_of_column(column: usize, text: &str) -> String {
+        printed_presence(&presence_line_with(column, text)).unwrap_err()
+    }
+
+    #[test]
+    fn spec_3_13_a_presence_line_with_all_ten_columns_yields_what_each_holds() {
+        let line = presence_columns().join("\t");
+
+        assert_eq!(
+            printed_presence(&line),
+            Ok(PrintedPresence {
+                card: CARD.to_owned(),
+                handle: "amy".to_owned(),
+                public: r#"{"description":"a"}"#.to_owned(),
+                attached: true,
+                addr: PrintedAddr {
+                    relays: vec!["https://relay.example/".to_owned()],
+                    direct: vec!["192.0.2.7:4000".parse().unwrap()],
+                },
+                seq: 7,
+            })
+        );
+    }
+
+    #[test]
+    fn spec_3_13_a_presence_line_missing_a_column_or_holding_one_more_is_refused() {
+        let mut columns = presence_columns();
+        let extra = format!("{}\textra", columns.join("\t"));
+        columns.pop();
+
+        assert!(
+            printed_presence(&columns.join("\t"))
+                .unwrap_err()
+                .contains("10 columns")
+        );
+        assert!(printed_presence(&extra).unwrap_err().contains("10 columns"));
+    }
+
+    #[test]
+    fn spec_3_13_a_line_of_another_kind_is_no_presence_line() {
+        assert!(
+            refusal_of_column(0, INFRASTRUCTURE_KIND).contains(&format!("{} column", NAMES[0]))
+        );
+    }
+
+    #[test]
+    fn spec_3_13_a_presence_line_names_each_column_it_is_refused_on() {
+        let refused: [(usize, String); 10] = [
+            (1, "2".to_owned()),
+            (2, CARD.to_uppercase()),
+            (2, CARD.get(1..).unwrap().to_owned()),
+            (5, "yes".to_owned()),
+            (6, "not json".to_owned()),
+            (7, "-1".to_owned()),
+            (8, MAC.to_uppercase()),
+            (8, MAC.get(1..).unwrap().to_owned()),
+            (9, SIGNATURE.to_uppercase()),
+            (9, SIGNATURE.get(1..).unwrap().to_owned()),
+        ];
+
+        for (column, text) in refused {
+            assert!(
+                refusal_of_column(column, &text).contains(&format!("{} column", NAMES[column])),
+                "column {column} holding {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_3_13_peer_lines_that_are_the_scenes_lines_in_any_order_have_no_fault() {
+        let printed = format!("{BOB_LINE}\n{AMY_LINE}\n");
+
+        assert_eq!(peer_lines_fault(&printed, &scene_lines()), Ok(()));
+    }
+
+    #[test]
+    fn spec_3_13_a_missing_peer_line_is_a_fault() {
+        let printed = format!("{AMY_LINE}\n");
+
+        assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
+    }
+
+    #[test]
+    fn spec_3_13_a_second_peer_line_is_a_fault() {
+        let printed = format!("{AMY_LINE}\n{BOB_LINE}\ncat\tonline\tfalse\t{{}}\n");
+
+        assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
+    }
+
+    #[test]
+    fn spec_3_13_a_repeated_peer_line_is_a_fault() {
+        let printed = format!("{AMY_LINE}\n{BOB_LINE}\n{AMY_LINE}\n");
+
+        assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
+    }
+
+    #[test]
+    fn spec_3_13_an_altered_peer_line_is_a_fault() {
+        let printed = format!("{AMY_LINE}\n{}\n", BOB_LINE.replace("true", "false"));
+
+        assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
+    }
 
     #[test]
     fn spec_3_13_a_line_opening_with_the_kind_word_yields_its_columns_in_order() {
