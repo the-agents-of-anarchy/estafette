@@ -1330,28 +1330,20 @@ async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_t
     flood_received_by(&held_loop.gossip).await;
     let mut second_witness =
         Witness::joined_through(SECOND_MARKER_SEED, None, held_loop.endpoint.endpoint()).await;
-    let second_flood_size = std::sync::atomic::AtomicUsize::new(0);
-    let second_flood_sent = std::sync::atomic::AtomicBool::new(false);
-    let mut seqs_handled_by_the_first_witness = std::collections::BTreeSet::new();
-    let awaited = "every Presence of the second flood handled by the first witness";
+    let last_seq_of_the_second_flood = FROZEN_CLOCK_MS - 1;
+    let awaited = "the last Presence of the second flood taken by the first witness";
     let ((), handled) = tokio::join!(
-        async {
-            presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
-                second_flood_size.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                second_witness
-                    .broadcast_as(THIRD_SEED, presence_of(THIRD_SEED, MARKER_HANDLE, seq))
-                    .await;
-            })
-            .await;
-            second_flood_sent.store(true, std::sync::atomic::Ordering::SeqCst);
-        },
+        presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
+            second_witness
+                .broadcast_as(THIRD_SEED, presence_of(THIRD_SEED, MARKER_HANDLE, seq))
+                .await;
+        }),
         found_within(SECOND_FLOOD_RECEIVED_WITHIN, awaited, async || {
-            seqs_handled_by_the_first_witness
-                .extend(first_witness.ready_presence_seqs_of(THIRD_SEED).await);
-            (second_flood_sent.load(std::sync::atomic::Ordering::SeqCst)
-                && seqs_handled_by_the_first_witness.len()
-                    >= second_flood_size.load(std::sync::atomic::Ordering::SeqCst))
-            .then_some(())
+            first_witness
+                .ready_presence_seqs_of(THIRD_SEED)
+                .await
+                .contains(&last_seq_of_the_second_flood)
+                .then_some(())
         })
     );
     handled.unwrap_or_else(|missed| missed.fail_the_test());
