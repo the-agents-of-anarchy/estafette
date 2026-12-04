@@ -3906,6 +3906,43 @@ pub mod tests {
         drop(lab);
     }
 
+    #[tokio::test]
+    async fn spec_3_13_show_peers_prints_no_peer_line_when_its_topic_lagged_after_it_held_a_peer() {
+        let LaggedObservation {
+            observation,
+            router,
+            keepers,
+        } = lagged_observation("lagged-show-peers-held-peer").await;
+        let now_ms = observation.host.now_ms();
+        drop(
+            observation.host.rows.change(|table| {
+                table.receive_message(card_of(1), &message_from("amy", true), now_ms)
+            }),
+        );
+        assert_eq!(
+            observation
+                .host
+                .rows
+                .read(|table| table.peers(now_ms).count()),
+            1
+        );
+        let mut stdout = Vec::new();
+
+        let outcome = outcome_after_the_topic_failure(
+            &router,
+            "show-peers",
+            print_peers_of(observation, &mut stdout),
+        )
+        .await;
+        drop(keepers);
+
+        assert!(
+            matches!(outcome, Err(Failure::Topic(GossipError::Lagged))),
+            "{outcome:?}"
+        );
+        assert_eq!(stdout, Vec::<u8>::new());
+    }
+
     const ROUTER_SHUTDOWN_UNFINISHED_LINE: &str =
         "the router did not finish shutting down within 5000 ms";
 
