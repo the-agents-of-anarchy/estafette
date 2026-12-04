@@ -867,7 +867,7 @@ mod tests {
 
         let (status, lines) = crate::test_waits::ended_on_a_thread_within(
             "end of a doctor run whose sidecar is a FIFO",
-            DOCTOR_RUN_ENDS_WITHIN,
+            crate::test_waits::QUEUED_LAB_WORK_ENDS_WITHIN,
             &fifo,
             async move || {
                 let lab = Lab::healthy("fifo-sidecar").await;
@@ -911,8 +911,6 @@ mod tests {
 
     /// The deadline the doctor gives each relay's answer as built, which spec:450 leaves to the implementer.
     const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
-    /// The longest a test waits for a whole doctor run, whose relay and peer checks take about 15 s on this machine.
-    const DOCTOR_RUN_ENDS_WITHIN: Duration = Duration::from_secs(60);
     /// The longest a test waits for the doctor to ask its clock to wake it at the relay deadline.
     const RELAY_DEADLINE_ASKED_WITHIN: Duration = Duration::from_secs(10);
 
