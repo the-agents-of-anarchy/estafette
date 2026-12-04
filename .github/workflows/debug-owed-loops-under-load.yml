@@ -1,0 +1,109 @@
+name: debug-owed-loops-under-load
+
+on:
+    push:
+        branches:
+            - debug/owed-loops-under-load-on-linux
+
+permissions:
+    contents: read
+
+jobs:
+    loop:
+        name: loop ${{ matrix.question }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 120
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - question: relay-path-events-before-subscription
+                      target: --lib
+                      testargs: --nocapture
+                      filters: a_direct_path_that_opens_after_the_connection_is_held
+                    - question: asked-exactly-tests
+                      target: --lib
+                      testargs: ''
+                      filters: >-
+                          spec_3_8_show_peers_ends_once_its_handed_clock_reads_the_observer_wait_past_its_join_timeout
+                          spec_3_8_the_observer_wait_runs_on_the_monotonic_clock_the_composition_root_hands_in
+                          spec_3_8_a_lost_home_relay_leaves_the_relay_map_once_the_handed_clock_reads_the_relay_loss_wait
+                          spec_3_8_a_home_relay_the_relay_loss_wait_removes_is_recorded_as_a_removal_at_its_salted_location
+                          spec_3_8_an_address_changed_inside_the_reannounce_interval_is_announced_once_the_handed_clock_reads_its_end
+                          spec_3_8_an_announcement_put_off_by_the_reannounce_interval_is_recorded_once_with_the_milliseconds_it_is_put_off
+                          spec_3_8_a_removed_relay_a_known_host_owns_is_recorded_with_that_host_as_its_short_id
+                          observability_decision_6_no_event_of_a_run_that_adds_and_removes_a_relay_writes_the_relay_host_in_clear
+                          spec_3_8_after_a_rebinds_join_the_member_asks_to_join_an_unreachable_member_once_its_handed_clock_reads_the_member_join_wait_then_one_member_join_interval_after_each_ask
+                    - question: connection-event-names
+                      target: --test acceptance_one_machine
+                      testargs: --nocapture
+                      filters: observability_decision_9_every_event_of_a_connection_in_a_real_exchange_names_its_connection
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - run: rustup toolchain install
+            - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
+            - name: Print the CPU count and the first three lines of the memory report
+              run: |
+                  nproc
+                  head -n 3 /proc/meminfo
+            - name: Build the tests
+              run: cargo test -p estafette --features relay ${{ matrix.target }} --no-run
+            - name: List the tests the filters select
+              run: |
+                  cargo test -p estafette --features relay ${{ matrix.target }} -- --list ${{ matrix.filters }} > selected.log 2>&1
+                  grep -a ': test$' selected.log || true
+                  echo "tests selected: $(grep -a -c ': test$' selected.log)"
+            - name: Loop the tests 32 times under a CPU load
+              run: |
+                  set +e
+                  cores="$(nproc)"
+                  load=$((cores - 1))
+                  echo "cores $cores, load processes $load"
+                  : > yes.pids
+                  n=0
+                  while [ "$n" -lt "$load" ]; do
+                      nohup yes > /dev/null 2>&1 &
+                      echo "$!" >> yes.pids
+                      n=$((n + 1))
+                  done
+                  echo "load processes started, pid and command:"
+                  for pid in $(cat yes.pids); do
+                      ps -o pid=,args= -p "$pid"
+                  done
+                  : > failed-runs.txt
+                  for i in $(seq 1 32); do
+                      alive=0
+                      for pid in $(cat yes.pids); do
+                          if kill -0 "$pid" 2>/dev/null; then
+                              alive=$((alive + 1))
+                          fi
+                      done
+                      echo "run $i begin: load processes alive $alive"
+                      timeout 900 cargo test -p estafette --features relay ${{ matrix.target }} -- ${{ matrix.testargs }} ${{ matrix.filters }} > "run-$i.log" 2>&1
+                      code=$?
+                      echo "run $i exit code: $code"
+                      if [ "$code" != "0" ]; then
+                          echo "$i" >> failed-runs.txt
+                      fi
+                      echo "run $i test result lines:"
+                      grep -a -E '^test result' "run-$i.log"
+                      echo "run $i lines ending ... FAILED:"
+                      grep -a -E '\.\.\. FAILED$' "run-$i.log"
+                      echo "run $i panicked at lines with the line after:"
+                      grep -a -A1 'panicked at' "run-$i.log"
+                      echo "run $i OWEDLOOP lines:"
+                      grep -a 'OWEDLOOP ' "run-$i.log"
+                      echo "run $i end"
+                  done
+                  echo "runs that did not exit 0: $(wc -l < failed-runs.txt)"
+                  cat failed-runs.txt
+                  for pid in $(cat yes.pids); do
+                      kill "$pid"
+                  done
+            - name: Fail the job when a run did not exit 0
+              if: ${{ always() }}
+              run: |
+                  if [ -s failed-runs.txt ]; then
+                      echo "runs that exited non-zero: $(tr '\n' ' ' < failed-runs.txt)"
+                      exit 1
+                  fi
