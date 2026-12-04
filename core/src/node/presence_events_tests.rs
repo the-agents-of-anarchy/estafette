@@ -19,7 +19,6 @@ use super::tests::{
     noting_neighbors, relay_url, settable_clock, settled_direct_answers, short_peer_id,
     spawn_member, start_members, start_members_reaching, start_pair, start_witnessed,
 };
-use super::{PresenceLoop, Wake};
 use crate::clock::{MILLIS_PER_SECOND, RuntimeClock};
 use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
 use crate::event::{EventFields, RunRecord};
@@ -27,7 +26,7 @@ use crate::net::direct::tests::{StandingClock, test_salt, unrecorded_register};
 use crate::net::direct::{ClientTimeouts, DirectClient, HeldConnections};
 use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, LocationHash, TransportRecord};
 use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
-use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
+use crate::net::gossip::{GossipEvent, NetworkTopic};
 use crate::node::addresses::wire_addr;
 use crate::node::direct_requests::DirectContact;
 use crate::payload::{
@@ -1398,66 +1397,6 @@ async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_t
         .await
         .expect("a Departure from the stopped first on the second witness's topic");
     running.abort();
-    drop(scratch);
-}
-
-const PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
-
-/// Takes the Departure a stop handed to the loop, as the loop takes it when no topic event has been read yet.
-async fn take_the_departure_handed_to_the_loop(held_loop: &mut PresenceLoop) {
-    let handed = held_loop
-        .from_hosts
-        .recv()
-        .await
-        .expect("the Departure the stop handed to the loop");
-    let flow = held_loop.take(Wake::Loop(handed)).await;
-    assert_eq!(flow, std::ops::ControlFlow::Continue(()));
-}
-
-#[tokio::test]
-async fn spec_3_8_a_departure_held_for_the_first_neighbor_is_broadcast_with_the_seq_of_the_stop_when_the_topic_lags_instead()
- {
-    let scratch = Scratch::new("stopped-then-lagged").await;
-    let (report, mut recorded) = recorded_events();
-    let mut held_loop = idle_presence_loop(
-        &scratch,
-        MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-            .with_clock(frozen_clock(FROZEN_CLOCK_MS))
-            .with_monotonic(StandingClock::standing_now().monotonic())
-            .with_report(report),
-    )
-    .await;
-    let mut witness =
-        Witness::joined_through(WITNESS_SEED, None, held_loop.endpoint.endpoint()).await;
-    held_loop.state.start_stopping();
-    take_the_departure_handed_to_the_loop(&mut held_loop).await;
-    let recorded_at_the_stop: Vec<_> = std::iter::from_fn(|| recorded.try_recv().ok()).collect();
-    assert!(
-        !recorded_at_the_stop
-            .iter()
-            .any(|(name, _fields)| *name == PAYLOAD_BROADCAST),
-        "the member broadcast at its stop though its topic noted no neighbor: {recorded_at_the_stop:?}"
-    );
-
-    let flow = held_loop
-        .take(Wake::Topic(Some(Err(GossipError::Lagged))))
-        .await;
-
-    assert_eq!(flow, std::ops::ControlFlow::Continue(()));
-    let Some(Payload::Departure(departure)) = witness
-        .payload_where(DEPARTURE_AFTER_THE_LAG_WITHIN, |payload| {
-            matches!(payload, Payload::Departure(departure) if departure.card == card(FIRST_SEED))
-        })
-        .await
-    else {
-        panic!(
-            "no Departure from the stopped first on the witness's topic within {DEPARTURE_AFTER_THE_LAG_WITHIN:?} of the lag"
-        );
-    };
-    assert_eq!(
-        departure.seq, FROZEN_CLOCK_MS,
-        "the held Departure does not carry the stop's moment"
-    );
     drop(scratch);
 }
 

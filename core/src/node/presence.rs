@@ -508,7 +508,7 @@ enum InboxWatch {
     Gone,
 }
 
-/// Whether the Departure of a stop waits for the topic's first neighbor or its lag, because the topic may have had none when the stop was taken, and the seq it takes when it goes.
+/// Whether the Departure of a stop waits for the topic's first neighbor, because the topic may have had none when the stop was taken, and the seq it takes when it goes.
 enum DepartureHold {
     Released,
     UntilFirstNeighbor { seq: u64 },
@@ -674,10 +674,7 @@ impl PresenceLoop {
             }
             Wake::Topic(Some(Err(failure))) => {
                 match &failure {
-                    GossipError::Lagged => {
-                        self.rebinding.topic_lagged();
-                        self.broadcast_held_departure().await;
-                    }
+                    GossipError::Lagged => self.rebinding.topic_lagged(),
                     GossipError::Seal(_) | GossipError::Topic(_) => {}
                 }
                 (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
@@ -931,7 +928,7 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor or the topic's lag otherwise, announcing nothing after it, then records the stop's counters.
+    /// Takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it, then records the stop's counters.
     async fn depart(&mut self, stopped_at_ms: u64) {
         let seq = self.announcer.next_seq(stopped_at_ms);
         if self.rebinding.may_hold_a_neighbor() {
@@ -942,7 +939,7 @@ impl PresenceLoop {
         self.record_state(SnapshotMoment::Stop);
     }
 
-    /// Broadcasts the Departure the stop held for the topic's first neighbor, once, when a neighbor has come up or the topic has lagged before the departure wait is over.
+    /// Broadcasts the Departure the stop held for the topic's first neighbor, once, when one has come up before the departure wait is over.
     async fn broadcast_held_departure(&mut self) {
         match std::mem::replace(&mut self.departure_hold, DepartureHold::Released) {
             DepartureHold::UntilFirstNeighbor { seq } if !self.state.is_departure_wait_over() => {
