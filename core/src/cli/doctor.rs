@@ -860,6 +860,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn spec_864_doctor_fails_the_sidecars_check_for_a_sidecar_that_is_a_fifo_and_exits_3() {
+        let fifo = crate::test_waits::FifoWithNoWriter::made("doctor");
+        let fifo_path = fifo.path();
+
+        let (status, lines) = crate::test_waits::ended_on_a_thread_within(
+            "end of a doctor run whose sidecar is a FIFO",
+            DOCTOR_RUN_ENDS_WITHIN,
+            &fifo,
+            async move || {
+                let lab = Lab::healthy("fifo-sidecar").await;
+                let sidecar = lab.directories.card_sidecar_file(
+                    &NETWORK_NAME.parse().unwrap(),
+                    &OTHER_CARD_NAME.parse().unwrap(),
+                );
+                fs::rename(&sidecar, lab.root.join("sidecar-set-aside")).unwrap();
+                std::os::unix::fs::symlink(&fifo_path, &sidecar).unwrap();
+                let diagnosed = lab.diagnose().await;
+                drop(lab);
+                diagnosed
+            },
+        );
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict_word_of_check(&lines, "sidecars"), "fail");
+        assert!(
+            detail_of_check(&lines, "sidecars").contains("is not a regular file"),
+            "{lines:?}"
+        );
+    }
+
     #[tokio::test]
     async fn spec_3_13_doctor_counts_a_sidecar_held_by_a_running_session_as_matching() {
         let lab = Lab::healthy("held-sidecar").await;
@@ -880,6 +911,8 @@ mod tests {
 
     /// The deadline the doctor gives each relay's answer as built, which spec:450 leaves to the implementer.
     const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
+    /// The longest a test waits for a whole doctor run, whose relay and peer checks take about 15 s on this machine.
+    const DOCTOR_RUN_ENDS_WITHIN: Duration = Duration::from_secs(60);
     /// The longest a test waits for the doctor to ask its clock to wake it at the relay deadline.
     const RELAY_DEADLINE_ASKED_WITHIN: Duration = Duration::from_secs(10);
 

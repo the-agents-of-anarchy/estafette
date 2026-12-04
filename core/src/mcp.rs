@@ -2035,6 +2035,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn spec_864_a_sidecar_that_is_a_fifo_fails_init_with_sidecar_invalid_and_the_server_answers_the_next_call()
+     {
+        let fifo = crate::test_waits::FifoWithNoWriter::made("init");
+        let fifo_path = fifo.path();
+
+        let (refused, listed) = crate::test_waits::ended_on_a_thread_within(
+            "end of an init whose sidecar is a FIFO and of the call after it",
+            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
+            &fifo,
+            async move || {
+                let machine = Machine::new("fifo-sidecar");
+                machine.create_card("amy-card", "amy", AMY_SEED);
+                let sidecar = machine.sidecar_path("amy-card");
+                fs::rename(&sidecar, machine.root.join("sidecar-set-aside")).unwrap();
+                std::os::unix::fs::symlink(&fifo_path, &sidecar).unwrap();
+                let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+                client.initialize().await;
+                let refused = client.envelope("init", json!({ "card": "amy-card" })).await;
+                let listed = client.request("tools/list", json!({})).await;
+                (refused, listed)
+            },
+        );
+
+        assert_eq!(refused["error"]["code"], "sidecar_invalid", "{refused}");
+        assert_eq!(refused["you"], unclaimed());
+        assert!(listed["result"]["tools"].is_array(), "{listed}");
+    }
+
     #[tokio::test]
     async fn spec_3_15_test_16_a_sidecar_with_permissions_0644_fails_init_with_sidecar_invalid() {
         let machine = Machine::new("test-16");

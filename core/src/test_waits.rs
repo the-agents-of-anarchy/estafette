@@ -260,6 +260,85 @@ pub async fn unexpectedly_found_within<Found>(
     looked_for_within(within, look).await
 }
 
+/// The longest a test waits for work that a FIFO with no writer would stop.
+pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(5);
+
+/// Held by a test for the whole life of a child it spawns and by a test from its first claim to its last check that a released lock is free, since a child holds a copy of every open descriptor, and so of every lock, until it execs.
+static CHILD_SPAWNS_APART_FROM_LOCK_RELEASES: Mutex<()> = Mutex::new(());
+
+/// Waits until no child spawn and no lock release of another test is under way, and keeps both away until the guard drops.
+pub fn kept_apart_from_child_spawns() -> std::sync::MutexGuard<'static, ()> {
+    CHILD_SPAWNS_APART_FROM_LOCK_RELEASES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A FIFO nobody has opened for writing, in a scratch directory of its own that goes when the value drops.
+pub struct FifoWithNoWriter {
+    root: std::path::PathBuf,
+}
+
+impl FifoWithNoWriter {
+    /// A fresh FIFO named `blocked`, made by the `mkfifo` command.
+    pub fn made(tag: &str) -> Self {
+        let root = crate::this_process_directory::fresh_directory_of_this_process_in(
+            &std::env::temp_dir(),
+            &format!("fifo-{tag}"),
+        )
+        .unwrap();
+        let _apart_from_lock_releases = kept_apart_from_child_spawns();
+        let made = std::process::Command::new("mkfifo")
+            .arg(root.join(FIFO_NAME))
+            .status()
+            .unwrap();
+        assert!(made.success(), "mkfifo exited with {made}");
+        Self { root }
+    }
+
+    /// Where the FIFO stands.
+    pub fn path(&self) -> std::path::PathBuf {
+        self.root.join(FIFO_NAME)
+    }
+
+    fn open_for_writing_to_free_a_reader_blocked_on_it(&self) {
+        drop(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(self.path()),
+        );
+    }
+}
+
+impl Drop for FifoWithNoWriter {
+    fn drop(&mut self) {
+        crate::scratch_removal::remove_when_the_test_ends(&self.root);
+    }
+}
+
+const FIFO_NAME: &str = "blocked";
+
+/// What the work ends with, run on a thread of its own under a runtime of its own, or the test failing by the name of what it awaited once the bound runs out, after the FIFO is opened for writing so that a thread blocked reading it ends too.
+pub fn ended_on_a_thread_within<Output: Send + 'static>(
+    awaited: &str,
+    within: Duration,
+    fifo: &FifoWithNoWriter,
+    work: impl AsyncFnOnce() -> Output + Send + 'static,
+) -> Output {
+    let (ended, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        ended.send(runtime.block_on(work())).unwrap_or_default();
+    });
+    outcome.recv_timeout(within).unwrap_or_else(|_missed| {
+        fifo.open_for_writing_to_free_a_reader_blocked_on_it();
+        panic!("no {awaited} within {within:?}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
