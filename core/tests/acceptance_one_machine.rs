@@ -2868,6 +2868,14 @@ mod observability_decision_6_on_one_machine {
         let lines: Vec<Value> = events_files(&network).into_values().flatten().collect();
 
         for (name, written) in CONNECTION_EVENTS {
+            if written == WrittenByTheExchange::EveryRun {
+                eprintln!(
+                    "OWEDLOOP c required_event={name} present={}",
+                    lines.iter().any(|line| is_of_a_connection(line, name))
+                );
+            }
+        }
+        for (name, written) in CONNECTION_EVENTS {
             let of_the_name: Vec<&Value> = lines
                 .iter()
                 .filter(|line| is_of_a_connection(line, name))
