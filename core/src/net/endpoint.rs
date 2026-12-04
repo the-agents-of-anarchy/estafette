@@ -319,6 +319,15 @@ impl fmt::Display for RouterShutdownFailure {
     }
 }
 
+impl RouterShutdownFailure {
+    /// The failure of a shutdown still running at the shutdown bound.
+    pub(crate) const fn left_at_its_bound() -> Self {
+        Self::LeftAtItsBound {
+            bound: SHUTDOWN_BOUND,
+        }
+    }
+}
+
 impl StartedRouter {
     /// Shuts the router down, waiting for the shutdown to finish no longer than the shutdown bound and ending the router's task when the bound runs out.
     ///
@@ -326,11 +335,7 @@ impl StartedRouter {
     /// `RouterShutdownFailure` when the router's task failed or the shutdown was still running at the bound.
     pub async fn shut_down_within_bound(&self) -> Result<(), RouterShutdownFailure> {
         within_the_bound(self.router.shutdown()).await.map_or_else(
-            || {
-                Err(RouterShutdownFailure::LeftAtItsBound {
-                    bound: SHUTDOWN_BOUND,
-                })
-            },
+            || Err(RouterShutdownFailure::left_at_its_bound()),
             |finished| finished.map_err(RouterShutdownFailure::TaskFailed),
         )
     }
@@ -343,7 +348,9 @@ impl StartedRouter {
 }
 
 /// Awaits the future for at most the shutdown bound, none when the bound ran out, so a wait that never ends is given up.
-async fn within_the_bound<Output>(future: impl Future<Output = Output>) -> Option<Output> {
+pub(crate) async fn within_the_bound<Output>(
+    future: impl Future<Output = Output>,
+) -> Option<Output> {
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
