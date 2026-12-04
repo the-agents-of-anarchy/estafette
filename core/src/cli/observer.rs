@@ -279,15 +279,15 @@ async fn run_command(
 ) -> Result<(), Failure> {
     match command {
         ObserverCommand::ShowPeers { network, .. } => {
-            let peers = observed_peers(directories, network, effects, filesystem).await?;
-            for peer in &peers {
-                write_line(stdout, &peer_line(peer))?;
-            }
-            Ok(())
+            let observation =
+                started_observation(directories, network, effects, filesystem).await?;
+            print_peers_of(observation, stdout).await
         }
         ObserverCommand::Tail { network, .. } => {
-            let setup = load_network_setup(directories, network, filesystem)?;
-            start_observation(&setup, effects).await?.tail(stdout).await
+            started_observation(directories, network, effects, filesystem)
+                .await?
+                .tail(stdout)
+                .await
         }
         ObserverCommand::TestSend {
             network,
@@ -306,32 +306,52 @@ async fn run_command(
     }
 }
 
-/// Joins the network as an observer without a card and returns the peers it holds once the observer wait is over.
-async fn observed_peers(
+/// Reads the network's configuration and joins it as an observer without a card, its loop not yet running.
+async fn started_observation(
     directories: &Directories,
     network: &Handle,
     effects: ObserverEffects,
     filesystem: &(impl FileTextReader + Sync),
-) -> Result<Vec<Peer>, Failure> {
+) -> Result<Observation, Failure> {
     let setup = load_network_setup(directories, network, filesystem)?;
-    start_observation(&setup, effects)
-        .await?
-        .collect_peers()
-        .await
+    start_observation(&setup, effects).await
 }
 
-/// Joins the network as an observer without a card, waits out the observer wait and counts the peers it sees.
+/// Waits out the observer wait of a started observation and prints a line for each peer it holds, none when its topic failed.
+async fn print_peers_of(observation: Observation, stdout: &mut impl Write) -> Result<(), Failure> {
+    let peers = observation.collect_peers().await?;
+    for peer in &peers {
+        write_line(stdout, &peer_line(peer))?;
+    }
+    Ok(())
+}
+
+/// Starts the observation the doctor counts peers on, its loop not yet running.
 ///
 /// # Errors
 ///
 /// Returns [`ObserverCommandError`] naming what the operator must change.
-pub async fn count_visible_peers(
+pub(crate) async fn start_observing(
     directories: &Directories,
     network: &Handle,
     effects: ObserverEffects,
     filesystem: &(impl FileTextReader + Sync),
+) -> Result<Observation, ObserverCommandError> {
+    started_observation(directories, network, effects, filesystem)
+        .await
+        .map_err(ObserverCommandError)
+}
+
+/// Waits out the observer wait of a started observation and counts the peers it sees.
+///
+/// # Errors
+///
+/// Returns [`ObserverCommandError`] naming what the operator must change.
+pub(crate) async fn count_peers_seen(
+    observation: Observation,
 ) -> Result<usize, ObserverCommandError> {
-    observed_peers(directories, network, effects, filesystem)
+    observation
+        .collect_peers()
         .await
         .map(|peers| peers.len())
         .map_err(ObserverCommandError)
@@ -653,8 +673,8 @@ impl DirectRequester for Arc<ObserverHost> {
     }
 }
 
-/// The topic, the direct client and the peer table of one observer run.
-struct Observation {
+/// The topic, the direct client and the peer table of one observer run, joined and not yet driven.
+pub(crate) struct Observation {
     host: Arc<ObserverHost>,
     endpoint: NodeEndpoint,
     client: Arc<DirectClient>,
@@ -977,7 +997,7 @@ fn public_text(public: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::fs;
@@ -3628,7 +3648,7 @@ mod tests {
         ROUTER_SHUTDOWN_BOUND.saturating_add(SHUTDOWN_END_MARGIN);
 
     /// The outcome of a command whose topic lagged, awaited until it begins shutting its router down and then until it ends within the shutdown bound and a margin.
-    async fn outcome_after_the_topic_failure<Outcome>(
+    pub async fn outcome_after_the_topic_failure<Outcome>(
         router: &Router,
         command_name: &str,
         command: impl Future<Output = Outcome>,
@@ -3652,8 +3672,36 @@ mod tests {
         )
         .await
     }
-    const LAGGED_TOPIC_MESSAGE: &str =
+    pub const LAGGED_TOPIC_MESSAGE: &str =
         "the gossip topic failed: the topic dropped this node for reading its events too slowly";
+
+    /// An observation whose topic lagged, with the router to await its failure on and the lab and neighbor that keep it alive.
+    pub struct LaggedObservation {
+        pub(crate) observation: Observation,
+        pub(crate) router: Router,
+        pub(crate) keepers: LabAndNeighbor,
+    }
+
+    /// The lab and the silent neighbor an observation runs against, alive until dropped.
+    pub struct LabAndNeighbor {
+        _lab: Lab,
+        _neighbor: SilentNeighbor,
+    }
+
+    /// Starts a silent neighbor and an observation joined through it whose topic the neighbor flooded.
+    pub async fn lagged_observation(tag: &str) -> LaggedObservation {
+        let lab = Lab::new(tag).await;
+        let mut neighbor = start_silent_neighbor().await;
+        let observation = observation_whose_topic_lagged(&lab, &mut neighbor).await;
+        LaggedObservation {
+            router: observation.router.clone(),
+            observation,
+            keepers: LabAndNeighbor {
+                _lab: lab,
+                _neighbor: neighbor,
+            },
+        }
+    }
 
     /// An observation joined through the neighbor, its loop not yet running, whose topic the neighbor has flooded with more Presences than a subscription holds unread.
     async fn observation_whose_topic_lagged(
