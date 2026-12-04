@@ -343,7 +343,12 @@ impl Files for OperatingSystemFiles {
     }
 
     fn write_text_atomically(&self, path: &Path, text: &str) -> io::Result<()> {
-        write_state_file(self.user_id, path, &unique_staging_path(path), text)
+        loop {
+            match write_state_file(self.user_id, path, &unique_staging_path(path), text) {
+                Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {}
+                outcome => return outcome,
+            }
+        }
     }
 }
 

@@ -181,6 +181,8 @@ fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_e
 }
 
 const MISSING_VARIABLE_EXIT_CODE: i32 = 1;
+const FIRST_STAGING_SUFFIX: &str = ".0.staging";
+const EARLIER_BRIDGE_LEFTOVER: &str = "left by a bridge that died while writing";
 
 #[test]
 fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_the_variable() {
@@ -217,6 +219,29 @@ fn spec_3_12_the_binary_prints_the_help_of_run_though_its_working_directory_was_
             .starts_with("usage: estafette-bridge-claude run"),
         "{errors}"
     );
+}
+
+#[test]
+fn spec_3_12_a_staging_file_left_by_an_earlier_bridge_never_fails_the_count_write_of_a_later_one() {
+    let fixture = Fixture::new().unwrap();
+    let harness_pid = exited_harness_pid().unwrap();
+    let count_file = dropped_frames_path(
+        &fixture.temporary_directory(),
+        Pid(harness_pid.parse().unwrap()),
+    );
+    let mut leftover_name = count_file.clone().into_os_string();
+    leftover_name.push(FIRST_STAGING_SUFFIX);
+    fs::write(&leftover_name, EARLIER_BRIDGE_LEFTOVER).unwrap();
+
+    let output = run_bridge(&fixture, &["run", &harness_pid, "--no-debug"]).unwrap();
+
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{errors}");
+    assert!(
+        !errors.contains(DROPPED_FRAME_COUNT_NOT_WRITTEN),
+        "{errors}"
+    );
+    assert_eq!(fs::read_to_string(&count_file).unwrap(), "0 0 0");
 }
 
 const WINDOW_ENDS_WALL_MS: u64 = 1_763_400_000_123;
