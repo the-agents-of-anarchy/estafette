@@ -468,7 +468,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::Instant;
 
-    use super::{MemberJoins, RebindSchedule, RelayProbe, relay_answers};
+    use super::{MemberJoins, RebindSchedule, Rebinding, RelayProbe, relay_answers};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
@@ -1581,6 +1581,24 @@ mod tests {
         assert!(!traces.join(STALE_RAW_FILE).exists());
         crate::remove_scratch::remove_scratch(&root).unwrap();
         drop(scratch);
+    }
+
+    #[test]
+    fn spec_3_8_a_rebind_ends_the_lag_noted_on_the_topic_it_replaces() {
+        let mut rebinding =
+            Rebinding::new(Instant::now(), Arc::new(|_relay| Box::pin(async { true })));
+        rebinding.topic_lagged();
+        assert!(
+            rebinding.may_hold_a_neighbor(),
+            "a lagged topic is not held to have no neighbor"
+        );
+
+        rebinding.rebound(Instant::now());
+
+        assert!(
+            !rebinding.may_hold_a_neighbor(),
+            "the fresh topic after a rebind still carries the lag of the topic it replaced"
+        );
     }
 
     #[tokio::test]
