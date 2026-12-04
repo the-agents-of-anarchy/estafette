@@ -1026,6 +1026,8 @@ mod tests {
     const AMY_SEED: u8 = 51;
     const BOB_SEED: u8 = 52;
     const ZED_SEED: u8 = 53;
+    const CAL_SEED: u8 = 54;
+    const DEE_SEED: u8 = 55;
     const FIRST_HOST_SEED: u8 = 61;
     const SECOND_HOST_SEED: u8 = 62;
     const THIRD_HOST_SEED: u8 = 63;
@@ -1033,6 +1035,7 @@ mod tests {
     const PLAIN_HTTP_HOST_RELAY: &str = "http://relay.plain.invalid/";
     const THIRD_HOST_RELAY: &str = "https://relay.third.invalid/";
     const LOOSE_SIDECAR_MODE: u32 = 0o644;
+    const UNREADABLE_SIDECAR_MODE: u32 = 0o000;
     const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration = Duration::from_millis(8000);
     const NODE_TESTS_AT_ONCE: usize = 1;
 
@@ -1928,6 +1931,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn spec_864_list_cards_answers_for_a_card_whose_sidecar_is_a_fifo_and_shows_it_not_held() {
+        let fifo = crate::test_waits::FifoWithNoWriter::made("list-cards");
+        let fifo_path = fifo.path();
+
+        let listed = crate::test_waits::ended_on_a_thread_within(
+            "end of a list_cards call over a card whose sidecar is a FIFO",
+            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
+            &fifo,
+            async move || {
+                let machine = Machine::new("list-cards-fifo");
+                machine.create_card("zed-card", "zed", ZED_SEED);
+                machine.create_card("amy-card", "amy", AMY_SEED);
+                machine.create_card("bob-card", "bob", BOB_SEED);
+                machine.create_card("cal-card", "cal", CAL_SEED);
+                machine.create_card("dee-card", "dee", DEE_SEED);
+                let _held_by_another_process = machine.hold_card("bob-card", BOB_SEED).await;
+                let amy_sidecar = machine.sidecar_path("amy-card");
+                fs::rename(&amy_sidecar, machine.root.join("amy-set-aside")).unwrap();
+                std::os::unix::fs::symlink(&fifo_path, &amy_sidecar).unwrap();
+                fs::rename(
+                    machine.sidecar_path("cal-card"),
+                    machine.root.join("cal-set-aside"),
+                )
+                .unwrap();
+                fs::set_permissions(
+                    machine.sidecar_path("dee-card"),
+                    fs::Permissions::from_mode(UNREADABLE_SIDECAR_MODE),
+                )
+                .unwrap();
+                let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+                client.initialize().await;
+                client.envelope("list_cards", json!({})).await
+            },
+        );
+
+        assert_eq!(
+            listed,
+            json!({
+                "ok": true,
+                "you": unclaimed(),
+                "result": { "cards": [
+                    { "name": "amy-card", "handle": "amy", "held": false },
+                    { "name": "bob-card", "handle": "bob", "held": true },
+                    { "name": "cal-card", "handle": "cal", "held": false },
+                    { "name": "dee-card", "handle": "dee", "held": false },
+                    { "name": "zed-card", "handle": "zed", "held": false }
+                ] }
+            })
+        );
+    }
+
     #[tokio::test]
     async fn spec_3_5_list_cards_leaves_out_a_card_init_would_refuse_as_card_invalid() {
         let machine = Machine::new("list-unusable");
@@ -2294,6 +2349,8 @@ mod tests {
     async fn spec_3_10_an_init_whose_node_does_not_start_answers_unreachable_records_why_and_releases_the_lock()
      {
         let machine = Machine::new("not-started");
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
         machine.create_card("amy-card", "amy", AMY_SEED);
         let records = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&records);

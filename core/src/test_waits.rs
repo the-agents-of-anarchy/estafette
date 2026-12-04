@@ -1,5 +1,6 @@
 //! The bounded waits a test of an in-process node uses in place of a sleep, on the events its run record was handed and on a condition it can look at, and the field those events name a card by.
 
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -263,17 +264,18 @@ pub async fn unexpectedly_found_within<Found>(
 /// The longest a test waits for work that a FIFO with no writer would stop.
 pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(30);
 
-/// The longest a test waits for work that first queues for the one slot every lab test of its module shares, each holding it for about 15 s of a whole run.
-pub const QUEUED_LAB_WORK_ENDS_WITHIN: Duration = Duration::from_mins(15);
-
 /// Held by a test for the whole life of a child it spawns and by a test from its first claim to its last check that a released lock is free, since a child holds a copy of every open descriptor, and so of every lock, until it execs.
-static CHILD_SPAWNS_APART_FROM_LOCK_RELEASES: Mutex<()> = Mutex::new(());
+static CHILD_SPAWNS_APART_FROM_LOCK_RELEASES: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
 
-/// Waits until no child spawn and no lock release of another test is under way, and keeps both away until the guard drops.
-pub fn kept_apart_from_child_spawns() -> std::sync::MutexGuard<'static, ()> {
-    CHILD_SPAWNS_APART_FROM_LOCK_RELEASES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+/// Waits until no child spawn and no lock release of another test is under way, and keeps both away until the guard drops, for a test that runs no async code while it holds the guard.
+pub fn kept_apart_from_child_spawns() -> tokio::sync::MutexGuard<'static, ()> {
+    CHILD_SPAWNS_APART_FROM_LOCK_RELEASES.blocking_lock()
+}
+
+/// As `kept_apart_from_child_spawns`, for an async test that awaits while it holds the guard.
+pub async fn kept_apart_from_child_spawns_across_awaits() -> tokio::sync::MutexGuard<'static, ()> {
+    CHILD_SPAWNS_APART_FROM_LOCK_RELEASES.lock().await
 }
 
 /// A FIFO nobody has opened for writing, in a scratch directory of its own that goes when the value drops.
@@ -321,25 +323,65 @@ impl Drop for FifoWithNoWriter {
 
 const FIFO_NAME: &str = "blocked";
 
-/// What the work ends with, run on a thread of its own under a runtime of its own, or the test failing by the name of what it awaited once the bound runs out, after the FIFO is opened for writing so that a thread blocked reading it ends too.
+/// What the work ends with, run on a thread of its own under a runtime of its own, or the test failing by the name of what it awaited once the bound runs out, after the FIFO is opened for writing so that a thread blocked reading it ends too, or by the name of a worker that panicked.
 pub fn ended_on_a_thread_within<Output: Send + 'static>(
     awaited: &str,
     within: Duration,
     fifo: &FifoWithNoWriter,
     work: impl AsyncFnOnce() -> Output + Send + 'static,
 ) -> Output {
+    ended_on_a_thread_within_once_begun(awaited, within, fifo, async move |bound| {
+        bound.begins();
+        work().await
+    })
+}
+
+/// The signal a worker gives when its bound is to start, once it holds what it first queued for.
+pub struct BoundStart(std::sync::mpsc::Sender<()>);
+
+impl BoundStart {
+    /// Starts the bound of the worker's wait.
+    pub fn begins(self) {
+        self.0.send(()).unwrap_or_default();
+    }
+}
+
+/// What the wait for the held thing ends with, the bound having started once it was held.
+pub async fn begun_once_held<Held>(bound: BoundStart, held: impl Future<Output = Held>) -> Held {
+    let held = held.await;
+    bound.begins();
+    held
+}
+
+/// As `ended_on_a_thread_within`, with the bound starting when the work calls `begins` on the signal it is given, not when the thread is spawned; a worker that panics or ends before it begins is judged at once.
+pub fn ended_on_a_thread_within_once_begun<Output: Send + 'static>(
+    awaited: &str,
+    within: Duration,
+    fifo: &FifoWithNoWriter,
+    work: impl AsyncFnOnce(BoundStart) -> Output + Send + 'static,
+) -> Output {
+    let (begun, bound_started) = std::sync::mpsc::channel();
     let (ended, outcome) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        ended.send(runtime.block_on(work())).unwrap_or_default();
+        ended
+            .send(runtime.block_on(work(BoundStart(begun))))
+            .unwrap_or_default();
     });
-    outcome.recv_timeout(within).unwrap_or_else(|_missed| {
-        fifo.open_for_writing_to_free_a_reader_blocked_on_it();
-        panic!("no {awaited} within {within:?}")
-    })
+    bound_started.recv().unwrap_or_default();
+    match outcome.recv_timeout(within) {
+        Ok(output) => output,
+        Err(RecvTimeoutError::Timeout) => {
+            fifo.open_for_writing_to_free_a_reader_blocked_on_it();
+            panic!("no {awaited} within {within:?}")
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            panic!("the worker of {awaited} panicked before it ended")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -348,6 +390,52 @@ mod tests {
     use crate::event::{GossipEvent, ProcessEvent, ShortId};
 
     const FIVE_BYTES_AS_HEX_CHARACTERS: usize = 10;
+    const BOUND_RUN_OUT_WITHIN: Duration = Duration::from_millis(100);
+
+    #[test]
+    #[should_panic(expected = "no end of the blocked work within 100ms")]
+    fn a_worker_still_running_when_its_bound_runs_out_fails_naming_the_bound() {
+        let fifo = FifoWithNoWriter::made("bound-ran-out");
+        let fifo_path = fifo.path();
+
+        ended_on_a_thread_within(
+            "end of the blocked work",
+            BOUND_RUN_OUT_WITHIN,
+            &fifo,
+            async move || drop(std::fs::File::open(fifo_path)),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the worker of end of the failing work panicked before it ended")]
+    fn a_worker_that_panicked_fails_naming_the_panic_and_not_a_bound() {
+        let fifo = FifoWithNoWriter::made("worker-panicked");
+
+        ended_on_a_thread_within(
+            "end of the failing work",
+            FIFO_WORK_ENDS_WITHIN,
+            &fifo,
+            async || panic!("the work is made to fail"),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no end of the slow work within 100ms")]
+    fn a_worker_that_begins_its_bound_and_runs_past_it_fails_naming_the_bound() {
+        let fifo = FifoWithNoWriter::made("bound-starts-late");
+        let fifo_path = fifo.path();
+
+        ended_on_a_thread_within_once_begun(
+            "end of the slow work",
+            BOUND_RUN_OUT_WITHIN,
+            &fifo,
+            async move |bound| {
+                std::future::ready(()).await;
+                bound.begins();
+                drop(std::fs::File::open(fifo_path));
+            },
+        );
+    }
 
     #[tokio::test]
     #[should_panic(
