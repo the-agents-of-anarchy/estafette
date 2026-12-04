@@ -9,7 +9,6 @@ use iroh::endpoint::{
 };
 use iroh_gossip::ALPN as GOSSIP_ALPN;
 
-use crate::clock::{before_deadline, later_by};
 use crate::crypto::GateKey;
 use crate::event::ShortId;
 use crate::net::direct::HeldConnections;
@@ -73,9 +72,8 @@ impl NetworkSecretGate {
                 self.answer_peer_nonce(connection),
             )
         };
-        let monotonic = self.connections.monotonic();
-        let deadline = later_by(monotonic.now(), GATE_TIMEOUT);
-        before_deadline(&*monotonic, Some(deadline), both_challenges)
+        self.connections
+            .ended_within(GATE_TIMEOUT, both_challenges)
             .await
             .unwrap_or(Err(GateFailureReason::Timeout))
             .map(|((), ())| ())

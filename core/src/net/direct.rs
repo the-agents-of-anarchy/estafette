@@ -113,10 +113,14 @@ impl HeldConnections {
         }
     }
 
-    /// The monotonic clock the register measures silence on.
-    #[must_use]
-    pub(crate) fn monotonic(&self) -> MonotonicClock {
-        Arc::clone(&self.monotonic)
+    /// What the work ends with, or none once the register's clock reads the span past the moment of the call first.
+    pub(super) async fn ended_within<Ended>(
+        &self,
+        span: Duration,
+        work: impl Future<Output = Ended>,
+    ) -> Option<Ended> {
+        let deadline = later_by(self.monotonic.now(), span);
+        before_deadline(&*self.monotonic, Some(deadline), work).await
     }
 
     /// Closes every connection to or from the card, of any protocol, whose process no longer runs, and every other while iroh stays on that process's path, so the endpoint forgets the path it held to that process (spec 3.8, address lookup).
