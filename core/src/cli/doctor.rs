@@ -510,11 +510,22 @@ mod tests {
 
     impl Lab {
         async fn healthy(tag: &str) -> Self {
-            Self::without_peers(tag).await.start_member().await
+            Self::healthy_holding(Self::slot().await, tag).await
+        }
+
+        async fn slot() -> tokio::sync::SemaphorePermit<'static> {
+            LAB_SLOT.acquire().await.unwrap()
+        }
+
+        async fn healthy_holding(slot: tokio::sync::SemaphorePermit<'static>, tag: &str) -> Self {
+            Self::without_peers_holding(slot, tag).start_member().await
         }
 
         async fn without_peers(tag: &str) -> Self {
-            let slot = LAB_SLOT.acquire().await.unwrap();
+            Self::without_peers_holding(Self::slot().await, tag)
+        }
+
+        fn without_peers_holding(slot: tokio::sync::SemaphorePermit<'static>, tag: &str) -> Self {
             let root = crate::this_process_directory::fresh_directory_of_this_process_in(
                 &std::env::temp_dir(),
                 &format!("u28-{tag}"),
@@ -865,12 +876,16 @@ mod tests {
         let fifo = crate::test_waits::FifoWithNoWriter::made("doctor");
         let fifo_path = fifo.path();
 
-        let (status, lines) = crate::test_waits::ended_on_a_thread_within(
+        let (status, lines) = crate::test_waits::ended_on_a_thread_within_once_begun(
             "end of a doctor run whose sidecar is a FIFO",
-            crate::test_waits::QUEUED_LAB_WORK_ENDS_WITHIN,
+            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
             &fifo,
-            async move || {
-                let lab = Lab::healthy("fifo-sidecar").await;
+            async move |bound| {
+                let lab = Lab::healthy_holding(
+                    crate::test_waits::begun_once_held(bound, Lab::slot()).await,
+                    "fifo-sidecar",
+                )
+                .await;
                 let sidecar = lab.directories.card_sidecar_file(
                     &NETWORK_NAME.parse().unwrap(),
                     &OTHER_CARD_NAME.parse().unwrap(),

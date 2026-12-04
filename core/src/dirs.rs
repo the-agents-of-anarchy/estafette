@@ -354,6 +354,7 @@ pub(crate) mod scratch {
 
     /// Runs the named test again in a child process under the umask, handing it the directory to work in, and fails unless the child exits successfully.
     pub fn rerun_under_umask(test_path: &str, umask: &str, directory: &Path) {
+        let _apart_from_lock_releases = crate::test_waits::kept_apart_from_child_spawns();
         let child = Command::new(POSIX_SHELL)
             .args(["-c", RERUN_UNDER_UMASK_SCRIPT])
             .arg(std::env::current_exe().unwrap())

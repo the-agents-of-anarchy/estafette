@@ -1131,7 +1131,14 @@ pub mod tests {
 
     impl Lab {
         async fn new(tag: &str) -> Self {
-            let slot = LAB_SLOT.acquire().await.unwrap();
+            Self::holding(Self::slot().await, tag)
+        }
+
+        async fn slot() -> tokio::sync::SemaphorePermit<'static> {
+            LAB_SLOT.acquire().await.unwrap()
+        }
+
+        fn holding(slot: tokio::sync::SemaphorePermit<'static>, tag: &str) -> Self {
             let root = crate::this_process_directory::fresh_directory_of_this_process_in(
                 &std::env::temp_dir(),
                 &format!("u27-{tag}"),
@@ -1712,6 +1719,8 @@ pub mod tests {
     async fn spec_3_13_test_send_creates_the_operator_card_delivers_the_body_and_releases_the_card()
     {
         let lab = Lab::new("send").await;
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
         let members = lab.start_members(two_members()).await;
         lab.write_network_config(&[FIRST_SEED, SECOND_SEED]);
         let mut output = Vec::new();
@@ -1794,6 +1803,8 @@ pub mod tests {
     #[tokio::test]
     async fn spec_3_13_test_send_claims_an_operator_card_already_in_the_registry() {
         let lab = Lab::new("send-existing").await;
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
         let members = lab.start_members(two_members()).await;
         lab.write_network_config(&[FIRST_SEED, SECOND_SEED]);
         let sidecar_file = register_operator_card(&lab);
@@ -1862,12 +1873,15 @@ pub mod tests {
         let fifo = crate::test_waits::FifoWithNoWriter::made("test-send");
         let fifo_path = fifo.path();
 
-        let (refusal, output) = crate::test_waits::ended_on_a_thread_within(
+        let (refusal, output) = crate::test_waits::ended_on_a_thread_within_once_begun(
             "end of a test-send whose operator sidecar is a FIFO",
-            crate::test_waits::QUEUED_LAB_WORK_ENDS_WITHIN,
+            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
             &fifo,
-            async move || {
-                let lab = Lab::new("send-fifo").await;
+            async move |bound| {
+                let lab = Lab::holding(
+                    crate::test_waits::begun_once_held(bound, Lab::slot()).await,
+                    "send-fifo",
+                );
                 lab.write_network_config(&[]);
                 let sidecar_file = register_operator_card(&lab);
                 fs::rename(&sidecar_file, lab.root.join("sidecar-set-aside")).unwrap();

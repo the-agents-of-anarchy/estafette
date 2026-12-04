@@ -114,8 +114,9 @@ pub async fn claim(
 /// Reports whether another holder keeps the sidecar lock, by trying it and releasing at once.
 ///
 /// # Errors
-/// `Invalid(Missing)` when the sidecar is absent.
+/// `Invalid(Missing)` when the sidecar is absent, and `Io` when it is no regular file, which is judged without opening it.
 pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
+    require_regular_file(sidecar_path)?;
     match open_sidecar(sidecar_path)?.try_lock() {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
@@ -722,7 +723,6 @@ mod tests {
             return;
         }
         let directory = fresh_directory("create_under_umask");
-        let _apart_from_lock_releases = kept_apart_from_child_spawns();
 
         scratch::rerun_under_umask(
             SIDECAR_UNDER_UMASK_TEST_PATH,

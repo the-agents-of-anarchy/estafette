@@ -1013,6 +1013,8 @@ mod tests {
     #[tokio::test]
     async fn spec_3_8_the_sidecar_lock_is_released_while_the_departure_wait_runs() {
         let scratch = Scratch::new("lock-released").await;
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
         let (record, mut recorded) = recorded_events();
         let (second, _clock) = claimed_second_recording_to(&scratch, record).await;
         assert!(sidecar::is_held(&second.sidecar_path).unwrap());
