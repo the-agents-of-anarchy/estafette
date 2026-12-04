@@ -4,8 +4,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use estafette_private_entry::{
-    EntryFacts, EntryKind, ExistingDirectoryRefused, UntrustedEntry, create_new_owner_only_file,
-    require_private_directory, same_entry,
+    EntryFacts, EntryKind, ExistingDirectoryRefused, OWNER_ONLY_FILE_MODE, UntrustedEntry,
+    create_unique_temporary_file, require_private_directory, same_entry,
 };
 
 pub use estafette_private_entry::create_private_directory;
@@ -143,16 +143,16 @@ fn read_state_file_opened_by(
     Ok(text)
 }
 
-/// Writes the text to a new file at the staging path, owner read and write alone, and renames it over the state file unless that is not a regular file of the user.
+/// Stages the text in a new owner-only file at a free numbered name and renames it over the state file, refusing a state file that is not the user's regular file.
 ///
 /// # Errors
 ///
-/// Fails when the staging path is taken or the file cannot be written, or with a `StateFileRefused` inside the error when the state file is a symbolic link or another user's; the staging file is then removed, except when its owner-only mode could not be set, which leaves it.
-pub fn write_state_file(user_id: u32, path: &Path, staging: &Path, text: &str) -> io::Result<()> {
-    let mut staged = create_new_owner_only_file(staging)?;
-    let outcome = rename_over_after_writing(&mut staged, user_id, staging, path, text);
+/// Fails when no staging name is free or the file cannot be written, or with a `StateFileRefused` inside the error when the state file is a symbolic link or another user's; the staging file is then removed, except when its owner-only mode could not be set, which leaves it.
+pub fn write_state_file(user_id: u32, path: &Path, text: &str) -> io::Result<()> {
+    let (mut staged, staging) = create_unique_temporary_file(path, OWNER_ONLY_FILE_MODE)?;
+    let outcome = rename_over_after_writing(&mut staged, user_id, &staging, path, text);
     if outcome.is_err() {
-        drop(fs::remove_file(staging));
+        drop(fs::remove_file(&staging));
     }
     outcome
 }
@@ -183,7 +183,8 @@ fn require_replaceable(path: &Path, user_id: u32) -> io::Result<()> {
 mod tests {
     use super::*;
     use estafette_private_entry::DirectoryFinding;
-    use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, process_user_id};
+    use estafette_private_entry::{PERMISSION_BITS_MASK, process_user_id};
+    use std::collections::BTreeSet;
     use std::fs::Permissions;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
@@ -198,6 +199,7 @@ mod tests {
     ];
     const VICTIM_TEXT: &str = "the file a planted link points at";
     const STATE_TEXT: &str = "3";
+    const FIRST_STAGING_NAME_OF_COUNT: &str = "count.0.tmp";
     const LOOSE_FILE_MODE: u32 = 0o644;
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
 
@@ -257,6 +259,13 @@ mod tests {
         process_user_id().unwrap()
     }
 
+    fn file_names_in(directory: &Path) -> BTreeSet<String> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
     fn refusal_inside(failure: &io::Error) -> &StateFileRefused {
         failure
             .get_ref()
@@ -269,18 +278,20 @@ mod tests {
      {
         let directory = scratch_directory("replace");
         let state = directory.join("count");
-        let staging = directory.join("count.0.staging");
         fs::write(&state, "older").unwrap();
         fs::set_permissions(&state, Permissions::from_mode(LOOSE_FILE_MODE)).unwrap();
 
-        write_state_file(this_user(), &state, &staging, STATE_TEXT).unwrap();
+        write_state_file(this_user(), &state, STATE_TEXT).unwrap();
 
         assert_eq!(fs::read_to_string(&state).unwrap(), STATE_TEXT);
         assert_eq!(
             fs::metadata(&state).unwrap().permissions().mode() & PERMISSION_BITS_MASK,
             OWNER_ONLY_FILE_MODE
         );
-        assert!(!staging.exists());
+        assert_eq!(
+            file_names_in(&directory),
+            BTreeSet::from(["count".to_owned()])
+        );
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -289,14 +300,12 @@ mod tests {
      {
         let directory = scratch_directory("staging-link");
         let victim = directory.join("victim");
-        let staging = directory.join("count.0.staging");
+        let staging = directory.join(FIRST_STAGING_NAME_OF_COUNT);
         fs::write(&victim, VICTIM_TEXT).unwrap();
         symlink(&victim, &staging).unwrap();
 
-        let failure = write_state_file(this_user(), &directory.join("count"), &staging, STATE_TEXT)
-            .unwrap_err();
+        write_state_file(this_user(), &directory.join("count"), STATE_TEXT).unwrap();
 
-        assert_eq!(failure.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&victim).unwrap(), VICTIM_TEXT);
         assert!(
             fs::symlink_metadata(&staging)
@@ -304,7 +313,10 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
-        assert!(!directory.join("count").exists());
+        assert_eq!(
+            fs::read_to_string(directory.join("count")).unwrap(),
+            STATE_TEXT
+        );
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -312,15 +324,16 @@ mod tests {
     fn spec_3_12_a_write_never_writes_through_a_regular_file_planted_at_the_staging_name_runtime_directory_is_private_or_refused()
      {
         let directory = scratch_directory("staging-file");
-        let planted = directory.join("count.0.staging");
+        let planted = directory.join(FIRST_STAGING_NAME_OF_COUNT);
         fs::write(&planted, VICTIM_TEXT).unwrap();
 
-        let failure = write_state_file(this_user(), &directory.join("count"), &planted, STATE_TEXT)
-            .unwrap_err();
+        write_state_file(this_user(), &directory.join("count"), STATE_TEXT).unwrap();
 
-        assert_eq!(failure.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&planted).unwrap(), VICTIM_TEXT);
-        assert!(!directory.join("count").exists());
+        assert_eq!(
+            fs::read_to_string(directory.join("count")).unwrap(),
+            STATE_TEXT
+        );
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -330,11 +343,10 @@ mod tests {
         let directory = scratch_directory("final-link");
         let victim = directory.join("victim");
         let state = directory.join("count");
-        let staging = directory.join("count.0.staging");
         fs::write(&victim, VICTIM_TEXT).unwrap();
         symlink(&victim, &state).unwrap();
 
-        let failure = write_state_file(this_user(), &state, &staging, STATE_TEXT).unwrap_err();
+        let failure = write_state_file(this_user(), &state, STATE_TEXT).unwrap_err();
 
         assert_eq!(
             refusal_inside(&failure).to_string(),
@@ -350,7 +362,10 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
-        assert!(!staging.exists());
+        assert_eq!(
+            file_names_in(&directory),
+            BTreeSet::from(["count".to_owned(), "victim".to_owned()])
+        );
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -359,17 +374,19 @@ mod tests {
      {
         let directory = scratch_directory("final-directory");
         let state = directory.join("count");
-        let staging = directory.join("count.0.staging");
         fs::create_dir(&state).unwrap();
 
-        let failure = write_state_file(this_user(), &state, &staging, STATE_TEXT).unwrap_err();
+        let failure = write_state_file(this_user(), &state, STATE_TEXT).unwrap_err();
 
         assert_eq!(
             refusal_inside(&failure).found,
             StateFileFinding::NotARegularFile
         );
         assert!(state.is_dir());
-        assert!(!staging.exists());
+        assert_eq!(
+            file_names_in(&directory),
+            BTreeSet::from(["count".to_owned()])
+        );
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 

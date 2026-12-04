@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use common::{BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
+use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
 use estafette_trace::{TraceDirectory, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
@@ -184,7 +185,6 @@ fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_e
 
 const MISSING_VARIABLE_EXIT_CODE: i32 = 1;
 const START_REFUSED_EXIT_CODE: i32 = 1;
-const FIRST_STAGING_SUFFIX: &str = ".0.staging";
 const EARLIER_BRIDGE_LEFTOVER: &str = "left by a bridge that died while writing";
 
 #[test]
@@ -232,9 +232,11 @@ fn spec_3_12_a_staging_file_left_by_an_earlier_bridge_never_fails_the_count_writ
         &fixture.temporary_directory(),
         Pid(harness_pid.parse().unwrap()),
     );
-    let mut leftover_name = count_file.clone().into_os_string();
-    leftover_name.push(FIRST_STAGING_SUFFIX);
-    fs::write(&leftover_name, EARLIER_BRIDGE_LEFTOVER).unwrap();
+    let (mut leftover, _) =
+        create_unique_temporary_file(&count_file, OWNER_ONLY_FILE_MODE).unwrap();
+    leftover
+        .write_all(EARLIER_BRIDGE_LEFTOVER.as_bytes())
+        .unwrap();
 
     let output = run_bridge(&fixture, &["run", &harness_pid, "--no-debug"]).unwrap();
 

@@ -114,7 +114,11 @@ pub fn create_new_owner_only_file(path: &Path) -> io::Result<File> {
 }
 
 /// Creates a new file of the given mode at the first free numbered temporary name beside the path.
-fn create_unique_temporary_file(path: &Path, mode: u32) -> io::Result<(File, PathBuf)> {
+///
+/// # Errors
+///
+/// Fails with the operating system's error when a file cannot be created, `AlreadyExists` when every numbered name is taken.
+pub fn create_unique_temporary_file(path: &Path, mode: u32) -> io::Result<(File, PathBuf)> {
     for attempt in 0..=u32::MAX {
         let temporary_path =
             path.with_added_extension(format!("{attempt}.{TEMPORARY_FILE_SUFFIX}"));
