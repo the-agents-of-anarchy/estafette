@@ -10,10 +10,8 @@ use crate::dirs::{TraceDirectory, TraceFiles};
 use crate::event::{Event, EventName, ShortId, TraceLineName};
 
 pub use estafette_trace::{
-    Clock, CreateTraceFile, FORMAT_VERSION, RUN_ID_BYTES, RunId, SpawnThread,
-    TRACE_DIRECTORY_MAX_BYTES, TRACE_FILE_ROLLOVER_BYTES, TRACE_FRESHNESS,
-    TRACE_RUN_FILE_MAX_BYTES, TraceBounds, TraceClocks, TraceEffects, TraceFile, TraceRefused,
-    TraceStop,
+    Clock, CreateTraceFile, FORMAT_VERSION, RUN_ID_BYTES, RunId, SpawnThread, TraceBounds,
+    TraceClocks, TraceEffects, TraceFile, TraceRefused, TraceStop,
 };
 
 pub mod iroh_lines;
