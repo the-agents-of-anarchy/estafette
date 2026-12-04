@@ -236,7 +236,6 @@ impl SendLoop {
                 else => break,
             }
         }
-        drop(self.send_rx);
 
         // Close remaining streams.
         for (topic_id, mut stream) in self.streams.drain() {
