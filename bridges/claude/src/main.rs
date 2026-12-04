@@ -1316,8 +1316,8 @@ mod tests {
     fn spec_3_12_a_second_start_for_the_same_harness_leaves_the_running_bridge_alone() {
         let running = FixedProcessTable(vec![
             bridge_process(900, &HARNESS_PID.to_string()),
-            bridge_process(700, &HARNESS_PID.to_string()),
             bridge_process(701, "999"),
+            bridge_process(700, &HARNESS_PID.to_string()),
         ]);
         let wiring = wiring();
         assert_eq!(
@@ -1327,6 +1327,19 @@ mod tests {
             }
         );
         assert_eq!(lock(&wiring.spawned).len(), 0);
+    }
+
+    #[test]
+    fn spec_3_12_a_start_beside_a_bridge_of_another_harness_serves_its_own() {
+        let running = FixedProcessTable(vec![
+            bridge_process(900, &HARNESS_PID.to_string()),
+            bridge_process(701, "999"),
+        ]);
+        let wiring = wiring();
+        assert_eq!(
+            run_bridge(HARNESS_PID, wiring.effects, &running).expect("start"),
+            BridgeOutcome::HarnessExited
+        );
     }
 
     #[test]
