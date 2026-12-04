@@ -207,6 +207,7 @@ impl Session {
         self.monotonic
             .reached(later_by(self.monotonic.now(), departure_wait))
             .await;
+        claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver {
             waited: departure_wait,
         });
@@ -312,13 +313,14 @@ mod tests {
         PAYLOAD_WAIT, SECOND_HANDLE, SECOND_MARKER_SEED, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
         WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, entry_held_now, host_saved_within,
         infrastructure_of, joined_and_asked_for_presence, keys, listed_within, saved_host,
-        short_peer_id, start_pair, start_witnessed, status_within,
+        settable_clock, short_peer_id, start_members, start_pair, start_witnessed, status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
     use crate::test_waits::{
         PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
-        next_recorded_meeting, recorded_events, recorded_until, wall_clock_ms,
+        next_recorded_meeting, recorded_events, recorded_until, unexpectedly_found_within,
+        wall_clock_ms,
     };
     use crate::wire::{Introduce, Payload, Version};
 
@@ -1506,6 +1508,9 @@ mod tests {
     const KIND_FIELD: &str = "kind";
     const STOP_MOMENT: &str = "stop";
     const DEPARTURE_KIND: &str = "departure";
+    const GOSSIP_NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
+    const STOP_AFTER_START_MS: u64 = 10_000;
+    const LATE_NEIGHBOR_AFTER_STOP_MS: u64 = 20_000;
 
     /// A member stopped while its node loop is held in a rebind: its witness, the clock its departure wait runs on, the exit of its process and its recorded events.
     struct StopTakenDuringARebind {
@@ -1560,12 +1565,20 @@ mod tests {
         }
     }
 
+    /// How many broadcasts of a Departure the events hold.
+    fn departure_broadcasts(events: &[RecordedEvent]) -> usize {
+        events
+            .iter()
+            .filter(|(name, fields)| {
+                *name == GOSSIP_PAYLOAD_BROADCAST
+                    && fields.contains(&(KIND_FIELD, serde_json::Value::from(DEPARTURE_KIND)))
+            })
+            .count()
+    }
+
     /// Whether the events hold a broadcast of a Departure.
     fn holds_a_departure_broadcast(events: &[RecordedEvent]) -> bool {
-        events.iter().any(|(name, fields)| {
-            *name == GOSSIP_PAYLOAD_BROADCAST
-                && fields.contains(&(KIND_FIELD, serde_json::Value::from(DEPARTURE_KIND)))
-        })
+        departure_broadcasts(events) > 0
     }
 
     #[tokio::test]
@@ -1634,6 +1647,267 @@ mod tests {
             "a Departure was broadcast though the rebound topic never had a neighbor"
         );
         drop(witness);
+        drop(scratch);
+    }
+
+    /// A member with no gossip neighbor whose process has been stopped and whose stop is recorded, its wall clock standing at the moment of the stop, its departure wait not yet passed.
+    struct LoneMemberStopped {
+        endpoint: BoundEndpoint,
+        _node: Arc<Node>,
+        wall_clock: Arc<std::sync::atomic::AtomicU64>,
+        stop_ms: u64,
+        session_clock: StandingClock,
+        exit: JoinHandle<Exit>,
+        recorded: mpsc::UnboundedReceiver<RecordedEvent>,
+        until_the_stop_counters: Vec<RecordedEvent>,
+    }
+
+    /// The member started alone, its wall clock moved to the stop's moment, stopped, and awaited until its counters of the stop are recorded.
+    async fn lone_member_stopped(scratch: &Scratch) -> LoneMemberStopped {
+        let (record, mut recorded) = recorded_events();
+        let started_ms = wall_clock_ms();
+        let (clock, wall_clock) = settable_clock(started_ms);
+        let member = start_members(
+            scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, SECOND_HANDLE, FIRST_MEMBER_PUBLIC)
+                    .with_clock(clock)
+                    .with_report(Arc::clone(&record)),
+            ],
+        )
+        .await
+        .pop()
+        .unwrap();
+        let stop_ms = started_ms.saturating_add(STOP_AFTER_START_MS);
+        wall_clock.store(stop_ms, std::sync::atomic::Ordering::SeqCst);
+        let session_clock = StandingClock::standing_now();
+        let session = Arc::new(Session::new(record, session_clock.monotonic()));
+        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let node = session
+            .claim(card_named(FIRST_CARD), member.node, lock)
+            .unwrap();
+        let stopping = run(&session, DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+        let (until_the_stop_counters, _fields) = recorded_until(
+            &mut recorded,
+            STATE_COUNTERS,
+            |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
+            CONNECTION_WAIT,
+        )
+        .await;
+        LoneMemberStopped {
+            endpoint: member.endpoint,
+            _node: node,
+            wall_clock,
+            stop_ms,
+            session_clock,
+            exit: stopping.exit,
+            recorded,
+            until_the_stop_counters,
+        }
+    }
+
+    fn departure_of_the_first(payload: &Payload) -> bool {
+        matches!(payload, Payload::Departure(departure) if departure.card == card(FIRST_SEED))
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_held_for_the_first_neighbor_carries_the_seq_of_the_moment_of_the_stop()
+     {
+        let scratch = Scratch::new("held-departure-seq").await;
+        let stopped = lone_member_stopped(&scratch).await;
+        stopped.wall_clock.store(
+            stopped.stop_ms.saturating_add(LATE_NEIGHBOR_AFTER_STOP_MS),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+
+        let mut witness = Witness::joined_through(WITNESS_SEED, None, &stopped.endpoint).await;
+        let Some(Payload::Departure(departure)) = witness
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
+            .await
+        else {
+            panic!(
+                "no Departure from the stopped first on the witness's topic within {CONNECTION_WAIT:?}"
+            );
+        };
+
+        assert!(
+            departure.seq <= stopped.stop_ms,
+            "the held Departure carries seq {} above the stop's moment {}",
+            departure.seq,
+            stopped.stop_ms
+        );
+        pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
+        stopped.exit.await.unwrap();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_held_for_the_first_neighbor_is_broadcast_once_though_a_second_neighbor_comes_up_within_the_wait()
+     {
+        let scratch = Scratch::new("held-departure-once").await;
+        let mut stopped = lone_member_stopped(&scratch).await;
+
+        let mut first_witness =
+            Witness::joined_through(WITNESS_SEED, None, &stopped.endpoint).await;
+        first_witness
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
+            .await
+            .expect("a Departure from the stopped first on the first witness's topic");
+        let second_witness =
+            Witness::joined_through(SECOND_MARKER_SEED, None, &stopped.endpoint).await;
+        second_witness.broadcast_marker(MARKER_SEED).await;
+        let (until_the_marker, _fields) = recorded_until(
+            &mut stopped.recorded,
+            PAYLOAD_ACCEPTED,
+            |fields| fields.contains(&(PEER_FIELD, short_peer_id(MARKER_SEED))),
+            PAYLOAD_WAIT,
+        )
+        .await;
+
+        assert_eq!(
+            departure_broadcasts(&stopped.until_the_stop_counters)
+                + departure_broadcasts(&until_the_marker),
+            1,
+            "the Departure was broadcast other than once"
+        );
+        pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
+        stopped.exit.await.unwrap();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_held_for_a_neighbor_is_broadcast_to_none_that_comes_up_after_the_departure_wait()
+     {
+        let scratch = Scratch::new("held-after-wait").await;
+        let mut stopped = lone_member_stopped(&scratch).await;
+        pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
+        let (until_the_wait_is_over, _fields) = recorded_until(
+            &mut stopped.recorded,
+            DEPARTURE_WAIT_OVER,
+            |_fields| true,
+            CONNECTION_WAIT,
+        )
+        .await;
+
+        let witness = Witness::joined_through(WITNESS_SEED, None, &stopped.endpoint).await;
+        witness.broadcast_marker(MARKER_SEED).await;
+        let (until_the_marker, _fields) = recorded_until(
+            &mut stopped.recorded,
+            PAYLOAD_ACCEPTED,
+            |fields| fields.contains(&(PEER_FIELD, short_peer_id(MARKER_SEED))),
+            PAYLOAD_WAIT,
+        )
+        .await;
+
+        assert_eq!(
+            departure_broadcasts(&stopped.until_the_stop_counters)
+                + departure_broadcasts(&until_the_wait_is_over)
+                + departure_broadcasts(&until_the_marker),
+            0,
+            "a Departure was broadcast after the departure wait was over"
+        );
+        stopped.exit.await.unwrap();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_taken_at_no_neighbor_drops_the_held_connections_at_the_stop() {
+        let scratch = Scratch::new("held-drop").await;
+        let (record, mut recorded) = recorded_events();
+        let (member, witness) = start_witnessed(
+            &scratch,
+            MemberPlan::new(SECOND_SEED, SECOND_HANDLE, FIRST_MEMBER_PUBLIC)
+                .with_report(Arc::clone(&record)),
+            None,
+        )
+        .await;
+        let (_, lock) = scratch.locked_card(SECOND_SEED);
+        let session = Arc::new(session_on_a_standing_clock(record));
+        session
+            .claim(card_named(FIRST_CARD), member.node, lock)
+            .unwrap();
+        witness
+            .first_introduce_from(SECOND_SEED, CONNECTION_WAIT)
+            .await
+            .expect("the member introduces itself to the witness over a connection it holds");
+        let held: Vec<_> = witness.accepted.lock().unwrap().clone();
+        let _witness_answering_directly = witness.leave_topic();
+        next_recorded_meeting(
+            &mut recorded,
+            GOSSIP_NEIGHBOR_DOWN,
+            |_fields| true,
+            CONNECTION_WAIT,
+        )
+        .await;
+
+        let stopping = run(&session, TEST_DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+
+        tokio::time::timeout(CONNECTIONS_CLOSED_WITHIN, async {
+            for connection in &held {
+                connection.closed().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_elapsed| {
+            panic!("the witness's connections not closed within {CONNECTIONS_CLOSED_WITHIN:?}")
+        });
+        let (until_the_stop_counters, _fields) = recorded_until(
+            &mut recorded,
+            STATE_COUNTERS,
+            |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
+            CONNECTION_WAIT,
+        )
+        .await;
+        assert!(
+            !holds_a_departure_broadcast(&until_the_stop_counters),
+            "the stop was taken with a neighbor, not at none"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stopping_member_that_noted_no_neighbor_starts_no_rebind_when_the_deaf_timeout_passes()
+     {
+        let scratch = Scratch::new("held-no-rebind").await;
+        let (record, mut recorded) = recorded_events();
+        let held = member_on_a_standing_clock(&scratch, &record, &mut recorded).await;
+        let _witness_answering_directly = held.witness.leave_topic();
+        next_recorded_meeting(
+            &mut recorded,
+            GOSSIP_NEIGHBOR_DOWN,
+            |_fields| true,
+            CONNECTION_WAIT,
+        )
+        .await;
+        let session = Arc::new(session_on_a_standing_clock(record));
+        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        session
+            .claim(card_named(FIRST_CARD), held.member.node, lock)
+            .unwrap();
+        let stopping = run(&session, LONG_DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+        next_recorded_meeting(
+            &mut recorded,
+            STATE_COUNTERS,
+            |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
+            CONNECTION_WAIT,
+        )
+        .await;
+
+        held.clock.move_forward(DEAF_TIMEOUT);
+        let rebinding = unexpectedly_found_within(NOTHING_MORE_WITHIN, async || {
+            recorded_so_far(&mut recorded)
+                .into_iter()
+                .find(|(name, _fields)| *name == REBINDING)
+        })
+        .await;
+
+        assert!(
+            rebinding.is_none(),
+            "a stopping member started a rebind once the deaf timeout passed"
+        );
         drop(scratch);
     }
 

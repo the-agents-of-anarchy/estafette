@@ -33,8 +33,8 @@ use crate::payload::{
     ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response, sealed_by_any_key,
 };
 use crate::test_waits::{
-    RecordedEvent, next_recorded, next_recorded_among, next_recorded_meeting, next_recorded_within,
-    recorded_events, recorded_until, secret_key, wall_clock_ms,
+    RecordedEvent, found_within, next_recorded, next_recorded_among, next_recorded_meeting,
+    next_recorded_within, recorded_events, recorded_until, secret_key, wall_clock_ms,
 };
 use crate::wire::{
     Addr, Departure, Introduce, IntroduceAck, Payload, Presence, PresenceRequest, ProbeAck,
@@ -1302,6 +1302,82 @@ async fn spec_3_8_a_member_whose_topic_lagged_records_the_failure_and_goes_on_ac
         .filter(|name| [TOPIC_JOINED, REBINDING].contains(name))
         .collect();
     assert_eq!(rejoin_or_rebind, Vec::<&str>::new());
+    running.abort();
+    drop(scratch);
+}
+
+const DEPARTURE_AFTER_THE_LAG_WITHIN: Duration = Duration::from_secs(5);
+const SECOND_FLOOD_RECEIVED_WITHIN: Duration = Duration::from_secs(60);
+const NEIGHBOR_UP: &str = "gossip.neighbor_up";
+const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
+
+#[tokio::test]
+async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_though_it_noted_no_neighbor()
+ {
+    let scratch = Scratch::new("lagged-then-stopped").await;
+    let (report, mut recorded) = recorded_events();
+    let held_loop = idle_presence_loop(
+        &scratch,
+        MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+            .with_clock(frozen_clock(FROZEN_CLOCK_MS))
+            .with_monotonic(StandingClock::standing_now().monotonic())
+            .with_report(report),
+    )
+    .await;
+    let first_witness =
+        Witness::joined_through(WITNESS_SEED, None, held_loop.endpoint.endpoint()).await;
+    broadcast_more_presences_than_the_subscription_holds(&first_witness).await;
+    flood_received_by(&held_loop.gossip).await;
+    let received_before_the_second_flood = held_loop.gossip.metrics().msgs_data_recv.get();
+    let mut second_witness =
+        Witness::joined_through(SECOND_MARKER_SEED, None, held_loop.endpoint.endpoint()).await;
+    let second_flood_size = std::sync::atomic::AtomicU64::new(0);
+    presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
+        second_flood_size.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        second_witness
+            .broadcast_as(THIRD_SEED, presence_of(THIRD_SEED, MARKER_HANDLE, seq))
+            .await;
+    })
+    .await;
+    let awaited = "the second flood received by the member";
+    found_within(SECOND_FLOOD_RECEIVED_WITHIN, awaited, async || {
+        (held_loop.gossip.metrics().msgs_data_recv.get()
+            >= received_before_the_second_flood
+                + second_flood_size.load(std::sync::atomic::Ordering::SeqCst))
+        .then_some(())
+    })
+    .await
+    .unwrap_or_else(|missed| missed.fail_the_test());
+    first_witness.close().await;
+    let state = Arc::clone(&held_loop.state);
+    let running = tokio::spawn(held_loop.run());
+    let (until_the_first_witness_went_down, _fields) = recorded_until(
+        &mut recorded,
+        NEIGHBOR_DOWN,
+        |_fields| true,
+        FAILURE_RECORDED_WITHIN,
+    )
+    .await;
+    let noted = |name: &str| {
+        until_the_first_witness_went_down
+            .iter()
+            .filter(|(recorded_name, _fields)| *recorded_name == name)
+            .count()
+    };
+    assert_eq!(
+        (noted(TOPIC_FAILED), noted(NEIGHBOR_UP)),
+        (1, 1),
+        "the member did not lag past the second witness's coming up"
+    );
+
+    state.start_stopping();
+
+    second_witness
+        .payload_where(DEPARTURE_AFTER_THE_LAG_WITHIN, |payload| {
+            matches!(payload, Payload::Departure(departure) if departure.card == card(FIRST_SEED))
+        })
+        .await
+        .expect("a Departure from the stopped first on the second witness's topic");
     running.abort();
     drop(scratch);
 }
