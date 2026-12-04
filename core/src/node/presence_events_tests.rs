@@ -1311,6 +1311,41 @@ const SECOND_FLOOD_RECEIVED_WITHIN: Duration = Duration::from_secs(60);
 const NEIGHBOR_UP: &str = "gossip.neighbor_up";
 const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
 
+const PRESENCES_BETWEEN_THE_FIRST_WITNESS_READS: usize = 100;
+
+/// Broadcasts from the second witness a flood no subscription holds unread, taking each hundred of it at the first witness before the next, and waits until the first witness has taken every Presence of it, counting each seq once.
+async fn flood_taken_by_the_first_witness(second_witness: &Witness, first_witness: &mut Witness) {
+    let taken = tokio::sync::Mutex::new((first_witness, std::collections::BTreeSet::new()));
+    let sent = std::sync::atomic::AtomicUsize::new(0);
+    let all_sent_taken = async || {
+        let awaited = format!(
+            "{} distinct Presences of the second flood taken by the first witness",
+            sent.load(std::sync::atomic::Ordering::SeqCst)
+        );
+        found_within(SECOND_FLOOD_RECEIVED_WITHIN, &awaited, async || {
+            let mut taken = taken.lock().await;
+            let seqs = taken.0.ready_presence_seqs_of(THIRD_SEED).await;
+            taken.1.extend(seqs);
+            (taken.1.len() >= sent.load(std::sync::atomic::Ordering::SeqCst)).then_some(())
+        })
+        .await
+        .unwrap_or_else(|missed| missed.fail_the_test());
+    };
+    presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
+        second_witness
+            .broadcast_as(THIRD_SEED, presence_of(THIRD_SEED, MARKER_HANDLE, seq))
+            .await;
+        let broadcast = sent
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .saturating_add(1);
+        if broadcast.is_multiple_of(PRESENCES_BETWEEN_THE_FIRST_WITNESS_READS) {
+            all_sent_taken().await;
+        }
+    })
+    .await;
+    all_sent_taken().await;
+}
+
 #[tokio::test]
 async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_though_it_noted_no_neighbor()
  {
@@ -1330,23 +1365,7 @@ async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_t
     flood_received_by(&held_loop.gossip).await;
     let mut second_witness =
         Witness::joined_through(SECOND_MARKER_SEED, None, held_loop.endpoint.endpoint()).await;
-    let last_seq_of_the_second_flood = FROZEN_CLOCK_MS - 1;
-    let awaited = "the last Presence of the second flood taken by the first witness";
-    let ((), handled) = tokio::join!(
-        presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
-            second_witness
-                .broadcast_as(THIRD_SEED, presence_of(THIRD_SEED, MARKER_HANDLE, seq))
-                .await;
-        }),
-        found_within(SECOND_FLOOD_RECEIVED_WITHIN, awaited, async || {
-            first_witness
-                .ready_presence_seqs_of(THIRD_SEED)
-                .await
-                .contains(&last_seq_of_the_second_flood)
-                .then_some(())
-        })
-    );
-    handled.unwrap_or_else(|missed| missed.fail_the_test());
+    flood_taken_by_the_first_witness(&second_witness, &mut first_witness).await;
     first_witness.close().await;
     let state = Arc::clone(&held_loop.state);
     let running = tokio::spawn(held_loop.run());
