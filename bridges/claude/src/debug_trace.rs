@@ -4,18 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use estafette_trace::{
-    BridgeRun, FileTrace, RUN_ID_BYTES, RunId, TraceBounds, TraceDirectory, TraceEffects, TraceStop,
+    BridgeRun, FileTrace, RUN_ID_BYTES, RunId, TraceBounds, TraceDirectory, TraceEffects,
+    TraceStop, Tracing,
 };
 
 use crate::CommandError;
 use crate::event::BridgeEvent;
-
-/// Whether `run` writes the debug trace of its run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Tracing {
-    Debug,
-    NoDebug,
-}
 
 /// What a run's debug trace starts from, built at the composition root and read under `--debug` alone.
 pub struct TraceInputs<'inputs> {

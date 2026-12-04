@@ -34,13 +34,13 @@ use estafette_bridge_claude::session_files::{
 
 use estafette_private_entry::{EntryFacts, ProcessUserUnknown, process_user_id};
 use estafette_trace::{
-    BaseDirectoryUnresolvable, PRODUCT_NAME, Program, ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES,
-    TRACE_DIRECTORY_MAX_BYTES, TRACE_FILE_ROLLOVER_BYTES, TRACE_FRESHNESS,
-    TRACE_RUN_FILE_MAX_BYTES, TraceBounds, TraceClocks, TraceDirectory, TraceEffects, TraceRefused,
-    events_trace_file_name, non_empty_variable, run_name_pattern, xdg_base_directory,
+    BaseDirectoryUnresolvable, BoundsInHelpUnits, DEBUG_FLAG_SUMMARY, PRODUCT_NAME, Program,
+    ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES, TraceBounds, TraceClocks, TraceDirectory, TraceEffects,
+    TraceRefused, Tracing, events_trace_file_name, non_empty_variable, run_name_pattern,
+    xdg_base_directory,
 };
 
-use crate::debug_trace::{DebugTrace, TraceInputs, Tracing};
+use crate::debug_trace::{DebugTrace, TraceInputs};
 use crate::event::{BridgeEvent, FrameIds};
 
 mod debug_trace;
@@ -64,9 +64,6 @@ const RUN_FORM: &str = "run <harness-pid> [--debug | --no-debug]";
 const DEBUG_FLAG: &str = "--debug";
 const NO_DEBUG_FLAG: &str = "--no-debug";
 const HELP_FLAG: &str = "--help";
-const BYTES_PER_MEBIBYTE: u64 = 1_048_576;
-const MEBIBYTES_PER_GIBIBYTE: u64 = 1024;
-const SECONDS_PER_MINUTE: u64 = 60;
 const SECURE_RANDOM_DEVICE: &str = "/dev/urandom";
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -123,13 +120,14 @@ fn trace_skip_hint() -> String {
 /// The help of `run`: what it does, reads, writes and refuses, and what its debug trace writes, where, that it is safe to post, and its bounds.
 fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
+    let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_PROGRAM} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. Exits 0 at once when another bridge already serves the session.\n\n{DEBUG_FLAG}     Write the debug trace of this run, the default until v1.0.0. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_PROGRAM} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. Exits 0 at once when another bridge already serves the session.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
         directory = TraceDirectory::described(),
-        rollover_mib = TRACE_FILE_ROLLOVER_BYTES / BYTES_PER_MEBIBYTE,
-        run_file_mib = TRACE_RUN_FILE_MAX_BYTES / BYTES_PER_MEBIBYTE,
-        directory_gib = TRACE_DIRECTORY_MAX_BYTES / BYTES_PER_MEBIBYTE / MEBIBYTES_PER_GIBIBYTE,
-        freshness_minutes = TRACE_FRESHNESS.as_secs() / SECONDS_PER_MINUTE,
+        rollover_mib = bounds.rollover_mib,
+        run_file_mib = bounds.run_file_mib,
+        directory_gib = bounds.directory_gib,
+        freshness_minutes = bounds.freshness_minutes,
     )
 }
 
