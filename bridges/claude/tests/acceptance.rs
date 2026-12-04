@@ -959,3 +959,53 @@ fn spec_3_3_the_bridge_refuses_a_missing_ancestor_under_a_umask_that_strips_the_
         )
     );
 }
+
+const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
+const CONFIG_BASE_UNDER_HOME: &str = ".config";
+
+#[test]
+fn spec_3_3_the_bridge_creates_the_config_directory_under_the_home_when_no_config_base_is_set() {
+    let fixture = Fixture::new().unwrap();
+    let home = fixture.root.join("home");
+
+    let output = fixture
+        .bridge()
+        .env_remove("XDG_CONFIG_HOME")
+        .args(["run", &exited_harness_pid().unwrap(), "--no-debug"])
+        .output()
+        .unwrap();
+
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{errors}");
+    let config_directory = home.join(CONFIG_BASE_UNDER_HOME).join("estafette");
+    assert_eq!(
+        mode_of(&config_directory).unwrap(),
+        PRIVATE_DIRECTORY_MODE,
+        "{}",
+        config_directory.display()
+    );
+}
+
+#[test]
+fn spec_3_3_the_bridge_keeps_its_state_files_in_the_system_temporary_directory_when_none_is_set() {
+    let fixture = Fixture::new().unwrap();
+    let harness_pid = exited_harness_pid().unwrap();
+    let count_file = dropped_frames_path(
+        Path::new(SYSTEM_TEMPORARY_DIRECTORY),
+        Pid(harness_pid.parse().unwrap()),
+    );
+
+    let output = fixture
+        .bridge()
+        .env_remove("TMPDIR")
+        .env_remove("XDG_RUNTIME_DIR")
+        .args(["run", &harness_pid, "--no-debug"])
+        .output()
+        .unwrap();
+
+    let errors = String::from_utf8(output.stderr).unwrap();
+    let count = fs::read_to_string(&count_file);
+    drop(fs::remove_file(&count_file));
+    assert_eq!(output.status.code(), Some(0), "{errors}");
+    assert_eq!(count.unwrap(), "0 0 0", "{errors}");
+}
