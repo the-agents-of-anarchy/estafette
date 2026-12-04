@@ -207,6 +207,11 @@ impl Rebinding {
         self.neighbors.clear();
     }
 
+    /// Whether the topic holds any gossip neighbor.
+    pub(super) fn has_neighbor(&self) -> bool {
+        !self.neighbors.is_empty()
+    }
+
     /// Whether any of the members is a gossip neighbor.
     pub(super) fn has_neighbor_among(&self, members: &[EndpointId]) -> bool {
         members.iter().any(|member| self.neighbors.contains(member))

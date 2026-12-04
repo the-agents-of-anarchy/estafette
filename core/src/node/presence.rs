@@ -476,6 +476,13 @@ enum InboxWatch {
     Gone,
 }
 
+/// Whether the Departure of a stop waits for the topic's first neighbor, because the topic had none when the stop was taken.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DepartureHold {
+    Released,
+    UntilFirstNeighbor,
+}
+
 /// What woke the presence loop.
 enum Wake {
     Topic(Option<Result<GossipEvent, GossipError>>),
@@ -516,6 +523,7 @@ struct PresenceLoop {
     relay_loss: RelayLossWatch,
     known_hosts: Arc<KnownHosts>,
     rebinding: Rebinding,
+    departure_hold: DepartureHold,
     fill_probe_nonce: ProbeNonceSource,
     monotonic: MonotonicClock,
     report: RunRecord,
@@ -572,6 +580,7 @@ impl PresenceLoop {
             relay_loss: RelayLossWatch::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
             rebinding: Rebinding::new(subscribed, effects.probe_relay),
+            departure_hold: DepartureHold::Released,
             fill_probe_nonce: effects.fill_probe_nonce,
             monotonic: effects.monotonic,
             report: effects.report,
@@ -667,6 +676,7 @@ impl PresenceLoop {
             GossipEvent::JoinTimedOut => self.take_join_timeout().await,
             GossipEvent::NeighborUp(node) => {
                 self.rebinding.neighbor_up(node);
+                self.broadcast_held_departure(now_ms).await;
                 let effects = self.state.rows.take_neighbor_up(node, now_ms);
                 self.perform(effects).await;
             }
@@ -883,8 +893,29 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Broadcasts the Departure and announces nothing after it, then records the stop's counters.
+    /// Broadcasts the Departure when the topic holds a neighbor and holds it for the first neighbor otherwise, announcing nothing after it, then records the stop's counters.
     async fn depart(&mut self, now_ms: u64) {
+        if self.rebinding.has_neighbor() {
+            self.broadcast_departure(now_ms).await;
+        } else {
+            self.departure_hold = DepartureHold::UntilFirstNeighbor;
+        }
+        self.record_state(SnapshotMoment::Stop);
+    }
+
+    /// Broadcasts the Departure the stop held for the topic's first neighbor, once, when one has come up.
+    async fn broadcast_held_departure(&mut self, now_ms: u64) {
+        match self.departure_hold {
+            DepartureHold::UntilFirstNeighbor => {
+                self.departure_hold = DepartureHold::Released;
+                self.broadcast_departure(now_ms).await;
+            }
+            DepartureHold::Released => {}
+        }
+    }
+
+    /// Broadcasts this node's Departure with the next seq.
+    async fn broadcast_departure(&self, now_ms: u64) {
         let seq = self.announcer.next_seq(now_ms);
         self.broadcast(Payload::Departure(Departure {
             v: Version::CURRENT,
@@ -894,7 +925,6 @@ impl PresenceLoop {
             sig: ZERO_SIGNATURE,
         }))
         .await;
-        self.record_state(SnapshotMoment::Stop);
     }
 
     /// Records the socket and gossip counters at the moment, and takes the next snapshot the state snapshot interval later.
@@ -1916,6 +1946,25 @@ pub(super) mod tests {
                 .broadcast(&secret_key(signer_seed), payload)
                 .await
                 .unwrap();
+        }
+
+        /// Broadcasts the witness's own Presence with the address it is reached at, so a member hearing it holds the witness Online with that address.
+        pub(in crate::node) async fn announce_itself(&self, seed: u8, handle: &str) {
+            self.broadcast_as(
+                seed,
+                Payload::Presence(Presence {
+                    v: Version::CURRENT,
+                    card: card(seed),
+                    handle: handle.to_owned(),
+                    public: WITNESS_PUBLIC.to_vec(),
+                    attached: false,
+                    addr: wire_addr(&self.address()),
+                    seq: wall_clock_ms(),
+                    mac: ZERO_MAC,
+                    sig: ZERO_SIGNATURE,
+                }),
+            )
+            .await;
         }
 
         /// Broadcasts a Presence of the marker card, which no member has met.
