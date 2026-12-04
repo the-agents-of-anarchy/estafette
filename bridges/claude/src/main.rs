@@ -1106,6 +1106,7 @@ mod tests {
     use super::*;
     use estafette_bridge_claude::discover::ProcessEntry;
     use estafette_private_entry::EntryKind;
+    use estafette_trace_reader::stopped_trace_lines_of;
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -3339,11 +3340,7 @@ mod tests {
 
         let (status, written) = run_serving_on_a_clock_only_its_waits_move(&probe, Tracing::Debug);
 
-        let events: Vec<serde_json::Value> = fs::read_to_string(probe.events_file())
-            .expect("events file")
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("one JSON object a line"))
-            .collect();
+        let events = stopped_trace_lines_of(&probe.events_file()).expect("events file");
         assert_eq!(status, ExitCode::SUCCESS);
         assert_eq!(
             written,
@@ -3355,34 +3352,21 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .map(|line| (line["event"].clone(), line["mono_ms"].clone()))
+                .map(|line| (line.event.as_str(), line.mono_ms.0))
                 .collect::<Vec<_>>(),
             [
-                ("process.started".into(), 0.into()),
-                ("permission_class.unreadable".into(), 0.into()),
+                ("process.started", 0),
+                ("permission_class.unreadable", 0),
+                (SPEC_ALIVE_EVENT, SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS),
                 (
-                    SPEC_ALIVE_EVENT.into(),
-                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS.into()
-                ),
-                (
-                    SPEC_ALIVE_EVENT.into(),
-                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS
-                        .saturating_mul(2)
-                        .into()
+                    SPEC_ALIVE_EVENT,
+                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS.saturating_mul(2)
                 ),
             ]
         );
-        for alive in events
-            .iter()
-            .filter(|line| line["event"] == SPEC_ALIVE_EVENT)
-        {
+        for alive in events.iter().filter(|line| line.event == SPEC_ALIVE_EVENT) {
             assert_eq!(
-                alive
-                    .as_object()
-                    .expect("an object")
-                    .keys()
-                    .map(String::as_str)
-                    .collect::<BTreeSet<&str>>(),
+                alive.keys().collect::<BTreeSet<&str>>(),
                 BTreeSet::from(["v", "run", "n", "mono_ms", "wall_ms", "event"]),
                 "{alive}"
             );
@@ -3468,35 +3452,23 @@ mod tests {
             },
         );
 
-        let deliveries_and_alive_lines: Vec<(serde_json::Value, serde_json::Value)> =
-            fs::read_to_string(probe.events_file())
-                .expect("events file")
-                .lines()
-                .map(|line| {
-                    serde_json::from_str::<serde_json::Value>(line).expect("one JSON object a line")
-                })
-                .filter(|line| {
-                    line["event"] == SPEC_ALIVE_EVENT || line["event"] == SPEC_NOTICE_WRITTEN_EVENT
-                })
-                .map(|line| (line["event"].clone(), line["mono_ms"].clone()))
-                .collect();
+        let events = stopped_trace_lines_of(&probe.events_file()).expect("events file");
+        let deliveries_and_alive_lines: Vec<(&str, u64)> = events
+            .iter()
+            .filter(|line| {
+                line.event == SPEC_ALIVE_EVENT || line.event == SPEC_NOTICE_WRITTEN_EVENT
+            })
+            .map(|line| (line.event.as_str(), line.mono_ms.0))
+            .collect();
         assert_eq!(status, ExitCode::SUCCESS);
         assert_eq!(
             deliveries_and_alive_lines,
             [
+                (SPEC_ALIVE_EVENT, SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS),
+                (SPEC_NOTICE_WRITTEN_EVENT, FRAME_DELIVERED_AT_MS),
                 (
-                    SPEC_ALIVE_EVENT.into(),
-                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS.into()
-                ),
-                (
-                    SPEC_NOTICE_WRITTEN_EVENT.into(),
-                    FRAME_DELIVERED_AT_MS.into()
-                ),
-                (
-                    SPEC_ALIVE_EVENT.into(),
-                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS
-                        .saturating_mul(2)
-                        .into()
+                    SPEC_ALIVE_EVENT,
+                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS.saturating_mul(2)
                 ),
             ]
         );
