@@ -182,6 +182,7 @@ fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_e
 }
 
 const MISSING_VARIABLE_EXIT_CODE: i32 = 1;
+const START_REFUSED_EXIT_CODE: i32 = 1;
 const FIRST_STAGING_SUFFIX: &str = ".0.staging";
 const EARLIER_BRIDGE_LEFTOVER: &str = "left by a bridge that died while writing";
 
@@ -854,20 +855,7 @@ struct StartUnderUmask {
     created_modes: Vec<(PathBuf, u32)>,
 }
 
-fn start_bridge_under_umask(umask: &str) -> io::Result<StartUnderUmask> {
-    let fixture = Fixture::new()?;
-    let config = config_directory_of(&fixture);
-    let traces = fixture.traces_directory()?;
-    let data_base = traces
-        .parent()
-        .ok_or_else(|| io::Error::other("the trace directory has no parent"))?
-        .to_path_buf();
-    let config_base = config
-        .parent()
-        .ok_or_else(|| io::Error::other("the config directory has no parent"))?;
-    for parent in [config_base, fixture.data_home().as_path()] {
-        fs::create_dir_all(parent)?;
-    }
+fn bridge_under_umask(fixture: &Fixture, umask: &str) -> io::Result<Command> {
     let configured = fixture.bridge();
     let mut under_umask = Command::new("sh");
     under_umask
@@ -885,8 +873,24 @@ fn start_bridge_under_umask(umask: &str) -> io::Result<StartUnderUmask> {
                 .filter_map(|(name, value)| value.map(|value| (name, value))),
         )
         .current_dir(&fixture.root);
+    Ok(under_umask)
+}
 
-    let output = under_umask.output()?;
+fn start_bridge_under_umask(umask: &str) -> io::Result<StartUnderUmask> {
+    let fixture = Fixture::new()?;
+    let config = config_directory_of(&fixture);
+    let traces = fixture.traces_directory()?;
+    let data_base = traces
+        .parent()
+        .ok_or_else(|| io::Error::other("the trace directory has no parent"))?
+        .to_path_buf();
+    let config_base = config
+        .parent()
+        .ok_or_else(|| io::Error::other("the config directory has no parent"))?;
+    for parent in [config_base, fixture.data_home().as_path()] {
+        fs::create_dir_all(parent)?;
+    }
+    let output = bridge_under_umask(&fixture, umask)?.output()?;
 
     let created_modes = [config, data_base, traces]
         .into_iter()
@@ -933,4 +937,25 @@ fn spec_3_3_the_bridge_creates_its_directories_private_under_a_umask_that_strips
     let start = start_bridge_under_umask(STRIPS_OWNER_SEARCH_AND_ALL_OTHER_ACCESS_UMASK).unwrap();
 
     assert_started_with_private_directories(&start, STRIPS_OWNER_SEARCH_AND_ALL_OTHER_ACCESS_UMASK);
+}
+
+#[test]
+fn spec_3_3_the_bridge_refuses_a_missing_ancestor_under_a_umask_that_strips_the_owners_search_bit()
+{
+    let fixture = Fixture::new().unwrap();
+
+    let output = bridge_under_umask(&fixture, STRIPS_OWNER_SEARCH_AND_ALL_OTHER_ACCESS_UMASK)
+        .unwrap()
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(START_REFUSED_EXIT_CODE));
+    let data_base = fixture.traces_directory().unwrap();
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!(
+            "cannot create the trace directory {}: Permission denied (os error 13); run with --no-debug to write no trace\n",
+            data_base.parent().unwrap().display()
+        )
+    );
 }
