@@ -221,16 +221,19 @@ mod tests {
     use crate::node::direct_requests::{DirectOutcome, RequestCause};
     use crate::node::presence::tests::{
         DUPLICATE_KEY_PUBLIC, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, INTEGER_PAST_64_BITS_PUBLIC,
-        INTRODUCE_ROUND_TRIP, Member, MemberPlan, PAYLOAD_WAIT, SECOND_HANDLE, SECOND_PUBLIC,
+        INTRODUCE_ROUND_TRIP, Member, MemberPlan, PAYLOAD_WAIT, PEER, SECOND_HANDLE, SECOND_PUBLIC,
         SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_SEED, WITNESS_HANDLE,
         WITNESS_SEED, Witness, bind, card, direct_answer_after, inbox_frames, keys, listed_within,
-        message_to, settled_direct_answers, start_members, start_members_reaching, start_pair,
-        start_third_through_second, status_within,
+        message_to, settled_direct_answers, short_peer_id, start_members, start_members_reaching,
+        start_pair, start_third_through_second, status_within,
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
     use crate::stream_items::StreamExt;
-    use crate::test_waits::{PROBE_NONCE, found_within, secret_key, wall_clock_ms};
+    use crate::test_waits::{
+        PROBE_NONCE, found_within, next_recorded_meeting, recorded_events, secret_key,
+        wall_clock_ms,
+    };
     use crate::wire::{
         Addr, Departure, EncodeError, Introduce, IntroduceAck, Payload, ProbeAck, Request,
         Response, WIRE_LIMIT_BYTES,
@@ -250,12 +253,20 @@ mod tests {
         Stopping,
     }
 
+    /// What the first member shows once it has applied the answer to the Introduce its peer's Message called for.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum IntroduceApplied {
+        LookupRefreshed,
+        PeerSetUnreachable,
+        ChangedNothing,
+    }
+
     impl PeerPhase {
-        /// How a peer in this phase answers the Introduce a member sends it: a serving peer acknowledges it, a stopping one refuses it.
-        fn introduce_answered(self) -> DirectOutcome {
+        /// What a member shows once it has applied the answer of a peer in this phase to its Introduce: a serving peer's refreshes the lookup, a stopping one's refusal sets the peer unreachable.
+        fn introduce_applied(self) -> IntroduceApplied {
             match self {
-                Self::Serving => DirectOutcome::Acknowledged,
-                Self::Stopping => DirectOutcome::Failed,
+                Self::Serving => IntroduceApplied::LookupRefreshed,
+                Self::Stopping => IntroduceApplied::PeerSetUnreachable,
             }
         }
     }
@@ -361,22 +372,29 @@ mod tests {
                     endpoint,
                 )
             },
-            phase.introduce_answered(),
+            phase.introduce_applied(),
         )
         .await
     }
 
-    /// The first member, listing the peer after the peer's Message, once it has applied the answer of the outcome to the Introduce that Message called for.
+    const LOOKUP_REPLACED: &str = "peers.lookup_replaced";
+
+    /// The first member, listing the peer after the peer's Message, once it shows what the applied answer to the Introduce that Message called for leaves.
     async fn first_member_listing_a_peer_served_by<H: ProtocolHandler>(
         scratch: &Scratch,
         server_at: impl FnOnce(Addr, &NodeEndpoint) -> H,
-        introduce_answered: DirectOutcome,
+        introduce_applied: IntroduceApplied,
     ) -> (Member, ScriptedPeer) {
         let endpoint = bind(WITNESS_SEED).await;
         let peer_address = endpoint.endpoint().addr();
+        let (record, mut recorded) = recorded_events();
         let mut members = start_members_reaching(
             scratch,
-            vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).reaching(&[WITNESS_SEED])],
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .reaching(&[WITNESS_SEED])
+                    .with_report(record),
+            ],
             &[(WITNESS_SEED, peer_address)],
         )
         .await;
@@ -405,8 +423,12 @@ mod tests {
             sender: card(WITNESS_SEED),
             id: introduction.id,
         };
-        let introduce_answers_before =
-            settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
+        let introduce_answers_before = match introduce_applied {
+            IntroduceApplied::ChangedNothing => {
+                settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await
+            }
+            IntroduceApplied::LookupRefreshed | IntroduceApplied::PeerSetUnreachable => 0,
+        };
         assert!(
             introducing
                 .send_message(member.endpoint.id(), introduction)
@@ -420,16 +442,40 @@ mod tests {
             _router: router,
         };
         peer.connections_after_first().await;
-        direct_answer_after(
-            &member,
-            WITNESS_SEED,
-            DirectContact::Introduce,
-            introduce_answers_before,
-            introduced_by,
-            introduce_answered,
-            INTRODUCE_ROUND_TRIP,
-        )
-        .await;
+        match introduce_applied {
+            IntroduceApplied::LookupRefreshed => {
+                next_recorded_meeting(
+                    &mut recorded,
+                    LOOKUP_REPLACED,
+                    |fields| fields.contains(&(PEER, short_peer_id(WITNESS_SEED))),
+                    INTRODUCE_ROUND_TRIP,
+                )
+                .await;
+            }
+            IntroduceApplied::PeerSetUnreachable => {
+                status_within(
+                    &member,
+                    WITNESS_SEED,
+                    "peer set unreachable by the refused Introduce its Message called for",
+                    |status| status == Status::Unreachable,
+                    INTRODUCE_ROUND_TRIP,
+                )
+                .await
+                .unwrap_or_else(|missed| missed.fail_the_test());
+            }
+            IntroduceApplied::ChangedNothing => {
+                direct_answer_after(
+                    &member,
+                    WITNESS_SEED,
+                    DirectContact::Introduce,
+                    introduce_answers_before,
+                    introduced_by,
+                    DirectOutcome::Acknowledged,
+                    INTRODUCE_ROUND_TRIP,
+                )
+                .await;
+            }
+        }
         (member, peer)
     }
 
@@ -803,7 +849,7 @@ mod tests {
         let (first, peer) = first_member_listing_a_peer_served_by(
             &scratch,
             |addr, _endpoint| AckingAnotherMessageId { addr },
-            DirectOutcome::Acknowledged,
+            IntroduceApplied::LookupRefreshed,
         )
         .await;
 
@@ -863,7 +909,7 @@ mod tests {
                         endpoint,
                     )
                 },
-                PeerPhase::Serving.introduce_answered(),
+                IntroduceApplied::ChangedNothing,
             )
             .await;
 
