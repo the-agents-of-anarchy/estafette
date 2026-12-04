@@ -198,6 +198,7 @@ fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_
         String::from_utf8(output.stderr).unwrap(),
         "HOME is not set\n"
     );
+    assert!(!fixture.root.join(common::CONFIG_HOME).exists());
 }
 
 const WINDOW_ENDS_WALL_MS: u64 = 1_763_400_000_123;
