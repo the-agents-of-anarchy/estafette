@@ -11,7 +11,9 @@ use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
-use crate::cli::cards::{CardRegistryReader, RegistryArgs, card_files_in, card_name_of};
+use crate::cli::cards::{
+    CardRegistryReader, FileTextReader, RegistryArgs, card_files_in, card_name_of,
+};
 use crate::cli::lines::tab_separated_line;
 use crate::cli::observer::{
     self, Interruption, Observation, ObserverCommandError, ObserverEffects,
@@ -331,7 +333,7 @@ fn sidecars_verdict(
 }
 
 async fn known_relays_verdict(
-    filesystem: &(impl CardRegistryReader + Sync),
+    filesystem: &(impl FileTextReader + Sync),
     config_path: &Path,
     probe_relay: &RelayProbe,
     clock: &dyn MonotonicTime,
@@ -357,7 +359,7 @@ async fn known_relays_verdict(
 }
 
 fn known_relays(
-    filesystem: &impl CardRegistryReader,
+    filesystem: &impl FileTextReader,
     config_path: &Path,
 ) -> Result<BTreeSet<RelayUrl>, KnownRelaysUnreadable> {
     let config = NetworkConfig::from_read(config_path, filesystem.read_text(config_path))
