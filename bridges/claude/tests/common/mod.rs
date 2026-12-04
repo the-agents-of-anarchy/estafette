@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use estafette_trace::{Program, TraceDirectory, TraceFileKind, trace_file_of};
+use estafette_trace_reader::{WallMs, WritingProcess, parse_trace_lines};
 use serde_json::{Value, json};
 
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
@@ -28,8 +29,6 @@ pub const CONFIG_HOME: &str = "config";
 const DATA_HOME: &str = "data";
 const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
 pub const BRIDGE_ALIVE_EVENT: &str = "process.alive";
-const EVENT_KEY: &str = "event";
-const WALL_MS_KEY: &str = "wall_ms";
 const RUN_NAME_SEPARATOR: char = '-';
 const SETTINGS_FILE: &str = "settings.json";
 const MESSAGING_SOCKET_FILE: &str = "messaging.sock";
@@ -234,7 +233,7 @@ pub fn bridge_alive_line_stamped_from(traces: &Path, window_ends: SystemTime) ->
     for entry in fs::read_dir(traces)? {
         let path = entry?.path();
         if is_bridge_events_file(&path)
-            && holds_alive_line_stamped_from(&fs::read(&path)?, window_ends)
+            && holds_alive_line_stamped_from(&fs::read(&path)?, window_ends)?
         {
             return Ok(true);
         }
@@ -253,18 +252,19 @@ fn is_bridge_events_file(path: &Path) -> bool {
         })
 }
 
-/// Whether the events file's bytes hold an alive line stamped on the wall clock at or after `window_ends`, passing over the zeros a live file is sized ahead with.
-fn holds_alive_line_stamped_from(events: &[u8], window_ends: SystemTime) -> bool {
-    String::from_utf8_lossy(events)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|line| line.get(EVENT_KEY) == Some(&Value::from(BRIDGE_ALIVE_EVENT)))
-        .filter_map(|line| line.get(WALL_MS_KEY).and_then(Value::as_u64))
-        .any(|wall_ms| {
+/// Whether the events file's bytes hold an alive line stamped on the wall clock at or after `window_ends`, passing over the zeros a live file is sized ahead with and refusing a line that is no trace line.
+fn holds_alive_line_stamped_from(events: &[u8], window_ends: SystemTime) -> io::Result<bool> {
+    let lines = parse_trace_lines(events, WritingProcess::MayStillBeWriting)
+        .map_err(|failure| io::Error::other(failure.to_string()))?;
+    Ok(lines
+        .iter()
+        .filter(|line| line.event == BRIDGE_ALIVE_EVENT)
+        .any(|line| {
+            let WallMs(wall_ms) = line.wall_ms;
             UNIX_EPOCH
                 .checked_add(Duration::from_millis(wall_ms))
                 .is_some_and(|stamped| stamped >= window_ends)
-        })
+        }))
 }
 
 fn forward_json_lines(source: impl std::io::Read + Send + 'static) -> Receiver<MemberLine> {
