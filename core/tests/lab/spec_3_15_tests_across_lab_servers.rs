@@ -23,9 +23,7 @@ use crate::lab_machine::{LabMachine, traces_directory_of_latest_member};
 use crate::lab_server::LabServer;
 use crate::live_host::live_host_to_itself;
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{
-    HANDLE_KEY, INIT_TOOL, McpServer, ONLINE, RESULT_KEY, call_succeeded, init_arguments, online,
-};
+use crate::mcp_server::{INIT_TOOL, McpServer, RESULT_KEY, call_succeeded, init_arguments, online};
 use crate::member_transport_events::{
     acknowledged_message_rode_a_relay_path, message_rode_a_relay_path, no_member_rebound,
     relay_added_within,
@@ -36,9 +34,9 @@ use crate::relay_placement::placement_held;
 use crate::scratch_machine::{Card, ScratchMachine};
 use crate::server_member::ServerMember;
 use crate::tail::{
-    COLUMN_SEPARATOR, INFRASTRUCTURE_KIND, PRESENCE_ADDR_COLUMN, PRESENCE_CARD_COLUMN,
-    PRESENCE_KIND, PRESENCE_SEQ_COLUMN, RECORD_HOST_COLUMN, RECORD_TS_COLUMN, Tail,
-    announced_relays, columns_of_kind, columns_of_presence_of, peer_lines_fault,
+    ATTACHED_KEY, INFRASTRUCTURE_KIND, PRESENCE_ADDR_COLUMN, PRESENCE_CARD_COLUMN, PRESENCE_KIND,
+    PRESENCE_SEQ_COLUMN, RECORD_HOST_COLUMN, RECORD_TS_COLUMN, Tail, announced_relays,
+    columns_of_kind, columns_of_presence_of, online_peer_line_of, peer_lines_fault,
 };
 use crate::time_passing::{wait_for_time_to_pass, wall_after};
 use crate::timed_step::timed;
@@ -54,10 +52,6 @@ const BOB: &str = "bob";
 const CID: &str = "cid";
 /// The handle bases of the three members a test starts on this machine.
 const TRIO: [&str; 3] = [AMY, BOB, CID];
-/// The key of a peers entry and of a send result saying whether the peer's inbox socket has a client (spec 3.10).
-const ATTACHED_KEY: &str = "attached";
-/// The key of a peers entry holding the peer's public mapping (spec 3.10).
-const PUBLIC_KEY: &str = "public";
 /// The key of the init tool's result holding the inbox socket's path (spec 3.10).
 const INBOX_PATH_KEY: &str = "inbox_path";
 /// The key of a send result holding the message id (spec 3.10).
@@ -82,17 +76,6 @@ const SPEC_DELIVERED_WITHIN_OF_THE_KILL: Duration = Duration::from_secs(60);
 const SPEC_MOST_REBINDS_AFTER_THE_KILL: usize = 1;
 /// How soon after its own first Presence a new member must list every present member, in milliseconds (spec 3.15 test 25, the observer wait of spec 3.14).
 const SPEC_OBSERVER_WAIT_MS: u64 = 3000;
-
-/// The line `show-peers` prints for a peer the peers tool lists online: handle, status, attached and public, tab-separated (spec 3.13).
-fn online_peer_line_of(listed: &Value) -> String {
-    [
-        listed[HANDLE_KEY].as_str().unwrap().to_owned(),
-        ONLINE.to_owned(),
-        listed[ATTACHED_KEY].as_bool().unwrap().to_string(),
-        listed[PUBLIC_KEY].to_string(),
-    ]
-    .join(&COLUMN_SEPARATOR.to_string())
-}
 
 /// Spec 3.15 test 15: `show-peers` on this machine, which runs no session, lists online the members on the two lab servers, idle since they met, exits with status 0 and prints their two lines whole on standard output and no other line.
 #[test]

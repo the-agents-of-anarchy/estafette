@@ -28,8 +28,10 @@ const DESCRIPTION_ARGUMENT: &str = "description";
 const TAIL_COMMAND: &str = "tail";
 /// The flag that keeps a command from writing a trace (spec/observability.md decision 3).
 const NO_DEBUG_FLAG: &str = "--no-debug";
-/// The word every announcement and file of a trace carries.
+/// The word every announcement and file of a trace carries, looked for on standard error alone.
 const TRACE_WORD: &str = "trace";
+/// How a command opens the line that announces its trace files on standard error (`Trace::announcement` in `core/src/trace/mod.rs`), looked for on standard output with the trace directory's own path.
+const TRACE_ANNOUNCEMENT_START: &str = "writing the debug trace:";
 /// The directory under a fresh scratch directory that holds the file `tail`'s standard error is written to.
 const STANDARD_ERROR_DIRECTORY: &str = "tail-standard-error";
 /// The file `tail`'s standard error is written to.
@@ -88,28 +90,47 @@ fn lines_until_presence_of(tail: &Tail, member: &DescribedMember) -> Vec<String>
 /// Requires the presence line to hold, in each of its ten columns, what the member's presence holds: its card, handle, description and no inbox client.
 #[track_caller]
 fn assert_presence_whole(line: &str, member: &DescribedMember) {
-    let presence = printed_presence(line).unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(
-        (
-            presence.card,
-            presence.handle,
-            presence.public,
-            presence.attached
-        ),
-        (
-            member.card_key(),
-            member.handle.clone(),
-            printed_public(),
+        presence_fault(
+            line,
+            &member.card_key(),
+            &member.handle,
+            &printed_public(),
             false
         ),
-        "{line}"
+        Ok(())
     );
 }
 
-/// The lines of the text that name a trace.
-fn lines_naming_a_trace(text: &str) -> Vec<&str> {
+/// Whether the presence line is well formed and holds the card, handle, public and attached flag given, the refusal naming what differs when it does not.
+fn presence_fault(
+    line: &str,
+    card: &str,
+    handle: &str,
+    public: &str,
+    attached: bool,
+) -> Result<(), String> {
+    let presence = printed_presence(line)?;
+    let printed = (
+        presence.card.as_str(),
+        presence.handle.as_str(),
+        presence.public.as_str(),
+        presence.attached,
+    );
+    let expected = (card, handle, public, attached);
+    if printed == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "the presence line holds (card, handle, public, attached) {printed:?} where the member's are {expected:?}: {line}"
+        ))
+    }
+}
+
+/// The lines of the text that hold any of the markers.
+fn lines_naming_any<'text>(text: &'text str, markers: &[&str]) -> Vec<&'text str> {
     text.lines()
-        .filter(|line| line.contains(TRACE_WORD))
+        .filter(|line| markers.iter().any(|marker| line.contains(marker)))
         .collect()
 }
 
@@ -190,16 +211,21 @@ mod on_the_live_network {
         let exit = timed("tail --no-debug interrupted", || tail.interrupted_exit());
 
         assert_presence_whole(printed.last().unwrap(), &member);
+        let directory = observer.observer_traces_directory();
+        let directory_text = directory.to_string_lossy();
         assert_eq!(
-            lines_naming_a_trace(&printed.join("\n")),
+            lines_naming_any(
+                &printed.join("\n"),
+                &[&directory_text, TRACE_ANNOUNCEMENT_START]
+            ),
             Vec::<&str>::new()
         );
         let standard_error = fs::read_to_string(&standard_error_file).unwrap();
-        assert_eq!(lines_naming_a_trace(&standard_error), Vec::<&str>::new());
         assert_eq!(
-            no_trace_directory_fault(&observer.observer_traces_directory()),
-            Ok(())
+            lines_naming_any(&standard_error, &[TRACE_WORD]),
+            Vec::<&str>::new()
         );
+        assert_eq!(no_trace_directory_fault(&directory), Ok(()));
         assert_exited_in_success(exit);
     }
 }
@@ -208,20 +234,111 @@ mod on_the_live_network {
 mod fixtures {
     use super::*;
 
+    const CARD: &str = "abababababababababababababababababababababababababababababababab";
+    const MAC: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    const SIGNATURE: &str = "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\
+                             fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe";
+    const HANDLE: &str = "amy7";
+    const PUBLIC: &str = r#"{"description":"d"}"#;
+    const ADDR: &str = r#"{"relays":["https://relay.example/"],"direct":[]}"#;
+
+    fn presence_line(card: &str, handle: &str, public: &str, attached: bool) -> String {
+        [
+            "presence",
+            "1",
+            card,
+            handle,
+            public,
+            &attached.to_string(),
+            ADDR,
+            "3",
+            MAC,
+            SIGNATURE,
+        ]
+        .join("\t")
+    }
+
     #[test]
-    fn spec_3_13_a_text_with_a_line_naming_a_trace_yields_that_line_alone() {
-        let text = "presence\t1\twriting the debug trace: a and b\nsecond line\n";
+    fn spec_3_13_a_presence_line_holding_the_members_card_handle_public_and_attached_has_no_fault()
+    {
+        let line = presence_line(CARD, HANDLE, PUBLIC, false);
+
+        assert_eq!(presence_fault(&line, CARD, HANDLE, PUBLIC, false), Ok(()));
+    }
+
+    #[test]
+    fn spec_3_13_a_presence_line_of_another_card_is_a_fault() {
+        let other = "babababababababababababababababababababababababababababababababa";
+        let line = presence_line(other, HANDLE, PUBLIC, false);
+
+        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+    }
+
+    #[test]
+    fn spec_3_13_a_presence_line_of_another_handle_is_a_fault() {
+        let line = presence_line(CARD, "bob7", PUBLIC, false);
+
+        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+    }
+
+    #[test]
+    fn spec_3_13_a_presence_line_of_another_public_is_a_fault() {
+        let line = presence_line(CARD, HANDLE, "{}", false);
+
+        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+    }
+
+    #[test]
+    fn spec_3_13_a_presence_line_with_the_other_attached_flag_is_a_fault() {
+        let line = presence_line(CARD, HANDLE, PUBLIC, true);
+
+        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+    }
+
+    #[test]
+    fn spec_3_13_a_line_that_is_no_presence_line_is_a_fault() {
+        assert!(presence_fault("presence\t1\tabab", CARD, HANDLE, PUBLIC, false).is_err());
+    }
+
+    #[test]
+    fn observability_decision_3_a_standard_output_line_naming_the_trace_directory_or_the_announcement_is_found()
+     {
+        let text = format!(
+            "presence\t1\n{TRACE_ANNOUNCEMENT_START} a and b\ninfrastructure\t/d/estafette/traces/x\n"
+        );
 
         assert_eq!(
-            lines_naming_a_trace(text),
-            vec!["presence\t1\twriting the debug trace: a and b"]
+            lines_naming_any(&text, &["/d/estafette/traces", TRACE_ANNOUNCEMENT_START]),
+            vec![
+                format!("{TRACE_ANNOUNCEMENT_START} a and b"),
+                "infrastructure\t/d/estafette/traces/x".to_owned()
+            ]
         );
     }
 
     #[test]
-    fn spec_3_13_a_text_naming_no_trace_yields_no_line() {
+    fn observability_decision_3_a_correct_host_line_with_the_letters_of_trace_in_a_column_is_not_found()
+     {
+        let line = "infrastructure\t1\thost\thttps://traceroute.example/\t{}\t7";
+
         assert_eq!(
-            lines_naming_a_trace("presence\t1\nthe tail ended\n"),
+            lines_naming_any(line, &["/d/estafette/traces", TRACE_ANNOUNCEMENT_START]),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn observability_decision_3_a_standard_error_line_with_the_word_trace_is_found() {
+        assert_eq!(
+            lines_naming_any("first\nwriting the debug trace: a\n", &[TRACE_WORD]),
+            vec!["writing the debug trace: a"]
+        );
+    }
+
+    #[test]
+    fn spec_3_13_a_text_naming_none_of_the_markers_yields_no_line() {
+        assert_eq!(
+            lines_naming_any("presence\t1\nthe tail ended\n", &[TRACE_WORD]),
             Vec::<&str>::new()
         );
     }
