@@ -113,6 +113,12 @@ impl HeldConnections {
         }
     }
 
+    /// The monotonic clock the register measures silence on.
+    #[must_use]
+    pub(crate) fn monotonic(&self) -> MonotonicClock {
+        Arc::clone(&self.monotonic)
+    }
+
     /// Closes every connection to or from the card, of any protocol, whose process no longer runs, and every other while iroh stays on that process's path, so the endpoint forgets the path it held to that process (spec 3.8, address lookup).
     pub(crate) fn close_silent_of(&self, card: wire::PublicKey) {
         self.close_silent_of_sparing(card, None);
@@ -3296,6 +3302,7 @@ pub(crate) mod tests {
     const JUST_UNDER_THE_SILENCE_OF_A_GONE_PROCESS: Duration =
         SILENCE_OF_A_GONE_PROCESS.saturating_sub(SILENCE_UNDERSHOT_BY);
     const SPEC_HEARING_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+    const SPEC_GATE_TIMEOUT: Duration = Duration::from_millis(3000);
     const HEARING_SAMPLES_ON_THE_MOVED_CLOCK: u32 = 20;
     /// How much later than its due instant each step's move wakes a hearing sample, times the step's index, so the reading at a wake and the instant it was due disagree.
     const SAMPLE_WOKEN_LATE_PER_STEP: Duration = Duration::from_millis(1);
@@ -3376,6 +3383,7 @@ pub(crate) mod tests {
         let this_node = bind_node_holding(SERVER_SEED, register.clone()).await;
         let peer_node = bind_node(CLIENT_SEED).await;
         this_node.replace_address(peer_node.endpoint().addr());
+        let gate_due = clock.now().checked_add(SPEC_GATE_TIMEOUT).unwrap();
         let (dialed, accepted) = tokio::join!(
             this_node
                 .endpoint()
@@ -3390,7 +3398,7 @@ pub(crate) mod tests {
         let mut from_the_peer = accepted.open_uni().await.unwrap();
         let peer = card_of(CLIENT_SEED);
 
-        let mut asked = BTreeSet::new();
+        let mut asked = BTreeSet::from([gate_due]);
         let mut sample_due = clock
             .now()
             .checked_add(SPEC_HEARING_SAMPLE_INTERVAL)
