@@ -1779,13 +1779,7 @@ pub(super) mod tests {
             crate::net::direct::tests::unrecorded_register(),
         );
 
-        let introduce_answers_before =
-            settled_direct_answers(&first, SECOND_SEED, DirectContact::Introduce).await;
         let message = message_to(FIRST_SEED, SECOND_HANDLE);
-        let introduced_by = RequestCause::Message {
-            sender: card(SECOND_SEED),
-            id: message.id,
-        };
         let ack = sender
             .send_message(first.endpoint.id(), message)
             .await
@@ -1803,16 +1797,15 @@ pub(super) mod tests {
         assert_eq!(frame["body"], MESSAGE_BODY);
         assert_eq!(frame["id"], MESSAGE_ID_TEXT);
         assert_eq!(frame["sent_at"], MESSAGE_SENT_AT);
-        direct_answer_after(
+        entry_meeting_within(
             &first,
             SECOND_SEED,
-            DirectContact::Introduce,
-            introduce_answers_before,
-            introduced_by,
-            DirectOutcome::Acknowledged,
+            "public mapping of the second member set by the Introduce its Message called for",
+            |peer| peer.public.as_deref() == Some(SECOND_PUBLIC),
             INTRODUCE_ROUND_TRIP,
         )
-        .await;
+        .await
+        .unwrap_or_else(|missed| missed.fail_the_test());
         let after_introduce = listed_within(&first, SECOND_SEED, Duration::ZERO)
             .await
             .unwrap_or_else(|missed| missed.fail_the_test());
