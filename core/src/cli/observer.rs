@@ -996,13 +996,14 @@ mod tests {
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::ProcessTable;
     use crate::keys::render_public_key;
-    use crate::net::direct::DirectServer;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTRODUCE_KIND, LeapingClock, PAYLOAD_ACCEPTED, REQUEST_SENT,
-        SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS, StandingClock,
-        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, field,
-        recorded_until_introduce_sent_to, was_taken_at,
+        RESTART_ATTEMPTS, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
+        StandingClock, counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout,
+        field, recorded_until_introduce_sent_to, was_taken_at,
     };
+    use crate::net::direct::{DirectServer, HeldConnections};
+    use crate::net::endpoint::{ConnectionId, Direction};
     use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::payload::ZERO_SIGNATURE;
@@ -3053,9 +3054,68 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn spec_3_8_an_observer_closes_the_connection_of_a_restarted_members_earlier_process_at_its_next_presence()
-     {
+    /// What the observer did and showed in one restart of the neighbor's process that iroh left with every live connection of the card on a selected path.
+    struct RestartObserved {
+        earlier_closed: Option<iroh::endpoint::ConnectionError>,
+        live_direct_answered_after_the_close: bool,
+        neighbor_events: Vec<GossipEvent>,
+    }
+
+    fn neighbors_card() -> wire::PublicKey {
+        wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public())
+    }
+
+    /// The identifiers of the connections the register holds to or from the neighbor's card, in the order held.
+    fn connections_held_of_the_neighbor(register: &HeldConnections) -> Vec<ConnectionId> {
+        register
+            .selected_path_reported_by_each_held_of(neighbors_card())
+            .into_iter()
+            .map(|(connection, _, _)| connection)
+            .collect()
+    }
+
+    /// The one connection to or from the neighbor's card the register accepted since it held those before, failing by the setup's name when it accepted none or several.
+    fn connection_accepted_since(
+        register: &HeldConnections,
+        before: &[ConnectionId],
+    ) -> ConnectionId {
+        let accepted: Vec<ConnectionId> = register
+            .selected_path_reported_by_each_held_of(neighbors_card())
+            .into_iter()
+            .filter(|(connection, direction, _)| {
+                !before.contains(connection) && *direction == Some(Direction::Accepted)
+            })
+            .map(|(connection, _, _)| connection)
+            .collect();
+        let [gone_process_connection] = accepted.as_slice() else {
+            panic!(
+                "setup: the Introduce left the observer holding {} new accepted connections of the card, not one",
+                accepted.len()
+            )
+        };
+        *gone_process_connection
+    }
+
+    /// Whether every connection to or from the neighbor's card the register holds but the gone process's reports a path iroh selected.
+    fn live_connections_report_a_selected_path(
+        register: &HeldConnections,
+        gone_process_connection: ConnectionId,
+    ) -> bool {
+        register
+            .selected_path_reported_by_each_held_of(neighbors_card())
+            .into_iter()
+            .filter(|(connection, _, _)| *connection != gone_process_connection)
+            .all(|(_, _, reports_a_selected_path)| reports_a_selected_path)
+    }
+
+    /// Ends the observation of an attempt whose setup iroh left unfit, and drops the gone process on a thread that may block.
+    async fn abandon_attempt(earlier: GoneProcess, interrupt: tokio::sync::oneshot::Sender<()>) {
+        interrupt.send(()).unwrap_or_default();
+        drop(earlier.connection_end_within(Duration::ZERO).await);
+    }
+
+    /// One restart of the neighbor's process observed from a fresh observer, none when iroh left a live connection of the card without a selected path before the clock moved or before the second Presence.
+    async fn attempt_restart_observation() -> Option<RestartObserved> {
         let lab = Lab::new("observer-restart").await;
         let mut neighbor = start_silent_neighbor().await;
         lab.write_network_config(&[NEIGHBOR_SEED]);
@@ -3071,71 +3131,106 @@ mod tests {
         let setup = setup_of(&lab);
         let observation = start_observation(&setup, effects).await.unwrap();
         let observer_address = observation.endpoint.endpoint().addr();
+        let register = observation.endpoint.held_connections();
         let mut tail_output = Vec::new();
 
-        let (tail_result, (earlier_closed, live_direct_answered_after_the_close, neighbor_events)) =
-            tokio::join!(observation.tail(&mut tail_output), async {
-                observers_presence_request(&mut neighbor.topic).await;
-                let first_seq = wall_clock_ms();
-                let observer = secret_key(OBSERVER_SEED).public();
-                let earlier = GoneProcess::introduced_to(observer_address).await;
-                let live_direct = neighbor
-                    .endpoint
-                    .connect(observer, crate::net::endpoint::DIRECT_ALPN)
-                    .await
-                    .unwrap();
-                answer_on(&live_direct, probe_from_neighbor()).await;
-                observer_clock.move_forward(HEARING_SAMPLE_INTERVAL);
-                observer_clock
-                    .asked_to_wake(
-                        "the hearing sample after the first",
-                        observer_clock
-                            .monotonic()
-                            .now()
-                            .checked_add(HEARING_SAMPLE_INTERVAL)
-                            .unwrap(),
-                    )
-                    .await;
-                answer_on(&live_direct, probe_from_neighbor()).await;
-                neighbor_announces_with_seq_and_the_observer_accepts_it(
-                    &neighbor,
-                    &mut recorded,
-                    first_seq,
+        let (tail_result, observed) = tokio::join!(observation.tail(&mut tail_output), async {
+            observers_presence_request(&mut neighbor.topic).await;
+            let first_seq = wall_clock_ms();
+            let observer = secret_key(OBSERVER_SEED).public();
+            let held_before_the_gone_process = connections_held_of_the_neighbor(&register);
+            let earlier = GoneProcess::introduced_to(observer_address).await;
+            let gone_process_connection =
+                connection_accepted_since(&register, &held_before_the_gone_process);
+            let live_direct = neighbor
+                .endpoint
+                .connect(observer, crate::net::endpoint::DIRECT_ALPN)
+                .await
+                .unwrap();
+            answer_on(&live_direct, probe_from_neighbor()).await;
+            if !live_connections_report_a_selected_path(&register, gone_process_connection) {
+                abandon_attempt(earlier, interrupt).await;
+                return None;
+            }
+            observer_clock.move_forward(HEARING_SAMPLE_INTERVAL);
+            observer_clock
+                .asked_to_wake(
+                    "the hearing sample after the first",
+                    observer_clock
+                        .monotonic()
+                        .now()
+                        .checked_add(HEARING_SAMPLE_INTERVAL)
+                        .unwrap(),
                 )
                 .await;
-                observer_clock.move_forward(
-                    SPEC_GONE_PROCESS_SILENCE.saturating_add(HEARING_SAMPLE_INTERVAL),
-                );
-                neighbor_announces_with_seq_and_the_observer_accepts_it(
-                    &neighbor,
-                    &mut recorded,
-                    first_seq.saturating_add(1),
-                )
-                .await;
-                let closed = earlier.connection_end_within(SUPERSEDED_CLOSE_WAIT).await;
-                let live_direct_answered_after_the_close =
-                    probe_answered_on(&live_direct, probe_from_neighbor()).await;
-                neighbor_announces_with_seq_and_the_observer_accepts_it(
-                    &neighbor,
-                    &mut recorded,
-                    first_seq.saturating_add(2),
-                )
-                .await;
-                let mut neighbor_events = Vec::new();
-                while let Ok(Some(Ok(event))) =
-                    tokio::time::timeout(Duration::ZERO, neighbor.topic.next_event()).await
-                {
-                    neighbor_events.push(event);
-                }
-                interrupt.send(()).unwrap_or_default();
-                (
-                    closed,
-                    live_direct_answered_after_the_close,
-                    neighbor_events,
-                )
-            });
+            answer_on(&live_direct, probe_from_neighbor()).await;
+            neighbor_announces_with_seq_and_the_observer_accepts_it(
+                &neighbor,
+                &mut recorded,
+                first_seq,
+            )
+            .await;
+            observer_clock
+                .move_forward(SPEC_GONE_PROCESS_SILENCE.saturating_add(HEARING_SAMPLE_INTERVAL));
+            if !live_connections_report_a_selected_path(&register, gone_process_connection) {
+                abandon_attempt(earlier, interrupt).await;
+                return None;
+            }
+            neighbor_announces_with_seq_and_the_observer_accepts_it(
+                &neighbor,
+                &mut recorded,
+                first_seq.saturating_add(1),
+            )
+            .await;
+            let earlier_closed = earlier.connection_end_within(SUPERSEDED_CLOSE_WAIT).await;
+            let live_direct_answered_after_the_close =
+                probe_answered_on(&live_direct, probe_from_neighbor()).await;
+            neighbor_announces_with_seq_and_the_observer_accepts_it(
+                &neighbor,
+                &mut recorded,
+                first_seq.saturating_add(2),
+            )
+            .await;
+            let mut neighbor_events = Vec::new();
+            while let Ok(Some(Ok(event))) =
+                tokio::time::timeout(Duration::ZERO, neighbor.topic.next_event()).await
+            {
+                neighbor_events.push(event);
+            }
+            interrupt.send(()).unwrap_or_default();
+            Some(RestartObserved {
+                earlier_closed,
+                live_direct_answered_after_the_close,
+                neighbor_events,
+            })
+        });
 
         tail_result.unwrap();
+        drop(lab);
+        observed
+    }
+
+    /// The restart observed from a fresh observer, set up again until iroh leaves every live connection of the card on a selected path, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
+    async fn restart_observed_with_the_live_connections_on_selected_paths() -> RestartObserved {
+        for _ in 0..RESTART_ATTEMPTS {
+            if let Some(observed) = attempt_restart_observation().await {
+                return observed;
+            }
+        }
+        panic!(
+            "setup: iroh left a live connection of the card without a selected path in each of {RESTART_ATTEMPTS} attempts"
+        )
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_an_observer_closes_the_connection_of_a_restarted_members_earlier_process_at_its_next_presence()
+     {
+        let RestartObserved {
+            earlier_closed,
+            live_direct_answered_after_the_close,
+            neighbor_events,
+        } = restart_observed_with_the_live_connections_on_selected_paths().await;
+
         let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) = earlier_closed else {
             panic!("the observer kept the earlier process's connection: {earlier_closed:?}");
         };
@@ -3153,7 +3248,6 @@ mod tests {
                 .any(|event| matches!(event, GossipEvent::NeighborDown(node) if *node == secret_key(OBSERVER_SEED).public())),
             "the observer closed its gossip connection to the restarted neighbor: {neighbor_events:?}"
         );
-        drop(lab);
     }
 
     #[tokio::test]

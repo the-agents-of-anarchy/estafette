@@ -171,6 +171,29 @@ impl HeldConnections {
         self.transport.record(event(&self.transport));
     }
 
+    /// Each connection to or from the card the register holds with whether this process dialed or accepted it, none once it closed, and whether it reports a path iroh selected, in the order held.
+    #[cfg(test)]
+    pub(crate) fn selected_path_reported_by_each_held_of(
+        &self,
+        card: wire::PublicKey,
+    ) -> Vec<(ConnectionId, Option<Direction>, bool)> {
+        self.held()
+            .get(&card)
+            .into_iter()
+            .flat_map(|of_card| &of_card.connections)
+            .map(|held_connection| {
+                (
+                    held_connection.id,
+                    held_connection
+                        .connection
+                        .upgrade()
+                        .map(|live| Direction::of(live.side())),
+                    held_connection.reports_a_selected_path(),
+                )
+            })
+            .collect()
+    }
+
     /// Holds a connection the gate just let through and follows what it hears until it closes, keeping it no more alive than its users do.
     pub(crate) fn hold(&self, connection: &Connection) {
         let card = wire::PublicKey::from(connection.remote_id());
@@ -3433,11 +3456,9 @@ pub(crate) mod tests {
         card: wire::PublicKey,
     ) -> Vec<bool> {
         register
-            .held()
-            .get(&card)
+            .selected_path_reported_by_each_held_of(card)
             .into_iter()
-            .flat_map(|of_card| &of_card.connections)
-            .map(HeldConnection::reports_a_selected_path)
+            .map(|(_, _, reports_a_selected_path)| reports_a_selected_path)
             .collect()
     }
 
@@ -3475,7 +3496,7 @@ pub(crate) mod tests {
     }
 
     /// How many times a test sets a scenario up again when iroh's selection of paths, read right after the setup, is not the one the scenario needs.
-    const RESTART_ATTEMPTS: usize = 16;
+    pub const RESTART_ATTEMPTS: usize = 16;
 
     /// A connection of each protocol between two fresh nodes, with each end's register and the instant they opened.
     struct ConnectionsOnSelectedPaths {
