@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
+use crate::clock::{MonotonicTime, later_by};
 use crate::crypto::KEY_LEN;
 use crate::handle::Handle;
 use crate::keys::{
@@ -75,21 +76,6 @@ impl From<io::Error> for SidecarError {
     }
 }
 
-/// Waits between lock attempts so a test can stand in for the clock.
-pub trait Pause {
-    /// Blocks the caller for the duration.
-    fn pause(&self, duration: Duration);
-}
-
-/// Pauses by sleeping the current thread.
-pub struct ThreadSleep;
-
-impl Pause for ThreadSleep {
-    fn pause(&self, duration: Duration) {
-        std::thread::sleep(duration);
-    }
-}
-
 /// A validated sidecar whose exclusive lock lives as long as this value.
 pub struct HeldSidecar {
     _locked_file: File,
@@ -104,20 +90,20 @@ impl HeldSidecar {
     }
 }
 
-/// Validates the sidecar against the card's public key, then locks it within the retry window.
+/// Validates the sidecar against the card's public key, then locks it within the retry window, pausing between tries on the clock.
 ///
 /// # Errors
 /// `Invalid` for a missing, loosely permitted, malformed, or mismatched sidecar; `CardHeld` when another holder keeps the lock past the window.
-pub fn claim(
+pub async fn claim(
     sidecar_path: &Path,
     card_public_key: &[u8; PUBLIC_KEY_BYTES],
-    pause: &impl Pause,
+    clock: &dyn MonotonicTime,
 ) -> Result<HeldSidecar, SidecarError> {
     let mut file = open_sidecar(sidecar_path)?;
     require_owner_read_write_only(&file)?;
     let secret_key = read_secret_key(&mut file)?;
     require_public_key_matches(&secret_key, card_public_key)?;
-    acquire_exclusive_lock(&file, pause)?;
+    acquire_exclusive_lock(&file, clock).await?;
     Ok(HeldSidecar {
         _locked_file: file,
         secret_key,
@@ -296,13 +282,18 @@ fn require_public_key_matches(
     }
 }
 
-fn acquire_exclusive_lock(file: &File, pause: &impl Pause) -> Result<(), SidecarError> {
+async fn acquire_exclusive_lock(
+    file: &File,
+    clock: &dyn MonotonicTime,
+) -> Result<(), SidecarError> {
     let mut waited = Duration::ZERO;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) if waited < LOCK_RETRY_WINDOW => {
-                pause.pause(LOCK_RETRY_INTERVAL);
+                clock
+                    .reached(later_by(clock.now(), LOCK_RETRY_INTERVAL))
+                    .await;
                 waited = waited.saturating_add(LOCK_RETRY_INTERVAL);
             }
             Err(TryLockError::WouldBlock) => return Err(SidecarError::CardHeld),
@@ -315,15 +306,18 @@ fn acquire_exclusive_lock(file: &File, pause: &impl Pause) -> Result<(), Sidecar
 mod tests {
     use super::*;
     use crate::dirs::scratch::{self, ScratchDirectory, names_in, scratch_directory};
+    use crate::net::direct::tests::StandingClock;
     use crate::seeded_draws::Draws;
     use data_encoding::HEXLOWER;
+    use std::future::Future;
+    use std::path::PathBuf;
 
-    const SPEC_LOCK_RETRY_WINDOW: Duration = Duration::from_millis(200);
+    const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+    const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
+    const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
-    struct NoPause;
-
-    impl Pause for NoPause {
-        fn pause(&self, _duration: Duration) {}
+    fn unmoved_clock() -> StandingClock {
+        StandingClock::standing_now()
     }
 
     fn fresh_directory(test_name: &str) -> ScratchDirectory {
@@ -363,8 +357,8 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
-    #[test]
-    fn claim_of_a_valid_sidecar_yields_its_secret_key_spec_3_5() {
+    #[tokio::test]
+    async fn claim_of_a_valid_sidecar_yields_its_secret_key_spec_3_5() {
         let directory = fresh_directory("claim_valid");
         let seed = seed_of(1);
         let sidecar = directory.join("a.key");
@@ -374,83 +368,111 @@ mod tests {
             OWNER_ONLY_FILE_MODE,
         );
 
-        let held = claim(&sidecar, &public_key_of(&seed), &NoPause).unwrap();
+        let held = claim(&sidecar, &public_key_of(&seed), &unmoved_clock())
+            .await
+            .unwrap();
 
         assert_eq!(held.secret_key().to_bytes(), seed);
     }
 
-    struct ReleaseHolderAfter {
-        pauses_left: std::cell::Cell<u32>,
-        holder: std::cell::RefCell<Option<HeldSidecar>>,
+    fn sidecar_of(directory: &Path, file_name: &str, seed: &[u8; SEED_BYTES]) -> PathBuf {
+        let sidecar = directory.join(file_name);
+        write_sidecar(
+            &sidecar,
+            &format!("{}\n", HEXLOWER.encode(seed)),
+            OWNER_ONLY_FILE_MODE,
+        );
+        sidecar
     }
 
-    impl Pause for ReleaseHolderAfter {
-        fn pause(&self, _duration: Duration) {
-            self.pauses_left
-                .set(self.pauses_left.get().saturating_sub(1));
-            if self.pauses_left.get() == 0 {
-                self.holder.borrow_mut().take();
-            }
-        }
+    fn block_on_apart_from_child_spawns<Output>(work: impl Future<Output = Output>) -> Output {
+        let _apart_from_child_spawns = kept_apart_from_child_spawns();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(work)
+    }
+
+    fn claim_on_its_own_task(
+        sidecar: &Path,
+        public_key: [u8; PUBLIC_KEY_BYTES],
+        clock: &StandingClock,
+    ) -> tokio::task::JoinHandle<Result<HeldSidecar, SidecarError>> {
+        let sidecar = sidecar.to_path_buf();
+        let clock = clock.clone();
+        tokio::spawn(async move { claim(&sidecar, &public_key, &clock).await })
+    }
+
+    async fn settled<Output>(task: tokio::task::JoinHandle<Output>, what: &str) -> Output {
+        tokio::time::timeout(CLAIM_SETTLED_WITHIN, task)
+            .await
+            .unwrap_or_else(|_elapsed| panic!("{what} not settled within {CLAIM_SETTLED_WITHIN:?}"))
+            .unwrap()
+    }
+
+    async fn clock_moved_by_one_pause_once_the_claim_waits_on_it(clock: &StandingClock) {
+        let pause_ends_at = later_by(clock.now(), BUILT_LOCK_RETRY_INTERVAL);
+        clock
+            .asked_to_wake("the claim's pause between lock tries", pause_ends_at)
+            .await;
+        clock.move_forward(BUILT_LOCK_RETRY_INTERVAL);
     }
 
     #[test]
-    fn claim_retries_until_the_holder_lets_go_within_the_window_spec_3_14() {
-        let _apart_from_child_spawns = kept_apart_from_child_spawns();
+    fn claim_tries_again_only_once_the_handed_clock_has_moved_by_the_pause_and_holds_once_the_holder_lets_go_spec_3_14()
+     {
         let directory = fresh_directory("claim_retries");
         let seed = seed_of(2);
         let public_key = public_key_of(&seed);
-        let sidecar = directory.join("b.key");
-        write_sidecar(
-            &sidecar,
-            &format!("{}\n", HEXLOWER.encode(&seed)),
-            OWNER_ONLY_FILE_MODE,
-        );
-        let holder = claim(&sidecar, &public_key, &NoPause).unwrap();
-        let releasing_pause = ReleaseHolderAfter {
-            pauses_left: std::cell::Cell::new(5),
-            holder: std::cell::RefCell::new(Some(holder)),
-        };
+        let sidecar = sidecar_of(&directory, "b.key", &seed);
+        block_on_apart_from_child_spawns(async {
+            let clock = StandingClock::standing_now();
+            let holder = claim(&sidecar, &public_key, &clock).await.unwrap();
+            let pause_ends_at = later_by(clock.now(), BUILT_LOCK_RETRY_INTERVAL);
+            let second = claim_on_its_own_task(&sidecar, public_key, &clock);
+            clock
+                .asked_to_wake("the claim's pause between lock tries", pause_ends_at)
+                .await;
+            drop(holder);
 
-        let second = claim(&sidecar, &public_key, &releasing_pause);
-
-        second.unwrap();
+            assert!(
+                !second.is_finished(),
+                "the claim tried again before the clock moved"
+            );
+            clock.move_forward(BUILT_LOCK_RETRY_INTERVAL);
+            let held = settled(second, "the claim once the holder let go")
+                .await
+                .unwrap();
+            assert_eq!(held.secret_key().to_bytes(), seed);
+        });
     }
 
-    struct RecordingPause {
-        paused: std::cell::Cell<Duration>,
-    }
-
-    impl Pause for RecordingPause {
-        fn pause(&self, duration: Duration) {
-            self.paused.set(self.paused.get().saturating_add(duration));
-        }
-    }
-
-    #[test]
-    fn second_claimer_of_one_card_gets_card_held_after_the_lock_retry_window_test_6() {
+    #[tokio::test]
+    async fn second_claimer_of_one_card_gets_card_held_after_the_tries_of_the_lock_retry_window_with_the_clock_moved_try_by_try_test_6()
+     {
         let directory = fresh_directory("two_claimers");
         let seed = seed_of(3);
         let public_key = public_key_of(&seed);
-        let sidecar = directory.join("c.key");
-        write_sidecar(
-            &sidecar,
-            &format!("{}\n", HEXLOWER.encode(&seed)),
-            OWNER_ONLY_FILE_MODE,
+        let sidecar = sidecar_of(&directory, "c.key", &seed);
+        let clock = StandingClock::standing_now();
+        let _first_holder = claim(&sidecar, &public_key, &clock).await.unwrap();
+        let second = claim_on_its_own_task(&sidecar, public_key, &clock);
+
+        for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
+            clock_moved_by_one_pause_once_the_claim_waits_on_it(&clock).await;
+        }
+
+        let outcome = settled(second, "the refusal after the last pause").await;
+        assert!(matches!(outcome, Err(SidecarError::CardHeld)));
+        assert_eq!(
+            outcome.err().unwrap().to_string(),
+            "another process holds this card"
         );
-        let _first_holder = claim(&sidecar, &public_key, &NoPause).unwrap();
-        let recording_pause = RecordingPause {
-            paused: std::cell::Cell::new(Duration::ZERO),
-        };
-
-        let second = claim(&sidecar, &public_key, &recording_pause);
-
-        assert!(matches!(second, Err(SidecarError::CardHeld)));
-        assert_eq!(recording_pause.paused.get(), SPEC_LOCK_RETRY_WINDOW);
     }
 
-    #[test]
-    fn sidecar_with_any_mode_but_0600_is_invalid_test_16() {
+    #[tokio::test]
+    async fn sidecar_with_any_mode_but_0600_is_invalid_test_16() {
         let directory = fresh_directory("loose_mode");
         let seed = seed_of(4);
         for (index, refused_mode) in [0o644, 0o640, 0o660, 0o666, 0o400, 0o700]
@@ -464,7 +486,7 @@ mod tests {
                 refused_mode,
             );
 
-            let outcome = claim(&sidecar, &public_key_of(&seed), &NoPause);
+            let outcome = claim(&sidecar, &public_key_of(&seed), &unmoved_clock()).await;
 
             assert!(
                 matches!(
@@ -478,8 +500,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn claim_accepts_uppercase_seed_without_newline_spec_3_1() {
+    #[tokio::test]
+    async fn claim_accepts_uppercase_seed_without_newline_spec_3_1() {
         let directory = fresh_directory("uppercase");
         let seed = seed_of(5);
         let sidecar = directory.join("e.key");
@@ -489,13 +511,15 @@ mod tests {
             OWNER_ONLY_FILE_MODE,
         );
 
-        let held = claim(&sidecar, &public_key_of(&seed), &NoPause).unwrap();
+        let held = claim(&sidecar, &public_key_of(&seed), &unmoved_clock())
+            .await
+            .unwrap();
 
         assert_eq!(held.secret_key().to_bytes(), seed);
     }
 
-    #[test]
-    fn claim_refuses_a_sidecar_whose_public_key_is_not_the_cards_spec_3_5() {
+    #[tokio::test]
+    async fn claim_refuses_a_sidecar_whose_public_key_is_not_the_cards_spec_3_5() {
         let directory = fresh_directory("mismatch");
         let sidecar = directory.join("f.key");
         write_sidecar(
@@ -504,7 +528,7 @@ mod tests {
             OWNER_ONLY_FILE_MODE,
         );
 
-        let outcome = claim(&sidecar, &public_key_of(&seed_of(7)), &NoPause);
+        let outcome = claim(&sidecar, &public_key_of(&seed_of(7)), &unmoved_clock()).await;
 
         assert!(matches!(
             outcome,
@@ -514,12 +538,12 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn claim_refuses_a_missing_sidecar_and_creates_none_spec_3_5() {
+    #[tokio::test]
+    async fn claim_refuses_a_missing_sidecar_and_creates_none_spec_3_5() {
         let directory = fresh_directory("missing");
         let sidecar = directory.join("g.key");
 
-        let outcome = claim(&sidecar, &public_key_of(&seed_of(8)), &NoPause);
+        let outcome = claim(&sidecar, &public_key_of(&seed_of(8)), &unmoved_clock()).await;
 
         assert!(matches!(
             outcome,
@@ -528,14 +552,14 @@ mod tests {
         assert!(!sidecar.exists());
     }
 
-    #[test]
-    fn claim_refuses_a_seed_of_sixty_three_hex_characters_spec_3_5() {
+    #[tokio::test]
+    async fn claim_refuses_a_seed_of_sixty_three_hex_characters_spec_3_5() {
         let directory = fresh_directory("short_seed");
         let sidecar = directory.join("h.key");
         let sixty_three_hex: String = HEXLOWER.encode(&seed_of(9)).chars().skip(1).collect();
         write_sidecar(&sidecar, &sixty_three_hex, OWNER_ONLY_FILE_MODE);
 
-        let outcome = claim(&sidecar, &public_key_of(&seed_of(9)), &NoPause);
+        let outcome = claim(&sidecar, &public_key_of(&seed_of(9)), &unmoved_clock()).await;
 
         assert!(matches!(
             outcome,
@@ -545,8 +569,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn claim_refuses_bytes_after_the_final_newline_spec_3_5() {
+    #[tokio::test]
+    async fn claim_refuses_bytes_after_the_final_newline_spec_3_5() {
         let directory = fresh_directory("trailing_bytes");
         let seed = seed_of(15);
         let sidecar = directory.join("n.key");
@@ -556,7 +580,7 @@ mod tests {
             OWNER_ONLY_FILE_MODE,
         );
 
-        let outcome = claim(&sidecar, &public_key_of(&seed), &NoPause);
+        let outcome = claim(&sidecar, &public_key_of(&seed), &unmoved_clock()).await;
 
         assert!(matches!(
             outcome,
@@ -568,26 +592,24 @@ mod tests {
 
     #[test]
     fn probe_sees_a_held_card_and_leaves_a_free_card_free_spec_837() {
-        let _apart_from_child_spawns = kept_apart_from_child_spawns();
         let directory = fresh_directory("probe");
         let seed = seed_of(10);
         let public_key = public_key_of(&seed);
-        let sidecar = directory.join("i.key");
-        write_sidecar(
-            &sidecar,
-            &format!("{}\n", HEXLOWER.encode(&seed)),
-            OWNER_ONLY_FILE_MODE,
-        );
-        let holder = claim(&sidecar, &public_key, &NoPause).unwrap();
+        let sidecar = sidecar_of(&directory, "i.key", &seed);
+        block_on_apart_from_child_spawns(async {
+            let holder = claim(&sidecar, &public_key, &unmoved_clock())
+                .await
+                .unwrap();
 
-        let held_while_claimed = is_held(&sidecar).unwrap();
-        drop(holder);
-        let held_after_release = is_held(&sidecar).unwrap();
-        let reclaim = claim(&sidecar, &public_key, &NoPause);
+            let held_while_claimed = is_held(&sidecar).unwrap();
+            drop(holder);
+            let held_after_release = is_held(&sidecar).unwrap();
+            let reclaim = claim(&sidecar, &public_key, &unmoved_clock()).await;
 
-        assert!(held_while_claimed);
-        assert!(!held_after_release);
-        reclaim.unwrap();
+            assert!(held_while_claimed);
+            assert!(!held_after_release);
+            reclaim.unwrap();
+        });
     }
 
     #[test]
@@ -602,8 +624,9 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn created_card_holds_handle_and_public_key_only_beside_a_claimable_0600_sidecar_spec_3_5() {
+    #[tokio::test]
+    async fn created_card_holds_handle_and_public_key_only_beside_a_claimable_0600_sidecar_spec_3_5()
+     {
         let directory = fresh_directory("create");
         let seed = seed_of(11);
         let card = directory.join("k.yaml");
@@ -628,7 +651,9 @@ mod tests {
             std::fs::metadata(&sidecar).unwrap().permissions().mode() & PERMISSION_BITS_MASK,
             OWNER_ONLY_FILE_MODE
         );
-        let held = claim(&sidecar, &public_key, &NoPause).unwrap();
+        let held = claim(&sidecar, &public_key, &unmoved_clock())
+            .await
+            .unwrap();
         assert_eq!(held.secret_key().to_bytes(), seed);
     }
 

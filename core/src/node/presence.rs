@@ -1301,7 +1301,7 @@ pub(super) mod tests {
             }
         }
 
-        pub(in crate::node) fn locked_card(
+        pub(in crate::node) async fn locked_card(
             &self,
             seed: u8,
         ) -> (PathBuf, crate::sidecar::HeldSidecar) {
@@ -1316,8 +1316,9 @@ pub(super) mod tests {
             let held = crate::sidecar::claim(
                 &sidecar_path,
                 card(seed).as_bytes(),
-                &crate::sidecar::ThreadSleep,
+                &crate::clock::RuntimeClock,
             )
+            .await
             .unwrap();
             (sidecar_path, held)
         }
