@@ -220,7 +220,7 @@ impl SendLoop {
         }
     }
 
-    pub(crate) async fn run(&mut self, queue: Vec<ProtoMessage>) -> Result<(), WriteError> {
+    pub(crate) async fn run(mut self, queue: Vec<ProtoMessage>) -> Result<(), WriteError> {
         for msg in queue {
             self.write_message(&msg).await?;
         }
@@ -236,6 +236,7 @@ impl SendLoop {
                 else => break,
             }
         }
+        drop(self.send_rx);
 
         // Close remaining streams.
         for (topic_id, mut stream) in self.streams.drain() {

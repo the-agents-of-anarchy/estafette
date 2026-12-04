@@ -888,7 +888,7 @@ async fn connection_loop(
 ) -> Result<(), ConnectionLoopError> {
     debug!(?origin, "connection established");
 
-    let mut send_loop = SendLoop::new(conn.clone(), send_rx, max_message_size);
+    let send_loop = SendLoop::new(conn.clone(), send_rx, max_message_size);
     let mut recv_loop = RecvLoop::new(from, conn, in_event_tx, max_message_size);
 
     let send_fut = send_loop.run(queue).instrument(error_span!("send"));
@@ -1973,5 +1973,348 @@ pub(crate) mod tests {
         router1.shutdown().await.std_context("shutdown router1")?;
         router2.shutdown().await.std_context("shutdown router2")?;
         Ok(())
+    }
+
+    const NEIGHBOR_STREAM_RECEIVE_WINDOW_BYTES: u32 = 256;
+    const NEIGHBOR_CONNECTION_RECEIVE_WINDOW_BYTES: u32 = 1024;
+    const STATE_BOUND: Duration = Duration::from_secs(30);
+    const STEP_AFTER_CLOSE_BOUND: Duration = Duration::from_secs(10);
+    const MESSAGES_PAST_IN_EVENT_CAP: usize = 3;
+    const NEIGHBOR_CLOSE_CODE: u32 = 7;
+
+    impl ManualActorLoop {
+        /// Takes steps until the condition holds on the actor, failing under the condition's name at the bound.
+        async fn steps_until(&mut self, condition_name: &str, condition: impl Fn(&Actor) -> bool) {
+            let reached = async {
+                while !condition(&self.actor) {
+                    self.step().await;
+                }
+            };
+            timeout(STATE_BOUND, reached)
+                .await
+                .unwrap_or_else(|_| panic!("the actor did not reach: {condition_name}"));
+        }
+    }
+
+    /// Yields to the runtime until the condition holds, failing under the condition's name at the bound.
+    async fn yield_until(condition_name: &str, condition: impl Fn() -> bool) {
+        let reached = async {
+            while !condition() {
+                tokio::task::yield_now().await;
+            }
+        };
+        timeout(STATE_BOUND, reached)
+            .await
+            .unwrap_or_else(|_| panic!("did not reach: {condition_name}"));
+    }
+
+    fn broadcast_payload(index: usize) -> Bytes {
+        Bytes::from(index.to_be_bytes().to_vec())
+    }
+
+    fn join_request_of(
+        neighbor: EndpointId,
+        recipient: EndpointId,
+        topic: TopicId,
+    ) -> ProtoMessage {
+        let mut state = proto::State::new(
+            neighbor,
+            Default::default(),
+            Default::default(),
+            StdRng::seed_from_u64(1),
+        );
+        let join = proto::InEvent::Command(topic, ProtoCommand::Join(vec![recipient]));
+        let join_request = state
+            .handle(join, Instant::now(), None)
+            .find_map(|out_event| match out_event {
+                OutEvent::SendMessage(to, message) if to == recipient => Some(message),
+                _ => None,
+            });
+        join_request.expect("a join request to the recipient")
+    }
+
+    async fn create_neighbor_endpoint_with_small_receive_windows(
+        rng: &mut rand::rngs::ChaCha12Rng,
+        relay_map: RelayMap,
+    ) -> Endpoint {
+        let transport_config = iroh::endpoint::QuicTransportConfig::builder()
+            .stream_receive_window(NEIGHBOR_STREAM_RECEIVE_WINDOW_BYTES.into())
+            .receive_window(NEIGHBOR_CONNECTION_RECEIVE_WINDOW_BYTES.into())
+            .build();
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Custom(relay_map))
+            .secret_key(SecretKey::from_bytes(&rng.random()))
+            .alpns(vec![GOSSIP_ALPN.to_vec()])
+            .ca_tls_config(CaTlsConfig::insecure_skip_verify())
+            .transport_config(transport_config)
+            .bind()
+            .await
+            .unwrap();
+        endpoint.online().await;
+        endpoint
+    }
+
+    /// A manually stepped actor with one neighbor that sends to it but never reads what it sends.
+    struct NeighborThatNeverReads {
+        actor: ManualActorLoop,
+        neighbor_id: EndpointId,
+        neighbor_connection: Connection,
+        neighbor_sends: mpsc::Sender<ProtoMessage>,
+        join_request: ProtoMessage,
+        queue_toward_neighbor: mpsc::Sender<ProtoMessage>,
+        sender: GossipSender,
+        receiver: GossipReceiver,
+        broadcasts: usize,
+        _gossip: Gossip,
+        _neighbor_endpoint: Endpoint,
+        _endpoint_task: EndpointHandle,
+    }
+
+    impl NeighborThatNeverReads {
+        async fn join(seed: u64, relay_map: RelayMap) -> Self {
+            let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(seed);
+            let cancel = CancellationToken::new();
+            let (gossip, actor, endpoint_task) =
+                Gossip::t_new_with_actor(rng, Default::default(), relay_map.clone(), &cancel)
+                    .await
+                    .unwrap();
+            let mut actor = ManualActorLoop::new(actor).await;
+            let topic: TopicId = blake3::hash(b"neighbor_that_never_reads").into();
+
+            let subscribing = task::spawn({
+                let gossip = gossip.clone();
+                async move { gossip.subscribe(topic, vec![]).await }
+            });
+            actor
+                .steps_until("the topic is registered", |actor| {
+                    actor.topics.contains_key(&topic)
+                })
+                .await;
+            let (sender, receiver) = subscribing.await.unwrap().unwrap().split();
+
+            let neighbor_endpoint =
+                create_neighbor_endpoint_with_small_receive_windows(rng, relay_map).await;
+            let neighbor_id = neighbor_endpoint.id();
+            let neighbor_connection = neighbor_endpoint
+                .connect(actor.endpoint.addr(), GOSSIP_ALPN)
+                .await
+                .unwrap();
+            actor
+                .steps_until("the neighbor's connection is registered", |actor| {
+                    actor.peers.contains_key(&neighbor_id)
+                })
+                .await;
+
+            let (neighbor_sends, neighbor_queue) = mpsc::channel(SEND_QUEUE_CAP);
+            let neighbor_send_loop = SendLoop::new(
+                neighbor_connection.clone(),
+                neighbor_queue,
+                actor.state.max_message_size(),
+            );
+            tokio::spawn(async move { neighbor_send_loop.run(Vec::new()).await });
+            let join_request = join_request_of(neighbor_id, actor.endpoint.id(), topic);
+            neighbor_sends.send(join_request.clone()).await.unwrap();
+            actor
+                .steps_until("the neighbor is a neighbor of the topic", |actor| {
+                    actor
+                        .topics
+                        .get(&topic)
+                        .is_some_and(|state| state.neighbors.contains(&neighbor_id))
+                })
+                .await;
+
+            let queue_toward_neighbor = match actor.peers.get(&neighbor_id) {
+                Some(PeerState::Active { active_send_tx, .. }) => active_send_tx.clone(),
+                other => panic!("the neighbor's connection is not active: {other:?}"),
+            };
+            Self {
+                actor,
+                neighbor_id,
+                neighbor_connection,
+                neighbor_sends,
+                join_request,
+                queue_toward_neighbor,
+                sender,
+                receiver,
+                broadcasts: 0,
+                _gossip: gossip,
+                _neighbor_endpoint: neighbor_endpoint,
+                _endpoint_task: endpoint_task,
+            }
+        }
+
+        async fn broadcast_and_step(&mut self) {
+            self.sender
+                .broadcast(broadcast_payload(self.broadcasts))
+                .await
+                .unwrap();
+            self.broadcasts += 1;
+            self.actor.step().await;
+            tokio::task::yield_now().await;
+        }
+
+        async fn fill_queue_toward_neighbor(&mut self) {
+            let filling = async {
+                while self.queue_toward_neighbor.capacity() > 0 {
+                    self.broadcast_and_step().await;
+                }
+            };
+            timeout(STATE_BOUND, filling)
+                .await
+                .expect("the queue toward the neighbor did not fill");
+            tokio::task::yield_now().await;
+            assert_eq!(
+                self.queue_toward_neighbor.capacity(),
+                0,
+                "the send loop toward the neighbor drained the queue it was meant to leave full"
+            );
+        }
+
+        async fn fill_in_event_channel_and_block_the_receive_loop(&mut self) {
+            let in_event_tx = self.actor.in_event_tx.clone();
+            for _ in 0..IN_EVENT_CAP + MESSAGES_PAST_IN_EVENT_CAP {
+                if self
+                    .neighbor_sends
+                    .send(self.join_request.clone())
+                    .await
+                    .is_err()
+                {
+                    panic!(
+                        "the neighbor's send loop ended before it sent every message; its connection's close reason: {:?}",
+                        self.neighbor_connection.close_reason()
+                    );
+                }
+            }
+            yield_until("the in-event channel is full", || {
+                in_event_tx.capacity() == 0
+            })
+            .await;
+            self.actor
+                .in_event_rx
+                .try_recv()
+                .expect("an event to free a slot with");
+            yield_until(
+                "the receive loop refills the slot it was waiting for",
+                || in_event_tx.capacity() == 0,
+            )
+            .await;
+        }
+
+        async fn into_closed_with_both_queues_full(mut self) -> Self {
+            self.fill_queue_toward_neighbor().await;
+            self.fill_in_event_channel_and_block_the_receive_loop()
+                .await;
+            self.neighbor_connection
+                .close(NEIGHBOR_CLOSE_CODE.into(), b"the neighbor closes");
+            self
+        }
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn actor_takes_a_step_after_a_neighbors_connection_closes_with_both_queues_full() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let mut scene = NeighborThatNeverReads::join(1, relay_map)
+            .await
+            .into_closed_with_both_queues_full()
+            .await;
+
+        scene
+            .sender
+            .broadcast(broadcast_payload(scene.broadcasts))
+            .await
+            .unwrap();
+        timeout(STEP_AFTER_CLOSE_BOUND, scene.actor.step())
+            .await
+            .expect("the actor took no step of its main loop after the neighbor's connection closed while the queue toward it and the in-event channel were full");
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn closed_neighbors_neighbor_down_reaches_the_topic_reader() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let mut scene = NeighborThatNeverReads::join(2, relay_map)
+            .await
+            .into_closed_with_both_queues_full()
+            .await;
+        let neighbor_id = scene.neighbor_id;
+        let mut receiver = scene.receiver;
+        let mut neighbor_down_read = tokio::spawn(async move {
+            while let Some(event) = receiver.next().await {
+                if matches!(event, Ok(Event::NeighborDown(down)) if down == neighbor_id) {
+                    return true;
+                }
+            }
+            false
+        });
+
+        let reading = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    read = &mut neighbor_down_read => break read.unwrap(),
+                    _ = scene.actor.step() => {}
+                }
+            }
+        };
+        let neighbor_down_reached_the_reader = timeout(STATE_BOUND, reading)
+            .await
+            .expect("the closed neighbor's neighbor-down did not reach the topic's reader");
+        assert!(neighbor_down_reached_the_reader);
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn full_queue_toward_a_slow_neighbor_delivers_every_message_once_it_reads() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let mut scene = NeighborThatNeverReads::join(3, relay_map).await;
+        scene.fill_queue_toward_neighbor().await;
+
+        scene
+            .sender
+            .broadcast(broadcast_payload(scene.broadcasts))
+            .await
+            .unwrap();
+        scene.broadcasts += 1;
+        let broadcasts = scene.broadcasts;
+        let actor_id = scene.actor.endpoint.id();
+        let max_message_size = scene.actor.state.max_message_size();
+        let mut waiting_step = std::pin::pin!(scene.actor.step());
+        tokio::select! {
+            biased;
+            _ = &mut waiting_step => panic!("the actor did not wait for room in the full queue toward the neighbor"),
+            _ = tokio::task::yield_now() => {}
+        }
+
+        let (neighbor_events_tx, mut neighbor_events) = mpsc::channel(IN_EVENT_CAP);
+        let mut neighbor_recv_loop = RecvLoop::new(
+            actor_id,
+            scene.neighbor_connection.clone(),
+            neighbor_events_tx,
+            max_message_size,
+        );
+        tokio::spawn(async move { neighbor_recv_loop.run().await });
+        let delivered = async {
+            let mut data_messages_read = 0;
+            while data_messages_read < broadcasts {
+                match neighbor_events.recv().await {
+                    Some(InEvent::RecvMessage(_, message))
+                        if matches!(message.kind(), proto::state::MessageKind::Data) =>
+                    {
+                        data_messages_read += 1;
+                    }
+                    Some(_) => {}
+                    None => {
+                        panic!("the neighbor's receive loop ended before every broadcast arrived")
+                    }
+                }
+            }
+        };
+        let (delivery, waited_step) = tokio::join!(
+            timeout(STATE_BOUND, delivered),
+            timeout(STATE_BOUND, waiting_step)
+        );
+        delivery.expect("not every broadcast reached the neighbor once it read");
+        waited_step.expect("the actor's waiting step did not finish once the neighbor read");
     }
 }
