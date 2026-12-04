@@ -1001,8 +1001,10 @@ pub mod tests {
     use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::fs;
+    use std::future::Future;
     use std::path::PathBuf;
-    use std::sync::{Mutex, PoisonError};
+    use std::pin::Pin;
+    use std::sync::{Mutex, OnceLock, PoisonError};
     use std::time::Duration;
 
     use iroh::EndpointAddr;
@@ -2832,9 +2834,49 @@ pub mod tests {
     const SPEC_GONE_PROCESS_SILENCE: Duration = Duration::from_millis(1500);
     const HEARING_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
-    /// A monotonic clock that moves an hour on at every reading, so every connection the observer holds reads as long silent whenever it is judged.
-    fn clock_moving_past_any_silence_at_each_reading() -> MonotonicClock {
-        LeapingClock::leaping_by(CLOCK_STEP_PAST_ANY_SILENCE).monotonic()
+    /// A monotonic clock that stands still until released, then moves an hour on at every reading, so every connection the observer holds reads as long silent whenever it is judged once the connections have passed the gate.
+    #[derive(Clone)]
+    struct ClockLeapingOnceReleased {
+        standing: StandingClock,
+        leaping: Arc<OnceLock<LeapingClock>>,
+    }
+
+    impl ClockLeapingOnceReleased {
+        fn standing() -> Self {
+            Self {
+                standing: StandingClock::standing_now(),
+                leaping: Arc::default(),
+            }
+        }
+
+        /// From the next reading on, the clock moves an hour on at every reading, starting at the runtime's now.
+        fn release_into_leaping(&self) {
+            self.leaping
+                .set(LeapingClock::leaping_by(CLOCK_STEP_PAST_ANY_SILENCE))
+                .unwrap_or_default();
+        }
+
+        fn monotonic(&self) -> MonotonicClock {
+            Arc::new(self.clone())
+        }
+    }
+
+    impl MonotonicTime for ClockLeapingOnceReleased {
+        fn now(&self) -> tokio::time::Instant {
+            self.leaping
+                .get()
+                .map_or_else(|| self.standing.now(), MonotonicTime::now)
+        }
+
+        fn reached(
+            &self,
+            deadline: tokio::time::Instant,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            self.leaping.get().map_or_else(
+                || self.standing.reached(deadline),
+                |leaping| leaping.reached(deadline),
+            )
+        }
     }
 
     async fn answer_on(connection: &iroh::endpoint::Connection, request: wire::Request) -> Vec<u8> {
@@ -2896,7 +2938,8 @@ pub mod tests {
             vec![neighbor.address.clone()],
             Box::pin(async move { drop(interrupted.await) }),
         );
-        effects.monotonic = clock_moving_past_any_silence_at_each_reading();
+        let clock = ClockLeapingOnceReleased::standing();
+        effects.monotonic = clock.monotonic();
         let tail = ObserverCommand::Tail {
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
@@ -2926,6 +2969,7 @@ pub mod tests {
                     .connect(observer, crate::net::endpoint::DIRECT_ALPN)
                     .await
                     .unwrap();
+                clock.release_into_leaping();
                 answer_on(&introducing, introduce_from_neighbor()).await;
                 let closed = tokio::time::timeout(SUPERSEDED_CLOSE_WAIT, earlier.closed()).await;
                 interrupt.send(()).unwrap_or_default();

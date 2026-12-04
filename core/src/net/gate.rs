@@ -8,8 +8,8 @@ use iroh::endpoint::{
     ReadExactError, VarInt, WriteError,
 };
 use iroh_gossip::ALPN as GOSSIP_ALPN;
-use tokio::time::timeout;
 
+use crate::clock::{before_deadline, later_by};
 use crate::crypto::GateKey;
 use crate::event::ShortId;
 use crate::net::direct::HeldConnections;
@@ -39,7 +39,7 @@ pub struct NetworkSecretGate {
 }
 
 impl NetworkSecretGate {
-    /// Builds the gate for this endpoint's id under the network's gate key, drawing each nonce from the source, handing each closing reason to the sink, which runs inside the handshake and must return without blocking, and holding each connection it lets through in the register.
+    /// Builds the gate for this endpoint's id under the network's gate key, drawing each nonce from the source, handing each closing reason to the sink, which runs inside the handshake and must return without blocking, and holding each connection it lets through in the register, whose clock counts the gate timeout.
     pub fn new(
         gate_key: GateKey,
         own_id: EndpointId,
@@ -73,7 +73,9 @@ impl NetworkSecretGate {
                 self.answer_peer_nonce(connection),
             )
         };
-        timeout(GATE_TIMEOUT, both_challenges)
+        let monotonic = self.connections.monotonic();
+        let deadline = later_by(monotonic.now(), GATE_TIMEOUT);
+        before_deadline(&*monotonic, Some(deadline), both_challenges)
             .await
             .unwrap_or(Err(GateFailureReason::Timeout))
             .map(|((), ())| ())

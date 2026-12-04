@@ -693,7 +693,7 @@ impl CounterSnapshot {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::time::{Duration, Instant};
 
     use iroh::endpoint::{
@@ -704,17 +704,22 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
+    use crate::clock::later_by;
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::drawn_units::{CATCH_ALL_CASES, DrawnUnit, bytes_beside};
     use crate::each_arm::assert_each_arm;
     use crate::event::ShortId;
+    use crate::net::direct::tests::{StandingClock, dropping_transport};
     use crate::seeded_draws::Draws;
-    use crate::test_waits::found_within;
+    use crate::test_waits::{found_within, unexpectedly_found_within};
 
     const SPEC_DIRECT_ALPN: &[u8] = b"estafette/direct/1";
     const SPEC_GATE_KEY_CONTEXT: &str = "messaging gate v1";
     const SPEC_GATE_TIMEOUT: Duration = Duration::from_millis(3000);
     const SPEC_GATE_TIMEOUT_WITH_SLACK: Duration = Duration::from_millis(4000);
+    const JUST_UNDER: Duration = Duration::from_millis(1);
+    const GATE_STILL_OPEN_FOR: Duration = Duration::from_millis(500);
+    const GATE_CLOSE_WAIT: Duration = Duration::from_secs(5);
     const KEEP_ALIVES_SENT_WHILE_THE_PEER_LIVES: u32 = 12;
     const PEER_LIFE_WAIT_MARGIN_FACTOR: u32 = 2;
     const PEER_LIFE_WAIT: Duration = QUIC_KEEP_ALIVE_INTERVAL
@@ -1047,6 +1052,55 @@ mod tests {
             ),
             "{closed_by_member:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn spec_3_14_gate_timeout_ends_once_the_handed_clock_reads_3_s_past_the_gate_start() {
+        let clock = StandingClock::standing_an_hour_ahead();
+        let member = bind_node_holding(
+            MEMBER_SEED,
+            MEMBER_SECRET,
+            Vec::new(),
+            |_ignored_reason: GateFailure| {},
+            HeldConnections::new(clock.monotonic(), dropping_transport()),
+        )
+        .await;
+        let silent = bind_plain_endpoint(SILENT_PEER_SEED).await;
+        let gate_deadline = later_by(clock.monotonic().now(), SPEC_GATE_TIMEOUT);
+        let gate_closed = AtomicBool::new(false);
+
+        let dial_to_the_silent_peer = async {
+            let (dialed, _held_by_silent) = tokio::join!(
+                member.endpoint.iroh.connect(silent.addr(), GOSSIP_ALPN),
+                accept_next(&silent)
+            );
+            gate_closed.store(true, Ordering::SeqCst);
+            dialed
+        };
+        let handed_clock_moved_to_the_deadline = async {
+            clock.asked_to_wake("the gate timeout", gate_deadline).await;
+            clock.move_forward(SPEC_GATE_TIMEOUT.saturating_sub(JUST_UNDER));
+            let closed_early = unexpectedly_found_within(GATE_STILL_OPEN_FOR, async || {
+                gate_closed.load(Ordering::SeqCst).then_some(())
+            })
+            .await;
+            assert!(
+                closed_early.is_none(),
+                "the gate closed 1 ms before the handed clock read its timeout"
+            );
+            clock.move_forward(JUST_UNDER);
+            found_within(
+                GATE_CLOSE_WAIT,
+                "the gate closing the connection once the handed clock reads its timeout",
+                async || gate_closed.load(Ordering::SeqCst).then_some(()),
+            )
+            .await
+            .unwrap_or_else(|missed| missed.fail_the_test());
+        };
+        let (dialed, ()) =
+            tokio::join!(dial_to_the_silent_peer, handed_clock_moved_to_the_deadline);
+
+        assert!(dial_is_locally_rejected(&dialed));
     }
 
     #[tokio::test]
