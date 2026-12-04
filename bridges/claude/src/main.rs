@@ -5,7 +5,6 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -92,7 +91,6 @@ const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 const MANAGED_DROP_IN_DIRECTORY: &str = "managed-settings.d";
 const SETTINGS_EXTENSION: &str = "json";
 const HIDDEN_FILE_PREFIX: char = '.';
-const STAGING_SUFFIX: &str = ".staging";
 /// How often a serving bridge writes its alive line, on its own clock: `spec/observability.md` decision 13 has a live process write its events file at least this often.
 const ALIVE_LINE_PERIOD: Duration = Duration::from_secs(60);
 /// At most one alive line falls due inside one pause between polls, on a clock that never runs back, while that pause is shorter than the period.
@@ -286,16 +284,6 @@ impl OperatingSystemFiles {
     }
 }
 
-static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// Names a temporary file beside the path that no other staged write of this process uses.
-fn unique_staging_path(path: &Path) -> PathBuf {
-    let sequence_number = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let mut staging_name = path.as_os_str().to_owned();
-    staging_name.push(format!(".{sequence_number}{STAGING_SUFFIX}"));
-    PathBuf::from(staging_name)
-}
-
 impl Files for OperatingSystemFiles {
     fn read_text(&self, path: &Path) -> io::Result<String> {
         fs::read_to_string(path)
@@ -337,12 +325,7 @@ impl Files for OperatingSystemFiles {
     }
 
     fn write_text_atomically(&self, path: &Path, text: &str) -> io::Result<()> {
-        loop {
-            match write_state_file(self.user_id, path, &unique_staging_path(path), text) {
-                Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {}
-                outcome => return outcome,
-            }
-        }
+        write_state_file(self.user_id, path, text)
     }
 }
 
@@ -1430,7 +1413,6 @@ mod tests {
 
     const CORE_PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const HARNESS_PID: Pid = Pid(100);
-    const STAGED_WRITES: usize = 50;
 
     #[test]
     fn spec_3_3_a_bridge_starting_before_core_creates_the_missing_config_directory_as_core_does() {
@@ -2752,21 +2734,6 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_every_staged_write_of_a_state_file_gets_a_staging_path_of_its_own() {
-        let target = Path::new("/state/count");
-        let staging_paths: BTreeSet<PathBuf> = (0..STAGED_WRITES)
-            .map(|_| unique_staging_path(target))
-            .collect();
-        assert_eq!(staging_paths.len(), STAGED_WRITES);
-        assert!(
-            staging_paths
-                .iter()
-                .all(|path| path.parent() == target.parent()
-                    && path.to_string_lossy().ends_with(STAGING_SUFFIX))
-        );
-    }
-
-    #[test]
     fn spec_3_12_two_threads_writing_one_state_file_each_land_a_whole_write() {
         const WRITES_PER_THREAD: usize = 300;
         const WRITE_LENGTH: usize = 65_536;
@@ -2813,14 +2780,13 @@ mod tests {
         let count_metadata = fs::metadata(&target).expect("second count");
         assert_ne!(count_metadata.ino(), inode_after_first_write);
         assert_eq!(count_metadata.permissions().mode() & 0o777, STATE_FILE_MODE);
-        assert!(
+        assert_eq!(
             fs::read_dir(&directory)
                 .expect("list")
-                .filter_map(Result::ok)
-                .all(|entry| !entry
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(STAGING_SUFFIX))
+                .map(|entry| entry.expect("entry").file_name())
+                .filter(|name| name.to_string_lossy().starts_with("count"))
+                .collect::<Vec<_>>(),
+            [OsString::from("count")]
         );
         crate::remove_scratch::remove_scratch(&directory).expect("cleanup");
     }
