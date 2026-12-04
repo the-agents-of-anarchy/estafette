@@ -317,8 +317,8 @@ mod tests {
     use crate::peers::{Peer, Status};
     use crate::sidecar;
     use crate::test_waits::{
-        PROBE_NONCE, RecordedEvent, WaitMissed, found_within, next_recorded_meeting,
-        recorded_events, recorded_until, wall_clock_ms,
+        PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
+        next_recorded_meeting, recorded_events, recorded_until, wall_clock_ms,
     };
     use crate::wire::{Introduce, Payload, Version};
 
@@ -1496,6 +1496,144 @@ mod tests {
         .await;
 
         assert!(!stopping.exit.is_finished());
+        drop(scratch);
+    }
+
+    const PEERS_ENTRY_CREATED: &str = "peers.entry_created";
+    const GOSSIP_PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
+    const STATE_COUNTERS: &str = "state.counters";
+    const MOMENT_FIELD: &str = "moment";
+    const KIND_FIELD: &str = "kind";
+    const STOP_MOMENT: &str = "stop";
+    const DEPARTURE_KIND: &str = "departure";
+
+    /// A member stopped while its node loop is held in a rebind: its witness, the clock its departure wait runs on, the exit of its process and its recorded events.
+    struct StopTakenDuringARebind {
+        witness: Witness,
+        session_clock: StandingClock,
+        exit: JoinHandle<Exit>,
+        recorded: mpsc::UnboundedReceiver<RecordedEvent>,
+    }
+
+    /// The member stopped while its node loop is held in a rebind, the relay probe released once the stop has dropped the held connections, the witness known to the member as Online with its address only when it announces itself.
+    async fn stop_taken_during_a_rebind(
+        scratch: &Scratch,
+        witness_announces_itself: bool,
+    ) -> StopTakenDuringARebind {
+        let (record, mut recorded) = recorded_events();
+        let mut held = member_on_a_standing_clock(scratch, &record, &mut recorded).await;
+        if witness_announces_itself {
+            held.witness
+                .announce_itself(WITNESS_SEED, WITNESS_HANDLE)
+                .await;
+            next_recorded_meeting(
+                &mut recorded,
+                PEERS_ENTRY_CREATED,
+                |fields| fields.contains(&(PEER_FIELD, short_peer_id(WITNESS_SEED))),
+                CONNECTION_WAIT,
+            )
+            .await;
+        }
+        let session_clock = StandingClock::standing_now();
+        let session = Arc::new(Session::new(record, session_clock.monotonic()));
+        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        session
+            .claim(card_named(FIRST_CARD), held.member.node, lock)
+            .unwrap();
+        hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked, &mut recorded).await;
+        let stopping = run(&session, DEPARTURE_WAIT);
+
+        stopping.input_ended.send(()).unwrap();
+        next_recorded_meeting(
+            &mut recorded,
+            HELD_CONNECTIONS_DROPPED,
+            |_fields| true,
+            CONNECTION_WAIT,
+        )
+        .await;
+        held.release_probe.notify_one();
+        StopTakenDuringARebind {
+            witness: held.witness,
+            session_clock,
+            exit: stopping.exit,
+            recorded,
+        }
+    }
+
+    /// Whether the events hold a broadcast of a Departure.
+    fn holds_a_departure_broadcast(events: &[RecordedEvent]) -> bool {
+        events.iter().any(|(name, fields)| {
+            *name == GOSSIP_PAYLOAD_BROADCAST
+                && fields.contains(&(KIND_FIELD, serde_json::Value::from(DEPARTURE_KIND)))
+        })
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_begun_while_the_node_loop_is_held_in_a_rebind_sends_its_departure_to_a_witness_once_the_rebound_topic_has_a_neighbor()
+     {
+        let scratch = Scratch::new("departure-loop-held").await;
+        let StopTakenDuringARebind {
+            mut witness,
+            session_clock,
+            exit,
+            recorded: _recorded,
+        } = stop_taken_during_a_rebind(&scratch, true).await;
+
+        witness
+            .payload_where(CONNECTION_WAIT, |payload| {
+                matches!(payload, Payload::Departure(departure) if departure.card == card(FIRST_SEED))
+            })
+            .await
+            .expect("a Departure from the stopping first on the witness's topic");
+
+        pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
+        exit.await.unwrap();
+        drop(witness);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_begun_while_the_node_loop_is_held_in_a_rebind_broadcasts_no_departure_when_the_rebound_topic_never_has_a_neighbor()
+     {
+        let scratch = Scratch::new("departure-never-held").await;
+        let StopTakenDuringARebind {
+            witness,
+            session_clock,
+            exit,
+            mut recorded,
+        } = stop_taken_during_a_rebind(&scratch, false).await;
+
+        let (until_the_stop_counters, _fields) = recorded_until(
+            &mut recorded,
+            STATE_COUNTERS,
+            |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
+            CONNECTION_WAIT,
+        )
+        .await;
+        pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
+        let (until_the_wait_ended, _fields) = recorded_until(
+            &mut recorded,
+            DEPARTURE_WAIT_OVER,
+            |_fields| true,
+            CONNECTION_WAIT,
+        )
+        .await;
+        answered_within(
+            CONNECTION_WAIT,
+            "the exit of the process once the departure wait is over",
+            exit,
+        )
+        .await
+        .unwrap();
+        let after_the_exit = recorded_so_far(&mut recorded);
+
+        assert!(
+            !holds_a_departure_broadcast(&until_the_stop_counters)
+                && !holds_a_departure_broadcast(&until_the_wait_ended)
+                && !holds_a_departure_broadcast(&after_the_exit),
+            "a Departure was broadcast though the rebound topic never had a neighbor"
+        );
+        drop(witness);
         drop(scratch);
     }
 
