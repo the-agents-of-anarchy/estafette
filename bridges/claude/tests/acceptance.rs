@@ -12,6 +12,7 @@ use common::{BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_trace::{TraceDirectory, events_trace_file_name};
+use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 
 mod common;
@@ -128,13 +129,13 @@ fn observability_decision_3_the_binary_names_its_events_file_first_on_standard_e
     assert_eq!(run_hex.len(), SPEC_RUN_HEX_CHARS, "{file_name}");
     assert_eq!(mode_of(&traces).unwrap(), PRIVATE_DIRECTORY_MODE);
     assert_eq!(mode_of(&events_file).unwrap(), PRIVATE_FILE_MODE);
-    let events = fs::read_to_string(&events_file).unwrap();
-    let first_event: serde_json::Value =
-        serde_json::from_str(events.lines().next().unwrap()).unwrap();
-    assert_eq!(first_event["event"], "process.started", "{events}");
-    assert_eq!(first_event["run"], run_hex, "{events}");
-    assert_eq!(first_event["n"], 0, "{events}");
-    assert!(first_event.get("node").is_none(), "{events}");
+    let events = fs::read(&events_file).unwrap();
+    let lines = parse_trace_lines(&events, WritingProcess::Ended).unwrap();
+    let first_event = lines.first().unwrap();
+    assert_eq!(first_event.event, "process.started", "{lines:?}");
+    assert_eq!(first_event.run, run_hex, "{lines:?}");
+    assert_eq!(first_event.n, 0, "{lines:?}");
+    assert!(first_event.node.is_none(), "{lines:?}");
 }
 
 #[test]

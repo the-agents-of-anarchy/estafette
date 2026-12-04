@@ -844,6 +844,7 @@ version = "0.1.0"
 dependencies = [
  "estafette-private-entry",
  "estafette-trace",
+ "estafette-trace-reader",
  "notify",
  "serde",
  "serde_json",
