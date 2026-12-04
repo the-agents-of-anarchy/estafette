@@ -33,7 +33,10 @@ use crate::invite::{InviteError, render_host_line};
 use crate::keys::{KeyError, generate_secret_key, parse_secret_key, render_secret_key};
 use crate::mcp::EndpointBinding;
 use crate::net::direct::DirectHost;
-use crate::net::endpoint::{BoundEndpoint, NodeEndpoint, SnapshotMoment, StartedRouter};
+use crate::net::endpoint::{
+    BoundEndpoint, NodeEndpoint, RouterShutdownFailure, SnapshotMoment, StartedRouter,
+    within_the_bound,
+};
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::node::{
     Clock, KnownHostAddress, KnownHosts, Network, NodeError, RelayOfRecord,
@@ -409,7 +412,7 @@ async fn serve_host(
     .await?;
     let outcome = node.serve_until(effects.stopped, filesystem).await;
     node.stop().await;
-    match (outcome, relay().await) {
+    match (outcome, shut_relay_down_within_bound(relay).await) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(serving), Ok(())) => Err(Failure::Serving(serving)),
         (Ok(()), Err(relay)) => Err(Failure::RelayNotShutDown(relay)),
@@ -907,6 +910,15 @@ pub async fn start_embedded_relay(site: RelaySite) -> Result<RunningRelay, Relay
     }))
 }
 
+/// Shuts the embedded relay down, giving the wait up at the shutdown bound with a failure that states the bound.
+async fn shut_relay_down_within_bound(relay: RunningRelay) -> Result<(), RelayFailure> {
+    within_the_bound(relay()).await.unwrap_or_else(|| {
+        Err(RelayFailure::from(
+            RouterShutdownFailure::left_at_its_bound().to_string(),
+        ))
+    })
+}
+
 /// The failure of an operation on the file at the path.
 fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
     |source| Failure::Io {
@@ -1147,10 +1159,17 @@ mod tests {
         clock: Clock,
         reachable: Vec<iroh::EndpointAddr>,
         stopped: StopRequested,
-        relay_shutdown_failure: Option<&'static str>,
+        relay_shutdown: RelayShutdownOutcome,
         transport: crate::net::endpoint::TransportRecord,
         report: RunRecord,
         monotonic: MonotonicClock,
+    }
+
+    /// How the stand-in relay's shutdown ends: in time, in a failure, or never, in which case it pauses the clock and sends the instant it began.
+    enum RelayShutdownOutcome {
+        InTime,
+        Failed(&'static str),
+        NeverEnds(tokio::sync::oneshot::Sender<Instant>),
     }
 
     impl Plan {
@@ -1161,7 +1180,7 @@ mod tests {
                 clock: Arc::new(|| FROZEN_CLOCK_MS),
                 reachable: Vec::new(),
                 stopped: Box::pin(std::future::ready(())),
-                relay_shutdown_failure: None,
+                relay_shutdown: RelayShutdownOutcome::InTime,
                 transport: crate::net::direct::tests::dropping_transport(),
                 report: Arc::new(|_record| {}),
                 monotonic: Arc::new(RuntimeClock),
@@ -1175,7 +1194,7 @@ mod tests {
                 clock,
                 reachable,
                 stopped,
-                relay_shutdown_failure,
+                relay_shutdown,
                 transport,
                 report,
                 monotonic,
@@ -1220,14 +1239,24 @@ mod tests {
                         let mode = mode_of(&site.certificate_cache);
                         relay_sites.lock().unwrap().push((site, mode));
                         let serving: RunningRelay = Box::new(move || {
+                            let ended: RelayShutdown = match relay_shutdown {
+                                RelayShutdownOutcome::InTime => Box::pin(async { Ok(()) }),
+                                RelayShutdownOutcome::Failed(failure) => {
+                                    Box::pin(async move { Err(RelayFailure::from(failure)) })
+                                }
+                                RelayShutdownOutcome::NeverEnds(began) => {
+                                    tokio::time::pause();
+                                    began.send(Instant::now()).unwrap();
+                                    Box::pin(std::future::pending())
+                                }
+                            };
                             Box::pin(async move {
                                 let endpoint_closed = bound_at_shutdown
                                     .borrow()
                                     .iter()
                                     .all(|bound| bound.endpoint.is_closed());
                                 shut_down.lock().unwrap().push(endpoint_closed);
-                                relay_shutdown_failure
-                                    .map_or(Ok(()), |failure| Err(RelayFailure::from(failure)))
+                                ended.await
                             })
                         });
                         Ok(serving)
@@ -1664,7 +1693,7 @@ mod tests {
         scratch.certify(HOST_SEED);
         let seen = Seen::default();
         let plan = Plan {
-            relay_shutdown_failure: Some(RELAY_SHUTDOWN_FAILURE),
+            relay_shutdown: RelayShutdownOutcome::Failed(RELAY_SHUTDOWN_FAILURE),
             ..Plan::new(HOST_SEED)
         };
 
@@ -1673,6 +1702,42 @@ mod tests {
         let refusal = outcome.unwrap_err().to_string();
         assert!(refusal.contains("the embedded relay did not shut down cleanly"));
         assert!(refusal.contains(RELAY_SHUTDOWN_FAILURE));
+    }
+
+    const RELAY_SHUTDOWN_BEGUN_WITHIN: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn spec_3_14_a_host_whose_relay_shutdown_never_ends_ends_its_run_at_the_bound_and_fails_naming_the_bound()
+     {
+        let scratch = Scratch::new("hung-relay-stop");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let (relay_shutdown_began, began) = tokio::sync::oneshot::channel();
+        let plan = Plan {
+            relay_shutdown: RelayShutdownOutcome::NeverEnds(relay_shutdown_began),
+            ..Plan::new(HOST_SEED)
+        };
+        let seen = Seen::default();
+        let mut run = std::pin::pin!(run_planned(&scratch, plan, &seen));
+
+        let started = tokio::select! {
+            _ended = &mut run => panic!("the host's run ended before its relay's shutdown began"),
+            began = answered_within(RELAY_SHUTDOWN_BEGUN_WITHIN, "begin of the relay's shutdown", began) => began.unwrap(),
+        };
+        let (_printed, outcome) = timeout(STOP_ENDS_WITHIN, run)
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!("no end of the host's run within {STOP_ENDS_WITHIN:?} of its relay's shutdown beginning")
+            });
+
+        assert_ended_at_the_shutdown_bound(started.elapsed());
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            format!(
+                "the embedded relay did not shut down cleanly: the shutdown was still running at its bound of {} ms",
+                SHUTDOWN_BOUND.as_millis()
+            )
+        );
     }
 
     fn stopped_on_signal() -> (tokio::sync::oneshot::Sender<()>, StopRequested) {
@@ -1690,7 +1755,7 @@ mod tests {
 
     async fn run_whose_first_record_counter_cannot_be_written(
         tag: &str,
-        relay_shutdown_failure: Option<&'static str>,
+        relay_shutdown: RelayShutdownOutcome,
     ) -> RunWithUnwritableCounter {
         let scratch = Scratch::new(tag);
         scratch.configure_network();
@@ -1717,7 +1782,7 @@ mod tests {
         let plan = Plan {
             stopped,
             report: record,
-            relay_shutdown_failure,
+            relay_shutdown,
             ..Plan::new(HOST_SEED)
         };
 
@@ -1752,7 +1817,7 @@ mod tests {
     async fn spec_3_14_a_record_whose_counter_cannot_be_written_first_is_never_broadcast() {
         let run = Box::pin(run_whose_first_record_counter_cannot_be_written(
             "unwritable-counter",
-            None,
+            RelayShutdownOutcome::InTime,
         ))
         .await;
 
@@ -1778,7 +1843,7 @@ mod tests {
      {
         let run = Box::pin(run_whose_first_record_counter_cannot_be_written(
             "unwritable-counter-and-relay-shutdown",
-            Some(RELAY_SHUTDOWN_FAILURE),
+            RelayShutdownOutcome::Failed(RELAY_SHUTDOWN_FAILURE),
         ))
         .await;
 
