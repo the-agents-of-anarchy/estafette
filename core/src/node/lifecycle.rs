@@ -322,6 +322,7 @@ mod tests {
         next_recorded_meeting, recorded_events, recorded_until, unexpectedly_found_within,
         wall_clock_ms,
     };
+    use crate::trace::Clock;
     use crate::wire::{Introduce, Payload, Version};
 
     const FIRST_CARD: &str = "first-card";
@@ -883,7 +884,9 @@ mod tests {
     async fn spec_3_9_a_second_signal_exits_at_once_while_the_node_loop_is_held_in_a_rebind() {
         let scratch = Scratch::new("signal-loop-held").await;
         let (record, mut recorded) = recorded_events();
-        let mut held = member_on_a_standing_clock(&scratch, &record, &mut recorded).await;
+        let mut held =
+            member_on_a_standing_clock(&scratch, &record, &mut recorded, Arc::new(wall_clock_ms))
+                .await;
         let (_, lock) = scratch.locked_card(FIRST_SEED);
         let session = Arc::new(session_on_a_standing_clock(record));
         session
@@ -1243,6 +1246,7 @@ mod tests {
         scratch: &Scratch,
         record: &RunRecord,
         recorded: &mut mpsc::UnboundedReceiver<RecordedEvent>,
+        wall_clock: Clock,
     ) -> MemberOnAStandingClock {
         let clock = StandingClock::standing_now();
         let release_probe = Arc::new(Notify::new());
@@ -1252,6 +1256,7 @@ mod tests {
                 scratch,
                 MemberPlan::new(FIRST_SEED, SECOND_HANDLE, FIRST_MEMBER_PUBLIC)
                     .with_hosts(&[HOST_SEED])
+                    .with_clock(wall_clock)
                     .with_monotonic(clock.monotonic())
                     .with_relay_probe(relay_probe_held_until(Arc::clone(&release_probe), asked))
                     .with_report(Arc::clone(record)),
@@ -1308,7 +1313,9 @@ mod tests {
     ) -> (Vec<&'static str>, Option<Host>) {
         let scratch = Scratch::new(tag).await;
         let (record, mut recorded) = recorded_events();
-        let mut held = member_on_a_standing_clock(&scratch, &record, &mut recorded).await;
+        let mut held =
+            member_on_a_standing_clock(&scratch, &record, &mut recorded, Arc::new(wall_clock_ms))
+                .await;
         let read_at_drop = Arc::new(Mutex::new(None));
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(
@@ -1518,15 +1525,20 @@ mod tests {
         session_clock: StandingClock,
         exit: JoinHandle<Exit>,
         recorded: mpsc::UnboundedReceiver<RecordedEvent>,
+        stop_ms: u64,
     }
 
     /// The member stopped while its node loop is held in a rebind, the relay probe released once the stop has dropped the held connections, the witness known to the member as Online with its address only when it announces itself.
     async fn stop_taken_during_a_rebind(
         scratch: &Scratch,
         witness_announces_itself: bool,
+        stop_moment_from_start: fn(u64) -> u64,
     ) -> StopTakenDuringARebind {
         let (record, mut recorded) = recorded_events();
-        let mut held = member_on_a_standing_clock(scratch, &record, &mut recorded).await;
+        let started_ms = wall_clock_ms();
+        let (wall_clock, reading) = settable_clock(started_ms);
+        let mut held =
+            member_on_a_standing_clock(scratch, &record, &mut recorded, wall_clock).await;
         if witness_announces_itself {
             held.witness
                 .announce_itself(WITNESS_SEED, WITNESS_HANDLE)
@@ -1548,6 +1560,8 @@ mod tests {
         hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked, &mut recorded).await;
         let stopping = run(&session, DEPARTURE_WAIT);
 
+        let stop_ms = stop_moment_from_start(started_ms);
+        reading.store(stop_ms, std::sync::atomic::Ordering::SeqCst);
         stopping.input_ended.send(()).unwrap();
         next_recorded_meeting(
             &mut recorded,
@@ -1556,8 +1570,13 @@ mod tests {
             CONNECTION_WAIT,
         )
         .await;
+        reading.store(
+            stop_ms.saturating_add(LATE_NEIGHBOR_AFTER_STOP_MS),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         held.release_probe.notify_one();
         StopTakenDuringARebind {
+            stop_ms,
             witness: held.witness,
             session_clock,
             exit: stopping.exit,
@@ -1590,15 +1609,80 @@ mod tests {
             session_clock,
             exit,
             recorded: _recorded,
-        } = stop_taken_during_a_rebind(&scratch, true).await;
+            stop_ms: _,
+        } = stop_taken_during_a_rebind(&scratch, true, ten_seconds_after).await;
 
         witness
-            .payload_where(CONNECTION_WAIT, |payload| {
-                matches!(payload, Payload::Departure(departure) if departure.card == card(FIRST_SEED))
-            })
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
             .await
             .expect("a Departure from the stopping first on the witness's topic");
 
+        pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
+        exit.await.unwrap();
+        drop(witness);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_held_through_a_rebind_carries_the_seq_of_the_moment_the_stop_was_taken()
+     {
+        let scratch = Scratch::new("departure-rebind-seq").await;
+        let StopTakenDuringARebind {
+            mut witness,
+            session_clock,
+            exit,
+            recorded: _recorded,
+            stop_ms,
+        } = stop_taken_during_a_rebind(&scratch, true, ten_seconds_after).await;
+
+        let Some(Payload::Departure(departure)) = witness
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
+            .await
+        else {
+            panic!(
+                "no Departure from the stopping first on the witness's topic within {CONNECTION_WAIT:?}"
+            );
+        };
+
+        assert!(
+            departure.seq <= stop_ms,
+            "the Departure carries seq {} above the stop's moment {}",
+            departure.seq,
+            stop_ms
+        );
+        pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
+        exit.await.unwrap();
+        drop(witness);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_held_through_a_rebind_outranks_the_last_presence_when_the_clock_stood_below_it_at_the_stop()
+     {
+        let scratch = Scratch::new("rebind-last-seq").await;
+        let StopTakenDuringARebind {
+            mut witness,
+            session_clock,
+            exit,
+            recorded: _recorded,
+            stop_ms,
+        } = stop_taken_during_a_rebind(&scratch, true, ten_seconds_before).await;
+
+        let Some(Payload::Departure(departure)) = witness
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
+            .await
+        else {
+            panic!(
+                "no Departure from the stopping first on the witness's topic within {CONNECTION_WAIT:?}"
+            );
+        };
+
+        assert!(
+            departure.seq > stop_ms,
+            "the Departure carries seq {} though the clock stood at {} at the stop, below the member's last Presence",
+            departure.seq,
+            stop_ms
+        );
         pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
         exit.await.unwrap();
         drop(witness);
@@ -1614,7 +1698,8 @@ mod tests {
             session_clock,
             exit,
             mut recorded,
-        } = stop_taken_during_a_rebind(&scratch, false).await;
+            stop_ms: _,
+        } = stop_taken_during_a_rebind(&scratch, false, ten_seconds_after).await;
 
         let (until_the_stop_counters, _fields) = recorded_until(
             &mut recorded,
@@ -1650,6 +1735,14 @@ mod tests {
         drop(scratch);
     }
 
+    fn ten_seconds_after(started_ms: u64) -> u64 {
+        started_ms.saturating_add(STOP_AFTER_START_MS)
+    }
+
+    fn ten_seconds_before(started_ms: u64) -> u64 {
+        started_ms.saturating_sub(STOP_AFTER_START_MS)
+    }
+
     /// A member with no gossip neighbor whose process has been stopped and whose stop is recorded, its wall clock standing at the moment of the stop, its departure wait not yet passed.
     struct LoneMemberStopped {
         endpoint: BoundEndpoint,
@@ -1678,7 +1771,7 @@ mod tests {
         .await
         .pop()
         .unwrap();
-        let stop_ms = started_ms.saturating_add(STOP_AFTER_START_MS);
+        let stop_ms = ten_seconds_after(started_ms);
         wall_clock.store(stop_ms, std::sync::atomic::Ordering::SeqCst);
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
@@ -1872,7 +1965,9 @@ mod tests {
      {
         let scratch = Scratch::new("held-no-rebind").await;
         let (record, mut recorded) = recorded_events();
-        let held = member_on_a_standing_clock(&scratch, &record, &mut recorded).await;
+        let held =
+            member_on_a_standing_clock(&scratch, &record, &mut recorded, Arc::new(wall_clock_ms))
+                .await;
         let _witness_answering_directly = held.witness.leave_topic();
         next_recorded_meeting(
             &mut recorded,

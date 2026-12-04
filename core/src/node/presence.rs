@@ -371,7 +371,9 @@ impl NodeState {
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        self.hand_to_loop(LoopEvent::Depart);
+        self.hand_to_loop(LoopEvent::Depart {
+            stopped_at_ms: self.now_ms(),
+        });
     }
 
     /// Whether the stop's departure wait has ended, after which no Departure goes out.
@@ -480,7 +482,7 @@ impl DirectRequester for LoopRequests {
 
 /// What reaches the presence loop from the direct server and from the requests it spawned.
 enum LoopEvent {
-    Depart,
+    Depart { stopped_at_ms: u64 },
     Effects { effects: Vec<Effect> },
     PeerReached,
     Answered { answer: DirectAnswer },
@@ -867,7 +869,7 @@ impl PresenceLoop {
     async fn take_loop_event(&mut self, event: LoopEvent) {
         let now_ms = self.state.now_ms();
         match event {
-            LoopEvent::Depart => self.depart(now_ms).await,
+            LoopEvent::Depart { stopped_at_ms } => self.depart(stopped_at_ms).await,
             LoopEvent::Effects { effects } => self.perform(effects).await,
             LoopEvent::PeerReached => {}
             LoopEvent::Answered { answer } => {
@@ -912,9 +914,9 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Takes the Departure's seq at the stop, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it, then records the stop's counters.
-    async fn depart(&mut self, now_ms: u64) {
-        let seq = self.announcer.next_seq(now_ms);
+    /// Takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it, then records the stop's counters.
+    async fn depart(&mut self, stopped_at_ms: u64) {
+        let seq = self.announcer.next_seq(stopped_at_ms);
         if self.rebinding.may_hold_a_neighbor() {
             self.broadcast_departure(seq).await;
         } else {
