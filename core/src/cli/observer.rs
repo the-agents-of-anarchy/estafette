@@ -1019,7 +1019,9 @@ pub mod tests {
         field, recorded_until_introduce_sent_to, was_taken_at,
     };
     use crate::net::direct::{DirectServer, HeldConnections};
-    use crate::net::endpoint::tests::router_whose_shutdown_never_ends;
+    use crate::net::endpoint::tests::{
+        router_whose_shutdown_never_ends, router_whose_shutdown_panics,
+    };
     use crate::net::endpoint::{ConnectionId, Direction, SHUTDOWN_BOUND, StartedRouter};
     use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
     use crate::node::{Identity, Network, Node, NodeEffects};
@@ -3790,12 +3792,14 @@ pub mod tests {
         observation
     }
 
-    const HANGING_ROUTER_SEED: u8 = 91;
+    const STAND_IN_ROUTER_SEED: u8 = 91;
 
-    /// A router on an endpoint of its own whose shutdown never ends.
-    async fn router_on_an_endpoint_of_its_own_whose_shutdown_never_ends() -> StartedRouter {
-        router_whose_shutdown_never_ends(
-            bind_endpoint(secret_key(HANGING_ROUTER_SEED))
+    /// The router the stand-in builds on an endpoint of its own.
+    async fn router_on_an_endpoint_of_its_own(
+        router_on: impl FnOnce(&BoundEndpoint) -> StartedRouter,
+    ) -> StartedRouter {
+        router_on(
+            bind_endpoint(secret_key(STAND_IN_ROUTER_SEED))
                 .await
                 .endpoint(),
         )
@@ -3828,7 +3832,8 @@ pub mod tests {
         let (report, events) = events_kept();
         let mut observation =
             observation_whose_topic_lagged_reporting_to(&lab, &mut neighbor, report).await;
-        observation.router = router_on_an_endpoint_of_its_own_whose_shutdown_never_ends().await;
+        observation.router =
+            router_on_an_endpoint_of_its_own(router_whose_shutdown_never_ends).await;
         let router = observation.router.clone();
 
         let outcome =
@@ -3854,7 +3859,8 @@ pub mod tests {
         let (report, events) = events_kept();
         let mut observation =
             observation_whose_topic_lagged_reporting_to(&lab, &mut neighbor, report).await;
-        observation.router = router_on_an_endpoint_of_its_own_whose_shutdown_never_ends().await;
+        observation.router =
+            router_on_an_endpoint_of_its_own(router_whose_shutdown_never_ends).await;
         let router = observation.router.clone();
         let mut tail_output = Vec::new();
 
@@ -3968,6 +3974,34 @@ pub mod tests {
 
     const ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND: &str = "transport.router_shutdown_left_at_its_bound";
     const BOUND_FIELD: &str = "bound_ms";
+
+    #[tokio::test]
+    async fn spec_3_13_show_peers_whose_router_task_failed_ends_in_that_failure_and_records_no_bound()
+     {
+        let lab = Lab::new("failed-router-show-peers").await;
+        lab.write_network_config(&[]);
+        let (report, events) = events_kept();
+        let (mut effects, _operator_effects) =
+            lab.effects(Vec::new(), Box::pin(std::future::ready(())));
+        effects.report = report;
+        let mut observation = start_observation(&setup_of(&lab), effects).await.unwrap();
+        observation.router = router_on_an_endpoint_of_its_own(router_whose_shutdown_panics).await;
+
+        let outcome = observation.collect_peers().await;
+
+        let Err(Failure::RouterShutdown(failure)) = outcome else {
+            panic!("show-peers did not end in the router's failure: {outcome:?}");
+        };
+        assert!(failure.is_panic(), "{failure}");
+        assert!(
+            events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .all(|(name, _fields, _line)| *name != ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND)
+        );
+        drop(lab);
+    }
 
     #[tokio::test]
     async fn spec_3_13_a_network_without_a_configuration_file_is_refused_naming_the_file() {

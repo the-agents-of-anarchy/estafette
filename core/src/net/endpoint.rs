@@ -867,6 +867,28 @@ pub(crate) mod tests {
         endpoint.start_router(|protocols| protocols.accept(DIRECT_ALPN, ShutdownNeverEnds))
     }
 
+    /// A direct-protocol handler that accepts every connection and panics when it shuts down.
+    #[derive(Debug)]
+    pub struct ShutdownPanics;
+
+    impl ProtocolHandler for ShutdownPanics {
+        fn accept(
+            &self,
+            _connection: Connection,
+        ) -> impl Future<Output = Result<(), AcceptError>> + Send {
+            std::future::ready(Ok(()))
+        }
+
+        async fn shutdown(&self) {
+            panic!("the handler's shutdown failed");
+        }
+    }
+
+    /// A router on the endpoint whose shutdown ends in its task's panic.
+    pub fn router_whose_shutdown_panics(endpoint: &BoundEndpoint) -> StartedRouter {
+        endpoint.start_router(|protocols| protocols.accept(DIRECT_ALPN, ShutdownPanics))
+    }
+
     /// The nonce a node's source fills at its `draw`-th gate challenge: no two bytes alike, and no two draws alike.
     fn drawn_nonce(draw: u8) -> GateNonce {
         std::array::from_fn(|index| {
