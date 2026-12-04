@@ -21,7 +21,7 @@ use crate::cli::cards::{
 use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
 use crate::cli::network::NetworkFilesystem;
-use crate::clock::{MonotonicClock, deadline_reached};
+use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::GateKey;
 use crate::dirs::{CardsDirectoryOverride, Directories};
@@ -45,7 +45,7 @@ use crate::node::{
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer};
-use crate::sidecar::{HeldSidecar, Pause, SEED_BYTES, SidecarError, claim};
+use crate::sidecar::{HeldSidecar, SEED_BYTES, SidecarError, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version};
 
 /// The name the command line parses the show-peers command by and its trace writes.
@@ -247,7 +247,6 @@ pub async fn run(
     command: &ObserverCommand,
     directories: &Directories,
     filesystem: &(impl NetworkFilesystem + Sync),
-    pause: &(impl Pause + Sync),
     effects: ObserverEffects,
     operator_effects: OperatorEffects,
     stdout: &mut (impl Write + Send),
@@ -256,7 +255,6 @@ pub async fn run(
         command,
         directories,
         filesystem,
-        pause,
         effects,
         operator_effects,
         stdout,
@@ -270,7 +268,6 @@ async fn run_command(
     command: &ObserverCommand,
     directories: &Directories,
     filesystem: &(impl NetworkFilesystem + Sync),
-    pause: &(impl Pause + Sync),
     effects: ObserverEffects,
     operator_effects: OperatorEffects,
     stdout: &mut (impl Write + Send),
@@ -294,8 +291,14 @@ async fn run_command(
             ..
         } => {
             let setup = load_network_setup(directories, network, filesystem)?;
-            let operator =
-                claim_operator_card(directories, filesystem, pause, network, &effects.fill_seed)?;
+            let operator = claim_operator_card(
+                directories,
+                filesystem,
+                &*effects.monotonic,
+                network,
+                &effects.fill_seed,
+            )
+            .await?;
             let delivery =
                 send_as_operator(setup, operator, handle, body, (effects, operator_effects))
                     .await?;
@@ -415,10 +418,10 @@ async fn send_as_operator(
 }
 
 /// Claims the reserved operator card from the registry, creating it first when absent.
-fn claim_operator_card(
+async fn claim_operator_card(
     directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
-    pause: &impl Pause,
+    filesystem: &(impl NetworkFilesystem + Sync),
+    clock: &dyn MonotonicTime,
     network: &Handle,
     fill_seed: &SeedSource,
 ) -> Result<OperatorCard, Failure> {
@@ -437,8 +440,9 @@ fn claim_operator_card(
     }
     let text = filesystem.read_text(&card_file).map_err(unreadable)?;
     let (card, usable) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;
-    let held =
-        claim(&sidecar_file, usable.public_key.as_bytes(), pause).map_err(Failure::Sidecar)?;
+    let held = claim(&sidecar_file, usable.public_key.as_bytes(), clock)
+        .await
+        .map_err(Failure::Sidecar)?;
     Ok(OperatorCard {
         name,
         held,
@@ -1086,12 +1090,6 @@ pub mod tests {
         }
     }
 
-    struct NoPause;
-
-    impl Pause for NoPause {
-        fn pause(&self, _duration: Duration) {}
-    }
-
     static LAB_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
     struct Lab {
@@ -1320,7 +1318,6 @@ pub mod tests {
         command: &ObserverCommand,
         directories: &Directories,
         filesystem: &(impl NetworkFilesystem + Sync),
-        pause: &(impl Pause + Sync),
         (effects, operator_effects): (ObserverEffects, OperatorEffects),
         stdout: &mut (impl Write + Send),
     ) -> Result<(), ObserverCommandError> {
@@ -1328,7 +1325,6 @@ pub mod tests {
             command,
             directories,
             filesystem,
-            pause,
             effects,
             operator_effects,
             stdout,
@@ -1467,7 +1463,6 @@ pub mod tests {
             },
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects(
                 members
                     .iter()
@@ -1573,7 +1568,6 @@ pub mod tests {
                 &tail,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 lab.effects_recording_every_event_to(
                     members
                         .iter()
@@ -1646,7 +1640,6 @@ pub mod tests {
                 &tail,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 lab.effects(
                     member_addresses.clone(),
                     Box::pin(async move { drop(interrupted.await) }),
@@ -1734,7 +1727,6 @@ pub mod tests {
             &test_send,
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects(
                 members
                     .iter()
@@ -1811,7 +1803,6 @@ pub mod tests {
             &operator_test_send(),
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects(
                 members
                     .iter()
@@ -1852,7 +1843,6 @@ pub mod tests {
             &operator_test_send(),
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects(Vec::new(), never_interrupted()),
             &mut output,
         )
@@ -1867,7 +1857,7 @@ pub mod tests {
         drop(lab);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn spec_3_13_test_send_refuses_while_another_process_holds_the_operator_card() {
         let lab = Lab::new("send-held").await;
         lab.write_network_config(&[]);
@@ -1879,8 +1869,9 @@ pub mod tests {
         let _holder = crate::sidecar::claim(
             &sidecar_file,
             secret_key(OPERATOR_SEED).public().as_bytes(),
-            &NoPause,
+            &RuntimeClock,
         )
+        .await
         .unwrap();
         assert!(card_file.exists());
         let mut output = Vec::new();
@@ -1889,7 +1880,6 @@ pub mod tests {
             &operator_test_send(),
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects(Vec::new(), never_interrupted()),
             &mut output,
         )
@@ -2088,7 +2078,6 @@ pub mod tests {
             &show_peers,
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects(vec![neighbor.address.clone()], never_interrupted()),
             &mut output,
         )
@@ -2128,7 +2117,6 @@ pub mod tests {
             &show_peers,
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects_recording_to(
                 vec![neighbor.address.clone()],
                 never_interrupted(),
@@ -2226,7 +2214,6 @@ pub mod tests {
                 &show_peers,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 effects,
                 &mut output,
             ),
@@ -2426,7 +2413,6 @@ pub mod tests {
                 &tail,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 lab.effects(
                     vec![neighbor.address.clone()],
                     Box::pin(async move { drop(interrupted.await) }),
@@ -2571,7 +2557,6 @@ pub mod tests {
                 &tail,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 (effects, operator_effects),
                 &mut printed,
             ),
@@ -2626,7 +2611,6 @@ pub mod tests {
                 &tail,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 (effects, operator_effects),
                 &mut printed,
             ),
@@ -2685,7 +2669,6 @@ pub mod tests {
                 &tail,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 (effects, operator_effects),
                 &mut printed,
             ),
@@ -2767,7 +2750,6 @@ pub mod tests {
                     &show_peers,
                     &lab.directories,
                     operating_system_filesystem(),
-                    &NoPause,
                     (effects, operator_effects),
                     &mut printed,
                 ),
@@ -2947,7 +2929,6 @@ pub mod tests {
                 &tail,
                 &lab.directories,
                 operating_system_filesystem(),
-                &NoPause,
                 (effects, operator_effects),
                 &mut tail_output,
             ),
@@ -4016,7 +3997,6 @@ pub mod tests {
             &show_peers,
             &lab.directories,
             operating_system_filesystem(),
-            &NoPause,
             lab.effects(Vec::new(), never_interrupted()),
             &mut output,
         )

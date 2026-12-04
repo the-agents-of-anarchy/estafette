@@ -26,7 +26,7 @@ use crate::handle::{Handle, HandleError};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
 
 use crate::node::{NodeError, RelayProbe, known_host_addresses};
-use crate::sidecar::{Pause, SidecarError, claim};
+use crate::sidecar::{SidecarError, claim};
 use crate::stream_items::join_all;
 
 const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
@@ -156,7 +156,6 @@ pub async fn run(
     arguments: &DoctorArgs,
     directories: &Directories,
     filesystem: &(impl DoctorFilesystem + Sync),
-    pause: &(impl Pause + Sync),
     effects: ObserverEffects,
     probe_relay: RelayProbe,
     stdout: &mut impl Write,
@@ -173,7 +172,7 @@ pub async fn run(
     report.record(Check::Cards, &cards_verdict(&registry))?;
     report.record(
         Check::Sidecars,
-        &sidecars_verdict(directories, network, pause, &registry),
+        &sidecars_verdict(directories, network, &*effects.monotonic, &registry).await,
     )?;
     report.record(
         Check::KnownRelays,
@@ -305,10 +304,10 @@ fn cards_verdict(registry: &Result<Vec<RegistryCard>, RegistryUnreadable>) -> Ve
     }
 }
 
-fn sidecars_verdict(
+async fn sidecars_verdict(
     directories: &Directories,
     network: &Handle,
-    pause: &impl Pause,
+    clock: &dyn MonotonicTime,
     registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
 ) -> Verdict {
     let Ok(cards) = registry else {
@@ -321,7 +320,7 @@ fn sidecars_verdict(
     let mut failures = Vec::new();
     for valid in &valid_cards {
         let sidecar = directories.card_sidecar_file(network, &valid.name);
-        match claim(&sidecar, valid.public_key.as_bytes(), pause) {
+        match claim(&sidecar, valid.public_key.as_bytes(), clock).await {
             Ok(_) | Err(SidecarError::CardHeld) => {}
             Err(problem) => failures.push(format!("{}: {problem}", sidecar.display())),
         }
@@ -460,12 +459,6 @@ mod tests {
         fn is_running(&self, _process_id: u32) -> io::Result<bool> {
             Ok(true)
         }
-    }
-
-    struct NoPause;
-
-    impl Pause for NoPause {
-        fn pause(&self, _duration: Duration) {}
     }
 
     static LAB_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -685,7 +678,6 @@ mod tests {
                 },
                 &self.directories,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
-                &NoPause,
                 effects,
                 probe_relay,
                 &mut output,
@@ -875,7 +867,9 @@ mod tests {
             .directories
             .card_sidecar_file(&NETWORK_NAME.parse().unwrap(), &CARD_NAME.parse().unwrap());
         let public_key = SecretKey::from_bytes(&CARD_SEED).public();
-        let _session = claim(&sidecar, public_key.as_bytes(), &NoPause).unwrap();
+        let _session = claim(&sidecar, public_key.as_bytes(), &RuntimeClock)
+            .await
+            .unwrap();
 
         let (status, lines) = lab.diagnose().await;
         drop(lab);

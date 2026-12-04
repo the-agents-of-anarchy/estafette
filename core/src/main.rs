@@ -42,7 +42,7 @@ use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::node::{
     Exit, Network, NodeEffects, NodeError, RuntimeShutdown, ShutdownSignal, relay_answers,
 };
-use estafette::sidecar::{self, ThreadSleep};
+use estafette::sidecar;
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
     LOCATION_SALT_BYTES, LocationSalt, RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks,
@@ -692,7 +692,6 @@ fn server_effects(
             )
         }),
         registry: Arc::new(filesystem),
-        pause_between_lock_tries: Arc::new(std::thread::sleep),
         is_card_held: Arc::new(|sidecar_path: &Path| {
             sidecar::is_held(sidecar_path).is_ok_and(|held| held)
         }),
@@ -848,7 +847,6 @@ fn run_observer_command(
             command,
             &directories,
             &filesystem,
-            &ThreadSleep,
             effects,
             operator_effects,
             result,
@@ -874,7 +872,6 @@ fn run_doctor_command(
             arguments,
             &directories,
             &filesystem,
-            &ThreadSleep,
             effects,
             operator_effects.probe_relay,
             result,

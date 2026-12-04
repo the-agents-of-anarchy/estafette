@@ -420,7 +420,7 @@ mod tests {
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
             .unwrap_or_else(|missed| missed.fail_the_test());
-        let (sidecar_path, lock) = scratch.locked_card(SECOND_SEED);
+        let (sidecar_path, lock) = scratch.locked_card(SECOND_SEED).await;
         let session = Arc::new(Session::new(record, monotonic));
         session
             .claim(card_named(SECOND_CARD), second.node, lock)
@@ -585,8 +585,8 @@ mod tests {
      {
         let scratch = Scratch::new("claim-events").await;
         let (first, second) = start_pair(&scratch).await;
-        let (_, first_lock) = scratch.locked_card(FIRST_SEED);
-        let (_, second_lock) = scratch.locked_card(SECOND_SEED);
+        let (_, first_lock) = scratch.locked_card(FIRST_SEED).await;
+        let (_, second_lock) = scratch.locked_card(SECOND_SEED).await;
         let (record, mut recorded) = recorded_events();
         let session = session_on_a_standing_clock(record);
         let claimed_handle = first.node.own_handle().as_str().to_owned();
@@ -660,8 +660,8 @@ mod tests {
     async fn spec_3_9_init_in_claimed_is_bad_request_and_the_first_claim_stays() {
         let scratch = Scratch::new("claimed-twice").await;
         let (first, second) = start_pair(&scratch).await;
-        let (_, first_lock) = scratch.locked_card(FIRST_SEED);
-        let (_, second_lock) = scratch.locked_card(SECOND_SEED);
+        let (_, first_lock) = scratch.locked_card(FIRST_SEED).await;
+        let (_, second_lock) = scratch.locked_card(SECOND_SEED).await;
         let session = session_on_a_standing_clock(record_dropping_every_event());
 
         let claimed = session
@@ -888,7 +888,7 @@ mod tests {
         let mut held =
             member_on_a_standing_clock(&scratch, &record, &mut recorded, Arc::new(wall_clock_ms))
                 .await;
-        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record));
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
@@ -1032,8 +1032,9 @@ mod tests {
         sidecar::claim(
             &second.sidecar_path,
             card(SECOND_SEED).as_bytes(),
-            &sidecar::ThreadSleep,
+            &crate::clock::RuntimeClock,
         )
+        .await
         .unwrap();
         drop(scratch);
     }
@@ -1052,7 +1053,7 @@ mod tests {
         )
         .await;
         let record_ts = wall_clock_ms() / 1000;
-        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record_dropping_every_event()));
         session
             .claim(card_named(FIRST_CARD), member.node, lock)
@@ -1118,7 +1119,7 @@ mod tests {
             None,
         )
         .await;
-        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(
             record_dropping_every_event(),
@@ -1327,7 +1328,7 @@ mod tests {
             ),
             session_clock.monotonic(),
         ));
-        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
@@ -1410,7 +1411,7 @@ mod tests {
             witness_handle,
         )
         .await;
-        let (_, lock) = scratch.locked_card(SECOND_SEED);
+        let (_, lock) = scratch.locked_card(SECOND_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record_dropping_every_event()));
         session
             .claim(card_named(FIRST_CARD), member.node, lock)
@@ -1465,7 +1466,7 @@ mod tests {
             None,
         )
         .await;
-        let (_, lock) = scratch.locked_card(SECOND_SEED);
+        let (_, lock) = scratch.locked_card(SECOND_SEED).await;
         let clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, clock.monotonic()));
         session
@@ -1554,7 +1555,7 @@ mod tests {
         }
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
-        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
@@ -1784,7 +1785,7 @@ mod tests {
         wall_clock.store(stop_ms, std::sync::atomic::Ordering::SeqCst);
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
-        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         let node = session
             .claim(card_named(FIRST_CARD), member.node, lock)
             .unwrap();
@@ -1942,7 +1943,7 @@ mod tests {
             None,
         )
         .await;
-        let (_, lock) = scratch.locked_card(SECOND_SEED);
+        let (_, lock) = scratch.locked_card(SECOND_SEED).await;
         let session = Arc::new(session_on_a_standing_clock(record));
         session
             .claim(card_named(FIRST_CARD), member.node, lock)
@@ -2004,7 +2005,7 @@ mod tests {
         )
         .await;
         let session = Arc::new(session_on_a_standing_clock(record));
-        let (_, lock) = scratch.locked_card(FIRST_SEED);
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();

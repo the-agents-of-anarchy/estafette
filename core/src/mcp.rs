@@ -6,7 +6,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use iroh::endpoint::BindError;
 use iroh::{PublicKey, RelayUrl, SecretKey};
@@ -42,7 +41,7 @@ use crate::node::{
     ShutdownSignal, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::Peer;
-use crate::sidecar::{self, HeldSidecar, Pause, SidecarError};
+use crate::sidecar::{self, HeldSidecar, SidecarError};
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -105,8 +104,6 @@ pub struct ServerEffects {
     pub bind_endpoint: BindEndpoint,
     /// Reads the card registry.
     pub registry: Arc<dyn CardRegistryReader + Send + Sync>,
-    /// Blocks the calling thread between two tries of a card's sidecar lock.
-    pub pause_between_lock_tries: Arc<dyn Fn(Duration) + Send + Sync>,
     /// Whether a sidecar's lock is taken, learned by trying it and releasing it at once.
     pub is_card_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
 }
@@ -341,7 +338,7 @@ impl Server {
         text.parse().map_err(|_invalid| ErrorCode::CardInvalid)
     }
 
-    /// Validates the card's sidecar and takes its lock within the lock retry window, off the runtime's threads.
+    /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
     async fn lock_sidecar(
         &self,
         name: &Handle,
@@ -351,12 +348,12 @@ impl Server {
             .served
             .directories
             .card_sidecar_file(&self.served.network, name);
-        let pause = PauseBetweenLockTries(Arc::clone(&self.effects.pause_between_lock_tries));
-        tokio::task::spawn_blocking(move || {
-            sidecar::claim(&sidecar_path, public_key.as_bytes(), &pause)
-        })
+        sidecar::claim(
+            &sidecar_path,
+            public_key.as_bytes(),
+            &*self.effects.node.monotonic,
+        )
         .await
-        .map_err(ClaimFailure::LockTaskFailed)?
         .map_err(|refusal| InitRefusal::Refused(claim_refusal(&refusal)))
     }
 
@@ -607,15 +604,6 @@ const fn claim_refusal(refusal: &SidecarError) -> ErrorCode {
         SidecarError::Invalid(_) | SidecarError::AlreadyExists | SidecarError::Io(_) => {
             ErrorCode::SidecarInvalid
         }
-    }
-}
-
-/// The pause between lock tries, handed in by the composition root.
-struct PauseBetweenLockTries(Arc<dyn Fn(Duration) + Send + Sync>);
-
-impl Pause for PauseBetweenLockTries {
-    fn pause(&self, duration: Duration) {
-        (self.0)(duration);
     }
 }
 
@@ -990,6 +978,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     use std::time::Instant;
 
     use serde_json::{Value, json};
@@ -1118,14 +1107,15 @@ mod tests {
                 .card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap())
         }
 
-        fn hold_card(&self, name: &str, seed: u8) -> sidecar::HeldSidecar {
+        async fn hold_card(&self, name: &str, seed: u8) -> sidecar::HeldSidecar {
             sidecar::claim(
                 &self.sidecar_path(name),
                 SecretKey::from_bytes(&[seed; KEY_BYTES])
                     .public()
                     .as_bytes(),
-                &sidecar::ThreadSleep,
+                &RuntimeClock,
             )
+            .await
             .unwrap()
         }
     }
@@ -1187,7 +1177,6 @@ mod tests {
         report: RunRecord,
         is_card_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
         monotonic: MonotonicClock,
-        pause_between_lock_tries: Arc<dyn Fn(Duration) + Send + Sync>,
     }
 
     impl ServerPlan {
@@ -1201,7 +1190,6 @@ mod tests {
                     sidecar::is_held(sidecar_path).is_ok_and(|held| held)
                 }),
                 monotonic: Arc::new(RuntimeClock),
-                pause_between_lock_tries: Arc::new(|_pause: Duration| {}),
             }
         }
 
@@ -1222,7 +1210,6 @@ mod tests {
                     sidecar::is_held(sidecar_path).is_ok_and(|held| held)
                 }),
                 monotonic: Arc::new(RuntimeClock),
-                pause_between_lock_tries: Arc::new(|_pause: Duration| {}),
             }
         }
     }
@@ -1364,7 +1351,6 @@ mod tests {
             },
             bind_endpoint: plan.bind_endpoint,
             registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
-            pause_between_lock_tries: plan.pause_between_lock_tries,
             is_card_held: plan.is_card_held,
         };
         let (server_input, to_server) = tokio::io::simplex(PIPE_BYTES);
@@ -1922,7 +1908,7 @@ mod tests {
         machine.create_card("zed-card", "zed", ZED_SEED);
         machine.create_card("amy-card", "amy", AMY_SEED);
         machine.create_card("bob-card", "bob", BOB_SEED);
-        let _held_by_another_process = machine.hold_card("bob-card", BOB_SEED);
+        let _held_by_another_process = machine.hold_card("bob-card", BOB_SEED).await;
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -2129,7 +2115,7 @@ mod tests {
      {
         let machine = Machine::new("over-cap");
         machine.create_card("amy-card", "amy", AMY_SEED);
-        let _held_by_another_process = machine.hold_card("amy-card", AMY_SEED);
+        let _held_by_another_process = machine.hold_card("amy-card", AMY_SEED).await;
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let description = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
@@ -2309,7 +2295,7 @@ mod tests {
             ),
             "{records:?}"
         );
-        drop(machine.hold_card("amy-card", AMY_SEED));
+        drop(machine.hold_card("amy-card", AMY_SEED).await);
     }
 
     #[tokio::test]
@@ -2602,44 +2588,6 @@ mod tests {
             vec![(
                 "process.claim_endpoint_unbound",
                 vec![("code", Value::from("unreachable"))]
-            )]
-        );
-    }
-
-    #[tokio::test]
-    async fn observability_decision_9_a_claim_whose_lock_task_fails_is_recorded_once_under_its_failure_spec_3_10()
-     {
-        const CLAIM_EVENTS: &str = "process.claim";
-        let machine = Machine::new("lock-task-failed");
-        machine.create_card("amy-card", "amy", AMY_SEED);
-        let _held_by_another_process = machine.hold_card("amy-card", AMY_SEED);
-        let (recorded, mut received) = mpsc::unbounded_channel();
-        let record: RunRecord = Arc::new(move |event: Event| {
-            if event.name().starts_with(CLAIM_EVENTS) {
-                drop(recorded.send((event.name(), event.fields())));
-            }
-        });
-        let mut client = start_server(
-            &machine,
-            ServerPlan {
-                report: record,
-                is_card_held: Arc::new(|_sidecar_path: &Path| false),
-                pause_between_lock_tries: Arc::new(|_pause: Duration| {
-                    panic!("the pause between lock tries is made to fail")
-                }),
-                ..ServerPlan::alone(FIRST_PROCESS_ID)
-            },
-        );
-        client.initialize().await;
-
-        let answer = client.envelope("init", json!({ "card": "amy-card" })).await;
-
-        assert_eq!(answer["error"]["code"], "sidecar_invalid", "{answer}");
-        assert_eq!(
-            recorded_so_far(&mut received),
-            vec![(
-                "process.claim_lock_task_failed",
-                vec![("code", Value::from("sidecar_invalid"))]
             )]
         );
     }
