@@ -3,7 +3,8 @@ use std::io::{self, BufRead};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -379,6 +380,7 @@ fn observability_decision_13_the_bridge_lab_window_ends_exactly_when_the_bridge_
 const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;
 const REFUSED_RUNTIME_DIRECTORY_EXIT_CODE: i32 = 1;
 const BRIDGE_EXIT_DEADLINE: Duration = Duration::from_secs(10);
+const DROPPED_FRAME_LINE_DEADLINE: Duration = Duration::from_secs(30);
 
 fn runtime_directory_of(fixture: &Fixture) -> io::Result<PathBuf> {
     let user_id = fs::metadata(&fixture.root)?.uid();
@@ -417,8 +419,17 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
+    exit_status_of_a_bridge_that_must_end_by_itself(&mut bridge)?;
+    bridge.wait_with_output()
+}
+
+/// The exit status of a bridge serving a harness that has ended, which it must reach within the deadline.
+fn exit_status_of_a_bridge_that_must_end_by_itself(bridge: &mut Child) -> io::Result<ExitStatus> {
     let started_waiting = Instant::now();
-    while bridge.try_wait()?.is_none() {
+    loop {
+        if let Some(status) = bridge.try_wait()? {
+            return Ok(status);
+        }
         if started_waiting.elapsed() >= BRIDGE_EXIT_DEADLINE {
             bridge.kill()?;
             bridge.wait()?;
@@ -428,7 +439,6 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
         }
         thread::yield_now();
     }
-    bridge.wait_with_output()
 }
 
 #[test]
@@ -505,11 +515,11 @@ impl Drop for ServingBridge {
     }
 }
 
-/// Starts a bridge serving a live harness with the given temporary directory, waits for it to say that it cannot write its dropped-frame count, and says that line and whether the bridge still serves after it.
-fn dropped_frame_line_and_whether_the_bridge_still_serves(
+/// Starts a bridge serving a live harness with the given temporary directory, waits for it to say that it cannot write its dropped-frame count, ends the harness, and says that line and the status the bridge then exits with.
+fn dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
     fixture: &Fixture,
     temporary_directory: &Path,
-) -> io::Result<(String, bool)> {
+) -> io::Result<(String, ExitStatus)> {
     let harness = LiveHarness::start()?;
     let mut bridge = ServingBridge(
         fixture
@@ -520,22 +530,50 @@ fn dropped_frame_line_and_whether_the_bridge_still_serves(
             .stderr(Stdio::piped())
             .spawn()?,
     );
-    let mut errors = io::BufReader::new(
+    let lines = lines_forwarded(
         bridge
             .0
             .stderr
             .take()
             .ok_or_else(|| io::Error::other("the bridge has no standard error"))?,
     );
-    loop {
-        let mut line = String::new();
-        if errors.read_line(&mut line)? == 0 {
-            return Err(io::Error::other(
-                "the bridge ended before it said it cannot write its dropped-frame count",
-            ));
+    let line = first_line_starting_with(&lines, DROPPED_FRAME_COUNT_NOT_WRITTEN)?;
+    drop(harness);
+    let status = exit_status_of_a_bridge_that_must_end_by_itself(&mut bridge.0)?;
+    Ok((line, status))
+}
+
+fn lines_forwarded(source: impl io::Read + Send + 'static) -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for line in io::BufReader::new(source).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
         }
-        if line.starts_with(DROPPED_FRAME_COUNT_NOT_WRITTEN) {
-            return Ok((line, bridge.0.try_wait()?.is_none()));
+    });
+    receiver
+}
+
+/// The first forwarded line that starts with the prefix, within the deadline, failing with the line it waited for.
+fn first_line_starting_with(lines: &mpsc::Receiver<String>, prefix: &str) -> io::Result<String> {
+    let started_waiting = Instant::now();
+    loop {
+        match lines
+            .recv_timeout(DROPPED_FRAME_LINE_DEADLINE.saturating_sub(started_waiting.elapsed()))
+        {
+            Ok(line) if line.starts_with(prefix) => return Ok(line),
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(io::Error::other(format!(
+                    "the bridge wrote no line starting '{prefix}' within {DROPPED_FRAME_LINE_DEADLINE:?}"
+                )));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other(format!(
+                    "the bridge ended before it wrote a line starting '{prefix}'"
+                )));
+            }
         }
     }
 }
@@ -545,7 +583,7 @@ fn spec_3_12_the_bridge_serves_though_the_temporary_directory_is_missing_runtime
  {
     let fixture = Fixture::new().unwrap();
 
-    let (line, still_serving) = dropped_frame_line_and_whether_the_bridge_still_serves(
+    let (line, status) = dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
         &fixture,
         &fixture.root.join("no-such-temporary-directory"),
     )
@@ -553,9 +591,9 @@ fn spec_3_12_the_bridge_serves_though_the_temporary_directory_is_missing_runtime
 
     assert_eq!(
         line,
-        "cannot write the dropped-frame count: No such file or directory (os error 2)\n"
+        "cannot write the dropped-frame count: No such file or directory (os error 2)"
     );
-    assert!(still_serving);
+    assert_eq!(status.code(), Some(0));
 }
 
 #[test]
@@ -570,15 +608,17 @@ fn spec_3_12_the_bridge_serves_though_the_temporary_directory_is_not_writable_ru
     )
     .unwrap();
 
-    let (line, still_serving) =
-        dropped_frame_line_and_whether_the_bridge_still_serves(&fixture, &temporary_directory)
-            .unwrap();
+    let (line, status) = dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
+        &fixture,
+        &temporary_directory,
+    )
+    .unwrap();
 
     assert_eq!(
         line,
-        "cannot write the dropped-frame count: Permission denied (os error 13)\n"
+        "cannot write the dropped-frame count: Permission denied (os error 13)"
     );
-    assert!(still_serving);
+    assert_eq!(status.code(), Some(0));
 }
 
 #[test]
