@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use common::{BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from};
+use common::{BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
@@ -183,6 +183,32 @@ fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_e
     assert!(!fixture.data_home().exists());
 }
 
+const SHELL: &str = "sh";
+const REMOVED_WORKING_DIRECTORY: &str = "removed-working-directory";
+const ENTER_REMOVE_AND_EXEC_SCRIPT: &str =
+    "directory=$1; shift; cd \"$directory\" && rmdir \"$directory\" && exec \"$@\"";
+
+/// Runs the bridge with a working directory that was removed after the bridge's shell entered it.
+fn run_bridge_from_a_removed_directory(fixture: &Fixture, words: &[&str]) -> io::Result<Output> {
+    let removed_directory = fixture.root.join(REMOVED_WORKING_DIRECTORY);
+    fs::create_dir(&removed_directory)?;
+    let bridge = fixture.bridge();
+    let mut shell = Command::new(SHELL);
+    shell.env_clear();
+    for (name, value) in bridge.get_envs() {
+        if let Some(value) = value {
+            shell.env(name, value);
+        }
+    }
+    shell
+        .args(["-c", ENTER_REMOVE_AND_EXEC_SCRIPT, SHELL])
+        .arg(&removed_directory)
+        .arg(BRIDGE)
+        .args(words)
+        .current_dir(&fixture.root)
+        .output()
+}
+
 const MISSING_VARIABLE_EXIT_CODE: i32 = 1;
 const START_REFUSED_EXIT_CODE: i32 = 1;
 const EARLIER_BRIDGE_LEFTOVER: &str = "left by a bridge that died while writing";
@@ -210,9 +236,7 @@ fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_
 fn spec_3_12_the_binary_prints_the_help_of_run_though_its_working_directory_was_removed() {
     let fixture = Fixture::new().unwrap();
 
-    let output = fixture
-        .run_bridge_from_a_removed_directory(&["run", "--help"])
-        .unwrap();
+    let output = run_bridge_from_a_removed_directory(&fixture, &["run", "--help"]).unwrap();
 
     let errors = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{errors}");
