@@ -99,8 +99,7 @@ pub async fn claim(
     card_public_key: &[u8; PUBLIC_KEY_BYTES],
     clock: &dyn MonotonicTime,
 ) -> Result<HeldSidecar, SidecarError> {
-    require_regular_file(sidecar_path)?;
-    let mut file = open_sidecar(sidecar_path)?;
+    let mut file = open_regular_sidecar(sidecar_path)?;
     require_owner_read_write_only(&file)?;
     let secret_key = read_secret_key(&mut file)?;
     require_public_key_matches(&secret_key, card_public_key)?;
@@ -116,8 +115,7 @@ pub async fn claim(
 /// # Errors
 /// `Invalid(Missing)` when the sidecar is absent, and `Io` when it is no regular file, which is judged without opening it.
 pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
-    require_regular_file(sidecar_path)?;
-    match open_sidecar(sidecar_path)?.try_lock() {
+    match open_regular_sidecar(sidecar_path)?.try_lock() {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(error)) => Err(SidecarError::Io(error)),
@@ -243,26 +241,22 @@ fn creation_failure(error: io::Error) -> SidecarError {
     }
 }
 
-fn open_sidecar(sidecar_path: &Path) -> Result<File, SidecarError> {
-    File::open(sidecar_path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => SidecarError::Invalid(InvalidSidecar::Missing),
-        _ => SidecarError::Io(error),
-    })
-}
-
-/// Refuses a path that, followed through any link, is not a regular file, by looking at it without opening it, so that no open can wait on another process.
-fn require_regular_file(sidecar_path: &Path) -> Result<(), SidecarError> {
-    let kind = std::fs::metadata(sidecar_path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => SidecarError::Invalid(InvalidSidecar::Missing),
-        _ => SidecarError::Io(error),
-    })?;
-    if kind.is_file() {
-        Ok(())
-    } else {
-        Err(SidecarError::Io(io::Error::new(
+/// Opens the sidecar after judging, without opening it, that it is a regular file once followed through any link, so that no open can wait on another process.
+fn open_regular_sidecar(sidecar_path: &Path) -> Result<File, SidecarError> {
+    let kind = std::fs::metadata(sidecar_path).map_err(sidecar_io_error)?;
+    if !kind.is_file() {
+        return Err(SidecarError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{} is not a regular file", sidecar_path.display()),
-        )))
+        )));
+    }
+    File::open(sidecar_path).map_err(sidecar_io_error)
+}
+
+fn sidecar_io_error(error: io::Error) -> SidecarError {
+    match error.kind() {
+        io::ErrorKind::NotFound => SidecarError::Invalid(InvalidSidecar::Missing),
+        _ => SidecarError::Io(error),
     }
 }
 
