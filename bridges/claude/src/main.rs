@@ -2790,11 +2790,15 @@ mod tests {
             .unwrap()
             .write_text_atomically(&target, "3")
             .expect("first write");
+        let inode_after_first_write = fs::metadata(&target).expect("first count").ino();
         OperatingSystemFiles::of_this_process()
             .unwrap()
             .write_text_atomically(&target, "12")
             .expect("second write");
         assert_eq!(fs::read_to_string(&target).expect("count"), "12");
+        let count_metadata = fs::metadata(&target).expect("second count");
+        assert_ne!(count_metadata.ino(), inode_after_first_write);
+        assert_eq!(count_metadata.permissions().mode() & 0o777, STATE_FILE_MODE);
         assert!(
             fs::read_dir(&directory)
                 .expect("list")
@@ -2807,6 +2811,7 @@ mod tests {
         crate::remove_scratch::remove_scratch(&directory).expect("cleanup");
     }
 
+    const STATE_FILE_MODE: u32 = 0o600;
     const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
     const DATA_HOME_UNDER_ROOT: &str = "data";
     const RUN_BYTES: [u8; RUN_ID_BYTES] = [0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18];
