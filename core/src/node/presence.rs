@@ -2122,6 +2122,9 @@ pub(super) mod tests {
         entry_meeting_within(member, seed, awaited, |peer| wanted(peer.status), within).await
     }
 
+    const LATE_DEPARTURE_SEQ_AFTER_START_MS: u64 = 10_000;
+    const LATE_DEPARTURE_ARRIVAL_AFTER_SEQ_MS: u64 = 20_000;
+
     fn departure_of(seed: u8, seq: u64) -> Payload {
         Payload::Departure(crate::wire::Departure {
             v: Version::CURRENT,
@@ -2191,6 +2194,90 @@ pub(super) mod tests {
             .unwrap_or_else(|missed| missed.fail_the_test());
         assert!(matches!(after_departure.status, Status::Gone { .. }));
         assert_eq!(after_departure.public.as_deref(), Some(SECOND_PUBLIC));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_receiver_takes_a_departure_that_reaches_it_twenty_seconds_after_its_seq_and_refuses_the_presences_below_it()
+     {
+        let scratch = Scratch::new("late-departure").await;
+        let started_ms = wall_clock_ms();
+        let (clock, reading) = settable_clock(started_ms);
+        let mut members = start_members(
+            &scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_hosts(&[SECOND_SEED])
+                    .with_clock(clock),
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .with_hosts(&[FIRST_SEED]),
+            ],
+        )
+        .await;
+        members.pop().unwrap();
+        let first = members.pop().unwrap();
+        listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .unwrap_or_else(|missed| missed.fail_the_test());
+        let witness = Witness::joined_through(WITNESS_SEED, None, &first.endpoint).await;
+        let departure_seq = started_ms.saturating_add(LATE_DEPARTURE_SEQ_AFTER_START_MS);
+        reading.store(
+            departure_seq.saturating_add(LATE_DEPARTURE_ARRIVAL_AFTER_SEQ_MS),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+
+        witness
+            .broadcast_as(SECOND_SEED, departure_of(SECOND_SEED, departure_seq))
+            .await;
+        status_within(
+            &first,
+            SECOND_SEED,
+            "second member listed as gone by the first",
+            |status| matches!(status, Status::Gone { .. }),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .unwrap_or_else(|missed| missed.fail_the_test());
+        witness
+            .broadcast_as(
+                SECOND_SEED,
+                presence_of(
+                    SECOND_SEED,
+                    SECOND_HANDLE,
+                    REPLAYED_PUBLIC,
+                    departure_seq.saturating_sub(1),
+                ),
+            )
+            .await;
+        marker_reaches(&first, &witness, MARKER_SEED).await;
+
+        let after_the_presence = listed_within(&first, SECOND_SEED, Duration::ZERO)
+            .await
+            .unwrap_or_else(|missed| missed.fail_the_test());
+        assert!(matches!(after_the_presence.status, Status::Gone { .. }));
+        assert_eq!(after_the_presence.public.as_deref(), Some(SECOND_PUBLIC));
+
+        witness
+            .broadcast_as(THIRD_SEED, departure_of(THIRD_SEED, departure_seq))
+            .await;
+        witness
+            .broadcast_as(
+                THIRD_SEED,
+                presence_of(
+                    THIRD_SEED,
+                    SECOND_HANDLE,
+                    REPLAYED_PUBLIC,
+                    departure_seq.saturating_sub(1),
+                ),
+            )
+            .await;
+        marker_reaches(&first, &witness, SECOND_MARKER_SEED).await;
+        let unheld_card_after_its_departure =
+            listed_within(&first, THIRD_SEED, Duration::ZERO).await;
+        assert!(
+            unheld_card_after_its_departure.is_err(),
+            "a card the receiver held no entry for was listed after a Presence below its late Departure: {unheld_card_after_its_departure:?}"
+        );
         drop(scratch);
     }
 
