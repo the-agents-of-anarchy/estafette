@@ -150,6 +150,7 @@ pub(super) struct Rebinding {
     schedule: RebindSchedule,
     member_joins: MemberJoins,
     neighbors: BTreeSet<EndpointId>,
+    topic_lagged: bool,
     probe_relay: RelayProbe,
 }
 
@@ -160,6 +161,7 @@ impl Rebinding {
             schedule: RebindSchedule::new(subscribed),
             member_joins: MemberJoins::Idle,
             neighbors: BTreeSet::new(),
+            topic_lagged: false,
             probe_relay,
         }
     }
@@ -205,11 +207,17 @@ impl Rebinding {
         self.schedule.rebound(now);
         self.member_joins = MemberJoins::AwaitingRebindJoin;
         self.neighbors.clear();
+        self.topic_lagged = false;
     }
 
-    /// Whether the topic holds any gossip neighbor.
-    pub(super) fn has_neighbor(&self) -> bool {
-        !self.neighbors.is_empty()
+    /// Notes that the topic lagged, so events were dropped and the neighbors noted may be missing one.
+    pub(super) const fn topic_lagged(&mut self) {
+        self.topic_lagged = true;
+    }
+
+    /// Whether the topic may hold a gossip neighbor: one is noted, or the topic lagged since it was joined.
+    pub(super) fn may_hold_a_neighbor(&self) -> bool {
+        self.topic_lagged || !self.neighbors.is_empty()
     }
 
     /// Whether any of the members is a gossip neighbor.
@@ -1576,7 +1584,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observability_decision_9_a_stopping_member_records_its_counters_after_its_departure() {
+    async fn observability_decision_9_a_stopping_member_records_its_counters_at_the_stop() {
         let scratch = Scratch::new("state-stop").await;
         let (record, mut events) = recorded_events();
         let members = start_members(

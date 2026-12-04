@@ -209,8 +209,12 @@ impl Node {
 
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     pub(super) fn start_stopping(&self) {
-        self.state.stopping.store(true, Ordering::SeqCst);
-        self.state.hand_to_loop(LoopEvent::Depart);
+        self.state.start_stopping();
+    }
+
+    /// Notes that the departure wait has ended, so a Departure still held goes out no more.
+    pub(super) fn end_departure_wait(&self) {
+        self.state.departure_wait_over.store(true, Ordering::SeqCst);
     }
 
     /// Drops every direct connection the client holds, whether or not its card is in the table.
@@ -308,6 +312,7 @@ pub(super) struct NodeState {
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
     stopping: AtomicBool,
+    departure_wait_over: AtomicBool,
     rows: PeerRows,
 }
 
@@ -331,6 +336,7 @@ impl NodeState {
             clock: Arc::clone(&effects.clock),
             to_loop,
             stopping: AtomicBool::new(false),
+            departure_wait_over: AtomicBool::new(false),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
         }
     }
@@ -360,6 +366,17 @@ impl NodeState {
     /// The full current address of this node's endpoint, within the caps of spec 3.6.
     fn own_addr(&self) -> Addr {
         wire_addr(&self.client.endpoint().addr())
+    }
+
+    /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
+    fn start_stopping(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.hand_to_loop(LoopEvent::Depart);
+    }
+
+    /// Whether the stop's departure wait has ended, after which no Departure goes out.
+    fn is_departure_wait_over(&self) -> bool {
+        self.departure_wait_over.load(Ordering::SeqCst)
     }
 
     /// Hands an event to the presence loop, which is gone only once the node is.
@@ -476,11 +493,10 @@ enum InboxWatch {
     Gone,
 }
 
-/// Whether the Departure of a stop waits for the topic's first neighbor, because the topic had none when the stop was taken.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Whether the Departure of a stop waits for the topic's first neighbor, because the topic may have had none when the stop was taken, and the seq it takes when it goes.
 enum DepartureHold {
     Released,
-    UntilFirstNeighbor,
+    UntilFirstNeighbor { seq: u64 },
 }
 
 /// What woke the presence loop.
@@ -642,6 +658,9 @@ impl PresenceLoop {
                 return ControlFlow::Break(());
             }
             Wake::Topic(Some(Err(failure))) => {
+                if matches!(failure, GossipError::Lagged) {
+                    self.rebinding.topic_lagged();
+                }
                 (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
             }
             Wake::Topic(Some(Ok(event))) => self.take_gossip_event(event).await,
@@ -676,7 +695,7 @@ impl PresenceLoop {
             GossipEvent::JoinTimedOut => self.take_join_timeout().await,
             GossipEvent::NeighborUp(node) => {
                 self.rebinding.neighbor_up(node);
-                self.broadcast_held_departure(now_ms).await;
+                self.broadcast_held_departure().await;
                 let effects = self.state.rows.take_neighbor_up(node, now_ms);
                 self.perform(effects).await;
             }
@@ -893,30 +912,29 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Broadcasts the Departure when the topic holds a neighbor and holds it for the first neighbor otherwise, announcing nothing after it, then records the stop's counters.
+    /// Takes the Departure's seq at the stop, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it, then records the stop's counters.
     async fn depart(&mut self, now_ms: u64) {
-        if self.rebinding.has_neighbor() {
-            self.broadcast_departure(now_ms).await;
+        let seq = self.announcer.next_seq(now_ms);
+        if self.rebinding.may_hold_a_neighbor() {
+            self.broadcast_departure(seq).await;
         } else {
-            self.departure_hold = DepartureHold::UntilFirstNeighbor;
+            self.departure_hold = DepartureHold::UntilFirstNeighbor { seq };
         }
         self.record_state(SnapshotMoment::Stop);
     }
 
-    /// Broadcasts the Departure the stop held for the topic's first neighbor, once, when one has come up.
-    async fn broadcast_held_departure(&mut self, now_ms: u64) {
-        match self.departure_hold {
-            DepartureHold::UntilFirstNeighbor => {
-                self.departure_hold = DepartureHold::Released;
-                self.broadcast_departure(now_ms).await;
+    /// Broadcasts the Departure the stop held for the topic's first neighbor, once, when one has come up before the departure wait is over.
+    async fn broadcast_held_departure(&mut self) {
+        match std::mem::replace(&mut self.departure_hold, DepartureHold::Released) {
+            DepartureHold::UntilFirstNeighbor { seq } if !self.state.is_departure_wait_over() => {
+                self.broadcast_departure(seq).await;
             }
-            DepartureHold::Released => {}
+            DepartureHold::UntilFirstNeighbor { .. } | DepartureHold::Released => {}
         }
     }
 
-    /// Broadcasts this node's Departure with the next seq.
-    async fn broadcast_departure(&self, now_ms: u64) {
-        let seq = self.announcer.next_seq(now_ms);
+    /// Broadcasts this node's Departure with the seq.
+    async fn broadcast_departure(&self, seq: u64) {
         self.broadcast(Payload::Departure(Departure {
             v: Version::CURRENT,
             card: self.state.own_card,
