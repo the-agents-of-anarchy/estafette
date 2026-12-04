@@ -87,12 +87,12 @@ impl NodeEndpoint {
         })
     }
 
-    /// Closes the endpoint, a no-op when a router's shutdown has closed it already, and binds a fresh one in its place under the same key, relay map, lookup and gate (spec 3.8, Rebind).
+    /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and binds a fresh one in its place under the same key, relay map, lookup and gate (spec 3.8, Rebind).
     ///
     /// # Errors
     /// The iroh bind error when no socket can be bound; the closed endpoint then stays in place.
     pub(crate) async fn rebind(&mut self) -> Result<(), BindError> {
-        self.endpoint.iroh.close().await;
+        within_the_bound(self.endpoint.iroh.close()).await;
         self.endpoint = BoundEndpoint::of(
             bind_endpoint(&self.binding, &self.relay_map, &self.address_lookup).await?,
         );
@@ -989,6 +989,29 @@ pub(crate) mod tests {
 
         router.shut_down_within_bound().await.unwrap();
         assert!(member.endpoint().is_closed());
+    }
+
+    const BOUND_CASES: u64 = 200;
+
+    #[tokio::test(start_paused = true)]
+    async fn spec_3_8_a_wait_gives_its_output_when_it_ends_before_the_shutdown_bound_and_is_given_up_at_the_bound_otherwise()
+     {
+        let bound_millis = u64::try_from(SHUTDOWN_BOUND.as_millis()).unwrap();
+        for case in 0..BOUND_CASES {
+            let ends_after = Duration::from_millis(Draws::seeded(case).below(2 * bound_millis));
+            let ending = async {
+                drop(timeout(ends_after, std::future::pending::<()>()).await);
+                case
+            };
+
+            let output = within_the_bound(ending).await;
+
+            assert_eq!(
+                output,
+                (ends_after < SHUTDOWN_BOUND).then_some(case),
+                "a wait ending after {ends_after:?}"
+            );
+        }
     }
 
     #[tokio::test]
