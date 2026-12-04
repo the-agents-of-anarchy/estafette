@@ -2001,6 +2001,22 @@ pub(super) mod tests {
             self.topic.broadcast_bytes(bytes).await.unwrap();
         }
 
+        /// The seqs of the Presences of the card of the seed that the witness's topic holds ready to read, taking each.
+        pub(in crate::node) async fn ready_presence_seqs_of(&mut self, seed: u8) -> Vec<u64> {
+            let mut seqs = Vec::new();
+            while let Ok(Some(event)) =
+                tokio::time::timeout(Duration::ZERO, self.topic.next_event()).await
+            {
+                if let Ok(GossipEvent::Payload(payload)) = event
+                    && let Payload::Presence(presence) = Payload::from(*payload)
+                    && presence.card == card(seed)
+                {
+                    seqs.push(presence.seq);
+                }
+            }
+            seqs
+        }
+
         #[must_use]
         pub(in crate::node) async fn payload_where(
             &mut self,
