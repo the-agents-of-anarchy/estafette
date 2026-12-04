@@ -632,45 +632,6 @@ const fn alive_line_due_after(reading: Duration) -> Duration {
     reading.saturating_add(ALIVE_LINE_PERIOD)
 }
 
-/// Starts a task that follows one binary inbox socket until its connection fails.
-fn follow_binary_socket<S, B, F>(
-    session: &Arc<BridgeSession<S, F>>,
-    socket: BinarySocket,
-    mut connector: B,
-) where
-    S: InboxConnector + Send + 'static,
-    B: InboxConnector + Send + 'static,
-    F: Files + Send + Sync + 'static,
-{
-    let session = Arc::clone(session);
-    let spawn = Arc::clone(&session.spawn);
-    spawn(Box::new(move || {
-        let wait = Arc::clone(&session.wait);
-        let since = session.last_handled_seq(socket.path());
-        let binary_pid = socket.pid();
-        let outcome = follow_inbox(
-            &mut connector,
-            since,
-            &mut |pause| wait(pause),
-            &mut |connection| {
-                (session.record)(match connection {
-                    InboxConnection::Opened => BridgeEvent::InboxConnected { binary_pid },
-                    InboxConnection::Closed => BridgeEvent::InboxClosed { binary_pid },
-                });
-            },
-            &mut |frame| {
-                session.deliver_from_socket(&socket, frame);
-            },
-        );
-        let Err(error) = outcome;
-        (session.record)(BridgeEvent::InboxLost {
-            socket: socket.clone(),
-            error,
-        });
-        lock(&session.followed_sockets).remove(socket.path());
-    }));
-}
-
 #[derive(Debug, Eq, PartialEq)]
 enum BridgeOutcome {
     HarnessExited,
@@ -740,101 +701,141 @@ fn bridge_effects<F: Files>(
     })
 }
 
-/// Serves the harness process by following every binary socket under it until the harness exits, unless another bridge already serves it.
-fn run_bridge<S, B, F>(
-    harness_pid: Pid,
-    effects: BridgeEffects<S, impl Fn(PathBuf) -> B, F>,
-    processes: &impl ProcessTable,
-) -> Result<BridgeOutcome, CommandError>
+/// A session beside the way it reaches the binary inbox sockets it follows.
+struct ServingBridge<S: InboxConnector, C, F: Files> {
+    session: Arc<BridgeSession<S, F>>,
+    runtime_inputs: RuntimeDirectoryInputs,
+    connect_binary_socket: C,
+}
+
+impl<S, B, C, F> ServingBridge<S, C, F>
 where
     S: InboxConnector + Send + 'static,
     B: InboxConnector + Send + 'static,
+    C: Fn(PathBuf) -> B,
     F: Files + Send + Sync + 'static,
 {
-    let mut alive_line_due = alive_line_due_after((effects.elapsed)());
-    let entries = processes.list().map_err(CommandError::ProcessTable)?;
-    if let Some(bridge_pid) = running_bridge_for(harness_pid, effects.own_pid, &entries) {
-        return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
+    /// Serves the harness process by following every binary socket under it until the harness exits, unless another bridge already serves it.
+    fn serve(
+        harness_pid: Pid,
+        effects: BridgeEffects<S, C, F>,
+        processes: &impl ProcessTable,
+    ) -> Result<BridgeOutcome, CommandError> {
+        let mut alive_line_due = alive_line_due_after((effects.elapsed)());
+        let entries = processes.list().map_err(CommandError::ProcessTable)?;
+        if let Some(bridge_pid) = running_bridge_for(harness_pid, effects.own_pid, &entries) {
+            return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
+        }
+        require_usable_runtime_directory(&effects.runtime_inputs, |directory| {
+            effects.files.entry_facts(directory)
+        })?;
+        let bridge = Self::assemble(harness_pid, effects);
+        if let Some(class) = bridge.session.read_live_permission_class() {
+            lock(&bridge.session.notifier).attest(class);
+        }
+        bridge
+            .session
+            .record_dropped_frames(DroppedFrames::default());
+        follow_binary_sockets(
+            harness_pid,
+            &bridge.runtime_inputs,
+            processes,
+            &mut |pause| alive_line_due = bridge.session.wait_between_polls(pause, alive_line_due),
+            &mut |sockets| bridge.follow_new_sockets(sockets),
+        )
+        .map_err(CommandError::ProcessTable)?;
+        Ok(BridgeOutcome::HarnessExited)
     }
-    require_usable_runtime_directory(&effects.runtime_inputs, |directory| {
-        effects.files.entry_facts(directory)
-    })?;
-    let session = Arc::new(BridgeSession {
-        notifier: Mutex::new(SessionNotifier::new(
-            effects.session_connector,
-            effects.session_token,
-            CLASS_BEFORE_THE_LIVE_MODE_IS_READ,
-        )),
-        followed_sockets: Mutex::default(),
-        handled_seqs: Mutex::default(),
-        registry_file: effects
+
+    /// Builds the session of the harness process from the effects, with its registry, transcripts and state files named under the directories the effects carry.
+    fn assemble(harness_pid: Pid, effects: BridgeEffects<S, C, F>) -> Self {
+        let registry_file = effects
             .claude_config_directory
             .join(SESSIONS_DIRECTORY)
-            .join(format!("{harness_pid}.{REGISTRY_ENTRY_EXTENSION}")),
-        projects_directory: effects.claude_config_directory.join(PROJECTS_DIRECTORY),
-        transcript_file: Mutex::default(),
-        permission_class_file: permission_class_path(
-            &effects.runtime_inputs.temporary_dir,
-            harness_pid,
-        ),
-        attested_class: Mutex::default(),
-        dropped_frames_file: dropped_frames_path(
-            &effects.runtime_inputs.temporary_dir,
-            harness_pid,
-        ),
-        files: effects.files,
-        elapsed: effects.elapsed,
-        record: effects.record,
-        spawn: effects.spawn,
-        wait: effects.wait,
-    });
-    if let Some(class) = session.read_live_permission_class() {
-        lock(&session.notifier).attest(class);
+            .join(format!("{harness_pid}.{REGISTRY_ENTRY_EXTENSION}"));
+        let projects_directory = effects.claude_config_directory.join(PROJECTS_DIRECTORY);
+        let permission_class_file =
+            permission_class_path(&effects.runtime_inputs.temporary_dir, harness_pid);
+        let dropped_frames_file =
+            dropped_frames_path(&effects.runtime_inputs.temporary_dir, harness_pid);
+        let session = Arc::new(BridgeSession {
+            notifier: Mutex::new(SessionNotifier::new(
+                effects.session_connector,
+                effects.session_token,
+                CLASS_BEFORE_THE_LIVE_MODE_IS_READ,
+            )),
+            followed_sockets: Mutex::default(),
+            handled_seqs: Mutex::default(),
+            registry_file,
+            projects_directory,
+            transcript_file: Mutex::default(),
+            permission_class_file,
+            attested_class: Mutex::default(),
+            dropped_frames_file,
+            files: effects.files,
+            elapsed: effects.elapsed,
+            record: effects.record,
+            spawn: effects.spawn,
+            wait: effects.wait,
+        });
+        Self {
+            session,
+            runtime_inputs: effects.runtime_inputs,
+            connect_binary_socket: effects.connect_binary_socket,
+        }
     }
-    session.record_dropped_frames(DroppedFrames::default());
-    follow_binary_sockets(
-        harness_pid,
-        &effects.runtime_inputs,
-        processes,
-        &mut |pause| alive_line_due = session.wait_between_polls(pause, alive_line_due),
-        &mut |sockets| {
-            follow_new_sockets(
-                &session,
-                sockets,
-                &effects.runtime_inputs,
-                &effects.connect_binary_socket,
-            );
-        },
-    )
-    .map_err(CommandError::ProcessTable)?;
-    Ok(BridgeOutcome::HarnessExited)
-}
 
-/// Starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
-fn follow_new_sockets<S, B, F>(
-    session: &Arc<BridgeSession<S, F>>,
-    sockets: &[BinarySocket],
-    runtime_inputs: &RuntimeDirectoryInputs,
-    connect_binary_socket: &impl Fn(PathBuf) -> B,
-) where
-    S: InboxConnector + Send + 'static,
-    B: InboxConnector + Send + 'static,
-    F: Files + Send + Sync + 'static,
-{
-    session.forget_handled_seqs_except(sockets);
-    for socket in sockets {
-        if lock(&session.followed_sockets).contains(socket.path()) {
-            continue;
+    /// Starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
+    fn follow_new_sockets(&self, sockets: &[BinarySocket]) {
+        let session = &self.session;
+        session.forget_handled_seqs_except(sockets);
+        for socket in sockets {
+            if lock(&session.followed_sockets).contains(socket.path()) {
+                continue;
+            }
+            if let Err(refusal) =
+                require_usable_runtime_directory(&self.runtime_inputs, |directory| {
+                    session.files.entry_facts(directory)
+                })
+            {
+                (session.record)(BridgeEvent::CommandFailed(refusal));
+                break;
+            }
+            lock(&session.followed_sockets).insert(socket.path().to_owned());
+            let connector = (self.connect_binary_socket)(socket.path().to_owned());
+            self.follow_binary_socket(socket.clone(), connector);
         }
-        if let Err(refusal) = require_usable_runtime_directory(runtime_inputs, |directory| {
-            session.files.entry_facts(directory)
-        }) {
-            (session.record)(BridgeEvent::CommandFailed(refusal));
-            break;
-        }
-        lock(&session.followed_sockets).insert(socket.path().to_owned());
-        let connector = connect_binary_socket(socket.path().to_owned());
-        follow_binary_socket(session, socket.clone(), connector);
+    }
+
+    /// Starts a task that follows one binary inbox socket until its connection fails.
+    fn follow_binary_socket(&self, socket: BinarySocket, mut connector: B) {
+        let session = Arc::clone(&self.session);
+        let spawn = Arc::clone(&session.spawn);
+        spawn(Box::new(move || {
+            let wait = Arc::clone(&session.wait);
+            let since = session.last_handled_seq(socket.path());
+            let binary_pid = socket.pid();
+            let outcome = follow_inbox(
+                &mut connector,
+                since,
+                &mut |pause| wait(pause),
+                &mut |connection| {
+                    (session.record)(match connection {
+                        InboxConnection::Opened => BridgeEvent::InboxConnected { binary_pid },
+                        InboxConnection::Closed => BridgeEvent::InboxClosed { binary_pid },
+                    });
+                },
+                &mut |frame| {
+                    session.deliver_from_socket(&socket, frame);
+                },
+            );
+            let Err(error) = outcome;
+            (session.record)(BridgeEvent::InboxLost {
+                socket: socket.clone(),
+                error,
+            });
+            lock(&session.followed_sockets).remove(socket.path());
+        }));
     }
 }
 
@@ -1039,7 +1040,7 @@ where
     let record = run_record_on(Arc::clone(&errors), trace.clone());
     record(BridgeEvent::Started { harness_pid });
     let outcome = bridge_effects(Arc::clone(&record))
-        .and_then(|effects| run_bridge(harness_pid, effects, processes))
+        .and_then(|effects| ServingBridge::serve(harness_pid, effects, processes))
         .map(|outcome| {
             if let BridgeOutcome::AlreadyServed { bridge_pid } = outcome {
                 record(BridgeEvent::AlreadyServed {
@@ -1354,7 +1355,7 @@ mod tests {
         ]);
         let wiring = wiring();
         assert_eq!(
-            run_bridge(HARNESS_PID, wiring.effects, &running).expect("guarded start"),
+            ServingBridge::serve(HARNESS_PID, wiring.effects, &running).expect("guarded start"),
             BridgeOutcome::AlreadyServed {
                 bridge_pid: Pid(700)
             }
@@ -1370,7 +1371,7 @@ mod tests {
         ]);
         let wiring = wiring();
         assert_eq!(
-            run_bridge(HARNESS_PID, wiring.effects, &running).expect("start"),
+            ServingBridge::serve(HARNESS_PID, wiring.effects, &running).expect("start"),
             BridgeOutcome::HarnessExited
         );
     }
@@ -1384,7 +1385,7 @@ mod tests {
             let running = FixedProcessTable(vec![bridge_process(900, "100"), flagged_bridge]);
             let wiring = wiring();
             assert_eq!(
-                run_bridge(HARNESS_PID, wiring.effects, &running).expect("guarded start"),
+                ServingBridge::serve(HARNESS_PID, wiring.effects, &running).expect("guarded start"),
                 BridgeOutcome::AlreadyServed {
                     bridge_pid: Pid(700)
                 },
@@ -1562,7 +1563,7 @@ mod tests {
         ]));
         let wiring = wiring();
         assert_eq!(
-            run_bridge(HARNESS_PID, wiring.effects, &polls).expect("bridge runs"),
+            ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs"),
             BridgeOutcome::HarnessExited
         );
         assert_eq!(
@@ -1587,7 +1588,7 @@ mod tests {
         let running = vec![harness, mcp_binary(101)];
         let polls = SnapshotSequence(RefCell::new(vec![running.clone(), running, Vec::new()]));
         let wiring = wiring();
-        run_bridge(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
+        ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
         let task = lock(&wiring.spawned).pop().expect("one follower spawned");
         task();
         assert_eq!(
@@ -1637,7 +1638,7 @@ mod tests {
             Vec::new(),
         ]));
 
-        let outcome = run_bridge(HARNESS_PID, wiring.effects, &polls);
+        let outcome = ServingBridge::serve(HARNESS_PID, wiring.effects, &polls);
 
         assert_eq!(
             outcome.err().map(|error| error.to_string()),
@@ -1662,7 +1663,7 @@ mod tests {
             Vec::new(),
         ]));
 
-        let outcome = run_bridge(HARNESS_PID, wiring.effects, &polls);
+        let outcome = ServingBridge::serve(HARNESS_PID, wiring.effects, &polls);
 
         assert_eq!(
             outcome.err().map(|error| error.to_string()),
@@ -1715,7 +1716,7 @@ mod tests {
             listings: RefCell::new(0),
         };
 
-        run_bridge(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
+        ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
 
         assert_eq!(*lock(&wiring.factory_paths), Vec::<PathBuf>::new());
         assert_eq!(lock(&wiring.spawned).len(), 0);
@@ -1916,7 +1917,7 @@ mod tests {
             spawn: Arc::new(|task| task()),
             wait: Arc::new(|_| {}),
         };
-        run_bridge(
+        ServingBridge::serve(
             HARNESS_PID,
             effects,
             &SnapshotSequence(RefCell::new(bridge.polls)),
@@ -2380,7 +2381,7 @@ mod tests {
             let mut wiring = wiring();
             wiring.effects.files = files_of_live_session(mode);
             let writes = Arc::clone(&wiring.effects.files.writes);
-            run_bridge(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
+            ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
             assert_eq!(
                 *lock(&wiring.errors),
                 [format!("attested permission class: {class}")],
@@ -2399,7 +2400,7 @@ mod tests {
     fn spec_3_12_harness_2_1_319_the_bridge_logs_that_no_live_class_exists_yet_when_it_starts() {
         let polls = SnapshotSequence(RefCell::new(vec![Vec::new()]));
         let wiring = wiring();
-        run_bridge(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
+        ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs");
         assert_eq!(
             *lock(&wiring.errors),
             [
