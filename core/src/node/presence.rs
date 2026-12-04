@@ -8,7 +8,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use iroh::endpoint::RelayStatus;
-use iroh::protocol::Router;
 use iroh::{EndpointAddr, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::sync::{mpsc, oneshot};
@@ -41,6 +40,7 @@ use crate::keys::{parse_network_secret, parse_public_key};
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer, HeldConnections};
 use crate::net::endpoint::{
     BoundEndpoint, CounterSnapshot, DIRECT_ALPN, NodeEndpoint, RebindCause, SnapshotMoment,
+    StartedRouter,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::payload::{
@@ -277,17 +277,16 @@ pub fn serve<H: DirectHost + Clone>(
     endpoint: &NodeEndpoint,
     keys: &NetworkKeys,
     host: &H,
-) -> (Router, Gossip) {
+) -> (StartedRouter, Gossip) {
     let gossip = endpoint.endpoint().spawn_gossip();
-    let router = endpoint
-        .endpoint()
-        .router_builder()
-        .accept(
-            DIRECT_ALPN,
-            DirectServer::new(keys.clone(), host.clone(), endpoint),
-        )
-        .accept(GOSSIP_ALPN, gossip.clone())
-        .spawn();
+    let router = endpoint.endpoint().start_router(|protocols| {
+        protocols
+            .accept(
+                DIRECT_ALPN,
+                DirectServer::new(keys.clone(), host.clone(), endpoint),
+            )
+            .accept(GOSSIP_ALPN, gossip.clone())
+    });
     (router, gossip)
 }
 
@@ -535,7 +534,7 @@ struct PresenceLoop {
     state: Arc<NodeState>,
     card_key: SecretKey,
     endpoint: NodeEndpoint,
-    router: Router,
+    router: StartedRouter,
     gossip: Gossip,
     keys: NetworkKeys,
     owner: iroh::PublicKey,
@@ -1869,7 +1868,8 @@ pub(super) mod tests {
         introductions: Introductions,
         direct_connections: Arc<std::sync::atomic::AtomicUsize>,
         pub(in crate::node) accepted: Arc<std::sync::Mutex<Vec<iroh::endpoint::Connection>>>,
-        router: Router,
+        endpoint: BoundEndpoint,
+        router: StartedRouter,
     }
 
     impl Witness {
@@ -1897,12 +1897,11 @@ pub(super) mod tests {
                 connections: Arc::clone(&direct_connections),
                 accepted: Arc::clone(&accepted),
             };
-            let router = node_endpoint
-                .endpoint()
-                .router_builder()
-                .accept(DIRECT_ALPN, counting)
-                .accept(GOSSIP_ALPN, gossip.clone())
-                .spawn();
+            let router = node_endpoint.endpoint().start_router(|protocols| {
+                protocols
+                    .accept(DIRECT_ALPN, counting)
+                    .accept(GOSSIP_ALPN, gossip.clone())
+            });
             let mut topic = NetworkTopic::join(
                 &gossip,
                 keys(),
@@ -1924,13 +1923,14 @@ pub(super) mod tests {
                 introductions,
                 direct_connections,
                 accepted,
+                endpoint: node_endpoint.endpoint().clone(),
                 router,
             }
         }
 
         /// The address the witness's endpoint is reached at.
         pub(in crate::node) fn address(&self) -> iroh::EndpointAddr {
-            self.router.endpoint().addr()
+            self.endpoint.addr()
         }
 
         /// The first Introduce the witness took from the card of the seed, waiting for one within the wait.
@@ -1967,11 +1967,11 @@ pub(super) mod tests {
 
         /// Closes the witness's endpoint, so it leaves the topic and answers no direct request.
         pub(in crate::node) async fn close(&self) {
-            self.router.shutdown().await.unwrap();
+            self.router.shut_down_within_bound().await.unwrap();
         }
 
         /// Leaves the topic while the returned router still answers direct requests.
-        pub(in crate::node) fn leave_topic(self) -> Router {
+        pub(in crate::node) fn leave_topic(self) -> StartedRouter {
             self.router
         }
 
@@ -5277,10 +5277,8 @@ pub(super) mod tests {
         .pop()
         .unwrap();
         endpoint.replace_address(first.endpoint.addr());
-        let _router = endpoint
-            .endpoint()
-            .router_builder()
-            .accept(
+        let _router = endpoint.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 DirectServer::new(
                     keys(),
@@ -5295,7 +5293,7 @@ pub(super) mod tests {
                     &endpoint,
                 ),
             )
-            .spawn();
+        });
         DirectClient::new(
             endpoint.endpoint().clone(),
             keys(),

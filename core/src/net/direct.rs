@@ -1344,7 +1344,6 @@ pub(crate) mod tests {
 
     use iroh::SecretKey;
     use iroh::endpoint::ReadToEndError;
-    use iroh::protocol::Router;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use tokio::time::timeout;
 
@@ -1354,7 +1353,7 @@ pub(crate) mod tests {
     use crate::crypto::{KEY_LEN, NetworkSecret};
     use crate::drawn_units::{CATCH_ALL_CASES, text_beside};
     use crate::each_arm::assert_each_arm;
-    use crate::net::endpoint::NodeEndpoint;
+    use crate::net::endpoint::{NodeEndpoint, StartedRouter};
     use crate::seeded_draws::Draws;
     use crate::test_waits::{answered_within, found_within};
 
@@ -1490,7 +1489,7 @@ pub(crate) mod tests {
         client: DirectClient,
         client_node: NodeEndpoint,
         server_node: NodeEndpoint,
-        _router: Router,
+        _router: StartedRouter,
     }
 
     async fn link_to(handler: impl ProtocolHandler, timeouts: ClientTimeouts) -> Link {
@@ -1506,9 +1505,7 @@ pub(crate) mod tests {
         let client_node = bind_node(CLIENT_SEED).await;
         let router = server_node
             .endpoint()
-            .router_builder()
-            .accept(DIRECT_ALPN, handler)
-            .spawn();
+            .start_router(|protocols| protocols.accept(DIRECT_ALPN, handler));
         client_node.replace_address(server_node.endpoint().addr());
         let client = DirectClient::new(
             client_node.endpoint().clone(),
@@ -2690,10 +2687,8 @@ pub(crate) mod tests {
         )
         .await;
         this_node.replace_address(peer_node.endpoint().addr());
-        let router = peer_node
-            .endpoint()
-            .router_builder()
-            .accept(
+        let router = peer_node.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 DirectServer::new(
                     keys(),
@@ -2701,7 +2696,7 @@ pub(crate) mod tests {
                     &peer_node,
                 ),
             )
-            .spawn();
+        });
         let dialed = this_node
             .endpoint()
             .connect(peer_node.endpoint().id(), DIRECT_ALPN)
@@ -2781,10 +2776,8 @@ pub(crate) mod tests {
         .await;
         let peer_node = bind_node(CLIENT_SEED).await;
         this_node.replace_address(peer_node.endpoint().addr());
-        let router = peer_node
-            .endpoint()
-            .router_builder()
-            .accept(
+        let router = peer_node.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 DirectServer::new(
                     keys(),
@@ -2792,7 +2785,7 @@ pub(crate) mod tests {
                     &peer_node,
                 ),
             )
-            .spawn();
+        });
         let dialed = this_node
             .endpoint()
             .connect(peer_node.endpoint().id(), DIRECT_ALPN)
@@ -2890,7 +2883,7 @@ pub(crate) mod tests {
         server_id: EndpointId,
         sent: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         served: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
-        _router: Router,
+        _router: StartedRouter,
     }
 
     async fn recording_link_over_a_slow_host() -> RecordingLink {
@@ -2911,10 +2904,8 @@ pub(crate) mod tests {
             super::super::endpoint::TransportRecord::new(client_record, test_salt()),
         );
         let client_node = bind_node_holding(CLIENT_SEED, client_register.clone()).await;
-        let router = server_node
-            .endpoint()
-            .router_builder()
-            .accept(
+        let router = server_node.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 DirectServer::new(
                     keys(),
@@ -2925,7 +2916,7 @@ pub(crate) mod tests {
                     &server_node,
                 ),
             )
-            .spawn();
+        });
         client_node.replace_address(server_node.endpoint().addr());
         let client = DirectClient::new(
             client_node.endpoint().clone(),
@@ -2951,7 +2942,7 @@ pub(crate) mod tests {
         dialed: Connection,
         _this_node: NodeEndpoint,
         _peer_node: NodeEndpoint,
-        _router: Router,
+        _router: StartedRouter,
     }
 
     #[cfg(feature = "relay")]
@@ -2995,10 +2986,8 @@ pub(crate) mod tests {
             peer_node.endpoint().id(),
             [iroh::TransportAddr::Relay(relay_address.clone())],
         ));
-        let router = peer_node
-            .endpoint()
-            .router_builder()
-            .accept(
+        let router = peer_node.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 DirectServer::new(
                     keys(),
@@ -3006,7 +2995,7 @@ pub(crate) mod tests {
                     &peer_node,
                 ),
             )
-            .spawn();
+        });
         let dialed = this_node
             .endpoint()
             .connect(peer_node.endpoint().id(), DIRECT_ALPN)
@@ -3909,14 +3898,13 @@ pub(crate) mod tests {
     }
 
     /// A router serving the direct protocol on the node for a host holding the card of the seed.
-    fn serving_the_direct_protocol(node: &NodeEndpoint, seed: u8) -> Router {
-        node.endpoint()
-            .router_builder()
-            .accept(
+    fn serving_the_direct_protocol(node: &NodeEndpoint, seed: u8) -> StartedRouter {
+        node.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 DirectServer::new(keys(), RecordingHost::with_card(card_of(seed)), node),
             )
-            .spawn()
+        })
     }
 
     /// Whether the register holds the connection to or from the card on a path iroh selected.
@@ -4100,7 +4088,7 @@ pub(crate) mod tests {
         introduced: Result<IntroduceAck, DirectError>,
         reported_after_the_introduce: Vec<bool>,
         vanished_at: iroh::EndpointAddr,
-        _restarted_serving: Router,
+        _restarted_serving: StartedRouter,
     }
 
     /// The member's server, its register recording to the transport record, over the host built from the member's own client, a connection from a vanished process of the client's card held past a gone process's silence, then the restarted client's Introduce, with whether each connection from the card reports a selected path after it.

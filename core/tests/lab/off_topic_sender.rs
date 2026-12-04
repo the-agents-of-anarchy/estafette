@@ -1,10 +1,9 @@
 use estafette::crypto::NetworkKeys;
 use estafette::net::direct::{ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer};
-use estafette::net::endpoint::{DIRECT_ALPN, NodeEndpoint};
+use estafette::net::endpoint::{DIRECT_ALPN, NodeEndpoint, StartedRouter};
 use estafette::wire::{
     self, Addr, Introduce, IntroduceAck, Message, MessageAck, MessageId, Version,
 };
-use iroh::protocol::Router;
 use iroh::{EndpointAddr, RelayUrl, SecretKey};
 
 use crate::driven_runtime::DrivenRuntime;
@@ -18,7 +17,7 @@ const EMPTY_PUBLIC: &[u8] = b"{}";
 pub struct OffTopicSender {
     runtime: DrivenRuntime,
     endpoint: NodeEndpoint,
-    router: Router,
+    router: StartedRouter,
     client: DirectClient,
     handle: String,
 }
@@ -44,14 +43,12 @@ impl OffTopicSender {
         );
         let _inside_runtime = runtime.handle().enter();
         let introduced = IntroducedUnderItsHandle::of(card, handle);
-        let router = endpoint
-            .endpoint()
-            .router_builder()
-            .accept(
+        let router = endpoint.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 DirectServer::new(NetworkKeys::clone(keys), introduced, &endpoint),
             )
-            .spawn();
+        });
         let client = DirectClient::new(
             endpoint.endpoint().clone(),
             NetworkKeys::clone(keys),
@@ -95,7 +92,11 @@ impl OffTopicSender {
 
 impl Drop for OffTopicSender {
     fn drop(&mut self) {
-        drop(self.runtime.handle().block_on(self.router.shutdown()));
+        drop(
+            self.runtime
+                .handle()
+                .block_on(self.router.shut_down_within_bound()),
+        );
     }
 }
 

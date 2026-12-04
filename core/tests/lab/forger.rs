@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use estafette::crypto::GateKey;
-use estafette::net::endpoint::{DIRECT_ALPN, NodeEndpoint};
+use estafette::net::endpoint::{DIRECT_ALPN, NodeEndpoint, StartedRouter};
 use estafette::stream_items::StreamExt;
-use iroh::protocol::{ProtocolHandler, Router, RouterBuilder};
+use iroh::protocol::{ProtocolHandler, RouterBuilder};
 use iroh::{EndpointAddr, SecretKey};
 use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, TopicId};
@@ -20,7 +20,7 @@ const JOIN_WAIT: Duration = Duration::from_secs(30);
 /// A node joined to the live network's topic through its host, broadcasting whatever bytes the test hands it and keeping every payload the topic gives it.
 pub struct Forger {
     runtime: DrivenRuntime,
-    router: Router,
+    router: StartedRouter,
     topic: GossipSender,
     payloads_given: Arc<watch::Sender<Vec<Vec<u8>>>>,
 }
@@ -76,13 +76,9 @@ impl Forger {
         let _inside_runtime = runtime.enter();
         let gossip = endpoint.endpoint().spawn_gossip();
         let extension = extension_on(&endpoint);
-        let router = extension(
-            endpoint
-                .endpoint()
-                .router_builder()
-                .accept(GOSSIP_ALPN, gossip.clone()),
-        )
-        .spawn();
+        let router = endpoint
+            .endpoint()
+            .start_router(|protocols| extension(protocols.accept(GOSSIP_ALPN, gossip.clone())));
         let Ok(joined) = runtime.block_on(tokio::time::timeout(
             JOIN_WAIT,
             gossip.subscribe_and_join(topic, vec![host_id]),
@@ -140,7 +136,11 @@ impl Forger {
 
 impl Drop for Forger {
     fn drop(&mut self) {
-        drop(self.runtime.handle().block_on(self.router.shutdown()));
+        drop(
+            self.runtime
+                .handle()
+                .block_on(self.router.shut_down_within_bound()),
+        );
     }
 }
 

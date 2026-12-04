@@ -210,12 +210,12 @@ mod tests {
     use std::time::Duration;
 
     use iroh::endpoint::Connection;
-    use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+    use iroh::protocol::{AcceptError, ProtocolHandler};
 
     use crate::crypto::CryptoError;
     use crate::net::direct::tests::closed_within_the_documented_latency;
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer, message_id_text};
-    use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint};
+    use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, StartedRouter};
     use crate::node::addresses::wire_addr;
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::tests::{
@@ -334,7 +334,7 @@ mod tests {
     struct ScriptedPeer {
         endpoint: BoundEndpoint,
         connections: Arc<AtomicUsize>,
-        _router: Router,
+        _router: StartedRouter,
     }
 
     impl ScriptedPeer {
@@ -400,17 +400,15 @@ mod tests {
         let member = members.pop().unwrap();
         endpoint.replace_address(member.endpoint.addr());
         let connections = Arc::new(AtomicUsize::new(0));
-        let router = endpoint
-            .endpoint()
-            .router_builder()
-            .accept(
+        let router = endpoint.endpoint().start_router(|protocols| {
+            protocols.accept(
                 DIRECT_ALPN,
                 CountedConnections {
                     server: server_at(wire_addr(&endpoint.endpoint().addr()), &endpoint),
                     connections: Arc::clone(&connections),
                 },
             )
-            .spawn();
+        });
         let introducing = DirectClient::new(
             endpoint.endpoint().clone(),
             keys(),

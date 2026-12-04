@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use iroh::endpoint::BindError;
-use iroh::protocol::Router;
 use iroh::{RelayUrl, SecretKey, Signature};
 use iroh_gossip::Gossip;
 #[cfg(feature = "relay")]
@@ -34,7 +33,7 @@ use crate::invite::{InviteError, render_host_line};
 use crate::keys::{KeyError, generate_secret_key, parse_secret_key, render_secret_key};
 use crate::mcp::EndpointBinding;
 use crate::net::direct::DirectHost;
-use crate::net::endpoint::{BoundEndpoint, NodeEndpoint, SnapshotMoment};
+use crate::net::endpoint::{BoundEndpoint, NodeEndpoint, SnapshotMoment, StartedRouter};
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::node::{
     Clock, KnownHostAddress, KnownHosts, Network, NodeError, RelayOfRecord,
@@ -702,7 +701,7 @@ struct BootstrapNode {
     certificate: Signature,
     answers: HostAnswers,
     endpoint: NodeEndpoint,
-    router: Router,
+    router: StartedRouter,
     gossip: Gossip,
     topic: NetworkTopic,
     known_hosts: KnownHosts,
@@ -865,12 +864,12 @@ impl BootstrapNode {
         Ok(())
     }
 
-    /// Saves the known hosts when a held record is newer than the file's, and shuts the endpoint's listeners down.
+    /// Saves the known hosts when a held record is newer than the file's, and shuts the endpoint's listeners down within the bound.
     async fn stop(self) {
         if let Err(failure) = self.known_hosts.save_if_newer_than_file((self.clock)()) {
             (self.report)(crate::event::GossipEvent::KnownHostsNotSaved(failure).into());
         }
-        if let Err(failure) = self.router.shutdown().await {
+        if let Err(failure) = self.router.shut_down_within_bound().await {
             (self.report)(TransportEvent::RouterShutdownFailed(failure).into());
         }
     }
@@ -923,9 +922,10 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::os::unix::fs::PermissionsExt;
     use std::pin::Pin;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, PoisonError};
 
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
+    use tokio::time::timeout;
 
     use super::*;
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock};
@@ -943,13 +943,18 @@ mod tests {
         was_taken_at,
     };
     use crate::net::direct::{ClientTimeouts, DirectClient};
-    use crate::net::endpoint::NodeEndpoint;
+    use crate::net::endpoint::tests::{
+        ROUTER_SHUTDOWN_FAILED_EVENT, ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE,
+        assert_ended_at_the_shutdown_bound, router_whose_shutdown_never_ends,
+    };
+    use crate::net::endpoint::{NodeEndpoint, SHUTDOWN_BOUND};
     use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
     use crate::test_waits::{
-        RecordedEvent, WaitMissed, answered_within, found_within, gossip_events_recorded_until,
-        next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
+        KeptEvent, RecordedEvent, WaitMissed, answered_within, events_kept, found_within,
+        gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
+        secret_key, short_id_field,
     };
     use crate::wire::{HostAddr, Version};
 
@@ -1298,7 +1303,7 @@ mod tests {
         endpoint: NodeEndpoint,
         topic: NetworkTopic,
         _gossip: Gossip,
-        _router: Router,
+        _router: StartedRouter,
     }
 
     impl Peer {
@@ -1333,9 +1338,7 @@ mod tests {
             let gossip = endpoint.endpoint().spawn_gossip();
             let router = endpoint
                 .endpoint()
-                .router_builder()
-                .accept(GOSSIP_ALPN, gossip.clone())
-                .spawn();
+                .start_router(|protocols| protocols.accept(GOSSIP_ALPN, gossip.clone()));
             let topic = NetworkTopic::join(
                 &gossip,
                 network_keys(),
@@ -2646,6 +2649,45 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    /// Past the shutdown bound on the paused clock, by which a host's stop must have ended.
+    const STOP_ENDS_WITHIN: Duration = SHUTDOWN_BOUND.saturating_add(Duration::from_secs(1));
+
+    #[tokio::test]
+    async fn spec_3_14_a_host_whose_router_shutdown_never_ends_ends_its_stop_at_the_bound_and_records_the_failed_shutdown()
+     {
+        let scratch = Scratch::new("hung-router-stop");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let (report, kept) = events_kept();
+        let mut host = host_with_its_loop_not_running(&scratch, report).await;
+        host.router = router_whose_shutdown_never_ends(host.endpoint.endpoint());
+        tokio::time::pause();
+        let started = Instant::now();
+
+        timeout(STOP_ENDS_WITHIN, host.stop())
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!("no end of the host's stop within {STOP_ENDS_WITHIN:?}")
+            });
+
+        assert_ended_at_the_shutdown_bound(started.elapsed());
+        let failed_shutdowns: Vec<KeptEvent> = kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _fields, _line)| *name == ROUTER_SHUTDOWN_FAILED_EVENT)
+            .cloned()
+            .collect();
+        assert_eq!(
+            failed_shutdowns,
+            vec![(
+                ROUTER_SHUTDOWN_FAILED_EVENT,
+                Vec::new(),
+                Some(ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE.to_owned())
+            )]
+        );
     }
 
     #[tokio::test]
