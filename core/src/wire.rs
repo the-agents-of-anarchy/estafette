@@ -649,7 +649,6 @@ mod tests {
         + ZERO_VARINT_BYTES
         + MAC_LEN
         + SIGNATURE_BYTES;
-    const BYTE_VALUES: u64 = 256;
     const FLAG_VALUES: usize = 2;
     const ROUND_TRIP_BODY_CAP_CHARACTERS: usize = 200;
     const ROUND_TRIP_PUBLIC_CAP_BYTES: usize = 300;
@@ -1458,7 +1457,7 @@ mod tests {
         }
 
         fn array<const N: usize>(&mut self) -> [u8; N] {
-            std::array::from_fn(|_| u8::try_from(self.0.below(BYTE_VALUES)).unwrap())
+            std::array::from_fn(|_| self.0.byte())
         }
 
         fn signature(&mut self) -> SignatureBytes {

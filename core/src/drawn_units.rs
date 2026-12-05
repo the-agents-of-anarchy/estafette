@@ -4,7 +4,6 @@ use crate::seeded_draws::Draws;
 
 const LONGEST_DRAWN_UNITS: u64 = 24;
 const SIDES_TO_PAD: u64 = 2;
-const BYTE_VALUES: u64 = 256;
 const ASCII_WHITESPACE: &[u8] = b" \t\n\x0c\r";
 const FIRST_SURROGATE: u32 = 0xD800;
 const SURROGATES: u32 = 0x800;
@@ -28,7 +27,7 @@ pub trait DrawnUnit: Copy {
 
 impl DrawnUnit for u8 {
     fn drawn(draws: &mut Draws) -> Self {
-        Self::try_from(draws.below(BYTE_VALUES)).unwrap()
+        draws.byte()
     }
 
     fn drawn_whitespace(draws: &mut Draws) -> Self {
