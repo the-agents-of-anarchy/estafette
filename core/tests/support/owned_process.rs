@@ -200,17 +200,12 @@ fn ran_within(mut command: Command, named: &str, within: Duration) -> FixtureRun
     }
 }
 
-/// How the child exited, its exit taken through the handle that owns it within the bound, failing the test when its exit cannot be taken, or, once that handle has killed it, when it outlives the bound.
+/// How the child exited, its exit taken through the handle that owns it within the bound, failing the test when its exit cannot be taken, or when it outlives the bound and is killed.
 #[track_caller]
 fn exited_within(mut child: Child, named: &str, within: Duration) -> ExitStatus {
     match reaped_within(&mut child, within) {
         Ok(Some(status)) => status,
-        Ok(None) => {
-            if let Err(unended) = killed_within(&mut child, within) {
-                print_unended(named, child.id(), &unended);
-            }
-            panic!("{named} {OUTLIVED_ITS_OUTPUT} {within:?} later")
-        }
+        Ok(None) => panic!("{named} {OUTLIVED_ITS_OUTPUT} {within:?} later"),
         Err(unwaited) => panic!(
             "the exit of {named}, process {}, could not be waited for: {unwaited}",
             child.id()
@@ -258,14 +253,6 @@ fn exit_after_kill_signal(
     reaping
         .recv()
         .unwrap_or_else(|_unanswered| Err(io::Error::other(WAITER_ENDED_UNANSWERED)))
-}
-
-/// Kills the child through the handle that owns it, which sends no signal once it has reaped the child, and requires its exit within the bound, or why it could not be ended.
-fn killed_within(child: &mut Child, within: Duration) -> io::Result<()> {
-    child.kill()?;
-    reaped_within(child, within)?
-        .map(drop)
-        .ok_or_else(|| io::Error::other(format!("no exit within {within:?} of the kill")))
 }
 
 /// Writes to standard error that the named process could not be ended, and why.
