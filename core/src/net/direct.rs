@@ -2306,6 +2306,7 @@ pub(crate) mod tests {
     /// The longest a test waits for a counters snapshot: two of the 60 s between snapshots of `spec/observability.md` decision 9, so a start that moved the paused clock still meets the first.
     const COUNTERS_SNAPSHOT_WITHIN: Duration = Duration::from_secs(120);
     pub const STATE_COUNTERS: &str = "state.counters";
+    /// The 60 s between two counters snapshots of `spec/observability.md` decision 9.
     pub const SPEC_STATE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
     /// How long a member hears no payload before it takes itself for deaf, as spec 3.8 gives it.
     pub const SPEC_DEAF_TIMEOUT: Duration = Duration::from_secs(15);
@@ -4144,19 +4145,29 @@ pub(crate) mod tests {
         members_probe.is_err() || !left_open
     }
 
-    /// The verdict of the first attempt over a fresh restart whose Introduce's connection reported no selected path and that returns one, each attempt handed the Introduce's connections the member holds, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
+    /// The verdict of the first attempt over a fresh restart whose Introduce's connection reported no selected path and that returns one, each attempt handed the Introduce's connections the member holds, failing by the setup's name after `RESTART_ATTEMPTS` restarts that iroh selected the gone process's path before the test read it, or after `RESTART_ATTEMPTS` attempts that returned none.
     async fn verdict_of_a_restart_whose_dial_met_no_selected_path<Verdict>(
         transport: TransportRecord,
         mut attempt: impl AsyncFnMut(&RestartedProcessIntroduced, &[Connection]) -> Option<Verdict>,
     ) -> Verdict {
+        let mut restarts_selected_before_the_read: usize = 0;
         for _ in 0..RESTART_ATTEMPTS {
-            let restart = restarted_process_introduced_to_a_member(transport.clone(), |_member| {
-                RecordingHost::with_card(card_of(SERVER_SEED))
-            })
-            .await;
-            if restart.reported_after_the_introduce != [false] {
-                continue;
-            }
+            let restart = loop {
+                let restart =
+                    restarted_process_introduced_to_a_member(transport.clone(), |_member| {
+                        RecordingHost::with_card(card_of(SERVER_SEED))
+                    })
+                    .await;
+                if restart.reported_after_the_introduce == [false] {
+                    break restart;
+                }
+                restarts_selected_before_the_read =
+                    restarts_selected_before_the_read.saturating_add(1);
+                assert!(
+                    restarts_selected_before_the_read < RESTART_ATTEMPTS,
+                    "setup: iroh selected the restarted process's path before the test read it in each of {RESTART_ATTEMPTS} attempts"
+                );
+            };
             let introduces_connections =
                 connections_held_open_from(&restart.link.server_node, card_of(CLIENT_SEED));
             if let Some(verdict) = attempt(&restart, &introduces_connections).await {
@@ -4164,7 +4175,7 @@ pub(crate) mod tests {
             }
         }
         panic!(
-            "setup: iroh selected the restarted process's path before the test read it or before the member's dial in each of {RESTART_ATTEMPTS} attempts"
+            "setup: the member's dial left the introduce's connection open in each of {RESTART_ATTEMPTS} attempts, as iroh selecting the restarted process's path again before the dial does"
         )
     }
 
