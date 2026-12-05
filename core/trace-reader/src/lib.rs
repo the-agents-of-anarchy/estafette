@@ -88,6 +88,14 @@ impl fmt::Display for MonotonicMs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WallMs(pub u64);
 
+impl WallMs {
+    /// How many milliseconds this reading stands after the earlier one, none when it stands before.
+    #[must_use]
+    pub const fn milliseconds_after(self, earlier: Self) -> u64 {
+        self.0.saturating_sub(earlier.0)
+    }
+}
+
 impl fmt::Display for WallMs {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
@@ -878,5 +886,21 @@ mod tests {
             })
         );
         remove_scratch(&root).unwrap();
+    }
+
+    const WALL_READING_BASE_MS: u64 = 1_794_524_353_720;
+    const WALL_READING_CASES: u64 = 64;
+
+    #[test]
+    fn observability_decision_11_a_wall_reading_stands_the_gap_after_an_earlier_one_and_none_before_it()
+     {
+        for case in 0..WALL_READING_CASES {
+            let earlier = WallMs(WALL_READING_BASE_MS.checked_add(case * 13).unwrap());
+            let gap = case * 7 + 1;
+            let later = WallMs(earlier.0.checked_add(gap).unwrap());
+
+            assert_eq!(later.milliseconds_after(earlier), gap, "case {case}");
+            assert_eq!(earlier.milliseconds_after(later), 0, "case {case}");
+        }
     }
 }
