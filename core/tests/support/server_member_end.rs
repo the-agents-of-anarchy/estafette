@@ -1372,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_two_fetches_of_one_member_on_one_server_in_one_process_are_staged_in_distinct_holders_though_the_first_is_removed_before_the_second()
+    fn harness_two_fetches_of_one_member_on_one_server_in_one_process_are_staged_in_distinct_holders_though_the_first_is_removed_before_the_second()
      {
         let fetched_into = RefCell::new(Vec::new());
         let stand_in_for_the_recipes = |step: ServerMemberStep<'_>| match step {
@@ -1601,7 +1601,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_drop_whose_recipe_could_not_run_on_a_test_already_failing_leaves_that_failure_standing_and_panics_no_further()
+    fn harness_a_drop_whose_recipe_could_not_run_on_a_test_already_failing_leaves_that_failure_standing_and_panics_no_further()
      {
         let unwound = std::panic::catch_unwind(|| {
             let _reporting = ReportingARecipeThatCouldNotRun;
@@ -1616,7 +1616,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_drop_whose_recipe_failed_fails_a_test_that_was_not_failing_saying_what_was_left_undone_and_that_the_recipe_failed_leaving_out_its_standard_error()
+    fn harness_a_drop_whose_recipe_failed_fails_a_test_that_was_not_failing_saying_what_was_left_undone_and_that_the_recipe_failed_leaving_out_its_standard_error()
      {
         let failed = std::panic::catch_unwind(|| {
             fail_unless_succeeded(&Ok(failed_run(STOP_REFUSAL)), LEFT_UNDONE, None);
