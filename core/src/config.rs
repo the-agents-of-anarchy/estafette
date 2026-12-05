@@ -64,6 +64,7 @@ pub struct Host {
     pub origin: HostOrigin,
 }
 
+/// A known host as the configuration file spells it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireHost {
@@ -115,6 +116,7 @@ impl From<&Host> for WireHost {
     }
 }
 
+/// A network configuration as the configuration file spells it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireNetworkConfig {
@@ -388,7 +390,8 @@ impl Host {
         }
     }
 
-    const fn is_learned_and_expired(&self, now: UnixMillis) -> bool {
+    /// Says whether the host was learned from a peer and was last heard longer ago than the learned-host expiry.
+    const fn is_expired_learned_host(&self, now: UnixMillis) -> bool {
         match self.origin {
             HostOrigin::Configured => false,
             HostOrigin::Learned { heard } => heard.is_older_than(LEARNED_HOST_EXPIRY_MILLIS, now),
@@ -454,10 +457,12 @@ impl NetworkConfig {
         self.merged_with(None).rendered()
     }
 
+    /// Renders the configuration as the text of its file.
     fn rendered(&self) -> Result<String, ConfigError> {
         toml::to_string(&WireNetworkConfig::from(self)).map_err(ConfigError::Unserializable)
     }
 
+    /// Refuses a configuration whose secret, owner or host relays are malformed, naming the path.
     fn validate(&self, path: &Path) -> Result<(), ConfigError> {
         require_secret_and_owner(path, &self.secret, &self.owner)?;
         for (index_in_hosts, host) in self.hosts.iter().enumerate() {
@@ -466,6 +471,7 @@ impl NetworkConfig {
         Ok(())
     }
 
+    /// Merges the hosts of the configuration on disk with these hosts, these winning over the disk's.
     fn merged_with(&self, on_disk: Option<Self>) -> Self {
         let mut hosts: BTreeMap<wire::PublicKey, Host> = BTreeMap::new();
         let on_disk_hosts = on_disk.into_iter().flat_map(|config| config.hosts);
@@ -483,12 +489,14 @@ impl NetworkConfig {
         }
     }
 
+    /// Drops the learned hosts whose expiry has passed.
     fn without_expired_hosts(mut self, now: UnixMillis) -> Self {
-        self.hosts.retain(|host| !host.is_learned_and_expired(now));
+        self.hosts.retain(|host| !host.is_expired_learned_host(now));
         self
     }
 }
 
+/// Wraps a read failure of the file at the path.
 fn read_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
     |source| ConfigError::Read {
         path: path.to_owned(),
@@ -496,6 +504,7 @@ fn read_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
     }
 }
 
+/// Wraps a write failure of the file at the path.
 fn write_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
     |source| ConfigError::Write {
         path: path.to_owned(),
@@ -503,6 +512,7 @@ fn write_error(path: &Path) -> impl FnOnce(io::Error) -> ConfigError {
     }
 }
 
+/// Parses and validates the text of a configuration file read from the path.
 fn parse(path: &Path, text: &str) -> Result<NetworkConfig, ConfigError> {
     let wire_config: WireNetworkConfig =
         toml::from_str(text).map_err(|decoding| ConfigError::Malformed {
@@ -555,6 +565,7 @@ fn host_refusal(
     }
 }
 
+/// Decodes a key from exactly its lowercase hexadecimal characters, none when the text is anything else.
 fn lowercase_hex_key_bytes(value: &str) -> Option<[u8; KEY_LEN]> {
     let mut bytes = [0; KEY_LEN];
     (value.len() == HEX_CHARS_PER_KEY && HEXLOWER.decode_mut(value.as_bytes(), &mut bytes).is_ok())
@@ -567,6 +578,7 @@ fn require_secret_and_owner(path: &Path, secret: &str, owner: &str) -> Result<()
     require_hex_key(path, OWNER_FIELD, owner)
 }
 
+/// Refuses a field that is not a key in lowercase hexadecimal, naming the field.
 fn require_hex_key(path: &Path, field: &'static str, value: &str) -> Result<(), ConfigError> {
     if lowercase_hex_key_bytes(value).is_some() {
         Ok(())
@@ -591,6 +603,7 @@ pub fn host_relay_url(relay: &str) -> Option<RelayUrl> {
         .filter(|url| url.scheme() == RELAY_URL_SCHEME)
 }
 
+/// Reads the configuration on disk, none when the file is absent.
 fn current_configuration(
     path: &Path,
     read: io::Result<String>,
