@@ -172,12 +172,6 @@ impl NodeEndpoint {
             location: transport.locate(&TransportAddr::Relay(relay.clone())),
         });
     }
-
-    /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
-    #[cfg(test)]
-    pub(crate) fn relay_map(&self) -> RelayMap {
-        self.relay_map.clone()
-    }
 }
 
 /// A bound iroh endpoint as every caller outside the relay guard sees it: it dials, accepts, names itself and carries gossip and routers, and offers no relay edit of its own.
@@ -187,6 +181,7 @@ pub struct BoundEndpoint {
 }
 
 impl BoundEndpoint {
+    /// The endpoint as callers outside the relay guard see it.
     const fn of(iroh: Endpoint) -> Self {
         Self { iroh }
     }
@@ -231,51 +226,6 @@ impl BoundEndpoint {
     #[must_use]
     pub(crate) fn socket_metrics(&self) -> &SocketMetrics {
         &self.iroh.metrics().socket
-    }
-
-    /// Whether the endpoint has been closed.
-    #[cfg(test)]
-    pub(crate) fn is_closed(&self) -> bool {
-        self.iroh.is_closed()
-    }
-
-    /// Waits for the next connection attempt a peer makes to the endpoint.
-    #[cfg(test)]
-    pub(crate) fn accept(&self) -> iroh::endpoint::Accept<'_> {
-        self.iroh.accept()
-    }
-
-    /// Closes the endpoint.
-    #[cfg(test)]
-    pub(crate) async fn close(&self) {
-        self.iroh.close().await;
-    }
-
-    /// The address lookup the endpoint dials by.
-    #[cfg(test)]
-    pub(crate) fn address_lookup(
-        &self,
-    ) -> Result<&iroh::address_lookup::AddressLookupServices, iroh::endpoint::EndpointError> {
-        self.iroh.address_lookup()
-    }
-
-    /// Puts the relay in the endpoint's map past the guard, so a test shows what the guard keeps out.
-    #[cfg(test)]
-    pub(crate) async fn insert_relay_past_the_guard(
-        &self,
-        relay: RelayUrl,
-        entry: Arc<RelayConfig>,
-    ) -> Option<Arc<RelayConfig>> {
-        self.iroh.insert_relay(relay, entry).await
-    }
-
-    /// Takes the relay out of the endpoint's map past the guard, returning its entry if the map held it.
-    #[cfg(test)]
-    pub(crate) async fn remove_relay_past_the_guard(
-        &self,
-        relay: &RelayUrl,
-    ) -> Option<Arc<RelayConfig>> {
-        self.iroh.remove_relay(relay).await
     }
 
     /// Spawns a gossip instance that runs on this endpoint.
@@ -343,12 +293,6 @@ impl StartedRouter {
             || Err(RouterShutdownFailure::left_at_its_bound()),
             |finished| finished.map_err(RouterShutdownFailure::TaskFailed),
         )
-    }
-
-    /// Whether the router has been told to shut down.
-    #[cfg(test)]
-    pub(crate) fn is_shut_down(&self) -> bool {
-        self.router.is_shutdown()
     }
 }
 
@@ -791,6 +735,62 @@ pub(crate) mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{found_within, unexpectedly_found_within};
+
+    impl NodeEndpoint {
+        /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
+        pub(crate) fn relay_map(&self) -> RelayMap {
+            self.relay_map.clone()
+        }
+    }
+
+    impl BoundEndpoint {
+        /// Whether the endpoint has been closed.
+        pub(crate) fn is_closed(&self) -> bool {
+            self.iroh.is_closed()
+        }
+
+        /// Waits for the next connection attempt a peer makes to the endpoint.
+        pub(crate) fn accept(&self) -> iroh::endpoint::Accept<'_> {
+            self.iroh.accept()
+        }
+
+        /// Closes the endpoint.
+        pub(crate) async fn close(&self) {
+            self.iroh.close().await;
+        }
+
+        /// The address lookup the endpoint dials by.
+        pub(crate) fn address_lookup(
+            &self,
+        ) -> Result<&iroh::address_lookup::AddressLookupServices, iroh::endpoint::EndpointError>
+        {
+            self.iroh.address_lookup()
+        }
+
+        /// Puts the relay in the endpoint's map past the guard, so a test shows what the guard keeps out.
+        pub(crate) async fn insert_relay_past_the_guard(
+            &self,
+            relay: RelayUrl,
+            entry: Arc<RelayConfig>,
+        ) -> Option<Arc<RelayConfig>> {
+            self.iroh.insert_relay(relay, entry).await
+        }
+
+        /// Takes the relay out of the endpoint's map past the guard, returning its entry if the map held it.
+        pub(crate) async fn remove_relay_past_the_guard(
+            &self,
+            relay: &RelayUrl,
+        ) -> Option<Arc<RelayConfig>> {
+            self.iroh.remove_relay(relay).await
+        }
+    }
+
+    impl StartedRouter {
+        /// Whether the router has been told to shut down.
+        pub(crate) fn is_shut_down(&self) -> bool {
+            self.router.is_shutdown()
+        }
+    }
 
     const SPEC_DIRECT_ALPN: &[u8] = b"estafette/direct/1";
     const SPEC_GATE_KEY_CONTEXT: &str = "messaging gate v1";
