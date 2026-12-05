@@ -2402,3 +2402,39 @@
 2026-12-05T12:18 | self | failure | A ListAgents call with no decision behind it
 2026-12-05T12:19 | self:claude-opus-5-5 | receipt | cleaner build-output-of-merged-presence-worktree PASS: cargo clean in agent-a53a456c3003d1a50, free space 23756 to 35340 MiB
 2026-12-05T12:19 | self | failure | A second status report written into the conversation under silence at 12:22
+2026-12-05T12:25 | self | failure | Records pushed to main under a unit rebasing onto the earlier main
+2026-12-05T12:25 | self:claude-opus-5-5 | receipt | fact run presence-marker-tests-hold-without-gossip-order PASS: test-only range, no sentence untrue, moved cites, admission on the clause on how a result is measured
+2026-12-05T12:25 | self:claude-opus-5-5 | decision | presence-marker-tests-hold-without-gossip-order gets a change entry on the clause on how a result is measured, as the test-support entries did (closest: no entry)
+2026-12-05T12:25 | self:claude-opus-5-5 | gate | records 968dca34 (core-table and presence change entries, journal) fast-forwarded onto main over d34b985e; session branch pushed
+2026-12-05T12:25 | self:claude-opus-5-5 | decision | bridge-process-executable-path-never-empty implementer stopped before its heavy run and re-ordered to rebase onto 968dca34 (closest: heavy at d34b985e and a replayed head's second run)
+2026-12-05T12:27 | self:claude-opus-5-5 | receipt | form-sweep-cli-rows implementer DONE_WITH_CONCERNS at e1586cf2 on edf9ebc3: observer wait dropped from test 6's mover, two constants removed, init bound named SPEC_JOIN_TIMEOUT plus a 3000 ms slack; heavy exit 0; direct.rs conflict resolved on replay
+2026-12-05T12:27 | self:claude-opus-5-5 | delegation | form-sweep-cli-rows spec delta reviewer a61cc33615750285f, sonnet high (count: sonnet-high spec deltas of 2026-12-05 stood), on 32f5e9d4..e1586cf2 and the resolved direct.rs lines; quality delta brief set to b2f3914e..e1586cf2, the last quality-reviewed head replayed
+2026-12-05T12:28 | self | failure | An echo call made to end a turn at 12:31
+2026-12-05T12:31 | self:claude-opus-5-5 | review | form-sweep-cli-rows spec delta verdict 102703 PASS at e1586cf2, concerns classed observations, two risks
+2026-12-05T12:31 | self:claude-opus-5-5 | decision | form-sweep-cli-rows risks: 8000 ms init bound as built (closest: a 1000 ms slack placed by a loop under load); test 6's unbounded park deferred to the form sweep (closest: continue the unit)
+2026-12-05T12:31 | self:claude-opus-5-5 | delegation | form-sweep-cli-rows quality delta reviewer ab85b7aefa4b71b63, sonnet high (count: sonnet-high quality deltas of 2026-12-05 stood), on b2f3914e..e1586cf2
+2026-12-05T12:37 | self:claude-opus-5-5 | review | form-sweep-cli-rows quality delta report 102703 With fixes at e1586cf2, three cosmetic findings deferred, two risks judged as built
+2026-12-05T12:37 | self:claude-opus-5-5 | delegation | form-sweep-cli-rows integrator ab619e8b136ee3ad3, haiku high (count: haiku-high integrators of 2026-12-05 bore out), rebase onto 968dca34, light and heavy at the rebased head
+2026-12-05T12:43 | self:claude-opus-5-5 | receipt | bridge-process-executable-path-never-empty implementer DONE at 4057576b on 968dca34, rebase clean, heavy exit 0 there; per-commit light gate after the rebase not run (harness refused rebase --exec)
+2026-12-05T12:43 | self:claude-opus-5-5 | delegation | bridge-process-executable-path-never-empty spec reviewer ad05f7890ecdbc953, sonnet high (count: sonnet-high spec reviews of 2026-12-05 stood), over 968dca34..4057576b; head pushed to its CI branch for Linux
+2026-12-05T12:43 | self | failure | A printf call made to end a turn at 12:44
+2026-12-05T12:46 | self:claude-opus-5-5 | review | bridge-process-executable-path-never-empty spec verdict 104242 PASS at 4057576b, four risks
+2026-12-05T12:46 | self:claude-opus-5-5 | decision | bridge-process-executable-path-never-empty risks as built: empty-path skip as ruled, removed Linux test's subject unrepresentable, as_str narrower than ordered, Linux lines to CI (closest each: empty path admitted, a live-table test, pub(crate), a container run)
+2026-12-05T12:46 | self:claude-opus-5-5 | delegation | bridge-process-executable-path-never-empty quality reviewer af46bd5ee9feca007, sonnet high (count: sonnet-high quality reviews of 2026-12-05 stood), over 968dca34..4057576b
+2026-12-05T12:50 | self | failure | An rm inside a compound command at 12:48
+2026-12-05T12:51 | self:claude-opus-5-5 | review | bridge-process-executable-path-never-empty quality report 104242 With fixes at 4057576b, five cosmetic findings deferred, no new risk
+2026-12-05T12:51 | self:claude-opus-5-5 | decision | bridge-process-executable-path-never-empty integrates stacked on form-sweep-cli-rows's rebased head 51dd8e43, so both heavy runs go back to back and each head fast-forwards (closest: wait for the cli merge, then rebase)
+2026-12-05T12:51 | self:claude-opus-5-5 | delegation | bridge-process-executable-path-never-empty integrator af13ffae2d0fa8a06, haiku high (count: haiku-high integrators of 2026-12-05 bore out)
+2026-12-05T12:52 | self:claude-opus-5-5 | decision | form-sweep-core-entry-and-storage-rows starts now on the cli unit's gated head 51dd8e43, whose mcp.rs lines it would otherwise conflict with (closest: wait for the cli merge); limits five_hour 27% seven_day 33%, free 34536 MiB
+2026-12-05T12:52 | self:claude-opus-5-5 | delegation | form-sweep-core-entry-and-storage-rows takeover implementer afc81ae797ad86795, sonnet medium (count: complexity rubric, light units at sonnet medium 20 of 32), open units 3, cold-start dollars of the launch 0
+2026-12-05T12:52 | self | failure | A git status call made to end a turn at 12:54
+2026-12-05T12:59 | self:claude-opus-5-5 | gate | form-sweep-cli-rows merged: integrator PASS at 51dd8e43 (range-diff 17 of 17 =, light and heavy exit 0, 1360 passed), main fast-forwarded 968dca34..51dd8e43
+2026-12-05T13:00 | self:claude-opus-5-5 | delegation | form-sweep-cli-rows fact run af96442bb8c0799c1, sonnet high (count: sonnet-high fact runs of 2026-12-05 stood), over 968dca34..51dd8e43
+2026-12-05T13:00 | self:claude-opus-5-5 | delegation | cleaner build-output-of-merged-cli-worktree aefc954c0b7f5b457, haiku high (count: haiku-high cleaners of 2026-11-19 to 2026-12-05 stood), cargo clean in agent-ac912b9cfaf84289d
+2026-12-05T13:00 | self:claude-opus-5-5 | review | cleaner build-output-of-merged-cli-worktree binding accepted: both stack elements whole at their paths; it disclosed reading three hook-path manifesto copies before binding, against its brief, and binds to none; no secret path among them, so the run stands (closest: stop and relaunch)
+2026-12-05T13:00 | self | failure | A third status report written into the conversation under silence at 13:01
+2026-12-05T13:00 | self:claude-opus-5-5 | receipt | cleaner build-output-of-merged-cli-worktree PASS: cargo clean in agent-ac912b9cfaf84289d, free 29590 to 40586 MiB
+2026-12-05T13:01 | self:claude-opus-5-5 | delegation | form-sweep-core-test-target-rows takeover implementer a55b851022bf7078c, sonnet medium (count: complexity rubric, light units at sonnet medium 20 of 32), onto main 51dd8e43; open units 3, cold-start dollars of the launch 0
+2026-12-05T13:11 | self:claude-opus-5-5 | receipt | fact run form-sweep-cli-rows PASS: six rows of how a result is measured, no product change moved, archive sentences made untrue on observer join names and the lag test's text
+2026-12-05T13:11 | self:claude-opus-5-5 | decision | form-sweep-cli-rows gets a change entry on the clause on how a result is measured (closest: no entry); oldest log entry aged whole into its dated archive file
+2026-12-05T13:14 | self:claude-opus-5-5 | gate | CI green: 47510788281 at 4057576b (bridge-process-executable-path-never-empty's Linux build and tests), 47506624098 at 4c11f67a, 47508513592 at d34b985e, 47509218701 at 968dca34; 47512090580 at 51dd8e43 in progress
