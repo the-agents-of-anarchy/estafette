@@ -411,6 +411,10 @@ mod tests {
         }
     }
 
+    const ESRCH_ERROR_NUMBER: i32 = 3;
+    const MOST_ERROR_NUMBER_PROBED: i32 = 4095;
+    const SKIPPED_ERROR_NUMBERS: [i32; 4] = [1, 2, ESRCH_ERROR_NUMBER, 13];
+
     #[test]
     fn spec_3_12_step_2_a_process_that_ended_while_its_proc_entry_was_read_is_skipped() {
         let ended_while_read = std::io::Error::from_raw_os_error(ESRCH_ERROR_NUMBER);
@@ -418,26 +422,24 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_step_2_a_process_that_vanished_or_is_withheld_from_the_reader_is_skipped() {
-        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
-            skip_process_unless_proc_unreadable(std::io::Error::from(kind)).unwrap();
+    fn spec_3_12_step_2_only_an_ended_or_withheld_process_is_skipped_and_any_other_error_is_refused()
+     {
+        for code in 0..=MOST_ERROR_NUMBER_PROBED {
+            let outcome =
+                skip_process_unless_proc_unreadable(std::io::Error::from_raw_os_error(code));
+            if SKIPPED_ERROR_NUMBERS.contains(&code) {
+                outcome
+                    .unwrap_or_else(|refusal| panic!("error number {code} must skip: {refusal}"));
+            } else {
+                let refusal = outcome.expect_err(&format!("error number {code} must end the poll"));
+                assert!(
+                    refusal.to_string().starts_with("cannot read /proc: "),
+                    "error number {code} ended the poll with: {refusal}"
+                );
+            }
         }
     }
 
-    #[test]
-    fn spec_3_12_step_2_an_error_that_says_proc_cannot_be_read_ends_the_poll_with_its_text() {
-        let proc_unreadable = std::io::Error::from_raw_os_error(IO_ERROR_NUMBER);
-        let ended = skip_process_unless_proc_unreadable(proc_unreadable)
-            .expect_err("an unreadable /proc ends the poll");
-        assert!(matches!(
-            ended,
-            ProcessTableError::ProcDirectoryUnreadable(_)
-        ));
-        assert!(ended.to_string().starts_with("cannot read /proc: "));
-    }
-
-    const ESRCH_ERROR_NUMBER: i32 = 3;
-    const IO_ERROR_NUMBER: i32 = 5;
     const GENERATED_CASES: u64 = 300;
     const NON_PID_TOKENS: [&str; 6] = ["abc", "-5", "1.5", "4294967296", "0x10", "12a"];
     const TOKEN_SUFFIXES: [&str; 3] = ["", "z", "9"];
