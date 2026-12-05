@@ -65,6 +65,7 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 
+/// The long help of the run command.
 fn run_long_about() -> String {
     format!(
         "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of certify host; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
@@ -202,6 +203,7 @@ impl InfrastructureFilesystem for OperatingSystemFilesystem {
     }
 }
 
+/// Why the host command failed, printed as its message alone.
 #[derive(Debug)]
 enum Failure {
     NetworkNotConfigured {
@@ -700,6 +702,7 @@ enum Wake {
 
 /// The bootstrap node of spec 3.14: joined to the topic, broadcasting this host's record, learning other hosts, never rebinding.
 struct BootstrapNode {
+    host: wire::PublicKey,
     key: SecretKey,
     certificate: Signature,
     answers: HostAnswers,
@@ -739,6 +742,7 @@ impl BootstrapNode {
             .await
             .map_err(|source| Failure::Node(NodeError::Topic(source)))?;
         Ok(Self {
+            host: wire::PublicKey::from(files.key.public()),
             key: files.key,
             certificate: files.certificate,
             answers,
@@ -808,9 +812,7 @@ impl BootstrapNode {
     async fn take_payload(&self, payload: OpenedPayload) {
         let now_ms = (self.clock)();
         match payload {
-            OpenedPayload::Infrastructure(record)
-                if record.record().host != wire::PublicKey::from(self.key.public()) =>
-            {
+            OpenedPayload::Infrastructure(record) if record.record().host != self.host => {
                 self.known_hosts
                     .take_infrastructure(
                         &record,
@@ -855,7 +857,7 @@ impl BootstrapNode {
         self.last_record.write(ts, filesystem)?;
         let record = Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
-            host: wire::PublicKey::from(self.key.public()),
+            host: self.host,
             relay: self.answers.relay.clone(),
             addr: self.answers.address(),
             ts,
@@ -926,6 +928,7 @@ fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
         source,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -945,7 +948,10 @@ mod tests {
     use crate::crypto::{
         NetworkKeys, NetworkSecret, render_host_certificate, sign_host_certificate,
     };
-    use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, OperatingSystemFilesystem};
+    use crate::dirs::{
+        CONFIG_HOME_VARIABLE, CardsDirectoryOverride, DATA_HOME_VARIABLE, DirectoryFilesystem,
+        OperatingSystemFilesystem, RUNTIME_DIRECTORY_VARIABLE,
+    };
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::invite::render_host_line;
     use crate::keys::{render_public_key, render_secret_key};
@@ -965,9 +971,9 @@ mod tests {
     use crate::stream_items::StreamExt;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        KeptEvent, RecordedEvent, WaitMissed, answered_within, events_kept, found_within,
-        gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
-        secret_key, short_id_field,
+        KeptEvent, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED, WaitMissed,
+        answered_within, events_kept, found_within, gossip_events_recorded_until,
+        next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
     };
     use crate::wire::{HostAddr, Version};
 
@@ -990,7 +996,6 @@ mod tests {
     const SPEC_QUIC_ADDRESS_DISCOVERY_ADDRESS: &str = "192.0.2.7:7842";
     const FROZEN_CLOCK_SECONDS: u64 = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
     const SCRATCH_PREFIX: &str = "estafette-infra";
-    use crate::dirs::{CONFIG_HOME_VARIABLE, DATA_HOME_VARIABLE, RUNTIME_DIRECTORY_VARIABLE};
     const PEER_SEED: u8 = 125;
     const SECOND_PEER_SEED: u8 = 126;
     const BIND_WAIT: Duration = Duration::from_secs(5);
@@ -1011,7 +1016,6 @@ mod tests {
     const PEER_HANDLE: &str = "pat";
     const PEER_PUBLIC: &[u8] = br#"{"role":"peer"}"#;
     const MESSAGE_BODY: &str = "a message to a host, which holds no card";
-    const PROBE_NONCE: wire::Nonce = [8; 16];
     const SPEC_REFUSED_REASON: &str = "refused";
     const SECOND_HOST_SEED: u8 = 127;
     const SECOND_DOMAIN: &str = "relay-b.estafette.invalid";
@@ -1754,6 +1758,7 @@ mod tests {
         counter_after_the_run: String,
     }
 
+    /// Runs a host whose first record counter cannot be written and returns what the run recorded and left.
     async fn run_whose_first_record_counter_cannot_be_written(
         tag: &str,
         relay_shutdown: RelayShutdownOutcome,
@@ -2082,7 +2087,8 @@ mod tests {
                 .into_iter()
                 .filter(|(name, fields)| {
                     *name == "transport.connection_opened"
-                        && crate::net::direct::tests::field(fields, "peer") == Some(&member_short)
+                        && crate::net::direct::tests::field(fields, PEER_FIELD)
+                            == Some(&member_short)
                 })
                 .map(|(_, fields)| {
                     (
@@ -2546,7 +2552,7 @@ mod tests {
     ) -> crate::event::EventFields {
         vec![
             ("kind", serde_json::Value::from(kind)),
-            ("peer", short_id(seed)),
+            (PEER_FIELD, short_id(seed)),
             (stamp.0, serde_json::Value::from(stamp.1)),
         ]
     }
@@ -2634,7 +2640,10 @@ mod tests {
             received,
             vec![
                 ("gossip.topic_joined", Vec::new()),
-                ("gossip.neighbor_up", vec![("peer", short_id(PEER_SEED))]),
+                (
+                    "gossip.neighbor_up",
+                    vec![(PEER_FIELD, short_id(PEER_SEED))]
+                ),
                 (
                     PAYLOAD_ACCEPTED,
                     received_fields("presence", PEER_SEED, ("seq", PEER_PRESENCE_SEQ)),
@@ -2666,8 +2675,6 @@ mod tests {
         );
     }
 
-    const TOPIC_FAILED: &str = "gossip.topic_failed";
-    const TOPIC_JOINED: &str = "gossip.topic_joined";
     const PRESENCE_PAST_THE_FLOOD_SEQ: u64 = FROZEN_CLOCK_MS;
     const FAILURE_RECORDED_WITHIN: Duration = Duration::from_secs(60);
     const MARKER_ACCEPTED_AFTER_THE_FAILURE_WITHIN: Duration = Duration::from_secs(30);

@@ -23,6 +23,12 @@ const GOSSIP_EVENT_PREFIX: &str = "gossip.";
 /// The probe nonce every in-process node of a test fills its probes with.
 pub const PROBE_NONCE: Nonce = *b"0123456789abcdef";
 
+/// The name of the event a topic's failure is recorded under.
+pub const TOPIC_FAILED: &str = "gossip.topic_failed";
+
+/// The name of the event a topic's join is recorded under.
+pub const TOPIC_JOINED: &str = "gossip.topic_joined";
+
 /// The secret key a test derives from a seed, every byte of it the seed.
 pub fn secret_key(seed: u8) -> SecretKey {
     SecretKey::from_bytes(&[seed; KEY_LEN])
