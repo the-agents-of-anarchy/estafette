@@ -442,7 +442,7 @@ mod tests {
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
-    use crate::test_waits::{RecordedEvent, next_recorded_among};
+    use crate::test_waits::{RecordedEvent, next_recorded_of_any_name};
     use serde_json::Value;
     use std::ffi::OsString;
     use tokio::sync::mpsc;
@@ -955,18 +955,6 @@ mod tests {
         (sink, received)
     }
 
-    /// The next inbox event recorded, failing with the names awaited and the events seen when none is recorded within the wait's bound.
-    async fn next_recorded(received: &mut mpsc::UnboundedReceiver<RecordedEvent>) -> RecordedEvent {
-        next_recorded_among(received, &INBOX_EVENT_NAMES).await
-    }
-
-    const INBOX_EVENT_NAMES: [&str; 4] = [
-        "inbox.accept_failed",
-        "inbox.frame_delivered",
-        "inbox.client_connected",
-        "inbox.client_gone",
-    ];
-
     const FIRST_MESSAGE_ID: &str = "0193a5d2-7c41-7e0a-9b3f-4d5e6f708192";
     const SECOND_MESSAGE_ID: &str = "0193a5d2-7c41-7e0a-8c2d-1e2f3a4b5c6d";
 
@@ -995,11 +983,11 @@ mod tests {
         .unwrap();
 
         let first_answered_attached = socket.publish(message_with_id(FIRST_MESSAGE_ID));
-        let unattached = next_recorded(&mut recorded).await;
+        let unattached = next_recorded_of_any_name(&mut recorded).await;
         let _client = connect_with_since(&directories.inbox_socket_file(OWN_PROCESS_ID), 0).await;
-        let connected = next_recorded(&mut recorded).await;
+        let connected = next_recorded_of_any_name(&mut recorded).await;
         let second_answered_attached = socket.publish(message_with_id(SECOND_MESSAGE_ID));
-        let attached = next_recorded(&mut recorded).await;
+        let attached = next_recorded_of_any_name(&mut recorded).await;
 
         assert_eq!(
             [first_answered_attached, second_answered_attached],
@@ -1045,13 +1033,13 @@ mod tests {
         let path = directories.inbox_socket_file(OWN_PROCESS_ID);
 
         let first = connect_with_since(&path, 0).await;
-        let first_connected = next_recorded(&mut recorded).await;
+        let first_connected = next_recorded_of_any_name(&mut recorded).await;
         let second = connect_with_since(&path, 0).await;
-        let second_connected = next_recorded(&mut recorded).await;
+        let second_connected = next_recorded_of_any_name(&mut recorded).await;
         drop(first);
-        let first_gone = next_recorded(&mut recorded).await;
+        let first_gone = next_recorded_of_any_name(&mut recorded).await;
         drop(second);
-        let second_gone = next_recorded(&mut recorded).await;
+        let second_gone = next_recorded_of_any_name(&mut recorded).await;
 
         assert_eq!(
             [first_connected, second_connected, first_gone, second_gone],

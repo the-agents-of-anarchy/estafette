@@ -123,12 +123,41 @@ async fn recorded_until_among(
     meets: impl Fn(&EventFields) -> bool + Send + Sync,
     within: Duration,
 ) -> (Vec<RecordedEvent>, RecordedEvent) {
-    let awaited = names.join(" or ");
+    recorded_until_meeting_the_condition(
+        receiver,
+        &names.join(" or "),
+        |recorded_name, fields| names.contains(&recorded_name) && meets(fields),
+        within,
+    )
+    .await
+}
+
+/// The next event recorded under any name, failing with the events seen when none comes within the bound.
+pub async fn next_recorded_of_any_name(
+    receiver: &mut UnboundedReceiver<RecordedEvent>,
+) -> RecordedEvent {
+    recorded_until_meeting_the_condition(
+        receiver,
+        "event of any name",
+        |_recorded_name, _fields| true,
+        RECORDED_EVENT_WITHIN,
+    )
+    .await
+    .1
+}
+
+/// Every event recorded before the next one that meets the condition, in order, and that one, failing with what was awaited and the events seen when none comes within the bound.
+async fn recorded_until_meeting_the_condition(
+    receiver: &mut UnboundedReceiver<RecordedEvent>,
+    awaited: &str,
+    meets: impl Fn(&str, &EventFields) -> bool + Send + Sync,
+    within: Duration,
+) -> (Vec<RecordedEvent>, RecordedEvent) {
     let mut before = Vec::new();
     let found = tokio::time::timeout(within, async {
         loop {
             let (recorded_name, fields) = receiver.recv().await?;
-            if names.contains(&recorded_name) && meets(&fields) {
+            if meets(recorded_name, &fields) {
                 return Some((recorded_name, fields));
             }
             before.push((recorded_name, fields));
@@ -412,6 +441,43 @@ mod tests {
         *payload.downcast::<String>().unwrap()
     }
 
+    /// The file and line the panic of the body names, failing when the body does not panic.
+    fn panic_location_of(body: impl FnOnce()) -> (String, u32) {
+        let seen = Arc::new(Mutex::new(None));
+        let previous: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
+            Arc::from(std::panic::take_hook());
+        let capture = Arc::clone(&seen);
+        let previous_for_other_threads = Arc::clone(&previous);
+        let body_thread = std::thread::current().id();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() == body_thread {
+                let location = info.location().unwrap();
+                *capture.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((location.file().to_owned(), location.line()));
+            } else {
+                previous_for_other_threads(info);
+            }
+        }));
+        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_err());
+        std::panic::set_hook(Box::new(move |info| previous(info)));
+        let location = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+        location.unwrap()
+    }
+
+    #[test]
+    fn a_missed_wait_through_or_fail_the_test_panics_at_the_callers_line() {
+        let calling_line = std::cell::Cell::new(0);
+        let missed: Result<(), WaitMissed> =
+            Err(WaitMissed::new("caller-line probe", MISSED_WAIT_BOUND));
+
+        let (file, line) = panic_location_of(|| {
+            calling_line.set(line!() + 1);
+            missed.or_fail_the_test();
+        });
+
+        assert_eq!((file.as_str(), line), (file!(), calling_line.get()));
+    }
+
     #[test]
     fn a_worker_still_running_when_its_bound_runs_out_fails_naming_the_bound() {
         let fifo = FifoWithNoWriter::made("bound-ran-out");
@@ -551,6 +617,33 @@ mod tests {
         .await;
 
         assert_eq!(name, "process.clock_before_unix_epoch");
+    }
+
+    #[tokio::test]
+    async fn the_next_event_of_any_name_is_returned_whatever_its_name() {
+        let (record, mut receiver) = recorded_events();
+        record(GossipEvent::TopicJoined.into());
+        record(ProcessEvent::ClockBeforeUnixEpoch.into());
+        drop(record);
+
+        let (first, _first_fields) = next_recorded_of_any_name(&mut receiver).await;
+        let (second, _second_fields) = next_recorded_of_any_name(&mut receiver).await;
+
+        assert_eq!(
+            [first, second],
+            ["gossip.topic_joined", "process.clock_before_unix_epoch"]
+        );
+    }
+
+    #[tokio::test]
+    #[should_panic(
+        expected = "the run record closed before any event of any name meeting the condition; seen []"
+    )]
+    async fn a_closed_run_record_fails_naming_the_event_of_any_name_awaited() {
+        let (record, mut receiver) = recorded_events();
+        drop(record);
+
+        next_recorded_of_any_name(&mut receiver).await;
     }
 
     #[tokio::test]
