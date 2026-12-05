@@ -15,7 +15,7 @@ use crate::keys::{KeyError, parse_public_key};
 
 const PUBLIC_MAX_BYTES: usize = 3072;
 /// The deepest nesting of mappings and sequences a member's JSON parser receives: `serde_json`'s recursion limit of 128 admits 127 levels.
-pub(crate) const PUBLIC_DEEPEST_NESTING: usize = 127;
+pub const PUBLIC_DEEPEST_NESTING: usize = 127;
 const JSON_QUOTE: u8 = b'"';
 const JSON_ESCAPE: u8 = b'\\';
 const JSON_MINUS: u8 = b'-';
@@ -27,8 +27,8 @@ const JSON_CLOSE_MAPPING: u8 = b'}';
 const JSON_CLOSE_SEQUENCE: u8 = b']';
 const ALIAS_EXPANSION_MAX_NODES: usize = 4096;
 const CARD_DEEPEST_NESTING: usize = 256;
-pub(crate) const HANDLE_FIELD: &str = "handle";
-pub(crate) const PUBLIC_KEY_FIELD: &str = "public_key";
+pub const HANDLE_FIELD: &str = "handle";
+pub const PUBLIC_KEY_FIELD: &str = "public_key";
 const NETWORK_FIELD: &str = "network";
 const PUBLIC_FIELD: &str = "public";
 const DESCRIPTION_FIELD: &str = "description";
@@ -636,7 +636,7 @@ fn compact_json(mapping: &Map<String, Value>) -> Vec<u8> {
 
 /// Whether `public` bytes a peer sent are what a card sends: a JSON mapping within the cap and the deepest nesting whose mappings name each key once and whose integers fit 64 bits, judged on the bytes as they arrived (spec 3.5).
 #[must_use]
-pub(crate) fn is_card_public(bytes: &[u8]) -> bool {
+pub fn is_card_public(bytes: &[u8]) -> bool {
     is_within_public_cap(bytes.len())
         && serde_json::from_slice::<ReceivedPublicMapping>(bytes).is_ok()
         && every_integer_fits_64_bits(bytes)
@@ -973,7 +973,7 @@ fn convert_mapping(entries: &[Entry]) -> Result<Value, CardInvalid> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
     use crate::seeded_draws::Draws;
 
