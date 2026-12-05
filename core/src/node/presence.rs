@@ -1998,12 +1998,17 @@ pub(super) mod tests {
         }
 
         /// The first Introduce the witness took from the card of the seed, waiting for one within the wait.
-        #[must_use]
         pub(in crate::node) async fn first_introduce_from(
             &self,
             seed: u8,
             within: Duration,
-        ) -> Option<Introduce> {
+        ) -> Result<Introduce, WaitMissed> {
+            let missed = || {
+                WaitMissed::new(
+                    &format!("Introduce from the card of seed {seed} taken by the witness"),
+                    within,
+                )
+            };
             let from_the_card =
                 |(sender, _introduce): &(crate::wire::PublicKey, Introduce)| *sender == card(seed);
             let mut taken = self.introductions.subscribe();
@@ -2012,12 +2017,13 @@ pub(super) mod tests {
                 taken.wait_for(|taken| taken.iter().any(from_the_card)),
             )
             .await
-            .ok()?
-            .ok()?;
+            .map_err(|_elapsed| missed())?
+            .map_err(|_closed| missed())?;
             taken
                 .iter()
                 .find(|entry| from_the_card(entry))
                 .map(|(_sender, introduce)| introduce.clone())
+                .ok_or_else(missed)
         }
 
         /// How many Introduces the witness has taken from the card of the seed.
@@ -2095,12 +2101,11 @@ pub(super) mod tests {
             seqs
         }
 
-        #[must_use]
         pub(in crate::node) async fn payload_where(
             &mut self,
             within: Duration,
             mut pick: impl FnMut(&Payload) -> bool + Send,
-        ) -> Option<Payload> {
+        ) -> Result<Payload, WaitMissed> {
             tokio::time::timeout(within, async {
                 loop {
                     if let Some(Ok(GossipEvent::Payload(payload))) = self.topic.next_event().await {
@@ -2112,7 +2117,9 @@ pub(super) mod tests {
                 }
             })
             .await
-            .ok()
+            .map_err(|_elapsed| {
+                WaitMissed::new("payload the witness's pick accepts on its topic", within)
+            })
         }
     }
 
@@ -2692,8 +2699,8 @@ pub(super) mod tests {
         move |payload| matches!(payload, Payload::PresenceRequest(request) if request.requester == card(seed))
     }
 
-    fn presence_fields(payload: Option<Payload>) -> (u64, bool) {
-        let Some(Payload::Presence(presence)) = payload else {
+    fn presence_fields(payload: Result<Payload, WaitMissed>) -> (u64, bool) {
+        let Payload::Presence(presence) = payload.or_fail_the_test() else {
             panic!("a presence was expected");
         };
         (presence.seq, presence.attached)
@@ -3066,7 +3073,7 @@ pub(super) mod tests {
         let after_the_request = recorded_until_the_interval_snapshot(&mut recorded).await;
 
         assert!(asked.elapsed() >= SPEC_REANNOUNCE_INTERVAL + ANSWER_WINDOW);
-        assert_eq!(presence_fields(Some(answer)), (FROZEN_CLOCK_MS + 1, false));
+        assert_eq!(presence_fields(Ok(answer)), (FROZEN_CLOCK_MS + 1, false));
         assert_eq!(
             broadcasts_of(&after_the_request, PRESENCE_KIND),
             vec![presence_broadcast_with(FROZEN_CLOCK_MS + 1)],
@@ -3402,9 +3409,9 @@ pub(super) mod tests {
     }
 
     fn unreachable_report(
-        payload: Option<Payload>,
+        payload: Result<Payload, WaitMissed>,
     ) -> (crate::wire::PublicKey, crate::wire::PublicKey) {
-        let Some(Payload::Unreachable(report)) = payload else {
+        let Payload::Unreachable(report) = payload.or_fail_the_test() else {
             panic!("an unreachable report was expected");
         };
         (report.card, report.reporter)
@@ -3757,7 +3764,7 @@ pub(super) mod tests {
             .await;
 
         assert_eq!(
-            first_introduce.and_then(|introduce| introduce.handle),
+            first_introduce.or_fail_the_test().handle,
             Some(SECOND_EFFECTIVE_FIRST_HANDLE.to_owned())
         );
         drop(scratch);
@@ -5015,7 +5022,7 @@ pub(super) mod tests {
         ));
         let witness = Witness::joined_through(WITNESS_SEED, None, &member_endpoint).await;
         let mut recorded = Vec::new();
-        let (_member, ()) = tokio::join!(async { starting.await.unwrap() }, async {
+        let (member, ()) = tokio::join!(async { starting.await.unwrap() }, async {
             take_until_recorded(
                 &mut events,
                 &mut recorded,
@@ -5084,6 +5091,8 @@ pub(super) mod tests {
             RELAY_LOSS_REMOVAL_SLACK,
         )
         .await;
+        drop(member);
+        recorded.extend(std::iter::from_fn(|| events.try_recv().ok()));
         RelayMapGainedAndLostARelay {
             added_relay,
             removed_relay,
@@ -5138,11 +5147,14 @@ pub(super) mod tests {
         );
         for relay in [&added_relay, &removed_relay] {
             let host = relay.host_str().unwrap();
+            let spellings = [host.to_owned(), host.to_uppercase(), relay.to_string()];
             for (name, fields) in &events {
-                assert!(
-                    !format!("{fields:?}").contains(host),
-                    "{name} writes the relay host {host} in clear: {fields:?}"
-                );
+                for spelling in &spellings {
+                    assert!(
+                        !format!("{fields:?}").contains(spelling.as_str()),
+                        "{name} writes the relay host as {spelling} in clear: {fields:?}"
+                    );
+                }
             }
         }
         drop(scratch);
@@ -5458,6 +5470,15 @@ pub(super) mod tests {
             entry_held_now(member, seed).filter(|peer| condition(peer))
         })
         .await
+        .map_err(|_missed| {
+            WaitMissed::new(
+                &format!(
+                    "{awaited}, the entry held being {:?},",
+                    entry_held_now(member, seed)
+                ),
+                within,
+            )
+        })
     }
 
     /// The member's entry for the card of the seed as it stands, or none when the member holds none.

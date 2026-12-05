@@ -719,7 +719,7 @@ async fn observability_decision_9_a_member_records_each_payload_it_broadcast_wit
     assert!(
         matches!(
             heard,
-            Some(Payload::Presence(Presence {
+            Ok(Payload::Presence(Presence {
                 seq: FROZEN_CLOCK_MS,
                 ..
             }))
