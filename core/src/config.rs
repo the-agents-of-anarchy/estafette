@@ -1329,8 +1329,7 @@ mod tests {
      {
         for case in 0..SECRET_DEBUG_CASES {
             let mut draws = crate::seeded_draws::Draws::seeded(case);
-            let secret_bytes: [u8; KEY_LEN] =
-                std::array::from_fn(|_| u8::try_from(draws.below(u64::from(u8::MAX) + 1)).unwrap());
+            let secret_bytes: [u8; KEY_LEN] = std::array::from_fn(|_| draws.byte());
             let secret_hex = data_encoding::HEXLOWER.encode(&secret_bytes);
             let configuration = NetworkConfig {
                 secret: secret_hex.clone(),
