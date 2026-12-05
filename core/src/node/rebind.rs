@@ -487,6 +487,7 @@ mod tests {
         BoundEndpoint, DIRECT_ALPN, LocationHash, NodeEndpoint, RebindCause, SHUTDOWN_BOUND,
         StartedRouter, TransportRecord,
     };
+    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
@@ -510,7 +511,6 @@ mod tests {
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
-    const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
     const SPEC_RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
     const SPEC_MEMBER_JOIN_WAIT: Duration = Duration::from_millis(1500);
     const SPEC_MEMBER_JOIN_INTERVAL: Duration = Duration::from_millis(3000);
