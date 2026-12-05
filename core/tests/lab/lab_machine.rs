@@ -112,10 +112,10 @@ impl LabMachine {
     /// The hosts the network configuration names once one of them has the id, looked at once and again on each change in the configuration's directory, requiring that within the wait.
     #[track_caller]
     pub fn hosts_once_named(&self, id: &str, within: Duration) -> Vec<Host> {
-        let config_file = self
-            .scratch()
+        let scratch = self.scratch();
+        let config_file = scratch
             .directories()
-            .network_config_file(&self.scratch.network().parse().unwrap());
+            .network_config_file(&scratch.network().parse().unwrap());
         let mut watch = GrowthWatch::of_path(config_file.parent().unwrap())
             .unwrap_or_else(|failure| panic!("{failure}"));
         let named = first_found_as_files_grow(
