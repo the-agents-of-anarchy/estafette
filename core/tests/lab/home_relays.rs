@@ -370,9 +370,9 @@ mod tests {
         [AMY, BOB, CID].map(|member| (member, Path::new(member)))
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_every_member_whose_own_record_names_the_doomed_relay_as_its_home_is_homed()
-    {
+    fn lab_support_every_member_whose_own_record_names_the_doomed_relay_as_its_home_is_homed() {
         let handed = HandedRecords::of(vec![
             (
                 AMY,
@@ -398,8 +398,9 @@ mod tests {
         assert_eq!(homed, Ok(()));
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_members_whose_own_record_names_another_home_or_none_are_refused_by_name_and_home()
+    fn lab_support_members_whose_own_record_names_another_home_or_none_are_refused_by_name_and_home()
      {
         let handed = HandedRecords::of(vec![
             (AMY, vec![raw(&[home_changed(1, DOOMED_RELAY, true)])]),
@@ -432,8 +433,9 @@ mod tests {
         );
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_a_member_whose_own_record_reports_lines_lost_is_refused_though_it_names_the_doomed_relay()
+    fn lab_support_a_member_whose_own_record_reports_lines_lost_is_refused_though_it_names_the_doomed_relay()
      {
         let handed = HandedRecords::of(vec![
             (AMY, vec![raw(&[home_changed(1, DOOMED_RELAY, true)])]),
@@ -455,8 +457,9 @@ mod tests {
         );
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_each_members_own_record_is_read_once_so_a_home_a_second_read_would_show_is_not_taken()
+    fn lab_support_each_members_own_record_is_read_once_so_a_home_a_second_read_would_show_is_not_taken()
      {
         let handed = HandedRecords::of(vec![
             (AMY, vec![raw(&[home_changed(1, DOOMED_RELAY, true)])]),
@@ -480,8 +483,9 @@ mod tests {
         assert_eq!(handed.reads(), [AMY, BOB, CID].map(PathBuf::from));
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_members_whose_last_home_change_at_or_before_the_kill_names_the_killed_relay_were_homed_on_it()
+    fn lab_support_members_whose_last_home_change_at_or_before_the_kill_names_the_killed_relay_were_homed_on_it()
      {
         let homed = homed_at_the_kill(vec![
             (
@@ -516,8 +520,9 @@ mod tests {
         )
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_member_rehomed_on_the_living_relay_before_the_kill_is_refused_by_name_and_home()
+    fn lab_support_a_member_rehomed_on_the_living_relay_before_the_kill_is_refused_by_name_and_home()
      {
         let homed = homed_at_the_kill(vec![
             (AMY, vec![home_changed(1, DOOMED_RELAY, true)]),
@@ -539,8 +544,9 @@ mod tests {
         );
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_member_rehomed_on_the_living_relay_after_the_kill_was_homed_on_the_killed_relay()
+    fn lab_support_a_member_rehomed_on_the_living_relay_after_the_kill_was_homed_on_the_killed_relay()
      {
         let homed = homed_at_the_kill(vec![(
             AMY,
@@ -554,9 +560,9 @@ mod tests {
         assert_eq!(homed, Ok(()));
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_home_change_stamped_at_the_kills_instant_counts_as_before_the_kill()
-     {
+    fn lab_support_a_home_change_stamped_at_the_kills_instant_counts_as_before_the_kill() {
         let homed = homed_at_the_kill(vec![(
             AMY,
             vec![
@@ -572,9 +578,9 @@ mod tests {
         );
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_member_with_no_home_change_before_the_kill_is_refused_as_homed_nowhere()
-     {
+    fn lab_support_a_member_with_no_home_change_before_the_kill_is_refused_as_homed_nowhere() {
         let homed = homed_at_the_kill(vec![(
             AMY,
             vec![
@@ -631,9 +637,9 @@ mod tests {
         traces
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_once_a_raw_line_stamped_after_the_kill_is_on_disk_every_line_is_read()
-     {
+    fn lab_support_once_a_raw_line_stamped_after_the_kill_is_on_disk_every_line_is_read() {
         let lines = [
             home_changed(1, DOOMED_RELAY, true),
             connected(KILL_LINE, LIVE_RELAY),
@@ -650,8 +656,9 @@ mod tests {
         );
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_raw_line_stamped_at_the_kills_instant_does_not_end_the_wait() {
+    fn lab_support_a_raw_line_stamped_at_the_kills_instant_does_not_end_the_wait() {
         let traces = traces_holding(
             "at-the-kill",
             &[
@@ -695,8 +702,9 @@ mod tests {
         .map_err(|payload| payload.downcast_ref::<String>().cloned())
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_dropped_line_stamped_after_the_kill_does_not_end_the_wait_and_an_ordinary_one_does()
+    fn lab_support_a_dropped_line_stamped_after_the_kill_does_not_end_the_wait_and_an_ordinary_one_does()
      {
         let only_dropped_past_the_kill = traces_holding(
             "dropped-past-the-kill",
@@ -729,8 +737,9 @@ mod tests {
         assert_eq!(ended_by_the_ordinary_line, Ok(vec![1, 6, 7]));
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_dropped_line_before_the_last_line_stamped_by_the_kill_is_refused_as_lines_lost()
+    fn lab_support_a_dropped_line_before_the_last_line_stamped_by_the_kill_is_refused_as_lines_lost()
      {
         let homed = homed_at_the_kill(vec![
             (AMY, vec![home_changed(1, DOOMED_RELAY, true)]),
@@ -753,8 +762,9 @@ mod tests {
         );
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_dropped_line_stamped_after_the_kill_before_the_first_ordinary_line_after_it_is_refused()
+    fn lab_support_a_dropped_line_stamped_after_the_kill_before_the_first_ordinary_line_after_it_is_refused()
      {
         let homed = homed_at_the_kill(vec![(
             AMY,
@@ -768,8 +778,9 @@ mod tests {
         assert_refused_for_lost_lines(&homed, AMY);
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_dropped_line_after_the_first_ordinary_line_stamped_after_the_kill_refuses_nothing()
+    fn lab_support_a_dropped_line_after_the_first_ordinary_line_stamped_after_the_kill_refuses_nothing()
      {
         let homed = homed_at_the_kill(vec![(
             AMY,
@@ -783,8 +794,9 @@ mod tests {
         assert_eq!(homed, Ok(()));
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_member_with_lost_lines_whose_other_lines_name_the_killed_relay_is_still_refused()
+    fn lab_support_a_member_with_lost_lines_whose_other_lines_name_the_killed_relay_is_still_refused()
      {
         let homed = homed_at_the_kill(vec![(
             AMY,
@@ -798,8 +810,9 @@ mod tests {
         assert_refused_for_lost_lines(&homed, AMY);
     }
 
+    /// Proves the judge of spec 3.15 tests 23 and 28.
     #[test]
-    fn spec_3_15_tests_23_and_28_a_dropped_line_in_a_trace_with_no_ordinary_line_after_the_kill_is_refused_as_lines_lost()
+    fn lab_support_a_dropped_line_in_a_trace_with_no_ordinary_line_after_the_kill_is_refused_as_lines_lost()
      {
         let homed = homed_at_the_kill(vec![(
             AMY,

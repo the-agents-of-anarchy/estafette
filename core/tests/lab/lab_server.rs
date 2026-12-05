@@ -205,8 +205,9 @@ pub mod tests {
         );
     }
 
+    /// Proves the failure hygiene of observability decision 16.
     #[test]
-    fn observability_decision_16_a_relay_only_path_dropped_on_a_failing_test_whose_restore_cannot_run_leaves_that_failure_standing()
+    fn lab_support_a_relay_only_path_dropped_on_a_failing_test_whose_restore_cannot_run_leaves_that_failure_standing()
      {
         let server = server_whose_recipes_cannot_run();
 
