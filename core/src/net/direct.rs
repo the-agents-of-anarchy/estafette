@@ -1849,6 +1849,19 @@ pub(crate) mod tests {
         assert_eq!(rig.host.received().len(), 0);
     }
 
+    /// Waits until the server has asked the clock to wake it at the read timeout of the stream opened at the instant.
+    async fn the_server_asked_the_clock_for_its_read_timeout(
+        clock: &StandingClock,
+        stream_opened_at: tokio::time::Instant,
+    ) {
+        clock
+            .asked_to_wake(
+                "the server read timeout",
+                later_by(stream_opened_at, SPEC_SERVER_READ_TIMEOUT),
+            )
+            .await;
+    }
+
     /// How far short of a deadline a test leaves its handed clock to show a waiter still waiting.
     const ONE_MILLISECOND_SHORT: Duration = Duration::from_millis(1);
 
@@ -1867,12 +1880,7 @@ pub(crate) mod tests {
         let connection = raw_connection(&rig).await;
         let (mut silent_send, mut silent_recv) = connection.open_bi().await.unwrap();
         silent_send.write_all(&[0]).await.unwrap();
-        clock
-            .asked_to_wake(
-                "the server read timeout",
-                stream_opened_at + SPEC_SERVER_READ_TIMEOUT,
-            )
-            .await;
+        the_server_asked_the_clock_for_its_read_timeout(&clock, stream_opened_at).await;
 
         clock.move_forward(SPEC_SERVER_READ_TIMEOUT);
         let outcome = answered_within(
@@ -1887,7 +1895,7 @@ pub(crate) mod tests {
             Some(VarInt::from_u32(READ_TIMEOUT_RESET_CODE_ON_THE_WIRE))
         );
         let recorded = next_recorded(&mut served, "direct.request_served").await;
-        let served_connection = field(&recorded, "connection").cloned().unwrap();
+        let served_connection = recorded_field(&recorded, "connection");
         assert_eq!(
             recorded,
             vec![
@@ -1928,12 +1936,7 @@ pub(crate) mod tests {
         let request = sealed_message_to_server(&keys());
         let (mut slow_send, mut slow_recv) = connection.open_bi().await.unwrap();
         slow_send.write_all(&request[..1]).await.unwrap();
-        clock
-            .asked_to_wake(
-                "the server read timeout",
-                stream_opened_at + SPEC_SERVER_READ_TIMEOUT,
-            )
-            .await;
+        the_server_asked_the_clock_for_its_read_timeout(&clock, stream_opened_at).await;
 
         clock.move_forward(SPEC_SERVER_READ_TIMEOUT.saturating_sub(ONE_MILLISECOND_SHORT));
         slow_send.write_all(&request[1..]).await.unwrap();
@@ -2366,13 +2369,8 @@ pub(crate) mod tests {
             .now()
             .checked_add(SPEC_STATE_SNAPSHOT_INTERVAL)
             .unwrap();
-        clock.asked_to_wake(waiter, snapshot_due).await;
         expected_asked.insert(snapshot_due);
-        assert_eq!(
-            &clock.asked_deadlines(),
-            expected_asked,
-            "the deadlines asked of the clock when {waiter} asked for its snapshot"
-        );
+        clock.asked_exactly(waiter, expected_asked).await;
         let before_the_clock_moved = recorded_so_far(receiver);
         clock.move_late_past(snapshot_due);
         let snapshot = next_recorded_meeting(
@@ -2678,6 +2676,13 @@ pub(crate) mod tests {
             .iter()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value)
+    }
+
+    /// The value of the named field of a recorded event, failing by the field's name and the event when it has none.
+    fn recorded_field(recorded: &crate::event::EventFields, name: &str) -> serde_json::Value {
+        field(recorded, name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{recorded:?} records no field {name}"))
     }
 
     #[tokio::test]
@@ -3121,8 +3126,8 @@ pub(crate) mod tests {
         }
         for recorded in [&opened, &selected] {
             let port_and_location = (
-                field(recorded, "port").cloned().unwrap(),
-                field(recorded, "location").cloned().unwrap(),
+                recorded_field(recorded, "port"),
+                recorded_field(recorded, "location"),
             );
             assert!(
                 direct_paths.contains(&port_and_location),
@@ -3663,10 +3668,7 @@ pub(crate) mod tests {
         let mut read = std::pin::pin!(recv.read_to_end(WIRE_LIMIT_BYTES));
         tokio::select! {
             ended = &mut read => Some(ended),
-            () = clock.asked_to_wake(
-                "the server read timeout",
-                later_by(opened_at, SPEC_SERVER_READ_TIMEOUT),
-            ) => {
+            () = the_server_asked_the_clock_for_its_read_timeout(clock, opened_at) => {
                 clock.move_forward(SPEC_SERVER_READ_TIMEOUT);
                 Some(read.await)
             }
@@ -3712,18 +3714,6 @@ pub(crate) mod tests {
         )
         .await;
         let restarted_closed = restarted.close_reason();
-        let dialed_back = timeout(DIRECT_ANSWER_WAIT, async {
-            tokio::join!(
-                link.server_node
-                    .endpoint()
-                    .connect(link.client_node.endpoint().id(), GOSSIP_ALPN),
-                async {
-                    let incoming = link.client_node.endpoint().accept().await?;
-                    incoming.accept().ok()?.await.ok()
-                }
-            )
-        })
-        .await;
 
         let restarted_reported_a_selected_path = reported_before.get(1) == Some(&true);
         let restarted_closed_as_superseded = matches!(
@@ -3744,6 +3734,23 @@ pub(crate) mod tests {
             restarted_closed_as_superseded || restarted_open_at_the_read_timeout,
             "the restarted connection, among {paths_before:?}, was neither closed as superseded nor open when the server's read timeout reset a stream left unfinished on it: {restarted_closed:?}, {restarted_stream_end:?}"
         );
+        assert_the_server_dials_back_to_the_restarted_process(&link).await;
+    }
+
+    /// Fails unless the server's gossip dial to the restarted process connects, and the process accepts it, within the direct answer wait.
+    async fn assert_the_server_dials_back_to_the_restarted_process(link: &Link) {
+        let dialed_back = timeout(DIRECT_ANSWER_WAIT, async {
+            tokio::join!(
+                link.server_node
+                    .endpoint()
+                    .connect(link.client_node.endpoint().id(), GOSSIP_ALPN),
+                async {
+                    let incoming = link.client_node.endpoint().accept().await?;
+                    incoming.accept().ok()?.await.ok()
+                }
+            )
+        })
+        .await;
         assert!(
             matches!(&dialed_back, Ok((Ok(_), Some(_)))),
             "the server's dial back to the restarted process did not connect within {DIRECT_ANSWER_WAIT:?}: {dialed_back:?}"
@@ -3822,10 +3829,10 @@ pub(crate) mod tests {
     }
 
     const LIVE_CARD_HEARD_WAIT: Duration = Duration::from_secs(10);
-    const SETUPS_A_DIVERGENT_SELECTION_WAS_ONCE_GIVEN: u32 = 10;
-    /// No shorter than the ten setups a divergent selection was once given, each waited on until the live card is heard.
+    const LIVE_CARD_HEARD_WAITS_A_DIVERGENT_SELECTION_IS_GIVEN: u32 = 10;
+    /// How long a divergent selection is given, one live-card-heard wait for each of the waits it is given.
     const DIVERGENT_SELECTION_WAIT: Duration =
-        LIVE_CARD_HEARD_WAIT.saturating_mul(SETUPS_A_DIVERGENT_SELECTION_WAS_ONCE_GIVEN);
+        LIVE_CARD_HEARD_WAIT.saturating_mul(LIVE_CARD_HEARD_WAITS_A_DIVERGENT_SELECTION_IS_GIVEN);
 
     /// The node's address on the loopback interface, at the port its endpoint bound.
     fn address_on_loopback(node: &NodeEndpoint) -> iroh::EndpointAddr {
@@ -4061,18 +4068,6 @@ pub(crate) mod tests {
         register.close_silent_of(card_of(CLIENT_SEED));
         let held_after_the_presence =
             connections_held_from(&link.server_node, card_of(CLIENT_SEED));
-        let dialed_back = timeout(DIRECT_ANSWER_WAIT, async {
-            tokio::join!(
-                link.server_node
-                    .endpoint()
-                    .connect(link.client_node.endpoint().id(), GOSSIP_ALPN),
-                async {
-                    let incoming = link.client_node.endpoint().accept().await?;
-                    incoming.accept().ok()?.await.ok()
-                }
-            )
-        })
-        .await;
 
         assert_eq!(
             reported_after_the_introduce.len(),
@@ -4084,10 +4079,7 @@ pub(crate) mod tests {
             usize::from(reported_after_the_introduce[0]),
             "the introduce's connection, on {paths_after_the_introduce:?}, was held {held_after_the_presence} time(s) after the presence"
         );
-        assert!(
-            matches!(&dialed_back, Ok((Ok(_), Some(_)))),
-            "the server's dial back to the restarted process did not connect within {DIRECT_ANSWER_WAIT:?}: {dialed_back:?}"
-        );
+        assert_the_server_dials_back_to_the_restarted_process(&link).await;
     }
 
     /// A quarter of QUIC's first probe timeout, 999 ms under noq's initial round-trip estimate of 333 ms, which a dial whose first flight went to a gone process's path waits before it resends to every known path.
@@ -4141,44 +4133,30 @@ pub(crate) mod tests {
         }
     }
 
-    /// The restart set up again over a fresh member until the Introduce's connection reports no selected path, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
-    async fn restarted_process_introduced_with_the_gone_path_unselected(
-        transport: TransportRecord,
-    ) -> RestartedProcessIntroduced {
-        for _ in 0..RESTART_ATTEMPTS {
-            let restart = restarted_process_introduced_to_a_member(transport.clone(), |_member| {
-                RecordingHost::with_card(card_of(SERVER_SEED))
-            })
-            .await;
-            if restart.reported_after_the_introduce == [false] {
-                return restart;
-            }
-        }
-        panic!(
-            "setup: iroh selected the restarted process's path before the test read it in each of {RESTART_ATTEMPTS} attempts"
-        )
-    }
-
-    /// The verdict, unless the member's probe was answered with the Introduce's connection left open, which is what iroh selecting the restarted process's path again before the dial leaves.
-    fn verdict_unless_the_dial_met_a_selected_path<Verdict>(
+    /// Whether the member's probe failed or the Introduce's connections were closed, which is what the dial leaves unless iroh selected the restarted process's path again before it.
+    fn dial_met_no_selected_path(
         introduces_connections: &[Connection],
         members_probe: &Result<ProbeAck, DirectError>,
-        verdict: Verdict,
-    ) -> Option<Verdict> {
+    ) -> bool {
         let left_open = introduces_connections
             .iter()
             .any(|connection| connection.close_reason().is_none());
-        (members_probe.is_err() || !left_open).then_some(verdict)
+        members_probe.is_err() || !left_open
     }
 
-    /// The verdict of the first attempt over a fresh restart that returns one, each attempt handed the Introduce's connections the member holds, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
+    /// The verdict of the first attempt over a fresh restart whose Introduce's connection reported no selected path and that returns one, each attempt handed the Introduce's connections the member holds, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
     async fn verdict_of_a_restart_whose_dial_met_no_selected_path<Verdict>(
         transport: TransportRecord,
         mut attempt: impl AsyncFnMut(&RestartedProcessIntroduced, &[Connection]) -> Option<Verdict>,
     ) -> Verdict {
         for _ in 0..RESTART_ATTEMPTS {
-            let restart =
-                restarted_process_introduced_with_the_gone_path_unselected(transport.clone()).await;
+            let restart = restarted_process_introduced_to_a_member(transport.clone(), |_member| {
+                RecordingHost::with_card(card_of(SERVER_SEED))
+            })
+            .await;
+            if restart.reported_after_the_introduce != [false] {
+                continue;
+            }
             let introduces_connections =
                 connections_held_open_from(&restart.link.server_node, card_of(CLIENT_SEED));
             if let Some(verdict) = attempt(&restart, &introduces_connections).await {
@@ -4186,12 +4164,12 @@ pub(crate) mod tests {
             }
         }
         panic!(
-            "setup: the member's dial left the introduce's connection open in each of {RESTART_ATTEMPTS} attempts, as iroh selecting the restarted process's path again before the dial does"
+            "setup: iroh selected the restarted process's path before the test read it or before the member's dial in each of {RESTART_ATTEMPTS} attempts"
         )
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_18_a_request_a_member_starts_after_a_restarted_processs_introduce_and_before_its_presence_is_answered_without_waiting_on_the_gone_processs_path()
+    async fn spec_3_15_test_18_a_members_probe_between_a_restarted_introduce_and_the_presence_is_answered_off_the_gone_path()
      {
         let (probed, took) = verdict_of_a_restart_whose_dial_met_no_selected_path(
             dropping_transport(),
@@ -4204,11 +4182,7 @@ pub(crate) mod tests {
                 let started = Instant::now();
                 let probed = members_probe_of_the_restarted(restart).await;
                 let took = started.elapsed();
-                verdict_unless_the_dial_met_a_selected_path(
-                    introduces_connections,
-                    &probed,
-                    (probed.clone(), took),
-                )
+                dial_met_no_selected_path(introduces_connections, &probed).then_some((probed, took))
             },
         )
         .await;
@@ -4256,46 +4230,50 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_18_a_request_a_member_starts_after_a_restarted_processs_introduce_is_answered_without_waiting_on_the_gone_processs_path_when_the_presence_pass_runs_once_its_dial_has_sent_a_first_flight()
+    async fn spec_3_15_test_18_a_members_probe_after_its_dials_first_flight_and_before_the_presence_pass_is_answered_off_the_gone_path()
      {
-        for _ in 0..RESTART_ATTEMPTS {
-            let restart =
-                restarted_process_introduced_with_the_gone_path_unselected(dropping_transport())
-                    .await;
-            let register = restart.link.server_node.held_connections();
-            let gone_port = gone_processs_port_bound_again(&restart).await;
+        let (probed, first_flight_reached_the_gone_port, took) =
+            verdict_of_a_restart_whose_dial_met_no_selected_path(
+                dropping_transport(),
+                async |restart, _introduces_connections| {
+                    let register = restart.link.server_node.held_connections();
+                    let gone_port = gone_processs_port_bound_again(restart).await;
 
-            let started = Instant::now();
-            let (probed, (first_flight_reached_the_gone_port, reported_when_it_ended)) =
-                tokio::join!(members_probe_of_the_restarted(&restart), async {
-                    let first_flight = timeout(FIRST_FLIGHT_WAIT, gone_port.readable()).await;
-                    let reported =
-                        selected_path_reported_by_each_held_of(&register, card_of(CLIENT_SEED));
-                    if matches!(first_flight, Ok(Ok(()))) {
-                        register.close_silent_of(card_of(CLIENT_SEED));
-                    }
-                    (first_flight, reported)
-                });
-            let took = started.elapsed();
+                    let started = Instant::now();
+                    let (probed, (first_flight_reached_the_gone_port, reported_when_it_ended)) =
+                        tokio::join!(members_probe_of_the_restarted(restart), async {
+                            let first_flight =
+                                timeout(FIRST_FLIGHT_WAIT, gone_port.readable()).await;
+                            let reported = selected_path_reported_by_each_held_of(
+                                &register,
+                                card_of(CLIENT_SEED),
+                            );
+                            if matches!(first_flight, Ok(Ok(()))) {
+                                register.close_silent_of(card_of(CLIENT_SEED));
+                            }
+                            (first_flight, reported)
+                        });
+                    let took = started.elapsed();
 
-            let selected_after_the_read = first_flight_reached_the_gone_port.is_err()
-                && reported_when_it_ended.contains(&true);
-            if selected_after_the_read {
-                continue;
-            }
-            assert!(
-                matches!(first_flight_reached_the_gone_port, Ok(Ok(()))),
-                "the member's dial sent no first flight to the gone process's port within {FIRST_FLIGHT_WAIT:?}: {first_flight_reached_the_gone_port:?}"
-            );
-            assert_eq!(probed.unwrap().nonce, PROBE_NONCE);
-            assert!(
-                took < ANSWERED_WITHOUT_A_RESEND_WITHIN,
-                "the member's probe of the restarted process was answered in {took:?}"
-            );
-            return;
-        }
-        panic!(
-            "setup: iroh selected the restarted process's path after the test read it, before the member's dial, in each of {RESTART_ATTEMPTS} attempts"
+                    let selected_after_the_read = first_flight_reached_the_gone_port.is_err()
+                        && reported_when_it_ended.contains(&true);
+                    (!selected_after_the_read).then_some((
+                        probed,
+                        first_flight_reached_the_gone_port,
+                        took,
+                    ))
+                },
+            )
+            .await;
+
+        assert!(
+            matches!(first_flight_reached_the_gone_port, Ok(Ok(()))),
+            "the member's dial sent no first flight to the gone process's port within {FIRST_FLIGHT_WAIT:?}: {first_flight_reached_the_gone_port:?}"
+        );
+        assert_eq!(probed.unwrap().nonce, PROBE_NONCE);
+        assert!(
+            took < ANSWERED_WITHOUT_A_RESEND_WITHIN,
+            "the member's probe of the restarted process was answered in {took:?}"
         );
     }
 
@@ -4315,7 +4293,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_18_after_a_restarted_processs_introduce_the_members_next_request_to_it_and_then_its_next_request_to_the_member_are_answered()
+    async fn spec_3_15_test_18_dial_layer_after_a_restarted_processs_introduce_the_members_probe_of_it_and_then_its_probe_of_the_member_are_answered()
      {
         let (answered_by_the_restarted, answered_by_the_member) =
             verdict_of_a_restart_whose_dial_met_no_selected_path(
@@ -4324,11 +4302,8 @@ pub(crate) mod tests {
                     let answered_by_the_restarted = members_probe_of_the_restarted(restart).await;
                     let answered_by_the_member =
                         restarted_processs_probe_of_the_member(restart).await;
-                    verdict_unless_the_dial_met_a_selected_path(
-                        introduces_connections,
-                        &answered_by_the_restarted,
-                        (answered_by_the_restarted.clone(), answered_by_the_member),
-                    )
+                    dial_met_no_selected_path(introduces_connections, &answered_by_the_restarted)
+                        .then_some((answered_by_the_restarted, answered_by_the_member))
                 },
             )
             .await;
@@ -4338,7 +4313,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_18_after_a_restarted_processs_introduce_its_next_request_to_the_member_and_then_the_members_next_request_to_it_are_answered()
+    async fn spec_3_15_test_18_dial_layer_after_a_restarted_processs_introduce_its_probe_of_the_member_and_then_the_members_probe_of_it_are_answered()
      {
         let (answered_by_the_member, answered_by_the_restarted) =
             verdict_of_a_restart_whose_dial_met_no_selected_path(
@@ -4347,11 +4322,8 @@ pub(crate) mod tests {
                     let answered_by_the_member =
                         restarted_processs_probe_of_the_member(restart).await;
                     let answered_by_the_restarted = members_probe_of_the_restarted(restart).await;
-                    verdict_unless_the_dial_met_a_selected_path(
-                        introduces_connections,
-                        &answered_by_the_restarted,
-                        (answered_by_the_member, answered_by_the_restarted.clone()),
-                    )
+                    dial_met_no_selected_path(introduces_connections, &answered_by_the_restarted)
+                        .then_some((answered_by_the_member, answered_by_the_restarted))
                 },
             )
             .await;
@@ -4370,11 +4342,9 @@ pub(crate) mod tests {
                 async |restart, introduces_connections| {
                     drop(recorded_so_far(&mut recorded));
                     let probed = members_probe_of_the_restarted(restart).await;
-                    verdict_unless_the_dial_met_a_selected_path(
-                        introduces_connections,
-                        &probed,
-                        (),
-                    )?;
+                    if !dial_met_no_selected_path(introduces_connections, &probed) {
+                        return None;
+                    }
                     let closing =
                         next_recorded(&mut recorded, "transport.connection_closing").await;
                     Some((introduces_connections.to_vec(), probed, closing))
@@ -4482,8 +4452,12 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .take()
-                .unwrap();
-            let probe = started_probe.lock().unwrap().take().unwrap();
+                .expect("the host was never handed the introduce, so it read no reports");
+            let probe = started_probe
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the host was never handed the introduce, so it started no probe");
             if reported == [false] {
                 return RestartProbedWhileAnswering {
                     restart,
@@ -5359,7 +5333,7 @@ pub(crate) mod tests {
     const STALLED_PROBE_SLACK: Duration = Duration::from_millis(500);
 
     #[tokio::test]
-    async fn spec_3_14_a_request_stalled_before_its_stream_opens_times_out_within_the_ack_timeout()
+    async fn spec_3_14_a_probe_stalled_before_its_stream_opens_times_out_within_the_probe_timeout()
     {
         let server = ScriptedServer::replying(None);
         let timeouts = ClientTimeouts {
