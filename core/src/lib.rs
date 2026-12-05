@@ -8,7 +8,7 @@ pub mod dirs;
 mod drawn_units;
 #[cfg(test)]
 mod each_arm;
-pub mod errors;
+mod errors;
 pub mod event;
 #[cfg(test)]
 #[path = "../tests/common/fresh_directory.rs"]

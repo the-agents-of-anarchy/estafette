@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::errors::ErrorCode;
+pub use crate::errors::ErrorCode;
 use crate::wire::{MessageId, message_id_text};
 
 const CODE_FIELD: &str = "code";
