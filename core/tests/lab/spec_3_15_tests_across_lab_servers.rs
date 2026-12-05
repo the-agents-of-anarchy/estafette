@@ -180,8 +180,8 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
     let sender_path_rode = timed("amy's events name the path the send rode", || {
         acknowledged_message_rode_a_relay_path(&sender_events, id)
     });
-    assert_eq!(path_rode, Ok(()));
-    assert_eq!(sender_path_rode, Ok(()));
+    path_rode.unwrap_or_else(|refusal| panic!("{refusal}"));
+    sender_path_rode.unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(frame["seq"], json!(1), "{frame}");
     assert_eq!(frame["id"], json!(id), "{frame}");
     assert_eq!(frame["from"], json!(amy.handle()), "{frame}");
@@ -403,7 +403,7 @@ fn spec_3_15_test_24_three_members_running_180_s_with_no_host_killed_never_rebin
             .map(|member| (member.handle.as_str(), member.server.events())),
     );
 
-    assert_eq!(rebound, Ok(()));
+    rebound.unwrap_or_else(|refusal| panic!("{refusal}"));
 }
 
 /// Each member's saved entry for the host with the instant it was first read, every configuration read at once and again on each change in a member's configuration directory until each names the host or the deadline passed; a member that did not name it by then has none.
@@ -521,14 +521,14 @@ fn spec_3_15_test_22_a_host_added_while_members_run_is_in_every_members_configur
                         SPEC_HOST_ADDED_WITHIN,
                     )
                     .err()
-                    .map(|refusal| (member.handle.clone(), refusal))
+                    .map(|refusal| format!("{}: {refusal}", member.handle))
                 })
                 .collect::<Vec<_>>()
         },
     );
 
     assert_eq!(named_before, [false, false]);
-    assert_eq!(relay_added, Vec::new());
+    assert_eq!(relay_added, Vec::<String>::new());
     for (member, read) in members.iter().zip(&first_read) {
         let Some((host, read_at)) = read else {
             panic!(

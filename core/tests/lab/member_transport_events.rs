@@ -143,6 +143,98 @@ pub enum MemberRebindFinding {
     },
 }
 
+impl fmt::Display for RelayAddedRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TraceLostLinesBeforeIt { host } => write!(
+                formatter,
+                "lines of the trace holding the relay of host {host} were lost before the line adding it, so it may not be the first"
+            ),
+            Self::AddedBeforeTheHostStarted {
+                host,
+                added,
+                host_started,
+            } => write!(
+                formatter,
+                "the relay of host {host} was added to the relay map at {added} ms, {} ms before the test started the host at {host_started} ms, so that line is not of the host's record",
+                milliseconds_after(*host_started, *added)
+            ),
+            Self::AddedAfterTheBound {
+                host,
+                added,
+                first_record,
+                within,
+            } => write!(
+                formatter,
+                "the relay of host {host} was added to the relay map at {added} ms, {} ms after the host's first record at {first_record} ms, beyond {within:?}",
+                milliseconds_after(*added, *first_record)
+            ),
+        }
+    }
+}
+
+impl fmt::Display for RelayPathRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TraceLostLinesBeforeIt { line } => write!(
+                formatter,
+                "lines of the trace were lost before the {line}, so its selected paths are not all known"
+            ),
+            Self::PathEventsLost { line, connection } => write!(
+                formatter,
+                "path events of connection {connection:?} were lost before the {line}, so its selected paths are not all known"
+            ),
+            Self::NoPathSelected { line, connection } => write!(
+                formatter,
+                "no {PATH_SELECTED_EVENT} for connection {connection:?} before the {line}"
+            ),
+            Self::NotEveryPathIsRelay {
+                line,
+                connection,
+                selected_kinds,
+            } => write!(
+                formatter,
+                "paths selected for connection {connection:?} before the {line}: {selected_kinds:?}, and each must be a relay path"
+            ),
+        }
+    }
+}
+
+impl fmt::Display for MemberRebindFinding {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rebound { member, rebinds } => {
+                write!(
+                    formatter,
+                    "{member} recorded {rebinds} {REBINDING_EVENT} lines"
+                )
+            }
+            Self::TraceLostLines {
+                member,
+                rebinds_known,
+            } => write!(
+                formatter,
+                "{member}'s trace lost lines, so its {REBINDING_EVENT} lines are not all known ({rebinds_known} read)"
+            ),
+        }
+    }
+}
+
+/// Every member that rebound or lost lines in a run where no host was killed and none may rebind.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MembersRebound(pub Vec<MemberRebindFinding>);
+
+impl fmt::Display for MembersRebound {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let findings: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        write!(
+            formatter,
+            "spec 3.15 test 24 runs three members with no host killed and none may rebind: {}",
+            findings.join("; ")
+        )
+    }
+}
+
 /// Waits for the member's own line adding the relay of the host to its relay map, and requires its stamp to lie neither before the instant the test started the host nor more than `within` after the host's first record, all read on one machine's clock (spec 3.15 test 22).
 ///
 /// # Errors
@@ -203,11 +295,11 @@ pub fn acknowledged_message_rode_a_relay_path(
 ///
 /// # Errors
 ///
-/// Returns each member's [`MemberRebindFinding`] when any member rebound or lost lines.
+/// Returns [`MembersRebound`] holding each member's [`MemberRebindFinding`] when any member rebound or lost lines.
 #[track_caller]
 pub fn no_member_rebound<'member>(
     members: impl IntoIterator<Item = (&'member str, &'member MemberEvents)>,
-) -> Result<(), Vec<MemberRebindFinding>> {
+) -> Result<(), MembersRebound> {
     let findings: Vec<MemberRebindFinding> = members
         .into_iter()
         .filter_map(|(member, events)| {
@@ -218,7 +310,7 @@ pub fn no_member_rebound<'member>(
     if findings.is_empty() {
         Ok(())
     } else {
-        Err(findings)
+        Err(MembersRebound(findings))
     }
 }
 
@@ -368,7 +460,7 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        MemberRebindFinding, MessageLine, RelayAddedRefusal, RelayPathRefusal,
+        MemberRebindFinding, MembersRebound, MessageLine, RelayAddedRefusal, RelayPathRefusal,
         acknowledged_message_rode_a_relay_path, message_rode_a_relay_path, no_member_rebound,
         relay_added_verdict, relay_added_within,
     };
@@ -525,7 +617,7 @@ mod tests {
     fn rebind_verdict_of(
         test: &str,
         members: &[(&str, Vec<String>)],
-    ) -> Result<(), Vec<MemberRebindFinding>> {
+    ) -> Result<(), MembersRebound> {
         let held: Vec<(&str, MemberEvents, PathBuf)> = members
             .iter()
             .map(|(member, lines)| {
@@ -1083,10 +1175,10 @@ mod tests {
 
         assert_eq!(
             verdict,
-            Err(vec![MemberRebindFinding::Rebound {
+            Err(MembersRebound(vec![MemberRebindFinding::Rebound {
                 member: CID.to_owned(),
                 rebinds: 1
-            }])
+            }]))
         );
     }
 
@@ -1102,10 +1194,10 @@ mod tests {
 
         assert_eq!(
             rebind_verdict_of("two-rebindings", &[(AMY, lines)]),
-            Err(vec![MemberRebindFinding::Rebound {
+            Err(MembersRebound(vec![MemberRebindFinding::Rebound {
                 member: AMY.to_owned(),
                 rebinds: 2
-            }])
+            }]))
         );
     }
 
@@ -1127,10 +1219,101 @@ mod tests {
 
         assert_eq!(
             verdict,
-            Err(vec![MemberRebindFinding::TraceLostLines {
+            Err(MembersRebound(vec![MemberRebindFinding::TraceLostLines {
                 member: BOB.to_owned(),
                 rebinds_known: 0
-            }])
+            }]))
+        );
+    }
+}
+
+#[cfg(test)]
+mod sentences {
+    use std::time::Duration;
+
+    use super::{
+        MemberRebindFinding, MembersRebound, MessageLine, RelayAddedRefusal, RelayPathRefusal,
+    };
+    use crate::trace_reader::WallMs;
+
+    const HOST: &str = "a1b2c3d4e5";
+    const MESSAGE: &str = "0000018c7f3a1e5b";
+    const FIRST_RECORD_WALL_MS: u64 = 1_794_524_400_000;
+    const HOST_STARTED_WALL_MS: u64 = FIRST_RECORD_WALL_MS - 3000;
+
+    /// Proves the sentence a failing test of spec 3.15 test 22 prints for a line after the bound.
+    #[test]
+    fn lab_support_a_line_after_the_bound_is_worded_with_its_lateness_and_the_bound() {
+        let refusal = RelayAddedRefusal::AddedAfterTheBound {
+            host: HOST.to_owned(),
+            added: WallMs(FIRST_RECORD_WALL_MS + 1001),
+            first_record: WallMs(FIRST_RECORD_WALL_MS),
+            within: Duration::from_millis(1000),
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "the relay of host {HOST} was added to the relay map at {} ms, 1001 ms after the host's first record at {FIRST_RECORD_WALL_MS} ms, beyond 1s",
+                FIRST_RECORD_WALL_MS + 1001
+            )
+        );
+    }
+
+    /// Proves the sentence a failing test of spec 3.15 test 22 prints for a line before the host started.
+    #[test]
+    fn lab_support_a_line_before_the_host_started_is_worded_with_its_earliness() {
+        let refusal = RelayAddedRefusal::AddedBeforeTheHostStarted {
+            host: HOST.to_owned(),
+            added: WallMs(HOST_STARTED_WALL_MS - 1),
+            host_started: WallMs(HOST_STARTED_WALL_MS),
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "the relay of host {HOST} was added to the relay map at {} ms, 1 ms before the test started the host at {HOST_STARTED_WALL_MS} ms, so that line is not of the host's record",
+                HOST_STARTED_WALL_MS - 1
+            )
+        );
+    }
+
+    /// Proves the sentence a failing test of spec 3.15 test 3 prints for a path that is no relay path.
+    #[test]
+    fn lab_support_a_path_that_is_no_relay_path_is_worded_with_the_kinds_selected() {
+        let refusal = RelayPathRefusal::NotEveryPathIsRelay {
+            line: MessageLine::Served {
+                message: MESSAGE.to_owned(),
+            },
+            connection: Some(serde_json::Value::from(7)),
+            selected_kinds: vec![Some("relay".to_owned()), Some("direct".to_owned())],
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "paths selected for connection Some(Number(7)) before the direct.request_served of the message {MESSAGE}: [Some(\"relay\"), Some(\"direct\")], and each must be a relay path"
+            )
+        );
+    }
+
+    /// Proves the sentence a failing test of spec 3.15 test 24 prints, its lead sentence and each member's finding.
+    #[test]
+    fn lab_support_members_that_rebound_or_lost_lines_are_worded_after_the_lead_sentence() {
+        let refusal = MembersRebound(vec![
+            MemberRebindFinding::Rebound {
+                member: "amy".to_owned(),
+                rebinds: 2,
+            },
+            MemberRebindFinding::TraceLostLines {
+                member: "bob".to_owned(),
+                rebinds_known: 1,
+            },
+        ]);
+
+        assert_eq!(
+            refusal.to_string(),
+            "spec 3.15 test 24 runs three members with no host killed and none may rebind: amy recorded 2 transport.rebinding lines; bob's trace lost lines, so its transport.rebinding lines are not all known (1 read)"
         );
     }
 }
