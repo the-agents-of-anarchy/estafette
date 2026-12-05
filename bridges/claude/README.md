@@ -24,7 +24,7 @@ The bridge exits when the session ends. A second start for the same session, as 
 
 ## Debug trace
 
-Until v1.0.0, `run` writes a debug trace by default, as the hook starts it: one file per run, readable by you alone, named `<start>-<run>-bridge.events.jsonl` under `traces/` in the data directory (`$XDG_DATA_HOME/estafette`, or `~/.local/share/estafette`), the directory `estafette` keeps its own traces in. The first line on stderr names the file. It holds the bridge's typed events: its start, each inbox connection opened, closed and lost, each frame received (message id and frame number; every event that names a message names it by the key `message`, as the events of `estafette` do), each permission class read and where from, each notice written or not, each frame dropped and why, and an event for each line the bridge writes to stderr, by name without its text. It never holds a message body, sender name, token, socket path or error text, so it is safe to post. `estafette-bridge-claude run --help` states its size bounds. `estafette-bridge-claude run <harness-pid> --no-debug` writes no trace and leaves stderr as it is without one; a trace that cannot start refuses the run, naming why.
+Until v1.0.0, `run` writes a debug trace by default, as the hook starts it: one file per run, readable by you alone, named `<start>-<run>-bridge.events.jsonl` under `traces/` in the data directory (`$XDG_DATA_HOME/estafette`, or `~/.local/share/estafette`), the directory `estafette` keeps its own traces in. The first line on stderr names the file. It holds the bridge's typed events: its start, an alive line at least once every 60 seconds while it runs, each inbox connection opened, closed and lost, each frame received (message id and frame number; every event that names a message names it by the key `message`, as the events of `estafette` do), each permission class read and where from, each notice written or not, each frame dropped and why, and an event for each line the bridge writes to stderr, by name without its text. It never holds a message body, sender name, token, socket path or error text, so it is safe to post. `estafette-bridge-claude run --help` states its size bounds. `estafette-bridge-claude run <harness-pid> --no-debug` writes no trace and leaves stderr as it is without one; a trace that cannot start refuses the run, naming why.
 
 ## Doctor
 
@@ -34,11 +34,11 @@ Run it inside the session (the Bash tool, or `!` at the prompt) so the session's
 estafette-bridge-claude doctor
 ```
 
-The working directory names the project whose `.claude/settings.json` and `.claude/settings.local.json` are read. The user settings come from `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+The working directory names the project whose `.claude/settings.json` and `.claude/settings.local.json` are read. The user settings come from `$CLAUDE_CONFIG_DIR`, or `~/.claude`. The managed settings are the files listed under `no refuse applies` below.
 
 Checks, one line each on stdout:
 
-- hook installed: a `SessionStart` hook whose command is `estafette-bridge-claude run`, optionally after `nohup` and with or without a directory in front of the executable name, is in the user, project or local settings; any other prefix, such as `env`, `exec` or a quoted path, fails the check.
+- hook installed: a `SessionStart` hook whose command is `estafette-bridge-claude run`, optionally after `nohup` and with or without a directory in front of the executable name, is in the user, project, local or managed settings; any other prefix, such as `env`, `exec` or a quoted path, fails the check.
 - bridge process runs for this session: a bridge started for a parent process of the doctor is running.
 - socket path exists: the path in `CLAUDE_CODE_MESSAGING_SOCKET` exists.
 - no refuse applies: none of the settings sources that reach the session sets `crossSessionInbound` to `refuse`, to `hold`, or to any value other than `accept`, `hold` and `refuse`. The sources read are the user, project and local settings files, the managed `managed-settings.json` and `managed-settings.d/*.json` (macOS `/Library/Application Support/ClaudeCode/`, Linux `/etc/claude-code/`), and each `--settings` value on the session's command line, inline or a file. A source that exists but cannot be read, or is not valid JSON, makes the check `UNVERIFIED`, which fails it. MDM profiles and server-managed settings are not read.
