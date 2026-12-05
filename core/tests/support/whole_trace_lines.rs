@@ -8,6 +8,8 @@ use estafette_trace_reader::{
     parse_trace_lines,
 };
 
+/// The writing state of bytes already cut to what landed, which the reader has no further zeros to cut from.
+const ALREADY_CUT_TO_WHAT_LANDED: WritingProcess = WritingProcess::Ended;
 /// How long a test waits for a running process's trace file to come to hold what it waits for.
 pub const WHOLE_LINE_WAIT: Duration = Duration::from_secs(10);
 
@@ -53,7 +55,7 @@ fn whole_lines_of_a_run_file_read_as(path: &Path, writing: WritingProcess) -> Ve
         "{name}: the {} bytes after its last whole line are not the start of this run's own line",
         unended.len()
     );
-    let lines = parse_trace_lines(landed, WritingProcess::Ended)
+    let lines = parse_trace_lines(landed, ALREADY_CUT_TO_WHAT_LANDED)
         .unwrap_or_else(|failure| panic!("{name}: {failure}"));
     for line in &lines {
         assert_eq!(line.run, run, "{name}");
