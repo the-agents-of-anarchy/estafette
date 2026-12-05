@@ -276,7 +276,7 @@ impl PresenceLoop {
         self.subscribe_through(bootstrap).await
     }
 
-    /// Records each configured host this rebind leaves out because its id or relay does not parse.
+    /// Records each configured host this rebind leaves out because its id does not parse or its relay is refused.
     fn record_skipped_known_hosts(&self) {
         for skipped in self.known_hosts.skipped() {
             (self.report)(TransportEvent::KnownHostSkipped(skipped).into());

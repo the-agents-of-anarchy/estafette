@@ -25,7 +25,7 @@ pub struct KnownHostAddress {
     pub relay: RelayUrl,
 }
 
-/// The node id and relay of every host of the configuration, refusing a host whose id or relay does not parse.
+/// The node id and relay of every host of the configuration, refusing a host whose id does not parse or whose relay is not an https URL within the wire's limit.
 pub fn known_host_addresses(config: &NetworkConfig) -> Result<Vec<KnownHostAddress>, NodeError> {
     config
         .hosts
@@ -38,14 +38,14 @@ pub fn known_host_addresses(config: &NetworkConfig) -> Result<Vec<KnownHostAddre
         .collect()
 }
 
-/// The part of a configured host that did not parse: its node id, or its relay when the id did.
+/// The part of a configured host that was refused: its node id when it does not parse, or its relay when the id did and the relay is not an https URL within the wire's limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostUnparsed {
     Id,
     Relay,
 }
 
-/// A configured host a rebind leaves out because a part of it does not parse: its place in the configuration and that part.
+/// A configured host a rebind leaves out because its id does not parse or its relay is refused: its place in the configuration and that part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkippedHost {
     pub index: usize,
@@ -125,7 +125,7 @@ impl KnownHosts {
         self.held().config.hosts.is_empty()
     }
 
-    /// The node id and relay of every known host whose id and relay parse.
+    /// The node id and relay of every known host whose id parses and whose relay is an https URL within the wire's limit.
     pub(super) fn addresses(&self) -> Vec<KnownHostAddress> {
         self.held()
             .config
@@ -135,7 +135,7 @@ impl KnownHosts {
             .collect()
     }
 
-    /// Every configured host a rebind leaves out because its id or relay does not parse.
+    /// Every configured host a rebind leaves out because its id does not parse or its relay is refused.
     pub(super) fn skipped(&self) -> Vec<SkippedHost> {
         self.held()
             .config
