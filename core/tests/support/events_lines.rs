@@ -23,7 +23,7 @@ pub const MESSAGE_FIELD: &str = "message";
 /// The field of an events line naming a request's outcome (spec/observability.md decision 6).
 pub const OUTCOME_FIELD: &str = "outcome";
 /// The kind of payload a Presence is, as an events line names it.
-pub const PRESENCE_KIND: &str = "presence";
+pub const PRESENCE_PAYLOAD_KIND: &str = "presence";
 /// The kind of direct request a Message is, as an events line names it.
 pub const MESSAGE_KIND: &str = "message";
 /// The kind of direct request an Introduce is, as an events line names it.

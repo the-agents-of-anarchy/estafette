@@ -4,9 +4,9 @@ use iroh::EndpointId;
 use serde_json::Value;
 
 use crate::events_lines::{
-    ACKNOWLEDGED_OUTCOME, MESSAGE_FIELD, MESSAGE_KIND, PAYLOAD_ACCEPTED_EVENT, PRESENCE_KIND,
-    REQUEST_SENT_EVENT, SEQ_FIELD, is_accepted_payload_of, is_acknowledged_request_of_kind,
-    short_id_of_node,
+    ACKNOWLEDGED_OUTCOME, MESSAGE_FIELD, MESSAGE_KIND, PAYLOAD_ACCEPTED_EVENT,
+    PRESENCE_PAYLOAD_KIND, REQUEST_SENT_EVENT, SEQ_FIELD, is_accepted_payload_of,
+    is_acknowledged_request_of_kind, short_id_of_node,
 };
 use crate::mcp_server::{PRESENCE_WAIT, RESULT_KEY};
 use crate::member_events::MemberEvents;
@@ -33,7 +33,7 @@ pub fn new_presence_accepted(
     let peer = short_id_of_node(card);
     let accepted = sender.wait_until(
         &format!(
-            "{PAYLOAD_ACCEPTED_EVENT} of a {PRESENCE_KIND} from {peer} stamped and written after the kill at {killed_at} ms"
+            "{PAYLOAD_ACCEPTED_EVENT} of a {PRESENCE_PAYLOAD_KIND} from {peer} stamped and written after the kill at {killed_at} ms"
         ),
         PRESENCE_WAIT,
         |lines| {
@@ -71,7 +71,7 @@ fn acknowledged_after(
             .checked_sub(new_presence.mono_ms.0)
             .unwrap_or_else(|| {
                 panic!(
-                    "the {REQUEST_SENT_EVENT} of the {MESSAGE_KIND} {message} {ACKNOWLEDGED_OUTCOME} is stamped {} ms, before the new {PRESENCE_KIND}'s {} ms",
+                    "the {REQUEST_SENT_EVENT} of the {MESSAGE_KIND} {message} {ACKNOWLEDGED_OUTCOME} is stamped {} ms, before the new {PRESENCE_PAYLOAD_KIND}'s {} ms",
                     acknowledged.mono_ms, new_presence.mono_ms
                 )
             }),
@@ -94,7 +94,7 @@ pub fn assert_acknowledged_promptly_after(
 
 /// Whether the events line records a Presence the peer stamped after the instant, accepted and written after it.
 fn is_presence_accepted_after(line: &TraceLine, peer: &str, instant: WallMs) -> bool {
-    is_accepted_payload_of(line, PRESENCE_KIND, peer)
+    is_accepted_payload_of(line, PRESENCE_PAYLOAD_KIND, peer)
         && line.wall_ms > instant
         && line
             .value(SEQ_FIELD)
