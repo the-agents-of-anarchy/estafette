@@ -3214,9 +3214,9 @@ pub(crate) mod tests {
     /// The identifiers of the connections the register holds to or from the neighbor's card, in the order held.
     fn connections_held_of_the_neighbor(register: &HeldConnections) -> Vec<ConnectionId> {
         register
-            .selected_path_reported_by_each_held_of(neighbors_card())
+            .held_connection_facts_of(neighbors_card())
             .into_iter()
-            .map(|(connection, _, _)| connection)
+            .map(|held| held.id)
             .collect()
     }
 
@@ -3226,12 +3226,12 @@ pub(crate) mod tests {
         before: &[ConnectionId],
     ) -> ConnectionId {
         let accepted: Vec<ConnectionId> = register
-            .selected_path_reported_by_each_held_of(neighbors_card())
+            .held_connection_facts_of(neighbors_card())
             .into_iter()
-            .filter(|(connection, direction, _)| {
-                !before.contains(connection) && *direction == Some(Direction::Accepted)
+            .filter(|held| {
+                !before.contains(&held.id) && held.direction == Some(Direction::Accepted)
             })
-            .map(|(connection, _, _)| connection)
+            .map(|held| held.id)
             .collect();
         let [gone_process_connection] = accepted.as_slice() else {
             panic!(
@@ -3248,10 +3248,10 @@ pub(crate) mod tests {
         gone_process_connection: ConnectionId,
     ) -> bool {
         register
-            .selected_path_reported_by_each_held_of(neighbors_card())
+            .held_connection_facts_of(neighbors_card())
             .into_iter()
-            .filter(|(connection, _, _)| *connection != gone_process_connection)
-            .all(|(_, _, reports_a_selected_path)| reports_a_selected_path)
+            .filter(|held| held.id != gone_process_connection)
+            .all(|held| held.reports_a_selected_path)
     }
 
     /// Ends the observation of an attempt whose setup iroh left unfit, and drops the gone process on a thread that may block.
