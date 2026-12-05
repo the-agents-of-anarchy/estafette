@@ -5,6 +5,9 @@ use super::{Event, write_run_record};
 /// The loopback address with a port the system picks.
 pub const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
 
+/// The name of the event a relay map edit records.
+pub const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
+
 /// The run record line standard error gets for the event.
 pub fn run_record_of(event: &Event) -> String {
     let mut standard_error = Vec::new();

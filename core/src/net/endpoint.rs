@@ -829,8 +829,9 @@ pub(crate) mod tests {
     const FIRST_HOST_RELAY: &str = "https://relay-one.estafette.invalid/";
     const SECOND_HOST_RELAY: &str = "https://relay-two.estafette.invalid/";
     const UNKNOWN_HOST_RELAY: &str = "https://relay-unknown.estafette.invalid/";
-    const RELAY_MAP_EDITED_EVENT: &str = "transport.relay_map_edited";
-    use crate::event::test_fixtures::{LOOPBACK_ANY_PORT, bind_failure_on_a_taken_socket};
+    use crate::event::test_fixtures::{
+        LOOPBACK_ANY_PORT, RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
+    };
     const LOCAL_DIAL_WAIT: Duration = Duration::from_millis(2000);
     const QUIC_IDLE_TIMEOUT: Duration =
         Duration::from_millis(QUIC_IDLE_TIMEOUT_MILLIS.into_inner());
@@ -1542,7 +1543,7 @@ pub(crate) mod tests {
         let edits = |events: &[crate::test_waits::RecordedEvent]| {
             events
                 .iter()
-                .filter(|(name, _fields)| *name == RELAY_MAP_EDITED_EVENT)
+                .filter(|(name, _fields)| *name == RELAY_MAP_EDITED)
                 .count()
         };
         assert_eq!(
@@ -1551,6 +1552,15 @@ pub(crate) mod tests {
             "{after_the_absent_relay:?}"
         );
         assert_eq!(edits(&after_the_held_relay), 1, "{after_the_held_relay:?}");
+        let (_name, held_edit_fields) = after_the_held_relay
+            .iter()
+            .find(|(name, _fields)| *name == RELAY_MAP_EDITED)
+            .unwrap();
+        assert_eq!(
+            held_edit_fields.first(),
+            Some(&("edit", serde_json::Value::from("removed"))),
+            "{held_edit_fields:?}"
+        );
     }
 
     #[tokio::test]
@@ -2305,9 +2315,7 @@ pub(crate) mod tests {
             location,
             round_trip_ms: None,
         };
-        let cancelled = tokio::spawn(std::future::pending::<()>());
-        cancelled.abort();
-        let shutdown_failure = RouterShutdownFailure::TaskFailed(cancelled.await.unwrap_err());
+        let shutdown_failure = RouterShutdownFailure::TaskFailed(cancelled_task_failure().await);
         let bind_failure = bind_failure_on_a_taken_socket().await;
         let mut cases: Vec<(crate::event::Event, &str)> = vec![
             (
