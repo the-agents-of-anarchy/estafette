@@ -3003,16 +3003,8 @@ pub(super) mod tests {
     pub(in crate::node) fn noting_neighbors(report: RunRecord) -> (RunRecord, NeighborsRecorded) {
         let (noted, recorded) = tokio::sync::watch::channel(Vec::new());
         let record: RunRecord = Arc::new(move |event: Event| {
-            if event.name() == NEIGHBOR_UP {
-                noted.send_modify(|peers| {
-                    peers.extend(
-                        event
-                            .fields()
-                            .into_iter()
-                            .filter(|(field, _peer)| *field == PEER)
-                            .map(|(_field, peer)| peer),
-                    );
-                });
+            if let Event::Gossip(crate::event::GossipEvent::NeighborUp(peer)) = &event {
+                noted.send_modify(|peers| peers.push(serde_json::Value::from(peer.text())));
             }
             report(event);
         });
@@ -3641,7 +3633,7 @@ pub(super) mod tests {
         discard_waiting(&mut failures);
 
         neighbors.until_recorded(WITNESS_SEED).await;
-        witness.close().await;
+        closed_within_the_documented_latency(witness.close()).await;
         let recorded = tokio::time::timeout(
             SPEC_NEIGHBOR_DOWN_AND_PROBE_TIMEOUT + PAYLOAD_WAIT,
             failures.recv(),
@@ -4974,7 +4966,7 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// A member's run on the standing clock whose relay map gained the relay of a host record and lost a local relay no known host owns, with every event the member recorded from its start to the removal.
+    /// A member's run on the standing clock whose relay map gained the relay of a host record and lost a local relay no known host owns, with every event the member recorded from its start to its drop.
     #[cfg(feature = "relay")]
     struct RelayMapGainedAndLostARelay {
         added_relay: RelayUrl,
