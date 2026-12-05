@@ -309,20 +309,15 @@ const fn signature_of(payload: &Payload) -> SignatureBytes {
 }
 
 /// A structure that carries a mac and is written to the wire as `Self::Wired`.
-trait MacCarrying: Clone + Into<<Self as MacCarrying>::Wired> {
+trait MacCarrying: Clone {
     /// What the structure is encoded as.
-    type Wired: Wire;
+    type Wired: Wire + From<Self>;
 
     /// The mac the structure carries.
     fn mac(&self) -> Mac;
 
     /// The structure with its mac replaced.
     fn with_mac(self, mac: Mac) -> Self;
-
-    /// The structure as the type that is encoded.
-    fn wired(self) -> Self::Wired {
-        self.into()
-    }
 }
 
 impl MacCarrying for Payload {
@@ -421,7 +416,7 @@ const fn with_signature(mut payload: Payload, signature: SignatureBytes) -> Payl
 
 /// The encoding of the structure with its mac zeroed, the bytes the mac covers.
 fn mac_zeroed_encoding<T: MacCarrying>(structure: &T) -> Result<Vec<u8>, EncodeError> {
-    encode(&structure.clone().with_mac(ZERO_MAC).wired())
+    encode(&T::Wired::from(structure.clone().with_mac(ZERO_MAC)))
 }
 
 /// The structure carrying the mac of its own zeroed encoding.
@@ -440,7 +435,7 @@ fn verify_mac<T: MacCarrying, Refusal: From<EncodeError> + From<CryptoError>>(
 
 /// Computes the structure's mac and encodes it with the mac set.
 fn seal_with_mac<T: MacCarrying>(keys: &NetworkKeys, structure: T) -> Result<Vec<u8>, EncodeError> {
-    encode(&with_computed_mac(keys, structure)?.wired())
+    encode(&T::Wired::from(with_computed_mac(keys, structure)?))
 }
 
 /// The encoding of the payload with its signature and mac zeroed, the bytes the signature covers.
@@ -684,7 +679,7 @@ pub fn open_response(keys: &NetworkKeys, bytes: &[u8]) -> Result<Response, OpenE
     match ResponseByMac::of(decode(bytes)?) {
         ResponseByMac::Macked(macked) => {
             verify_mac::<MackedResponse, OpenError>(keys, &macked)?;
-            Ok(macked.wired())
+            Ok(Response::from(macked))
         }
         ResponseByMac::MacLess(message_ack) => Ok(Response::MessageAck(message_ack)),
     }
@@ -1264,15 +1259,15 @@ mod tests {
     #[test]
     fn spec_3_4_response_with_a_mac_field_is_sealed_and_dropped_on_a_wrong_mac() {
         for response in unsealed_macked_responses() {
-            let expected_mac = keys().mac(&encode(&response.clone().wired()).unwrap());
+            let expected_mac = keys().mac(&encode(&Response::from(response.clone())).unwrap());
 
-            let sealed = seal_response(&keys(), response.clone().wired()).unwrap();
+            let sealed = seal_response(&keys(), Response::from(response.clone())).unwrap();
             let sealed_under_other_network =
-                seal_response(&other_network(), response.clone().wired()).unwrap();
+                seal_response(&other_network(), Response::from(response.clone())).unwrap();
 
             assert_eq!(
                 open_response(&keys(), &sealed),
-                Ok(response.with_mac(expected_mac).wired())
+                Ok(Response::from(response.with_mac(expected_mac)))
             );
             assert_eq!(
                 open_response(&keys(), &sealed_under_other_network),
