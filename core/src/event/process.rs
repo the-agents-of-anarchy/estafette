@@ -12,8 +12,9 @@ use super::{
     AnsweredFailure, AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD,
     answered,
 };
+use crate::cli::ExitStatus;
 use crate::dirs::TraceFileKind;
-use crate::errors::{ErrorCode, ExitStatus};
+use crate::errors::ErrorCode;
 use crate::handle::Handle;
 use crate::node::{ClaimedCard, NodeError, ShutdownSignal};
 
