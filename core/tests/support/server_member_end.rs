@@ -385,7 +385,9 @@ mod tests {
     use crate::scratch_machine::recipe_run::fail_unless_succeeded;
     use crate::scratch_machine::remove_scratch::remove_scratch;
     use crate::scratch_machine::tests::{
-        KEPT_BENEATH_NOT_A_DIRECTORY, NOT_A_DIRECTORY, READABLE, UNWRITABLE, files_listed_beneath,
+        CONFIGURATION_NAMING_NO_SECRET, FIRST_FAILURE, KEPT_BENEATH_NOT_A_DIRECTORY,
+        NOT_A_DIRECTORY, NOT_TEXT_IN_ANY_ENCODING, PLANTED_INVITATION, PLANTED_MALFORMED_SECRET,
+        PLANTED_OWNER, PLANTED_TOKEN, READABLE, UNREADABLE, UNWRITABLE, files_listed_beneath,
         member_line_naming,
     };
     use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
@@ -420,18 +422,10 @@ mod tests {
         "20261117T120001Z-2222222222222222-estafette.events.jsonl";
     /// A fetched trace file a test's stand-in writes holding neither, in bytes that are no text.
     const FETCHED_NAMING_NEITHER: &str = "20261117T120001Z-2222222222222222-estafette.raw.jsonl";
-    /// An invitation a test plants among a member's secrets and in what is fetched of it, no real one.
-    const PLANTED_INVITATION: &str = "estafette-invite-1:plantedinvitation0123456789";
-    /// A token a test plants among a member's secrets and in what is fetched of it, no real one.
-    const PLANTED_TOKEN: &str = "plantedtoken0123456789abcdef";
     /// Why a test's recipe could not run.
     const RECIPE_UNRUNNABLE: &str = "the task runner could not be started";
     /// What a test's drop says its recipe left undone.
     const LEFT_UNDONE: &str = "the UDP drops on lab-server were not deleted";
-    /// The failure a test raises before a drop reports its recipe.
-    const FIRST_FAILURE: &str = "the test failed first";
-    /// The owner key a test's member's network configuration names, no real one.
-    const PLANTED_OWNER: &str = "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e";
     /// The public id of the host a test's member's network configuration names, no real one.
     const PLANTED_HOST_ID: &str =
         "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
@@ -445,12 +439,6 @@ mod tests {
         "20261117T120002Z-3333333333333333-estafette.events.jsonl";
     /// A trace file a test's stand-in fetch names as left on the server for holding the text of a key file of its member.
     const FETCHED_NAMING_A_KEY: &str = "20261117T120003Z-4444444444444444-estafette.raw.jsonl";
-    /// What a test writes as the network configuration a member wrote to its server, naming no secret.
-    const CONFIGURATION_NAMING_NO_SECRET: &str = "owner = \"0e0e0e0e\"\n";
-    /// The mode of a fetched file nobody can read, so keeping it fails.
-    const UNREADABLE: u32 = 0o000;
-    /// A marker a test plants in the `secret` line of a network configuration that does not parse, no real secret.
-    const PLANTED_MALFORMED_SECRET: &str = "plantedmalformedsecret0123456789";
     /// The longest name a file system here takes, in bytes, so a test can name a kept directory that fits and a mark in it that does not.
     const LONGEST_FILE_NAME: usize = 255;
 
@@ -1100,7 +1088,7 @@ mod tests {
             "estafette-server-member-redacted-test",
         )
         .unwrap();
-        let neither_bytes = [b'n', b'o', 0xff, 0x00, b'\n'];
+        let neither_bytes = NOT_TEXT_IN_ANY_ENCODING;
         let naming_public_ids = format!(
             "host {PLANTED_HOST_ID}\nowner = \"{PLANTED_OWNER}\"\ncard {PLANTED_CARD_ID}\n"
         );
