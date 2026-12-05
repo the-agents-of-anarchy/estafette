@@ -15,19 +15,16 @@ use crate::cli::cards::{
     CardRegistryReader, FileTextReader, RegistryArgs, card_files_in, card_name_of,
 };
 use crate::cli::lines::tab_separated_line;
-use crate::cli::observer::{
-    self, Interruption, Observation, ObserverCommandError, ObserverEffects,
-};
+use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::dirs::{Directories, OperatingSystemFilesystem};
 use crate::errors::ExitStatus;
 use crate::handle::{Handle, HandleError};
-use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
-
 use crate::node::{NodeError, RelayProbe, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
 use crate::stream_items::join_all;
+use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
 
 const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 const ITEM_SEPARATOR: &str = "; ";
@@ -55,6 +52,7 @@ pub trait DoctorFilesystem: CardRegistryReader {
 }
 
 impl DoctorFilesystem for OperatingSystemFilesystem {
+    /// Reads the permission bits from the file's metadata.
     fn permission_bits(&self, path: &Path) -> io::Result<u32> {
         Ok(fs::metadata(path)?.permissions().mode() & PERMISSION_BITS_MASK)
     }
@@ -72,6 +70,7 @@ impl fmt::Display for DoctorError {
 
 impl std::error::Error for DoctorError {}
 
+/// One of the five checks of spec 3.13.
 #[derive(Debug, Clone, Copy)]
 enum Check {
     ConfigurationFile,
@@ -82,6 +81,7 @@ enum Check {
 }
 
 impl Check {
+    /// The word that opens the check's line.
     const fn name(self) -> &'static str {
         match self {
             Self::ConfigurationFile => "config",
@@ -93,6 +93,7 @@ impl Check {
     }
 }
 
+/// What a check decided, with the detail printed beside it.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
     Passed(String),
@@ -100,6 +101,7 @@ enum Verdict {
 }
 
 impl Verdict {
+    /// Passes with the detail when no item failed, else fails listing every failed item.
     fn of_failures(passed_detail: String, failures: &[String]) -> Self {
         if failures.is_empty() {
             Self::Passed(passed_detail)
@@ -116,6 +118,7 @@ struct Report<'stream, Stream: Write> {
 }
 
 impl<'stream, Stream: Write> Report<'stream, Stream> {
+    /// A report that has printed nothing and failed nothing.
     const fn new(stdout: &'stream mut Stream) -> Self {
         Self {
             stdout,
@@ -123,6 +126,7 @@ impl<'stream, Stream: Write> Report<'stream, Stream> {
         }
     }
 
+    /// Prints the check's line and flushes it, remembering a failed verdict.
     fn record(&mut self, check: Check, verdict: &Verdict) -> Result<(), DoctorError> {
         let (word, detail) = match verdict {
             Verdict::Passed(detail) => (PASSED_WORD, detail),
@@ -138,6 +142,7 @@ impl<'stream, Stream: Write> Report<'stream, Stream> {
             .map_err(DoctorError)
     }
 
+    /// The exit status of the whole report: failure when any check failed.
     const fn exit_status(&self) -> ExitStatus {
         if self.any_failed {
             ExitStatus::DoctorFoundFailedCheck
@@ -178,19 +183,21 @@ pub async fn run(
         Check::KnownRelays,
         &known_relays_verdict(filesystem, &config_path, &probe_relay, &*effects.monotonic).await,
     )?;
-    let started = observer::start_observing(directories, network, effects, filesystem).await;
+    let started =
+        observer::join_as_the_doctors_observer(directories, network, effects, filesystem).await;
     finish_with_visible_peer_check(report, started).await
 }
 
 /// Records the peers check from the started observation and returns the exit status of the whole report.
 async fn finish_with_visible_peer_check(
     mut report: Report<'_, impl Write>,
-    started: Result<Observation, ObserverCommandError>,
+    started: ObservationStart,
 ) -> Result<ExitStatus, DoctorError> {
     report.record(Check::VisiblePeer, &visible_peer_verdict(started).await)?;
     Ok(report.exit_status())
 }
 
+/// Passes only a configuration file whose permissions are the owner-only mode.
 fn configuration_file_verdict(filesystem: &impl DoctorFilesystem, path: &Path) -> Verdict {
     match filesystem.permission_bits(path) {
         Ok(OWNER_ONLY_FILE_MODE) => Verdict::Passed(format!(
@@ -211,11 +218,13 @@ struct RegistryCard {
     validated: Result<ValidCard, CardProblem>,
 }
 
+/// A card of the registry that parses and is usable on the network.
 struct ValidCard {
     name: Handle,
     public_key: PublicKey,
 }
 
+/// Why a card file of the registry is not valid.
 #[derive(Debug)]
 enum CardProblem {
     NameRefused(HandleError),
@@ -235,6 +244,7 @@ impl fmt::Display for CardProblem {
     }
 }
 
+/// The cards directory that could not be read, with the reason.
 struct RegistryUnreadable {
     directory: PathBuf,
     source: io::Error,
@@ -246,6 +256,7 @@ impl fmt::Display for RegistryUnreadable {
     }
 }
 
+/// Reads and validates every card file of the cards directory, in path order.
 fn read_registry(
     filesystem: &impl CardRegistryReader,
     cards_directory: &Path,
@@ -267,6 +278,7 @@ fn read_registry(
     Ok(cards)
 }
 
+/// Reads a card file and judges its name, text and usability on the network.
 fn validate_card_file(
     filesystem: &impl CardRegistryReader,
     file: &Path,
@@ -286,6 +298,7 @@ fn validate_card_file(
     })
 }
 
+/// Fails naming each invalid card file, or the unreadable registry.
 fn cards_verdict(registry: &Result<Vec<RegistryCard>, RegistryUnreadable>) -> Verdict {
     match registry {
         Ok(cards) => {
@@ -304,6 +317,7 @@ fn cards_verdict(registry: &Result<Vec<RegistryCard>, RegistryUnreadable>) -> Ve
     }
 }
 
+/// Fails naming each sidecar that does not match its card, a sidecar held by a running session matching.
 async fn sidecars_verdict(
     directories: &Directories,
     network: &Handle,
@@ -331,6 +345,7 @@ async fn sidecars_verdict(
     )
 }
 
+/// Fails naming each known relay that does not answer within the relay deadline.
 async fn known_relays_verdict(
     filesystem: &(impl FileTextReader + Sync),
     config_path: &Path,
@@ -357,6 +372,7 @@ async fn known_relays_verdict(
     Verdict::of_failures(format!("relays answering: {}", relays.len()), &silent)
 }
 
+/// The relays of the known hosts of the network configuration.
 fn known_relays(
     filesystem: &impl FileTextReader,
     config_path: &Path,
@@ -384,7 +400,7 @@ impl fmt::Display for KnownRelaysUnreadable {
 }
 
 /// The doctor's verdict on its started observation: failed when it saw no peer or its topic failed.
-async fn visible_peer_verdict(started: Result<Observation, ObserverCommandError>) -> Verdict {
+async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
     let counted = match started {
         Ok(observation) => observer::count_peers_seen(observation).await,
         Err(refusal) => Err(refusal),
@@ -432,6 +448,8 @@ mod tests {
     use crate::wire::Nonce;
 
     const SPEC_FIELD_SEPARATOR: char = '\t';
+    const PEERS_CHECK_NAME: &str = "peers";
+    const FAILED_VERDICT_WORD: &str = "fail";
     const NETWORK_NAME: &str = "lab";
     const NETWORK_SECRET: [u8; KEY_LEN] = [33; KEY_LEN];
     const OWNER_SEED: u8 = 60;
@@ -1071,7 +1089,9 @@ mod tests {
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            format!("peers\tfail\t{LAGGED_TOPIC_MESSAGE}\n")
+            format!(
+                "{PEERS_CHECK_NAME}{SPEC_FIELD_SEPARATOR}{FAILED_VERDICT_WORD}{SPEC_FIELD_SEPARATOR}{LAGGED_TOPIC_MESSAGE}\n"
+            )
         );
     }
 }

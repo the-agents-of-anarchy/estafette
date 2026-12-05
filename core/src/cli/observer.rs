@@ -81,6 +81,7 @@ pub enum Interruption {
     EndsTheProcess,
 }
 
+/// The commands that join a network as an observer without a card.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ObserverCommand {
     /// Join the network without a card, wait out the observer wait, and print each peer as handle, status, attached and public, refusing a network without a configuration file
@@ -276,11 +277,12 @@ async fn run_command(
     match command {
         ObserverCommand::ShowPeers { network, .. } => {
             let observation =
-                started_observation(directories, network, effects, filesystem).await?;
+                join_configured_network_as_observer(directories, network, effects, filesystem)
+                    .await?;
             print_peers_of(observation, stdout).await
         }
         ObserverCommand::Tail { network, .. } => {
-            started_observation(directories, network, effects, filesystem)
+            join_configured_network_as_observer(directories, network, effects, filesystem)
                 .await?
                 .tail(stdout)
                 .await
@@ -308,15 +310,18 @@ async fn run_command(
     }
 }
 
+/// What starting an observation gave: the observation, or what the operator must change.
+pub(crate) type ObservationStart = Result<Observation, ObserverCommandError>;
+
 /// Reads the network's configuration and joins it as an observer without a card, its loop not yet running.
-async fn started_observation(
+async fn join_configured_network_as_observer(
     directories: &Directories,
     network: &Handle,
     effects: ObserverEffects,
     filesystem: &(impl FileTextReader + Sync),
 ) -> Result<Observation, Failure> {
     let setup = load_network_setup(directories, network, filesystem)?;
-    start_observation(&setup, effects).await
+    join_as_observer(&setup, effects).await
 }
 
 /// Waits out the observer wait of a started observation and prints a line for each peer it holds, none when its topic failed.
@@ -329,26 +334,18 @@ async fn print_peers_of(observation: Observation, stdout: &mut impl Write) -> Re
 }
 
 /// Starts the observation the doctor counts peers on, its loop not yet running.
-///
-/// # Errors
-///
-/// Returns [`ObserverCommandError`] naming what the operator must change.
-pub(crate) async fn start_observing(
+pub(crate) async fn join_as_the_doctors_observer(
     directories: &Directories,
     network: &Handle,
     effects: ObserverEffects,
     filesystem: &(impl FileTextReader + Sync),
-) -> Result<Observation, ObserverCommandError> {
-    started_observation(directories, network, effects, filesystem)
+) -> ObservationStart {
+    join_configured_network_as_observer(directories, network, effects, filesystem)
         .await
         .map_err(ObserverCommandError)
 }
 
 /// Waits out the observer wait of a started observation and counts the peers it sees.
-///
-/// # Errors
-///
-/// Returns [`ObserverCommandError`] naming what the operator must change.
 pub(crate) async fn count_peers_seen(
     observation: Observation,
 ) -> Result<usize, ObserverCommandError> {
@@ -536,7 +533,7 @@ async fn bind_for_network(
 }
 
 /// Joins the network as an observer without a card on a fresh key, ready to be driven by `collect_peers` or `tail`.
-async fn start_observation(
+async fn join_as_observer(
     setup: &NetworkSetup,
     effects: ObserverEffects,
 ) -> Result<Observation, Failure> {
@@ -3241,7 +3238,7 @@ pub mod tests {
         let observer_clock = StandingClock::standing_an_hour_ahead();
         effects.monotonic = observer_clock.monotonic();
         let setup = setup_of(&lab);
-        let observation = start_observation(&setup, effects).await.unwrap();
+        let observation = join_as_observer(&setup, effects).await.unwrap();
         let observer_address = observation.endpoint.endpoint().addr();
         let register = observation.endpoint.held_connections();
         let mut tail_output = Vec::new();
@@ -3386,7 +3383,7 @@ pub mod tests {
         let observer_clock = StandingClock::standing_an_hour_ahead();
         effects.monotonic = observer_clock.monotonic();
         let setup = setup_of(&lab);
-        let observation = start_observation(&setup, effects).await.unwrap();
+        let observation = join_as_observer(&setup, effects).await.unwrap();
         let observer_host = Arc::clone(&observation.host);
         let mut tail_output = Vec::new();
 
@@ -3638,7 +3635,7 @@ pub mod tests {
             Box::pin(async move { drop(interrupted.await) }),
         );
         let setup = setup_of(&lab);
-        let observation = start_observation(&setup, effects).await.unwrap();
+        let observation = join_as_observer(&setup, effects).await.unwrap();
         let observer_host = Arc::clone(&observation.host);
         let neighbor_key = secret_key(NEIGHBOR_SEED);
         let mut tail_output = Vec::new();
@@ -3804,7 +3801,7 @@ pub mod tests {
             lab.effects(vec![neighbor.address.clone()], never_interrupted());
         effects.monotonic = StandingClock::standing_an_hour_ahead().monotonic();
         effects.report = report;
-        let observation = start_observation(&setup_of(lab), effects).await.unwrap();
+        let observation = join_as_observer(&setup_of(lab), effects).await.unwrap();
         found_within(
             OBSERVER_JOINED_WITHIN,
             "join of the observer reported to the neighbor",
@@ -4025,7 +4022,7 @@ pub mod tests {
         let (mut effects, _operator_effects) =
             lab.effects(Vec::new(), Box::pin(std::future::ready(())));
         effects.report = report;
-        let mut observation = start_observation(&setup_of(&lab), effects).await.unwrap();
+        let mut observation = join_as_observer(&setup_of(&lab), effects).await.unwrap();
         observation.router = router_on_an_endpoint_of_its_own(router_whose_shutdown_panics).await;
 
         let outcome = observation.collect_peers().await;
