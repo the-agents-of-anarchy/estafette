@@ -1163,8 +1163,8 @@ pub(super) mod tests {
     use crate::test_waits::TOPIC_JOINED;
     use crate::test_waits::{
         PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
-        next_recorded_described, next_recorded_meeting, recorded_events, recorded_until,
-        secret_key, short_id_field, wall_clock_ms,
+        next_recorded_described, next_recorded_meeting, record_dropping_every_event,
+        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
 
@@ -1283,11 +1283,6 @@ pub(super) mod tests {
 
     fn network_secret() -> NetworkSecret {
         NetworkSecret::from_bytes(NETWORK_SECRET)
-    }
-
-    /// A run record that drops every event.
-    pub(in crate::node) fn record_dropping_every_event() -> RunRecord {
-        Arc::new(|_event: Event| {})
     }
 
     pub(in crate::node) fn keys() -> NetworkKeys {
