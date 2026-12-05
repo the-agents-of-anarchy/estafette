@@ -127,7 +127,7 @@ impl Trace {
 mod held_back_trace_file;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::fs::{self, File};
@@ -204,7 +204,7 @@ mod tests {
     }
 
     /// Creates a directory private to the user of this process on the operating system's files.
-    fn private_directory_creator_of_this_process() -> impl Fn(&Path) -> io::Result<()> {
+    pub fn private_directory_creator_of_this_process() -> impl Fn(&Path) -> io::Result<()> {
         let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
         move |path| filesystem.create_private_directory(path)
     }
