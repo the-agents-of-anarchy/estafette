@@ -3227,7 +3227,7 @@ mod observability_decision_9_on_one_machine {
     ];
     /// The start of the name of every event of the process area (decision 9).
     const PROCESS_AREA: &str = "process.";
-    /// The stopping step the node's presence loop records on its own task, between the lock release and the drop of the held connections.
+    /// The stop's record of the configuration rewrite, between the lock release and the drop of the held connections.
     const CONFIGURATION_REWRITE_DECIDED: &str = "process.configuration_rewrite_decided";
 
     /// The event's own fields as written, each a pair of key and value, in order.
