@@ -989,19 +989,26 @@ pub(crate) mod tests {
         text.parse().unwrap()
     }
 
-    async fn dial(
-        dialer: &Endpoint,
-        acceptor: &Endpoint,
+    async fn accept_next(acceptor: &Endpoint) -> Result<Connection, ConnectingError> {
+        acceptor.accept().await.unwrap().await
+    }
+
+    async fn accept_next_of(acceptor: &BoundEndpoint) -> Result<Connection, ConnectingError> {
+        acceptor.accept().await.unwrap().await
+    }
+
+    async fn dial_bound(
+        dialer: &BoundEndpoint,
+        acceptor: &BoundEndpoint,
         alpn: &[u8],
     ) -> (
         Result<Connection, ConnectError>,
         Result<Connection, ConnectingError>,
     ) {
-        tokio::join!(dialer.connect(acceptor.addr(), alpn), accept_next(acceptor))
-    }
-
-    async fn accept_next(acceptor: &Endpoint) -> Result<Connection, ConnectingError> {
-        acceptor.accept().await.unwrap().await
+        tokio::join!(
+            dialer.connect(acceptor.addr(), alpn),
+            accept_next_of(acceptor)
+        )
     }
 
     #[tokio::test]
@@ -1098,7 +1105,7 @@ pub(crate) mod tests {
 
         for (dialer, acceptor) in [(&first, &second), (&second, &first)] {
             let (dialed, accepted) =
-                dial(&dialer.endpoint.iroh, &acceptor.endpoint.iroh, GOSSIP_ALPN).await;
+                dial_bound(&dialer.endpoint, &acceptor.endpoint, GOSSIP_ALPN).await;
             let (dialed, accepted) = (dialed.unwrap(), accepted.unwrap());
             assert_eq!(dialed.remote_id(), acceptor.endpoint.id());
             assert_eq!(accepted.remote_id(), dialer.endpoint.id());
@@ -1140,7 +1147,7 @@ pub(crate) mod tests {
         for (dialer, acceptor) in [(&member, &outsider), (&outsider, &member)] {
             let started = Instant::now();
             let (dialed, accepted) =
-                dial(&dialer.endpoint.iroh, &acceptor.endpoint.iroh, GOSSIP_ALPN).await;
+                dial_bound(&dialer.endpoint, &acceptor.endpoint, GOSSIP_ALPN).await;
             assert!(started.elapsed() < SPEC_GATE_TIMEOUT);
             assert!(dial_is_locally_rejected(&dialed));
             assert!(accept_is_locally_rejected(&accepted));
@@ -1209,7 +1216,7 @@ pub(crate) mod tests {
                 (connection, proof_received, member_nonce)
             };
             let ((_open_connection, proof_received, member_nonce), accepted) =
-                tokio::join!(speak_the_spec_gate, accept_next(&member.endpoint.iroh));
+                tokio::join!(speak_the_spec_gate, accept_next_of(&member.endpoint));
 
             assert_eq!(
                 proof_received,
@@ -1242,7 +1249,7 @@ pub(crate) mod tests {
                     .unwrap();
                 connection.closed().await
             },
-            accept_next(&member.endpoint.iroh)
+            accept_next_of(&member.endpoint)
         );
         assert!(is_the_gate_timeout(started.elapsed()));
         assert!(accept_is_locally_rejected(&accepted));
@@ -1313,7 +1320,10 @@ pub(crate) mod tests {
         let stranger = bind_plain_endpoint(STRANGER_SEED).await;
 
         let started = Instant::now();
-        let (dialed, accepted) = dial(&stranger, &member.endpoint.iroh, DIRECT_ALPN).await;
+        let (dialed, accepted) = tokio::join!(
+            stranger.connect(member.endpoint.addr(), DIRECT_ALPN),
+            accept_next_of(&member.endpoint)
+        );
         assert!(started.elapsed() < SPEC_GATE_TIMEOUT);
         let (dialed, accepted) = (dialed.unwrap(), accepted.unwrap());
         assert_eq!(accepted.remote_id(), stranger.id());
@@ -1355,7 +1365,7 @@ pub(crate) mod tests {
             peer_and_connection
         });
 
-        let accepted = accept_next(&member.endpoint.iroh).await.unwrap();
+        let accepted = accept_next_of(&member.endpoint).await.unwrap();
         let keep_alives_before = accepted.stats().frame_tx.ping;
         let awaited =
             format!("{KEEP_ALIVES_SENT_WHILE_THE_PEER_LIVES} keep-alives sent to the live peer");
@@ -1391,7 +1401,7 @@ pub(crate) mod tests {
                 LOCAL_DIAL_WAIT,
                 dialer.endpoint.connect(acceptor.endpoint.id(), DIRECT_ALPN)
             ),
-            timeout(LOCAL_DIAL_WAIT, accept_next(&acceptor.endpoint.iroh))
+            timeout(LOCAL_DIAL_WAIT, accept_next_of(&acceptor.endpoint))
         );
         Some((dial_outcome.ok()?.ok()?, accept_outcome.ok()?.ok()?))
     }
@@ -1443,8 +1453,8 @@ pub(crate) mod tests {
         member.replace_address(peer.endpoint.addr());
         member.replace_address(unanswered_address);
         let accepting = tokio::spawn({
-            let peer = peer.endpoint.iroh.clone();
-            async move { accept_next(&peer).await }
+            let peer = peer.endpoint.clone();
+            async move { accept_next_of(&peer).await }
         });
         let dialed_through_the_unanswered_address = timeout(
             UNANSWERED_DIAL_ENDS_WITHIN,
@@ -1653,7 +1663,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             answer_under_another_secret,
-            accept_next(&member.endpoint.iroh)
+            accept_next_of(&member.endpoint)
         );
 
         assert!(accept_is_locally_rejected(&accepted));
@@ -1680,7 +1690,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             challenge_with_a_nonce_cut_short,
-            accept_next(&member.endpoint.iroh)
+            accept_next_of(&member.endpoint)
         );
 
         assert!(accept_is_locally_rejected(&accepted));
@@ -1712,7 +1722,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             challenge_then_stop_reading_the_proof,
-            accept_next(&member.endpoint.iroh)
+            accept_next_of(&member.endpoint)
         );
 
         assert!(accept_is_locally_rejected(&accepted));
@@ -1756,10 +1766,8 @@ pub(crate) mod tests {
             connection.close(PEER_CLOSE_CODE, PEER_CLOSE_REASON);
             connection
         };
-        let (_closed_connection, accepted) = tokio::join!(
-            close_before_the_challenge,
-            accept_next(&member.endpoint.iroh)
-        );
+        let (_closed_connection, accepted) =
+            tokio::join!(close_before_the_challenge, accept_next_of(&member.endpoint));
 
         assert!(accept_is_locally_rejected(&accepted));
         let closing = the_one_closing(&recorded);
@@ -1852,10 +1860,8 @@ pub(crate) mod tests {
                 connection.close(PEER_CLOSE_CODE, PEER_CLOSE_REASON);
                 connection
             };
-            let (_closed_connection, accepted) = tokio::join!(
-                close_before_the_challenge,
-                accept_next(&member.endpoint.iroh)
-            );
+            let (_closed_connection, accepted) =
+                tokio::join!(close_before_the_challenge, accept_next_of(&member.endpoint));
             assert!(accept_is_locally_rejected(&accepted));
         }
 
@@ -1889,7 +1895,7 @@ pub(crate) mod tests {
         };
         let (_closed_connection, accepted) = tokio::join!(
             close_with_a_hostile_reason,
-            accept_next(&member.endpoint.iroh)
+            accept_next_of(&member.endpoint)
         );
         assert!(accept_is_locally_rejected(&accepted));
 
