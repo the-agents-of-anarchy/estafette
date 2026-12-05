@@ -63,9 +63,13 @@ const RANDOM_BYTES_PER_SECRET_KEY: usize = 32;
 /// The longest an awaited shutdown waits for the runtime's blocking work, which after SIGINT or SIGHUP includes a read of standard input that may never return.
 const AWAITED_SHUTDOWN_LIMIT: Duration = Duration::from_millis(1000);
 
+/// The sentence the command line gives as the program's purpose.
 const PROGRAM_PURPOSE: &str = "Messaging between agents across machines and harnesses";
+/// The name of the interrupt signal, which a failure to listen for it names.
 const INTERRUPT_SIGNAL: &str = "SIGINT";
+/// The name of the terminate signal, which a failure to listen for it names.
 const TERMINATE_SIGNAL: &str = "SIGTERM";
+/// The name of the hangup signal, which a failure to listen for it names.
 const HANGUP_SIGNAL: &str = "SIGHUP";
 /// The name the command line parses the MCP server by and its trace writes.
 const MCP_COMMAND: &str = "mcp";
@@ -88,6 +92,7 @@ struct ProcessSetup<'effects> {
     record_panics: RecordPanics,
 }
 
+/// The command line of the program.
 #[derive(Debug, Parser)]
 #[command(name = "estafette", about = PROGRAM_PURPOSE, long_about = PROGRAM_PURPOSE)]
 struct EstafetteArguments {
@@ -95,6 +100,7 @@ struct EstafetteArguments {
     command: Command,
 }
 
+/// The commands the program runs.
 #[derive(Debug, Subcommand)]
 enum Command {
     #[command(flatten)]
@@ -127,6 +133,7 @@ enum Command {
     },
 }
 
+/// What stops a command before or while it runs, by the part of the program that refused.
 #[derive(Debug)]
 enum CommandLineFailure {
     Directories(DirectoriesError),
@@ -178,6 +185,7 @@ impl fmt::Display for CommandLineFailure {
 
 impl std::error::Error for CommandLineFailure {}
 
+/// Runs the command the command line names and ends the process with its exit status.
 fn main() -> ExitCode {
     let filesystem = match OperatingSystemFilesystem::of_this_process() {
         Ok(filesystem) => filesystem,
@@ -467,7 +475,7 @@ fn start_trace(
     }
 }
 
-/// Sets the panic hook that writes the source location of each panic, never its message, into the trace's events file and waits until the trace's writers wrote it, leaving both queues open, writing through the standard error record each file that flush left unfinished within the trace's drain bound, before the panic goes on to the hook it replaced, so the line is on disk whether the process ends or survives.
+/// Sets the panic hook that records each panic's source location, never its message, before the panic goes on to the hook it replaced.
 fn record_panic_locations(trace: Arc<Trace>, standard_error: RunRecord) {
     let replaced = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
@@ -769,6 +777,7 @@ const fn exit_status_of(exit: Exit) -> ExitStatus {
     }
 }
 
+/// Runs a network command against the directories the environment names.
 fn run_network_command(
     command: &NetworkCommand,
     environment: impl Fn(&str) -> Option<OsString>,
@@ -792,6 +801,7 @@ fn run_network_command(
     .map_err(CommandLineFailure::Network)
 }
 
+/// What an observer or doctor command runs on: its directories, runtime and effects.
 struct ObserverRuntime {
     directories: Arc<Directories>,
     runtime: tokio::runtime::Runtime,
@@ -799,6 +809,7 @@ struct ObserverRuntime {
     operator_effects: OperatorEffects,
 }
 
+/// Builds the single-threaded runtime and the effects an observer or doctor command runs on.
 fn observer_runtime(
     directories: Directories,
     process: &ProcessRecord,
@@ -829,6 +840,7 @@ fn observer_runtime(
     })
 }
 
+/// Runs an observer command to its end on its own runtime.
 fn run_observer_command(
     command: &ObserverCommand,
     directories: Directories,
@@ -854,6 +866,7 @@ fn run_observer_command(
         .map_err(CommandLineFailure::Observer)
 }
 
+/// Runs the doctor on its own runtime and returns its exit status.
 fn run_doctor_command(
     arguments: &DoctorArgs,
     directories: Directories,
@@ -879,6 +892,7 @@ fn run_doctor_command(
         .map_err(CommandLineFailure::Doctor)
 }
 
+/// Builds the effects of an observer or doctor command from the process's record, trace and salt.
 fn observer_effects(
     directories: Arc<Directories>,
     clock: impl Fn() -> u64 + Send + Sync + 'static,
