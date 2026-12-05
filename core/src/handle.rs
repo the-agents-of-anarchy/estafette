@@ -196,8 +196,8 @@ mod tests {
     /// Spec 3.1: a handle is an announced handle with the same text.
     #[test]
     fn a_handle_converts_to_the_announced_handle_of_the_same_text_spec_3_1() {
-        let longest = "a".repeat(MAX_HANDLE_LENGTH);
-        for text in ["a", "z9", "a-", "h-02", longest.as_str()] {
+        for case in 0..PROPERTY_CASES {
+            let text = generated_handle(case);
             let handle: Handle = text.parse().unwrap();
 
             assert_eq!(AnnouncedHandle::from(handle).as_str(), text);
