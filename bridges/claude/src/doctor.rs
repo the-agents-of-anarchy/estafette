@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::discover::{
-    ExecutablePath, Pid, ProcessEntry, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
+    Pid, ProcessEntry, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
     binary_sockets_under, runtime_directory,
 };
 use crate::dropped_frames::DroppedFrames;
@@ -473,11 +473,7 @@ fn served_harness_pid(entry: &ProcessEntry) -> Option<Pid> {
 
 /// Tells whether a process runs the bridge executable with the run subcommand.
 fn is_bridge_process(entry: &ProcessEntry) -> bool {
-    entry
-        .executable
-        .as_ref()
-        .map(ExecutablePath::as_str)
-        .is_some_and(is_bridge_executable)
+    entry.executable_path().is_some_and(is_bridge_executable)
         && entry.arguments.first().map(String::as_str) == Some(RUN_SUBCOMMAND)
 }
 
@@ -551,7 +547,7 @@ fn judge_hook_installed(settings_files: &[SettingsFile]) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discover::ProcessEntry;
+    use crate::discover::{ExecutablePath, ProcessEntry};
     use crate::seeded::next_below;
     use estafette_private_entry::EntryKind;
 
