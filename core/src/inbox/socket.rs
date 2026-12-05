@@ -439,12 +439,12 @@ async fn wait_for_disconnect(reader: &mut BufReader<impl AsyncRead + Unpin>) {
 mod tests {
     use super::*;
     use crate::clock::{MonotonicTime, RuntimeClock};
+    use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
     use crate::test_waits::{RecordedEvent, next_recorded_of_any_name};
     use serde_json::Value;
-    use std::ffi::OsString;
     use tokio::sync::mpsc;
 
     const OWN_PROCESS_ID: u32 = 4_242;
@@ -483,14 +483,8 @@ mod tests {
             &format!("e15-{test_name}"),
         )
         .unwrap();
-        let environment = move |name: &str| match name {
-            "XDG_CONFIG_HOME" => Some(root.join("config").into_os_string()),
-            "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
-            "XDG_RUNTIME_DIR" => Some(root.join("run").into_os_string()),
-            _ => None::<OsString>,
-        };
         Directories::establish(
-            environment,
+            scratch_environment(&root),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             CardsDirectoryOverride::Offered(None),
         )

@@ -959,7 +959,6 @@ fn object_schema(properties: Vec<(&str, Value)>, required: &[&str]) -> JsonObjec
 mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
-    use std::ffi::OsString;
     use std::fs;
     use std::io;
     use std::os::unix::fs::PermissionsExt;
@@ -979,6 +978,7 @@ mod tests {
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
+    use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
@@ -1158,15 +1158,8 @@ mod tests {
         }
 
         fn directories(&self) -> Directories {
-            let base = self.root.clone();
-            let environment = move |name: &str| match name {
-                "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),
-                "XDG_DATA_HOME" => Some(base.join("d").into_os_string()),
-                "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),
-                _ => None::<OsString>,
-            };
             Directories::establish(
-                environment,
+                scratch_environment(&self.root),
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
                 CardsDirectoryOverride::Offered(None),
             )

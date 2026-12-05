@@ -293,6 +293,9 @@ fn create_base_directory(
 
 #[cfg(test)]
 pub(crate) mod scratch {
+    use super::{
+        CONFIG_HOME_VARIABLE, DATA_HOME_VARIABLE, PRODUCT_NAME, RUNTIME_DIRECTORY_VARIABLE,
+    };
     use std::ffi::OsString;
     use std::ops::Deref;
     use std::path::{Path, PathBuf};
@@ -336,6 +339,43 @@ pub(crate) mod scratch {
         ScratchDirectory(directory)
     }
 
+    /// The directory under a scratch root that the config base is named as, one letter long like each base, since an inbox socket's path beneath the runtime base must fit the system's socket path limit.
+    pub const CONFIG_BASE_UNDER_ROOT: &str = "c";
+    /// The directory under a scratch root that the data base is named as.
+    pub const DATA_BASE_UNDER_ROOT: &str = "d";
+    /// The directory under a scratch root that the runtime base is named as.
+    pub const RUNTIME_BASE_UNDER_ROOT: &str = "r";
+
+    /// The environment that names a config, a data and a runtime base directory under the root.
+    pub fn scratch_environment(root: &Path) -> impl Fn(&str) -> Option<OsString> {
+        let base = |name: &str| root.join(name).into_os_string();
+        let config = base(CONFIG_BASE_UNDER_ROOT);
+        let data = base(DATA_BASE_UNDER_ROOT);
+        let runtime = base(RUNTIME_BASE_UNDER_ROOT);
+        move |name| match name {
+            CONFIG_HOME_VARIABLE => Some(config.clone()),
+            DATA_HOME_VARIABLE => Some(data.clone()),
+            RUNTIME_DIRECTORY_VARIABLE => Some(runtime.clone()),
+            _ => None,
+        }
+    }
+
+    /// The configuration directory the scratch environment gives the root.
+    pub fn config_directory_under(root: &Path) -> PathBuf {
+        root.join(CONFIG_BASE_UNDER_ROOT).join(PRODUCT_NAME)
+    }
+
+    /// The data directory the scratch environment gives the root.
+    pub fn data_directory_under(root: &Path) -> PathBuf {
+        root.join(DATA_BASE_UNDER_ROOT).join(PRODUCT_NAME)
+    }
+
+    /// The runtime directory the scratch environment gives the root and the user.
+    pub fn runtime_directory_under(root: &Path, user_id: u32) -> PathBuf {
+        root.join(RUNTIME_BASE_UNDER_ROOT)
+            .join(format!("{PRODUCT_NAME}-{user_id}"))
+    }
+
     pub fn names_in(directory: &Path) -> Vec<OsString> {
         let mut names: Vec<_> = directory
             .read_dir()
@@ -377,7 +417,10 @@ pub(crate) mod scratch {
 
 #[cfg(test)]
 mod tests {
-    use super::scratch::{ScratchDirectory, scratch_directory};
+    use super::scratch::{
+        CONFIG_BASE_UNDER_ROOT, ScratchDirectory, config_directory_under, data_directory_under,
+        runtime_directory_under, scratch_directory, scratch_environment,
+    };
     use super::*;
     use estafette_private_entry::{DirectoryFinding, ExistingDirectoryRefused, UntrustedEntry};
     use std::cell::RefCell;
@@ -393,6 +436,8 @@ mod tests {
     const FAKE_USER_ID: u32 = 4242;
     const SPEC_PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const EXISTING_DIRECTORY_MODE: u32 = 0o755;
+
+    type DirectoryUnderRoot = fn(&Path) -> PathBuf;
     const MODE_BITS: u32 = 0o777;
 
     fn handle(text: &str) -> Handle {
@@ -448,19 +493,6 @@ mod tests {
 
     fn scratch_root(test_name: &str) -> ScratchDirectory {
         scratch_directory("dirs", test_name)
-    }
-
-    fn scratch_environment(root: &Path) -> impl Fn(&str) -> Option<OsString> {
-        let base = |name: &str| root.join(name).into_os_string();
-        let config = base("config");
-        let data = base("data");
-        let runtime = base("runtime");
-        move |name| match name {
-            CONFIG_HOME_VARIABLE => Some(config.clone()),
-            DATA_HOME_VARIABLE => Some(data.clone()),
-            RUNTIME_DIRECTORY_VARIABLE => Some(runtime.clone()),
-            _ => None,
-        }
     }
 
     fn mode_of(path: &Path) -> u32 {
@@ -722,11 +754,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            mode_of(&root.join("config/estafette")),
+            mode_of(&config_directory_under(&root)),
             SPEC_PRIVATE_DIRECTORY_MODE
         );
         assert_eq!(
-            mode_of(&root.join("data/estafette")),
+            mode_of(&data_directory_under(&root)),
             SPEC_PRIVATE_DIRECTORY_MODE
         );
         let runtime_directory = directories
@@ -736,26 +768,23 @@ mod tests {
             .to_path_buf();
         assert_eq!(mode_of(&runtime_directory), SPEC_PRIVATE_DIRECTORY_MODE);
         let user_id = filesystem_of_this_process()
-            .owner_user_id(&root.join("config/estafette"))
+            .owner_user_id(&config_directory_under(&root))
             .unwrap();
-        assert_eq!(
-            runtime_directory,
-            root.join(format!("runtime/estafette-{user_id}"))
-        );
+        assert_eq!(runtime_directory, runtime_directory_under(&root, user_id));
     }
 
     #[test]
     fn existing_private_directories_are_used_as_they_are_spec_3_3() {
         let root = scratch_root("existing");
-        let config = root.join("config/estafette");
+        let config = config_directory_under(&root);
         let user_id = {
             fs::create_dir_all(&config).unwrap();
             filesystem_of_this_process().owner_user_id(&config).unwrap()
         };
         let existing = [
             config,
-            root.join("data/estafette"),
-            root.join(format!("runtime/estafette-{user_id}")),
+            data_directory_under(&root),
+            runtime_directory_under(&root, user_id),
         ];
         for directory in &existing {
             fs::create_dir_all(directory).unwrap();
@@ -779,9 +808,13 @@ mod tests {
     #[test]
     fn every_existing_config_and_data_base_directory_granting_access_beyond_its_owner_is_refused_and_keeps_its_mode()
      {
-        for base in ["config/estafette", "data/estafette"] {
-            let root = scratch_root(&format!("loose-{}", base.replace('/', "-")));
-            let loose = root.join(base);
+        let base_directories_under: [(&str, DirectoryUnderRoot); 2] = [
+            ("config", config_directory_under),
+            ("data", data_directory_under),
+        ];
+        for (label, base_directory_under) in base_directories_under {
+            let root = scratch_root(&format!("loose-{label}"));
+            let loose = base_directory_under(&root);
             fs::create_dir_all(&loose).unwrap();
             fs::set_permissions(&loose, fs::Permissions::from_mode(EXISTING_DIRECTORY_MODE))
                 .unwrap();
@@ -829,8 +862,8 @@ mod tests {
     #[test]
     fn a_file_in_place_of_the_base_directory_itself_is_refused_naming_the_path_spec_3_3() {
         let root = scratch_root("blocked-leaf");
-        fs::create_dir_all(root.join("config")).unwrap();
-        fs::write(root.join("config/estafette"), b"").unwrap();
+        fs::create_dir_all(root.join(CONFIG_BASE_UNDER_ROOT)).unwrap();
+        fs::write(config_directory_under(&root), b"").unwrap();
         let failure = Directories::establish(
             scratch_environment(&root),
             &filesystem_of_this_process(),
@@ -840,7 +873,7 @@ mod tests {
         assert!(matches!(failure, DirectoriesError::CreationFailed { .. }));
         assert!(failure.to_string().starts_with(&format!(
             "cannot create {}",
-            root.join("config/estafette").display()
+            config_directory_under(&root).display()
         )));
     }
 
@@ -875,7 +908,7 @@ mod tests {
     #[test]
     fn a_file_in_place_of_a_directory_is_refused_naming_the_path_spec_3_3() {
         let root = scratch_root("blocked");
-        fs::write(root.join("config"), b"").unwrap();
+        fs::write(root.join(CONFIG_BASE_UNDER_ROOT), b"").unwrap();
         let failure = Directories::establish(
             scratch_environment(&root),
             &filesystem_of_this_process(),
@@ -884,7 +917,7 @@ mod tests {
         .unwrap_err();
         assert!(failure.to_string().starts_with(&format!(
             "cannot create {}",
-            root.join("config/estafette").display()
+            config_directory_under(&root).display()
         )));
     }
 }
