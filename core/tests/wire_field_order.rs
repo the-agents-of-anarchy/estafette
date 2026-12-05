@@ -11,8 +11,12 @@ const IPV4_VARIANT_TAG: u8 = 0;
 const FALSE_FLAG: u8 = 0;
 const TRUE_FLAG: u8 = 1;
 const SOME_TAG: u8 = 1;
-const ONE_ENTRY: u8 = 1;
-const TWO_ENTRIES: u8 = 2;
+const PUBLIC_KEY_COUNT: u8 = 1;
+const RELAY_COUNT: u8 = 2;
+const DIRECT_ADDRESS_COUNT: u8 = 2;
+const RELAY_NAME_LENGTH: u8 = 2;
+const HANDLE_LENGTH: u8 = 2;
+const REASON_LENGTH: u8 = 1;
 const PINNED_MAC_BYTE: u8 = 0xA1;
 const PINNED_ID_BYTE: u8 = 0xE6;
 const PINNED_PUBLIC_BYTE: u8 = 0x09;
@@ -35,13 +39,13 @@ fn pinned_addr() -> Addr {
 }
 
 fn pinned_addr_bytes() -> Vec<u8> {
-    let relay = |numeral: u8| [TWO_ENTRIES, b'r', numeral];
+    let relay = |numeral: u8| [RELAY_NAME_LENGTH, b'r', numeral];
     let direct = |octets: [u8; 4], port: u8| [&[IPV4_VARIANT_TAG][..], &octets, &[port]].concat();
     [
-        &[TWO_ENTRIES][..],
+        &[RELAY_COUNT][..],
         &relay(b'1'),
         &relay(b'2'),
-        &[TWO_ENTRIES],
+        &[DIRECT_ADDRESS_COUNT],
         &direct(FIRST_DIRECT_OCTETS, FIRST_DIRECT_PORT),
         &direct(SECOND_DIRECT_OCTETS, SECOND_DIRECT_PORT),
     ]
@@ -50,8 +54,8 @@ fn pinned_addr_bytes() -> Vec<u8> {
 
 fn introduction_bytes() -> Vec<u8> {
     [
-        &[SOME_TAG, TWO_ENTRIES, b'a', b'b'][..],
-        &[ONE_ENTRY, PINNED_PUBLIC_BYTE, TRUE_FLAG],
+        &[SOME_TAG, HANDLE_LENGTH, b'a', b'b'][..],
+        &[PUBLIC_KEY_COUNT, PINNED_PUBLIC_BYTE, TRUE_FLAG],
         &pinned_addr_bytes(),
         &[PINNED_MAC_BYTE; MAC_LEN],
     ]
@@ -116,7 +120,7 @@ fn spec_3_6_a_refusing_message_ack_carries_its_id_accepted_flag_attached_flag_an
         [
             &[MESSAGE_ACK_VARIANT_TAG, SPEC_PROTOCOL_VERSION][..],
             &[PINNED_ID_BYTE; SPEC_MESSAGE_ID_BYTES],
-            &[FALSE_FLAG, TRUE_FLAG, SOME_TAG, ONE_ENTRY, b'r'],
+            &[FALSE_FLAG, TRUE_FLAG, SOME_TAG, REASON_LENGTH, b'r'],
         ]
         .concat()
     );
