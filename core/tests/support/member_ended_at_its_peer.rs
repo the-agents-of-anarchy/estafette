@@ -5,6 +5,7 @@ use serde_json::json;
 use crate::mcp_server::{McpServer, SEND_TOOL, UNREACHABLE_CODE, gone};
 use crate::member_events::MemberEvents;
 use crate::message_body::BODY;
+use crate::trace_reader::TraceLine;
 
 /// Spec 3.15 test 4: a member lists a peer that stopped cleanly gone within this long.
 const SPEC_GONE_WITHIN: Duration = Duration::from_millis(1000);
@@ -41,13 +42,16 @@ pub fn wait_for_input_ended(events: &MemberEvents) {
     events.wait_until(
         INPUT_ENDED_EVENT,
         EVENTS_OF_AN_ENDED_MEMBER_WITHIN,
-        |lines| {
-            lines
-                .iter()
-                .any(|line| line.event == INPUT_ENDED_EVENT)
-                .then_some(())
-        },
+        |lines| input_ended_line_number(&lines).map(drop),
     );
+}
+
+/// The number of the first line that records the end of the member's standard input.
+fn input_ended_line_number(lines: &[TraceLine]) -> Option<u64> {
+    lines
+        .iter()
+        .find(|line| line.event == INPUT_ENDED_EVENT)
+        .map(|line| line.n)
 }
 
 /// Requires the member's events to hold its answer of the send tool after the end of its input, blaming the test's own setup when a recipient that held the call unanswered let it be answered first.
@@ -57,7 +61,7 @@ pub fn assert_send_answered_after_input_ended(events: &MemberEvents) {
         &format!("{TOOL_ANSWERED_EVENT} of {SEND_TOOL} and {INPUT_ENDED_EVENT}"),
         EVENTS_OF_AN_ENDED_MEMBER_WITHIN,
         |lines| {
-            let input_ended = lines.iter().find(|line| line.event == INPUT_ENDED_EVENT)?.n;
+            let input_ended = input_ended_line_number(&lines)?;
             let answered = lines
                 .iter()
                 .find(|line| {
