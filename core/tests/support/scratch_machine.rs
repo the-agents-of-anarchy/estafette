@@ -1228,7 +1228,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_3_a_member_spawned_before_any_card_is_created_leaves_its_data_directory_private() {
+    fn harness_a_server_spawned_before_any_card_is_created_leaves_its_data_directory_private() {
         let machine = ScratchMachine::fresh(
             "member-first",
             NETWORK,
