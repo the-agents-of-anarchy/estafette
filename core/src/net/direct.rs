@@ -181,29 +181,6 @@ impl HeldConnections {
         self.transport.record(event(&self.transport));
     }
 
-    /// Each connection to or from the card the register holds with whether this process dialed or accepted it, none once it closed, and whether it reports a path iroh selected, in the order held.
-    #[cfg(test)]
-    pub(crate) fn selected_path_reported_by_each_held_of(
-        &self,
-        card: wire::PublicKey,
-    ) -> Vec<(ConnectionId, Option<Direction>, bool)> {
-        self.held()
-            .get(&card)
-            .into_iter()
-            .flat_map(|of_card| &of_card.connections)
-            .map(|held_connection| {
-                (
-                    held_connection.id,
-                    held_connection
-                        .connection
-                        .upgrade()
-                        .map(|live| Direction::of(live.side())),
-                    held_connection.reports_a_selected_path(),
-                )
-            })
-            .collect()
-    }
-
     /// Holds a connection the gate just let through and follows what it hears until it closes, keeping it no more alive than its users do.
     pub(crate) fn hold(&self, connection: &Connection) {
         let card = wire::PublicKey::from(connection.remote_id());
@@ -3469,15 +3446,43 @@ pub(crate) mod tests {
 
     const SETTLED_WAIT: Duration = Duration::from_secs(5);
 
+    /// What a test reads of one connection a register holds.
+    pub struct HeldConnectionFacts {
+        pub id: ConnectionId,
+        /// Whether this process dialed or accepted it, none once it closed.
+        pub direction: Option<Direction>,
+        pub reports_a_selected_path: bool,
+    }
+
+    impl HeldConnections {
+        /// The facts of each connection to or from the card the register holds, in the order held.
+        #[must_use]
+        pub fn held_connection_facts_of(&self, card: wire::PublicKey) -> Vec<HeldConnectionFacts> {
+            self.held()
+                .get(&card)
+                .into_iter()
+                .flat_map(|of_card| &of_card.connections)
+                .map(|held_connection| HeldConnectionFacts {
+                    id: held_connection.id,
+                    direction: held_connection
+                        .connection
+                        .upgrade()
+                        .map(|live| Direction::of(live.side())),
+                    reports_a_selected_path: held_connection.reports_a_selected_path(),
+                })
+                .collect()
+        }
+    }
+
     /// Whether each connection to or from the card the register holds reports a path iroh selected, in the order held.
     fn selected_path_reported_by_each_held_of(
         register: &HeldConnections,
         card: wire::PublicKey,
     ) -> Vec<bool> {
         register
-            .selected_path_reported_by_each_held_of(card)
+            .held_connection_facts_of(card)
             .into_iter()
-            .map(|(_, _, reports_a_selected_path)| reports_a_selected_path)
+            .map(|held| held.reports_a_selected_path)
             .collect()
     }
 
