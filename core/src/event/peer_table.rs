@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::short_id::ShortId;
 use super::{AreaEvent, CAUSE_FIELD, EventFields, HANDLE_FIELD, STATUS_FIELD, TO_FIELD};
 use crate::handle::{AnnouncedHandle, LocalHandle};
-use crate::peers::{ContactSucceeded, FailedContactKind, Status, TableCause, TableChange};
+use crate::peers::{ContactSucceeded, FailedContactKind, TableCause, TableChange};
 use crate::wire;
 
 const REQUESTED_FIELD: &str = "requested";
@@ -46,18 +46,21 @@ pub enum PeerTableEvent {
     EntryCreated {
         entry: NamedEntry,
         requested: AnnouncedHandle,
-        status: Status,
-        cause: TableCause,
+        status: &'static str,
+        cause: &'static str,
     },
     /// An entry's status moved.
     EntryChanged {
         entry: NamedEntry,
-        from: Status,
-        to: Status,
-        cause: TableCause,
+        from: &'static str,
+        to: &'static str,
+        cause: &'static str,
     },
     /// An entry was removed once its time ran out.
-    EntryRemoved { entry: NamedEntry, status: Status },
+    EntryRemoved {
+        entry: NamedEntry,
+        status: &'static str,
+    },
     /// This node's own handle was assigned for the one it requested.
     OwnHandleAssigned {
         requested: AnnouncedHandle,
@@ -75,7 +78,7 @@ pub enum PeerTableEvent {
 impl PeerTableEvent {
     /// The event of one change the table made.
     #[must_use]
-    pub fn of_change(change: TableChange) -> Self {
+    pub(crate) fn of_change(change: TableChange) -> Self {
         match change {
             TableChange::Created {
                 card,
@@ -86,8 +89,8 @@ impl PeerTableEvent {
             } => Self::EntryCreated {
                 entry: named(&card, handle),
                 requested,
-                status,
-                cause,
+                status: status.wire_word(),
+                cause: cause_name(cause),
             },
             TableChange::Moved {
                 card,
@@ -97,9 +100,9 @@ impl PeerTableEvent {
                 cause,
             } => Self::EntryChanged {
                 entry: named(&card, handle),
-                from,
-                to,
-                cause,
+                from: from.wire_word(),
+                to: to.wire_word(),
+                cause: cause_name(cause),
             },
             TableChange::Removed {
                 card,
@@ -107,7 +110,7 @@ impl PeerTableEvent {
                 status,
             } => Self::EntryRemoved {
                 entry: named(&card, handle),
-                status,
+                status: status.wire_word(),
             },
             TableChange::OwnHandleAssigned { requested, handle } => {
                 Self::OwnHandleAssigned { requested, handle }
@@ -191,8 +194,8 @@ impl AreaEvent for PeerTableEvent {
                 let mut fields = entry.fields();
                 fields.extend([
                     (REQUESTED_FIELD, Value::from(requested.as_str())),
-                    (STATUS_FIELD, Value::from(status.wire_word())),
-                    (CAUSE_FIELD, Value::from(cause_name(*cause))),
+                    (STATUS_FIELD, Value::from(*status)),
+                    (CAUSE_FIELD, Value::from(*cause)),
                 ]);
                 fields
             }
@@ -204,16 +207,16 @@ impl AreaEvent for PeerTableEvent {
             } => {
                 let mut fields = entry.fields();
                 fields.extend([
-                    (FROM_FIELD, Value::from(from.wire_word())),
-                    (TO_FIELD, Value::from(to.wire_word())),
-                    (CAUSE_FIELD, Value::from(cause_name(*cause))),
+                    (FROM_FIELD, Value::from(*from)),
+                    (TO_FIELD, Value::from(*to)),
+                    (CAUSE_FIELD, Value::from(*cause)),
                 ]);
                 fields
             }
             Self::EntryRemoved { entry, status } => {
                 let mut fields = entry.fields();
                 fields.extend([
-                    (STATUS_FIELD, Value::from(status.wire_word())),
+                    (STATUS_FIELD, Value::from(*status)),
                     (CAUSE_FIELD, Value::from(EXPIRY_CAUSE_WORD)),
                 ]);
                 fields
@@ -248,6 +251,7 @@ impl AreaEvent for PeerTableEvent {
 mod tests {
     use super::*;
     use crate::event::{Event, EventName, write_run_record};
+    use crate::peers::Status;
 
     const PEER_ID: wire::PublicKey = wire::PublicKey::from_bytes([
         0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
