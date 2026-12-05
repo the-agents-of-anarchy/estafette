@@ -1148,6 +1148,11 @@ mod tests {
         }
     }
 
+    /// The filesystem as the user of this test process uses it.
+    fn filesystem_of_this_process() -> OperatingSystemFilesystem {
+        OperatingSystemFilesystem::of_this_process().unwrap()
+    }
+
     /// A scratch root for the test, removed when the guard drops, and the environment naming its three base directories.
     fn scratch_environment(prefix: &str) -> (ScratchRoot, impl Fn(&str) -> Option<OsString>) {
         const CONFIG_HOME_UNDER_ROOT: &str = "c";
@@ -1474,7 +1479,7 @@ mod tests {
             Command::Observer(observer),
             environment,
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
@@ -1597,7 +1602,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             io::sink(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds::SPEC,
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
@@ -1651,7 +1656,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
                     drain: Duration::ZERO,
@@ -1860,7 +1865,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
                     drain: STOP_REPORTED_WITHIN,
@@ -1904,7 +1909,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
                     drain: STOP_REPORTED_WITHIN,
@@ -1945,7 +1950,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
                     drain: STOP_REPORTED_WITHIN,
@@ -1989,7 +1994,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
                     drain: STOP_REPORTED_WITHIN,
@@ -2030,7 +2035,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
                     drain: STOP_REPORTED_WITHIN,
@@ -2071,7 +2076,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
                     drain: STOP_REPORTED_WITHIN,
@@ -2112,7 +2117,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
                 install_iroh_lines: iroh_lines::install,
@@ -2173,7 +2178,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             io::sink(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
@@ -2226,7 +2231,7 @@ mod tests {
         let trace = start_trace(
             Tracing::Debug,
             &environment,
-            OperatingSystemFilesystem::of_this_process().unwrap(),
+            filesystem_of_this_process(),
             &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
             TraceBounds::SPEC,
         )
@@ -2269,7 +2274,7 @@ mod tests {
         let trace = start_trace(
             Tracing::Debug,
             &environment,
-            OperatingSystemFilesystem::of_this_process().unwrap(),
+            filesystem_of_this_process(),
             &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
             TraceBounds::SPEC,
         )
@@ -2382,7 +2387,7 @@ mod tests {
                         .command,
                     &environment,
                     ProcessSetup {
-                        filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                        filesystem: filesystem_of_this_process(),
                         effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                         bounds: TraceBounds::SPEC,
                         install_iroh_lines: IROH_LINES_LEFT_OUT,
@@ -2414,7 +2419,7 @@ mod tests {
                 CardsDirectoryOverride::Offered(None),
                 io::sink(),
                 ProcessSetup {
-                    filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                    filesystem: filesystem_of_this_process(),
                     effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                     bounds: TraceBounds::SPEC,
                     install_iroh_lines: IROH_LINES_LEFT_OUT,
@@ -2451,18 +2456,8 @@ mod tests {
     fn spec_3_14_run_infrastructure_without_a_certificate_prints_the_host_line_and_exits_1() {
         const SCRATCH_PREFIX: &str = "estafette-infra-main";
         const SECRET_SEED_BYTE: u8 = 3;
-        let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            SCRATCH_PREFIX,
-        )
-        .unwrap();
-        let base = root.clone();
-        let environment = move |name: &str| match name {
-            CONFIG_HOME_VARIABLE => Some(base.join("c").into_os_string()),
-            DATA_HOME_VARIABLE => Some(base.join("d").into_os_string()),
-            RUNTIME_DIRECTORY_VARIABLE => Some(base.join("r").into_os_string()),
-            _ => None,
-        };
+        let (_scratch_removed_when_the_test_ends, environment) =
+            scratch_environment(SCRATCH_PREFIX);
         let created = EstafetteArguments::try_parse_from(["estafette", "network", "create", "lab"])
             .unwrap()
             .command;
@@ -2471,14 +2466,14 @@ mod tests {
         };
         let directories = Directories::establish(
             &environment,
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &filesystem_of_this_process(),
             CardsDirectoryOverride::Offered(None),
         )
         .unwrap();
         network::run(
             &command,
             &directories,
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &filesystem_of_this_process(),
             |bytes| *bytes = [SECRET_SEED_BYTE; KEY_LEN],
             SECONDS_AFTER_EPOCH,
             &mut Vec::new(),
@@ -2506,7 +2501,7 @@ mod tests {
             &mut printed,
             recorded.clone(),
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
@@ -2524,7 +2519,6 @@ mod tests {
                 .unwrap()
                 .contains("holds no certificate")
         );
-        crate::remove_scratch::remove_scratch(&root).unwrap();
     }
 
     const CARDS_DIRECTORY_VARIABLE_NAME: &str = "ESTAFETTE_CARDS_DIR";
@@ -2532,23 +2526,15 @@ mod tests {
     /// Runs the command line on a scratch machine and returns the environment variable names the process looked up.
     fn variables_looked_up_by(arguments: &[&str]) -> Vec<String> {
         const SCRATCH_PREFIX: &str = "estafette-variables-looked-up";
-        let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            SCRATCH_PREFIX,
-        )
-        .unwrap();
-        let _scratch_removed_when_the_test_ends = ScratchRoot(root.clone());
+        let (scratch, scratch_variables) = scratch_environment(SCRATCH_PREFIX);
         let looked_up = Mutex::new(Vec::new());
         let environment = |name: &str| {
             looked_up.lock().unwrap().push(name.to_owned());
             match name {
-                "XDG_CONFIG_HOME" => Some(root.join("c").into_os_string()),
-                "XDG_DATA_HOME" => Some(root.join("d").into_os_string()),
-                "XDG_RUNTIME_DIR" => Some(root.join("r").into_os_string()),
                 CARDS_DIRECTORY_VARIABLE_NAME => {
-                    Some(root.join("cards-that-refuse").into_os_string())
+                    Some(scratch.0.join("cards-that-refuse").into_os_string())
                 }
-                _ => None,
+                _ => scratch_variables(name),
             }
         };
         let command = EstafetteArguments::try_parse_from(arguments)
@@ -2559,7 +2545,7 @@ mod tests {
             command,
             environment,
             ProcessSetup {
-                filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+                filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
                 install_iroh_lines: IROH_LINES_LEFT_OUT,
