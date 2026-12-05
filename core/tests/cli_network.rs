@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "common/bounded_command.rs"]
+mod bounded_command;
+#[cfg(test)]
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[path = "common/this_process_directory.rs"]
@@ -11,7 +14,9 @@ mod network_commands {
     use std::io;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Output};
+    use std::process::{Command, Output, Stdio};
+
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 
     use data_encoding::HEXLOWER;
     use estafette::cli::cards::FileTextReader;
@@ -66,16 +71,21 @@ mod network_commands {
         }
 
         fn run(&self, arguments: &[&str]) -> Output {
-            self.command(arguments).output().unwrap()
+            self.command(arguments)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
         }
 
         fn run_with_standard_output_closed(&self, arguments: &[&str]) -> Output {
             let (closed_reader, standard_output) = io::pipe().unwrap();
             drop(closed_reader);
-            self.command(arguments)
+            let child = self
+                .command(arguments)
                 .stdout(standard_output)
-                .output()
-                .unwrap()
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap()
         }
 
         fn networks_directory(&self) -> PathBuf {

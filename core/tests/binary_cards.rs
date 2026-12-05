@@ -8,9 +8,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[path = "common/bounded_command.rs"]
+mod bounded_command;
 mod common;
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
+
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
@@ -63,7 +67,7 @@ fn run_binary_under_umask(root: &Path, umask: &str, arguments: &[&str]) -> io::R
     command_in_scratch_environment("sh", root)
         .args(["-c", &format!("umask {umask}; exec \"$0\" \"$@\""), BINARY])
         .args(arguments)
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
 }
 
 fn stderr_text(output: &Output) -> String {
@@ -85,7 +89,7 @@ fn mode_of(path: &Path) -> io::Result<u32> {
 fn run_binary(root: &Path, arguments: &[&str]) -> io::Result<Output> {
     command_in_scratch_environment(BINARY, root)
         .args(arguments)
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
 }
 
 #[test]
@@ -647,7 +651,7 @@ fn binary_doctor_reads_the_cards_of_the_cards_dir_flag_over_the_variable_of_spec
     let diagnosed = command_in_scratch_environment(BINARY, &root)
         .args(["doctor", NETWORK, "--cards-dir", flagged.to_str().unwrap()])
         .env(CARDS_DIRECTORY_VARIABLE, &cardless)
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     let report = String::from_utf8(diagnosed.stdout).unwrap();
@@ -663,7 +667,7 @@ fn binary_doctor_reads_the_cards_of_the_cards_dir_variable_without_the_flag_of_s
     let diagnosed = command_in_scratch_environment(BINARY, &root)
         .args(["doctor", NETWORK])
         .env(CARDS_DIRECTORY_VARIABLE, &variable_directory)
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     let report = String::from_utf8(diagnosed.stdout).unwrap();
@@ -1105,7 +1109,7 @@ fn binary_refuses_to_start_when_it_cannot_make_a_pipe_to_learn_its_user_runtime_
             "list-cards",
             NETWORK,
         ])
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     assert_eq!(listed.status.code(), Some(1), "{}", stderr_text(&listed));
@@ -1127,7 +1131,7 @@ fn run_binary_with_temporary_directory(
     command_in_scratch_environment(BINARY, root)
         .args(arguments)
         .env("TMPDIR", temporary_directory)
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
 }
 
 #[test]

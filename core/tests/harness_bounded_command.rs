@@ -1,11 +1,14 @@
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
+#[path = "common/bounded_lines.rs"]
+mod bounded_lines;
 
 use std::io::{self, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use bounded_lines::first_lines_within;
 
 /// The shell the tests' commands run in.
 const SHELL: &str = "sh";
@@ -19,6 +22,12 @@ const READ_INPUT: &str = "read -r line";
 const CLOSE_OUTPUT_THEN_READ_INPUT: &str = "exec >&- 2>&-; read -r line";
 /// A bound a child that closed its output and never exits runs out of, far above a shell's start.
 const EXIT_BOUND: Duration = Duration::from_secs(2);
+/// A script that writes two lines and exits.
+const WRITES_TWO_LINES: &str = "echo one; echo two";
+/// A script that writes one line, then reads a standard input the test holds open.
+const WRITES_ONE_LINE_THEN_READS_INPUT: &str = "echo one; read -r line";
+/// A bound a pipe that stays open runs out of before the test could tell, far above a shell's first line.
+const LINE_BOUND: Duration = Duration::from_secs(2);
 /// A bound a process that never exits runs out of at once.
 const RUNS_OUT_AT_ONCE: Duration = Duration::from_millis(1);
 
@@ -86,4 +95,38 @@ fn harness_a_child_that_closes_its_output_and_outlives_the_bound_fails_naming_it
         format!("process {child_id} had not exited within {EXIT_BOUND:?}")
     );
     require_ended_by_the_failure(held_by_the_test);
+}
+
+#[test]
+fn harness_the_first_lines_of_a_pipe_come_back_with_their_line_ends_at_most_the_count() {
+    let (mut child, held_by_the_test) = shell_reading_a_held_input(WRITES_TWO_LINES).unwrap();
+
+    let first = first_lines_within(child.stdout.take().unwrap(), 1, COMMAND_ENDS_WITHIN).unwrap();
+
+    assert_eq!(first, ["one\n"]);
+    drop(held_by_the_test);
+}
+
+#[test]
+fn harness_a_pipe_that_closes_short_of_the_count_gives_the_lines_it_wrote() {
+    let (mut child, held_by_the_test) = shell_reading_a_held_input(WRITES_TWO_LINES).unwrap();
+
+    let all = first_lines_within(child.stdout.take().unwrap(), 5, COMMAND_ENDS_WITHIN).unwrap();
+
+    assert_eq!(all, ["one\n", "two\n"]);
+    drop(held_by_the_test);
+}
+
+#[test]
+fn harness_a_pipe_that_stays_open_short_of_the_count_fails_naming_the_count_and_the_bound() {
+    let (mut child, held_by_the_test) =
+        shell_reading_a_held_input(WRITES_ONE_LINE_THEN_READS_INPUT).unwrap();
+
+    let failure = first_lines_within(child.stdout.take().unwrap(), 2, LINE_BOUND).unwrap_err();
+
+    assert_eq!(
+        failure.to_string(),
+        format!("the pipe had not written 2 lines nor closed within {LINE_BOUND:?}")
+    );
+    drop(held_by_the_test);
 }

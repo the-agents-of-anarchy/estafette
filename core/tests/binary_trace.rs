@@ -1,4 +1,10 @@
 #[cfg(test)]
+#[path = "common/bounded_command.rs"]
+mod bounded_command;
+#[cfg(test)]
+#[path = "common/bounded_lines.rs"]
+mod bounded_lines;
+#[cfg(test)]
 #[path = "support/file_growth.rs"]
 mod file_growth;
 #[cfg(test)]
@@ -22,11 +28,13 @@ mod whole_trace_lines;
 mod observability {
     use std::fmt::Write as _;
     use std::fs;
-    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::io::{self, ErrorKind, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Output, Stdio};
+    use std::process::{Child, Command, Output, Stdio};
 
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+    use super::bounded_lines::first_lines_within;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::trace_files::{
@@ -114,7 +122,7 @@ mod observability {
         .unwrap();
         let created = binary(&root)
             .args(["network", "create", NETWORK])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         assert!(created.status.success(), "{created:?}");
         root
@@ -129,6 +137,21 @@ mod observability {
             .env("XDG_DATA_HOME", root.join(DATA_HOME))
             .env("XDG_RUNTIME_DIR", root.join(RUNTIME_DIRECTORY));
         command
+    }
+
+    /// Kills and reaps the child and fails the test with the failure when the result is one, else the value.
+    fn ended_when_it_fails<Value>(child: &mut Child, result: io::Result<Value>) -> Value {
+        result.unwrap_or_else(|failure| {
+            drop(child.kill());
+            drop(child.wait());
+            panic!("{failure}")
+        })
+    }
+
+    /// The first line the child writes to standard output, the child ended and the test failed when it writes none within the bound.
+    fn first_line_of_the_answers(child: &mut Child) -> String {
+        let lines = first_lines_within(child.stdout.take().unwrap(), 1, COMMAND_ENDS_WITHIN);
+        ended_when_it_fails(child, lines).pop().unwrap_or_default()
     }
 
     /// Runs the binary with `input` on its standard input until it exits, a binary that exits before reading it all not failing the run.
@@ -147,7 +170,7 @@ mod observability {
                 "writing the input failed other than by the binary exiting unread"
             );
         }
-        child.wait_with_output().unwrap()
+        wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap()
     }
 
     /// The mode bits of a path.
@@ -199,7 +222,7 @@ mod observability {
             .env("XDG_DATA_HOME", root.join(DATA_HOME))
             .env("XDG_RUNTIME_DIR", root.join(RUNTIME_DIRECTORY))
             .stdin(Stdio::null())
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert!(output.status.success(), "{output:?}");
@@ -228,7 +251,7 @@ mod observability {
                 .env("XDG_DATA_HOME", &fresh_data_home)
                 .env("XDG_RUNTIME_DIR", root.join(RUNTIME_DIRECTORY))
                 .stdin(Stdio::null())
-                .output()
+                .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap();
 
             assert!(output.status.success(), "umask {umask}: {output:?}");
@@ -339,7 +362,7 @@ mod observability {
 
         let sent = binary(&root)
             .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert_eq!(sent.status.code(), Some(1));
@@ -370,7 +393,7 @@ mod observability {
 
         let sent = binary(&root)
             .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         let handshake = run_with_input(&root, &["mcp", NETWORK], NOT_JSON);
 
@@ -378,7 +401,7 @@ mod observability {
         assert!(handshake.status.success(), "{handshake:?}");
         let listed = binary(&root)
             .args(["list-cards", NETWORK])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         let operator_id = String::from_utf8(listed.stdout)
             .unwrap()
@@ -459,12 +482,9 @@ mod observability {
             .unwrap();
         let mut input = child.stdin.take().unwrap();
         input.write_all(INITIALIZE_REQUEST.as_bytes()).unwrap();
-        let mut response = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut response)
-            .unwrap();
+        let response = first_line_of_the_answers(&mut child);
         drop(input);
-        let initialized = child.wait_with_output().unwrap();
+        let initialized = wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap();
 
         assert_eq!(refused.status.code(), Some(0));
         assert_eq!(refused.stdout, Vec::<u8>::new());
@@ -487,7 +507,7 @@ mod observability {
 
         let output = binary(&root)
             .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY, NO_DEBUG])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert_eq!(output.status.code(), Some(1));
@@ -565,12 +585,12 @@ mod observability {
         let traced = binary(&traced_root)
             .envs(LOOKALIKE_SWITCHES_OFF)
             .args(["mcp", NETWORK])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         let untraced = binary(&untraced_root)
             .envs(LOOKALIKE_SWITCHES_ON)
             .args(["mcp", NETWORK, NO_DEBUG])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert!(traced.status.success(), "{traced:?}");
@@ -602,7 +622,7 @@ mod observability {
 
         let output = binary(&root)
             .args(["mcp", NETWORK, NO_DEBUG])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -627,12 +647,9 @@ mod observability {
             .unwrap();
         let mut input = child.stdin.take().unwrap();
         input.write_all(INITIALIZE_REQUEST.as_bytes()).unwrap();
-        let mut response = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut response)
-            .unwrap();
+        let response = first_line_of_the_answers(&mut child);
         drop(input);
-        let initialized = child.wait_with_output().unwrap();
+        let initialized = wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap();
 
         assert_eq!(initialized.status.code(), Some(0));
         assert_eq!(response, BASE_INITIALIZE_RESPONSE);
@@ -655,7 +672,10 @@ mod observability {
             (&["network", "show-invitation", NETWORK], 1),
             (&["network", "add-host", NETWORK, "not a host line"], 2),
         ] {
-            let ran = binary(&root).args(arguments).output().unwrap();
+            let ran = binary(&root)
+                .args(arguments)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap();
             assert_eq!(ran.status.code(), Some(exit_code), "{arguments:?}: {ran:?}");
         }
 
@@ -670,7 +690,7 @@ mod observability {
         for _start in 0..2 {
             let sent = binary(&root)
                 .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
-                .output()
+                .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap();
             assert_eq!(sent.status.code(), Some(1), "{sent:?}");
         }
@@ -729,11 +749,12 @@ mod observability {
             .unwrap();
         }
         input.write_all(requests.as_bytes()).unwrap();
-        let answers = BufReader::new(child.stdout.take().unwrap())
-            .lines()
-            .map_while(Result::ok)
-            .take(KILLED_AFTER_ANSWERS + 1)
-            .count();
+        let answered = first_lines_within(
+            child.stdout.take().unwrap(),
+            KILLED_AFTER_ANSWERS + 1,
+            COMMAND_ENDS_WITHIN,
+        );
+        let answers = ended_when_it_fails(&mut child, answered).len();
         let (events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
         let waited_for_whole_lines = [&events, &raw].map(|path| wait_for_a_whole_line(path));
 
@@ -774,7 +795,7 @@ mod observability {
 
         let sent = binary(&root)
             .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert_eq!(sent.status.code(), Some(1));
