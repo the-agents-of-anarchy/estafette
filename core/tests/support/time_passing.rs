@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::member_events::{COUNTERS_EVENT, MemberEvents};
-use crate::trace_reader::WallMs;
+use crate::trace_reader::{TraceLine, WallMs};
 
 /// The longest a running node goes without a counters snapshot: one every 60 s, and one at each rebind, which starts the 60 s afresh (spec/observability.md decisions 9 and 13).
 const SPEC_COUNTERS_INTERVAL: Duration = Duration::from_secs(60);
@@ -31,8 +31,13 @@ pub fn wait_for_time_to_pass(events: &MemberEvents, since: WallMs, span: Duratio
         |lines| {
             lines
                 .iter()
-                .any(|line| line.event == COUNTERS_EVENT && line.wall_ms >= due)
+                .any(|line| is_counters_snapshot_at_or_after(line, due))
                 .then_some(())
         },
     );
+}
+
+/// Whether the events line is a counters snapshot written at or after the wall-clock instant.
+pub fn is_counters_snapshot_at_or_after(line: &TraceLine, instant: WallMs) -> bool {
+    line.event == COUNTERS_EVENT && line.wall_ms >= instant
 }

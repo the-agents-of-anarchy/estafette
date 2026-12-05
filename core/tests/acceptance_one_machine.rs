@@ -14,6 +14,9 @@ mod held_connections_of_a_dialer;
 #[path = "support/inbox_client.rs"]
 mod inbox_client;
 #[cfg(test)]
+#[path = "support/judges_of_trace_lines.rs"]
+mod judges_of_trace_lines;
+#[cfg(test)]
 #[path = "one_machine/local_network.rs"]
 mod local_network;
 #[cfg(test)]
