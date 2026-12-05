@@ -12,6 +12,7 @@ const TOPIC_CONTEXT: &str = "messaging topic v1";
 const MAC_CONTEXT: &str = "messaging mac v1";
 const GATE_CONTEXT: &str = "messaging gate v1";
 
+/// Why a mac or a signature was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CryptoError {
     MacMismatch,
@@ -31,6 +32,7 @@ impl fmt::Display for CryptoError {
 
 impl std::error::Error for CryptoError {}
 
+/// The kinds of payload whose signature carries a domain prefix of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignedPayloadKind {
     Presence,
@@ -41,6 +43,7 @@ pub enum SignedPayloadKind {
 }
 
 impl SignedPayloadKind {
+    /// The bytes prefixed to the encoding of this kind before it is signed.
     const fn domain_prefix(self) -> &'static [u8] {
         match self {
             Self::Presence => b"estafette-presence-v1",
@@ -90,7 +93,7 @@ pub(crate) fn render_host_certificate(certificate: &Signature) -> String {
     HEXLOWER.encode(&certificate.to_bytes())
 }
 
-/// Reads a host certificate from 128 lowercase hexadecimal characters and an optional final newline.
+/// Reads a host certificate from `HOST_CERTIFICATE_HEX_CHARS` lowercase hexadecimal characters and an optional final newline.
 pub(crate) fn parse_host_certificate(text: &str) -> Option<Signature> {
     let digits = text.strip_suffix(CERTIFICATE_LINE_END).unwrap_or(text);
     let bytes: [u8; Signature::LENGTH] =
@@ -110,10 +113,12 @@ pub fn verify_host_certificate(
     verify_under_prefix(owner, HOST_CERTIFICATE_PREFIX, host.as_bytes(), certificate)
 }
 
+/// Signs the body under the domain prefix.
 fn sign_under_prefix(signer: &SecretKey, domain_prefix: &[u8], body: &[u8]) -> Signature {
     signer.sign(&[domain_prefix, body].concat())
 }
 
+/// Accepts the signature only when the signer made it over the prefix and the body.
 fn verify_under_prefix(
     signer: &PublicKey,
     domain_prefix: &[u8],
@@ -125,58 +130,71 @@ fn verify_under_prefix(
         .map_err(|_refusal| CryptoError::SignatureMismatch)
 }
 
+/// The secret that every member of a network holds and no outsider knows.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkSecret([u8; KEY_LEN]);
 
 impl NetworkSecret {
+    /// The secret made of these bytes.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
         Self(bytes)
     }
+
+    /// The bytes of the secret.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
         &self.0
     }
 }
 
+/// The key under which structures of the network are macked.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MacKey([u8; KEY_LEN]);
 
+/// The key that proves knowledge of the network secret at the gate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct GateKey([u8; KEY_LEN]);
 
 impl GateKey {
+    /// The bytes of the key.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
         &self.0
     }
 }
 
+/// The gossip topic of a network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopicId([u8; KEY_LEN]);
 
 impl TopicId {
+    /// The bytes of the topic id.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
         &self.0
     }
 }
 
+/// The keyed hash that shows a structure was made by a holder of the network secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mac([u8; MAC_LEN]);
 
 impl Mac {
+    /// The mac made of these bytes.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; MAC_LEN]) -> Self {
         Self(bytes)
     }
 
+    /// The bytes of the mac.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; MAC_LEN] {
         &self.0
     }
 }
 
+/// Implements `Debug` for each key type so that it names the type and prints no key byte.
 macro_rules! debug_without_key_bytes {
     ($($key_type:ident),*) => {$(
         impl fmt::Debug for $key_type {
@@ -189,6 +207,7 @@ macro_rules! debug_without_key_bytes {
 
 debug_without_key_bytes!(NetworkSecret, MacKey, GateKey, NetworkKeys);
 
+/// The topic id, mac key and gate key derived from one network secret.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NetworkKeys {
     topic_id: TopicId,
@@ -237,6 +256,7 @@ impl NetworkKeys {
         &self.gate_key
     }
 
+    /// The keyed hash of the encoding under the mac key.
     fn keyed_hash(&self, zeroed_encoding: &[u8]) -> blake3::Hash {
         blake3::keyed_hash(&self.mac_key.0, zeroed_encoding)
     }
@@ -310,11 +330,10 @@ mod tests {
     }
 
     const SIGNING_CASES: u64 = 16;
-    const BYTE_VALUES: u64 = 256;
     const ENCODING_BYTES: usize = 40;
 
     fn drawn_bytes<const LENGTH: usize>(draws: &mut Draws) -> [u8; LENGTH] {
-        [(); LENGTH].map(|()| u8::try_from(draws.below(BYTE_VALUES)).unwrap())
+        [(); LENGTH].map(|()| draws.byte())
     }
 
     fn drawn_secret_key(draws: &mut Draws) -> SecretKey {
@@ -341,6 +360,8 @@ mod tests {
         Infrastructure,
         PresenceRequest
     );
+
+    const HOST_CERTIFICATE_DOMAIN_PREFIX: &[u8] = b"estafette-host-cert-v1";
 
     const DOMAIN_PREFIXES: [(SignedPayloadKind, &[u8]); ALL_KINDS.len()] = [
         (SignedPayloadKind::Presence, b"estafette-presence-v1"),
@@ -426,7 +447,7 @@ mod tests {
 
             assert_eq!(
                 certificate,
-                owner.sign(&[b"estafette-host-cert-v1".as_slice(), host.as_bytes()].concat())
+                owner.sign(&[HOST_CERTIFICATE_DOMAIN_PREFIX, host.as_bytes()].concat())
             );
             assert_eq!(
                 verify_host_certificate(&owner.public(), &host, &certificate),
