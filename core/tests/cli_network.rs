@@ -6,6 +6,7 @@ mod this_process_directory;
 
 #[cfg(test)]
 mod network_commands {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io;
     use std::os::unix::fs::PermissionsExt;
@@ -421,53 +422,67 @@ mod network_commands {
         assert_eq!(hosts[0].origin, HostOrigin::Configured);
     }
 
-    /// Spec 3.13: joining an invitation that names one host id twice writes one entry for it, the later relay, with the hosts sorted by id.
+    /// The invitations of the duplicate-host test, each drawn from its index.
+    const DUPLICATE_HOST_INVITATIONS: u8 = 8;
+    /// The distinct hosts each invitation of the duplicate-host test names.
+    const HOSTS_PER_INVITATION: u8 = 3;
+    /// The gap between the key seeds of one invitation's hosts, odd so that both parities of seed occur among them.
+    const HOST_SEED_GAP: u8 = 17;
+
+    fn rendered_id_of(host: &HostAddr) -> String {
+        render_public_key(&PublicKey::from_bytes(host.id.as_bytes()).unwrap())
+    }
+
+    /// Spec 3.13: joining an invitation that names one host id twice writes one entry for it, the later relay, with the hosts sorted by id, whichever hosts the invitation repeats and in whatever order it names them.
     #[test]
     fn spec_3_13_joining_an_invitation_that_names_a_host_twice_writes_one_entry_for_it_sorted_by_id()
      {
-        let machine = Machine::fresh("join-duplicate-host");
-        let owner = wire::PublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
-        let later_in_order = host_address(9, "https://relay-three.example/");
-        let first_relay_of_twice = host_address(7, "https://relay-one.example/");
-        let second_relay_of_twice = host_address(7, "https://relay-two.example/");
-        let text = invitation_text(
-            owner,
-            vec![
-                later_in_order.clone(),
-                first_relay_of_twice,
-                second_relay_of_twice.clone(),
-            ],
-        );
+        for case in 0..DUPLICATE_HOST_INVITATIONS {
+            let machine = Machine::fresh(&format!("join-duplicate-host-{case}"));
+            let owner = wire::PublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
+            let mut seeds: Vec<u8> = (0..HOSTS_PER_INVITATION)
+                .map(|position| 3 + case + position * HOST_SEED_GAP)
+                .collect();
+            seeds.rotate_left(usize::from(case) % usize::from(HOSTS_PER_INVITATION));
+            let firsts = seeds
+                .iter()
+                .map(|seed| (*seed, format!("https://relay-first-{seed}.example/")));
+            let repeats = seeds
+                .iter()
+                .filter(|seed| (**seed + case) % 2 == 0)
+                .map(|seed| (*seed, format!("https://relay-later-{seed}.example/")));
+            let named: Vec<(u8, String)> = firsts.chain(repeats).collect();
+            let hosts: Vec<HostAddr> = named
+                .iter()
+                .map(|(seed, relay)| host_address(*seed, relay))
+                .collect();
+            let expected: BTreeMap<String, String> = hosts
+                .iter()
+                .zip(&named)
+                .map(|(host, (_seed, relay))| (rendered_id_of(host), relay.clone()))
+                .collect();
+            let text = invitation_text(owner, hosts);
 
-        let output = machine.run(&["network", "join", &text]);
+            let output = machine.run(&["network", "join", &text]);
 
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        let hosts = NetworkConfig::load(&machine.config_file(NETWORK))
-            .unwrap()
-            .hosts;
-        let written: Vec<(String, String)> = hosts
-            .into_iter()
-            .map(|host| {
-                (
-                    render_public_key(&PublicKey::from_bytes(host.id.as_bytes()).unwrap()),
-                    host.relay,
-                )
-            })
-            .collect();
-        let mut expected = vec![
-            (
-                render_public_key(&PublicKey::from_bytes(later_in_order.id.as_bytes()).unwrap()),
-                "https://relay-three.example/".to_owned(),
-            ),
-            (
-                render_public_key(
-                    &PublicKey::from_bytes(second_relay_of_twice.id.as_bytes()).unwrap(),
-                ),
-                "https://relay-two.example/".to_owned(),
-            ),
-        ];
-        expected.sort();
-        assert_eq!(written, expected);
+            assert_eq!(output.status.code(), Some(0), "case {case}: {output:?}");
+            let written: Vec<(String, String)> = NetworkConfig::load(&machine.config_file(NETWORK))
+                .unwrap()
+                .hosts
+                .into_iter()
+                .map(|host| {
+                    (
+                        render_public_key(&PublicKey::from_bytes(host.id.as_bytes()).unwrap()),
+                        host.relay,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                written,
+                expected.into_iter().collect::<Vec<_>>(),
+                "case {case}"
+            );
+        }
     }
 
     #[test]
