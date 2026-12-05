@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::discover::{
-    Pid, ProcessEntry, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
+    ExecutablePath, Pid, ProcessEntry, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
     binary_sockets_under, runtime_directory,
 };
 use crate::dropped_frames::DroppedFrames;
@@ -475,7 +475,8 @@ fn served_harness_pid(entry: &ProcessEntry) -> Option<Pid> {
 fn is_bridge_process(entry: &ProcessEntry) -> bool {
     entry
         .executable
-        .as_deref()
+        .as_ref()
+        .map(ExecutablePath::as_str)
         .is_some_and(is_bridge_executable)
         && entry.arguments.first().map(String::as_str) == Some(RUN_SUBCOMMAND)
 }
@@ -685,7 +686,7 @@ mod tests {
         ProcessEntry {
             pid: Pid(pid),
             parent_pid: Pid(parent_pid),
-            executable: Some(executable.to_owned()),
+            executable: ExecutablePath::from_non_empty(executable.to_owned()),
             arguments: arguments
                 .iter()
                 .map(|argument| (*argument).to_owned())
