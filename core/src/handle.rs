@@ -5,6 +5,7 @@ use std::str::FromStr;
 const MAX_HANDLE_LENGTH: usize = 32;
 const SUFFIX_DIGITS_AFTER_FULL_LENGTH_BASE: usize = 20;
 const FIRST_ASSIGNED_SUFFIX: u64 = 2;
+const HANDLE_HYPHEN: char = '-';
 const SUFFIX_SEPARATOR: char = '-';
 const LEADING_ZERO: char = '0';
 const SUFFIX_SEPARATOR_LENGTH: usize = 1;
@@ -14,6 +15,7 @@ const MAX_ANNOUNCED_LENGTH: usize =
 pub const MAX_LOCAL_LENGTH: usize =
     MAX_ANNOUNCED_LENGTH + SUFFIX_SEPARATOR_LENGTH + SUFFIX_DIGITS_AFTER_FULL_LENGTH_BASE;
 
+/// The grammar a handle text failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleError {
     NotAHandle,
@@ -42,6 +44,7 @@ impl fmt::Display for HandleError {
 
 impl std::error::Error for HandleError {}
 
+/// A handle: the name a card announces, by the grammar of spec 3.1.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Handle(String);
 
@@ -65,6 +68,7 @@ impl Handle {
     }
 }
 
+/// A handle as announced to the network: a handle, or one followed by an assigned suffix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AnnouncedHandle(String);
 
@@ -94,6 +98,7 @@ impl AnnouncedHandle {
     }
 }
 
+/// A handle as this node names a card: an announced handle, or one followed by an assigned suffix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LocalHandle(String);
 
@@ -129,31 +134,37 @@ impl LocalHandle {
     }
 }
 
+/// Says whether the text is a handle.
 fn matches_handle_grammar(text: &str) -> bool {
     let mut characters = text.chars();
     text.len() <= MAX_HANDLE_LENGTH
         && characters
             .next()
             .is_some_and(|first| first.is_ascii_lowercase())
-        && characters.all(|rest| rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == '-')
+        && characters
+            .all(|rest| rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == HANDLE_HYPHEN)
 }
 
+/// Says whether the text is an announced handle.
 fn matches_announced_grammar(text: &str) -> bool {
     text.len() <= MAX_ANNOUNCED_LENGTH
         && (matches_handle_grammar(text) || ends_in_suffix_after(text, matches_handle_grammar))
 }
 
+/// Says whether the text is a local handle.
 fn matches_local_grammar(text: &str) -> bool {
     text.len() <= MAX_LOCAL_LENGTH
         && (matches_announced_grammar(text)
             || ends_in_suffix_after(text, matches_announced_grammar))
 }
 
+/// Says whether the text is a base the matcher accepts followed by an assigned suffix.
 fn ends_in_suffix_after(text: &str, matches_base: fn(&str) -> bool) -> bool {
     text.rsplit_once(SUFFIX_SEPARATOR)
         .is_some_and(|(base, suffix)| matches_base(base) && is_suffix_from_first_assigned(suffix))
 }
 
+/// Says whether the text is an integer of at least the first assigned suffix with no leading zero.
 fn is_suffix_from_first_assigned(text: &str) -> bool {
     let is_below_first_assigned = || {
         text.parse::<u64>()
