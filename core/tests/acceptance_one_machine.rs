@@ -2748,14 +2748,33 @@ mod observability_decision_6_on_one_machine {
             .is_some_and(|name| PATH_EVENT_NAMES.contains(&name))
     }
 
-    /// The field of a path event, refusing the line by its event name and the missing field.
+    /// Refuses a path event's line by its event name and what is wrong with the field.
+    fn refuse_path_event_field(line: &Value, field: &str, fault: &str) -> ! {
+        panic!(
+            "{} line {fault} {field}: {line}",
+            line["event"].as_str().unwrap_or_default()
+        )
+    }
+
+    /// The field of a path event, refusing the line when the field is missing.
     fn path_event_field<'line>(line: &'line Value, field: &str) -> &'line Value {
-        line.get(field).unwrap_or_else(|| {
-            panic!(
-                "{} line {line} has no {field}",
-                line["event"].as_str().unwrap_or_default()
-            )
-        })
+        line.get(field)
+            .unwrap_or_else(|| refuse_path_event_field(line, field, "has no"))
+    }
+
+    /// The text of a path event's field, refusing the line when the field is not text.
+    fn path_event_text(line: &Value, field: &str) -> String {
+        path_event_field(line, field)
+            .as_str()
+            .unwrap_or_else(|| refuse_path_event_field(line, field, "has a non-text"))
+            .to_owned()
+    }
+
+    /// The number of a path event's field, refusing the line when the field is not a number.
+    fn path_event_number(line: &Value, field: &str) -> u64 {
+        path_event_field(line, field)
+            .as_u64()
+            .unwrap_or_else(|| refuse_path_event_field(line, field, "has a non-number"))
     }
 
     /// The salted location hashes the file's path events give the port.
@@ -2763,12 +2782,7 @@ mod observability_decision_6_on_one_machine {
         lines
             .iter()
             .filter(|line| is_path_event(line) && line["port"] == json!(port))
-            .map(|line| {
-                path_event_field(line, "location")
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            })
+            .map(|line| path_event_text(line, "location"))
             .collect()
     }
 
@@ -2778,16 +2792,11 @@ mod observability_decision_6_on_one_machine {
         for line in lines.iter().filter(|line| is_path_event(line)) {
             by_path
                 .entry((
-                    path_event_field(line, "connection").as_u64().unwrap(),
-                    path_event_field(line, "path").as_str().unwrap().to_owned(),
+                    path_event_number(line, "connection"),
+                    path_event_text(line, "path"),
                 ))
                 .or_default()
-                .insert(
-                    path_event_field(line, "location")
-                        .as_str()
-                        .unwrap()
-                        .to_owned(),
-                );
+                .insert(path_event_text(line, "location"));
         }
         by_path
     }
@@ -2906,13 +2915,60 @@ mod observability_decision_6_on_one_machine {
     }
 
     #[test]
-    #[should_panic(expected = "has no path")]
+    #[should_panic(expected = "transport.path_opened line has no path")]
     fn observability_decision_6_a_path_line_with_no_path_is_refused_by_the_name_of_the_missing_field()
      {
         let lines =
             [json!({"event": "transport.path_opened", "connection": 7, "location": "hash-a"})];
 
         location_hashes_by_path(&lines);
+    }
+
+    #[test]
+    #[should_panic(expected = "transport.path_closed line has no connection")]
+    fn observability_decision_6_a_path_line_with_no_connection_is_refused_by_the_name_of_the_missing_field()
+     {
+        let lines =
+            [json!({"event": "transport.path_closed", "path": "path-a", "location": "hash-a"})];
+
+        location_hashes_by_path(&lines);
+    }
+
+    #[test]
+    #[should_panic(expected = "transport.path_selected line has no location")]
+    fn observability_decision_6_a_path_line_with_no_location_is_refused_by_the_name_of_the_missing_field()
+     {
+        let lines =
+            [json!({"event": "transport.path_selected", "connection": 7, "path": "path-a"})];
+
+        location_hashes_by_path(&lines);
+    }
+
+    #[test]
+    #[should_panic(expected = "transport.path_opened line has a non-text location")]
+    fn observability_decision_6_a_path_line_with_a_location_that_is_not_text_is_refused_by_the_name_of_the_field()
+     {
+        let lines = [
+            json!({"event": "transport.path_opened", "connection": 7, "path": "path-a", "location": 5}),
+        ];
+
+        location_hashes_by_path(&lines);
+    }
+
+    #[test]
+    fn observability_decision_6_the_location_hashes_at_a_port_come_from_the_path_lines_of_that_port_alone()
+     {
+        let lines = [
+            json!({"event": "transport.path_opened", "port": 4001, "location": "hash-a"}),
+            json!({"event": "transport.path_selected", "port": 4001, "location": "hash-b"}),
+            json!({"event": "transport.path_closed", "port": 4002, "location": "hash-c"}),
+            json!({"event": "transport.connection_opened", "port": 4001, "location": "hash-d"}),
+        ];
+
+        assert_eq!(
+            location_hashes_at_port(&lines, 4001),
+            BTreeSet::from(["hash-a".to_owned(), "hash-b".to_owned()])
+        );
     }
 
     #[test]
