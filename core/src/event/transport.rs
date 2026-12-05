@@ -269,7 +269,7 @@ impl AreaEvent for TransportEvent {
     }
 }
 
-/// The part of a configured host that did not parse, as the events file writes it.
+/// The part of a configured host that did not parse, or whose relay the host relay rule refused, as the events file writes it.
 const fn host_unparsed_text(reason: HostUnparsed) -> &'static str {
     match reason {
         HostUnparsed::Id => "id",
