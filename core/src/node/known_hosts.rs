@@ -303,6 +303,7 @@ mod tests {
     use crate::payload::OpenedPayload;
     use crate::seeded_draws::Draws;
     use crate::test_waits::secret_key;
+    use std::num::NonZeroU64;
 
     const UNHELD_RELAY: &str = "https://relay-unheld.estafette.invalid/";
     const NOT_A_NODE_ID_BYTE: u8 = 2;
@@ -317,9 +318,11 @@ mod tests {
     const SPEC_INFRASTRUCTURE_RECORD_EXPIRY_DAYS: u64 = 30;
     const SPEC_INFRASTRUCTURE_RECORD_EXPIRY_SECONDS: u64 =
         SPEC_INFRASTRUCTURE_RECORD_EXPIRY_DAYS * SECONDS_PER_DAY;
-    const WHOLE_DAYS_DRAWN: u64 = 2 * SPEC_INFRASTRUCTURE_RECORD_EXPIRY_DAYS + 1;
+    const WHOLE_DAYS_DRAWN: NonZeroU64 =
+        NonZeroU64::new(2 * SPEC_INFRASTRUCTURE_RECORD_EXPIRY_DAYS + 1).unwrap();
     const SECONDS_DRAWN_EACH_SIDE_OF_A_WHOLE_DAY: u64 = 1;
-    const SECOND_SHIFTS_DRAWN: u64 = 2 * SECONDS_DRAWN_EACH_SIDE_OF_A_WHOLE_DAY + 1;
+    const SECOND_SHIFTS_DRAWN: NonZeroU64 =
+        NonZeroU64::new(2 * SECONDS_DRAWN_EACH_SIDE_OF_A_WHOLE_DAY + 1).unwrap();
 
     /// Whole seconds since a host was heard: whole days up to twice the expiry, shifted by up to a second either way so the expiry's own edge is drawn.
     fn drawn_seconds_since_heard(draws: &mut Draws) -> u64 {

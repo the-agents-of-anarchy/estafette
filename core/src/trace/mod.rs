@@ -132,6 +132,7 @@ pub(crate) mod tests {
     use std::ffi::OsString;
     use std::fs::{self, File};
     use std::io::{self, Write};
+    use std::num::NonZeroU64;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
@@ -426,8 +427,8 @@ pub(crate) mod tests {
     fn observability_decision_7_every_raw_file_a_rollover_opens_begins_with_the_line_saying_it_is_not_safe_to_post()
      {
         const SEEDED_CASES: u64 = 24;
-        const MOST_LINES_PER_FILE: u64 = 4;
-        const MOST_LINES_WRITTEN: u64 = 12;
+        const MOST_LINES_PER_FILE: NonZeroU64 = NonZeroU64::new(4).unwrap();
+        const MOST_LINES_WRITTEN: NonZeroU64 = NonZeroU64::new(12).unwrap();
         const EXACT_FILL_SLACK_BYTES: u64 = 0;
         let not_safe_to_post = format!(
             "{{\"v\":2,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{}",
@@ -435,19 +436,20 @@ pub(crate) mod tests {
             raw_first_line_after_header()
         );
         let line_bytes = u64::try_from(raw_line(1).len()).unwrap();
+        let slack_values = NonZeroU64::new(line_bytes).unwrap();
         let first_line_bytes = u64::try_from(not_safe_to_post.len()).unwrap();
         let seeded_cases = (0..SEEDED_CASES).map(|case| {
             let mut draws = Draws::seeded(case);
             let lines_per_file = draws.below(MOST_LINES_PER_FILE).saturating_add(1);
-            let slack_bytes = draws.below(line_bytes);
+            let slack_bytes = draws.below(slack_values);
             let lines_written = draws.below(MOST_LINES_WRITTEN).saturating_add(1);
             (case, lines_per_file, slack_bytes, lines_written)
         });
         let case_where_a_line_exactly_fills_a_file = (
             SEEDED_CASES,
-            MOST_LINES_PER_FILE,
+            MOST_LINES_PER_FILE.get(),
             EXACT_FILL_SLACK_BYTES,
-            MOST_LINES_WRITTEN,
+            MOST_LINES_WRITTEN.get(),
         );
         for (case, lines_per_file, slack_bytes, lines_written) in
             seeded_cases.chain([case_where_a_line_exactly_fills_a_file])
@@ -1122,7 +1124,8 @@ pub(crate) mod tests {
      {
         const STEP_COUNTS: [u64; 3] = [1, 2, 3];
         const SEEDED_CASES: u64 = 20;
-        const SEEDED_TEXT_BOUND: u64 = 4 * TRACE_FILE_SIZED_AHEAD_BYTES;
+        const SEEDED_TEXT_BOUND: NonZeroU64 =
+            NonZeroU64::new(4 * TRACE_FILE_SIZED_AHEAD_BYTES).unwrap();
         let (root, directory) = scratch_trace_directory("sized-ahead-lines");
         let (_, line_bytes_without_text) = lengths_given_for_one_line(&directory, 0);
         let at_and_around_each_step = STEP_COUNTS.iter().flat_map(|steps| {

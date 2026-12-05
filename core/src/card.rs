@@ -976,6 +976,7 @@ fn convert_mapping(entries: &[Entry]) -> Result<Value, CardInvalid> {
 pub mod tests {
     use super::*;
     use crate::seeded_draws::Draws;
+    use std::num::NonZeroU64;
 
     pub const SPEC_PUBLIC_CAP_BYTES: usize = 3072;
     const MAPPING_OF_ONE_EMPTY_TEXT: &str = r#"{"k":""}"#;
@@ -1033,36 +1034,32 @@ pub mod tests {
     }
 
     const USABLE_CASES: u64 = 500;
+    const PASSES_OR_FAILS: NonZeroU64 = NonZeroU64::new(2).unwrap();
     const USABLE_HANDLES: [&str; 3] = ["ada", HANDLE_OF_32_CHARACTERS, "a-b-9"];
     const UNUSABLE_HANDLES: [&str; 4] = ["9ada", "Ada", "a_b", HANDLE_OF_34_CHARACTERS];
     const UNUSABLE_KEYS: [&str; 2] = ["abc", "not hex at all"];
     const NETWORK_LINES_OF_THIS_NETWORK: [&str; 2] = ["", "network: lab\n"];
     const NETWORK_LINE_OF_ANOTHER_NETWORK: &str = "network: acme\n";
 
-    fn pick<'options>(draws: &mut Draws, options: &[&'options str]) -> &'options str {
-        let index = draws.below(u64::try_from(options.len()).unwrap());
-        options[usize::try_from(index).unwrap()]
-    }
-
     #[test]
     fn check_usable_on_is_ok_exactly_when_handle_key_and_network_all_pass_spec_3_5() {
         for case in 0..USABLE_CASES {
             let mut draws = Draws::seeded(case);
-            let handle_passes = draws.below(2) == 0;
-            let key_passes = draws.below(2) == 0;
-            let network_passes = draws.below(2) == 0;
+            let handle_passes = draws.below(PASSES_OR_FAILS) == 0;
+            let key_passes = draws.below(PASSES_OR_FAILS) == 0;
+            let network_passes = draws.below(PASSES_OR_FAILS) == 0;
             let handle = if handle_passes {
-                pick(&mut draws, &USABLE_HANDLES)
+                draws.pick(&USABLE_HANDLES)
             } else {
-                pick(&mut draws, &UNUSABLE_HANDLES)
+                draws.pick(&UNUSABLE_HANDLES)
             };
             let key = if key_passes {
                 VALID_PUBLIC_KEY
             } else {
-                pick(&mut draws, &UNUSABLE_KEYS)
+                draws.pick(&UNUSABLE_KEYS)
             };
             let network_line = if network_passes {
-                pick(&mut draws, &NETWORK_LINES_OF_THIS_NETWORK)
+                draws.pick(&NETWORK_LINES_OF_THIS_NETWORK)
             } else {
                 NETWORK_LINE_OF_ANOTHER_NETWORK
             };
@@ -1678,10 +1675,11 @@ pub mod tests {
     }
 
     const PROPERTY_CASES: u64 = 2000;
-    const LARGEST_MAPPING: u64 = 5;
-    const LARGEST_SEQUENCE: u64 = 4;
+    const LARGEST_MAPPING: NonZeroU64 = NonZeroU64::new(5).unwrap();
+    const LARGEST_SEQUENCE: NonZeroU64 = NonZeroU64::new(4).unwrap();
     const DEEPEST_NESTING: u32 = 3;
-    const VALUE_KINDS: u64 = 9;
+    const VALUE_KINDS: NonZeroU64 = NonZeroU64::new(9).unwrap();
+    const LARGEST_I64_MAGNITUDE: NonZeroU64 = NonZeroU64::new(i64::MAX.unsigned_abs()).unwrap();
     const FLOAT_TEXTS: [&str; 5] = ["1.5", "-2.5e-3", "1.0e19", "0.0", "123456789.125"];
     const WIDE_INTEGER_TEXTS: [&str; 4] = [
         "18446744073709551615",
@@ -1693,10 +1691,6 @@ pub mod tests {
     const QUOTED_TEXT_WITH_JSON_PUNCTUATION: &str = r#""a, \"b\": [1e400] }""#;
 
     impl Draws {
-        fn pick<'a>(&mut self, texts: &[&'a str]) -> &'a str {
-            texts[usize::try_from(self.below(u64::try_from(texts.len()).unwrap())).unwrap()]
-        }
-
         fn yaml_mapping(&mut self, depth: u32) -> String {
             let entries: Vec<String> = (0..self.below(LARGEST_MAPPING))
                 .map(|index| format!("k{index}: {}", self.yaml_value(depth)))
@@ -1714,9 +1708,9 @@ pub mod tests {
         fn yaml_value(&mut self, depth: u32) -> String {
             let deeper = depth.checked_add(1).unwrap();
             match self.below(VALUE_KINDS) {
-                0 => format!("\"text {}\"", self.below(u64::MAX)),
-                1 => format!("{}", self.below(u64::MAX)),
-                2 => format!("-{}", self.below(u64::try_from(i64::MAX).unwrap())),
+                0 => format!("\"text {}\"", self.below(NonZeroU64::MAX)),
+                1 => format!("{}", self.below(NonZeroU64::MAX)),
+                2 => format!("-{}", self.below(LARGEST_I64_MAGNITUDE)),
                 3 => self.pick(&WIDE_INTEGER_TEXTS).to_owned(),
                 4 => self.pick(&FLOAT_TEXTS).to_owned(),
                 5 => self.pick(&SCALAR_TEXTS).to_owned(),

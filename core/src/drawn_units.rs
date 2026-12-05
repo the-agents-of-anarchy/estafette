@@ -1,19 +1,16 @@
 //! The units a property test draws beside named inputs, over every byte or every character.
 
 use crate::seeded_draws::Draws;
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
-const LONGEST_DRAWN_UNITS: u64 = 24;
-const SIDES_TO_PAD: u64 = 2;
+const LONGEST_DRAWN_UNITS: NonZeroU64 = NonZeroU64::new(24).unwrap();
+const SIDES_TO_PAD: NonZeroU64 = NonZeroU64::new(2).unwrap();
 const ASCII_WHITESPACE: &[u8] = b" \t\n\x0c\r";
+const ASCII_WHITESPACE_UNITS: NonZeroUsize = NonZeroUsize::new(ASCII_WHITESPACE.len()).unwrap();
 const FIRST_SURROGATE: u32 = 0xD800;
 const SURROGATES: u32 = 0x800;
-const SCALAR_VALUES: u32 = 0x11_0000 - SURROGATES;
+const SCALAR_VALUES: NonZeroU32 = NonZeroU32::new(0x11_0000 - SURROGATES).unwrap();
 pub const CATCH_ALL_CASES: u64 = 2000;
-
-/// An index below the length, drawn from the sequence.
-fn drawn_index(draws: &mut Draws, length: usize) -> usize {
-    usize::try_from(draws.below(u64::try_from(length).unwrap())).unwrap()
-}
 
 /// One unit of an input a property test draws: a byte or a character.
 pub trait DrawnUnit: Copy {
@@ -31,7 +28,7 @@ impl DrawnUnit for u8 {
     }
 
     fn drawn_whitespace(draws: &mut Draws) -> Self {
-        ASCII_WHITESPACE[drawn_index(draws, ASCII_WHITESPACE.len())]
+        ASCII_WHITESPACE[draws.usize_below(ASCII_WHITESPACE_UNITS)]
     }
 
     fn case_swapped(self) -> Self {
@@ -45,7 +42,7 @@ impl DrawnUnit for u8 {
 
 impl DrawnUnit for char {
     fn drawn(draws: &mut Draws) -> Self {
-        let below_the_gap = u32::try_from(draws.below(u64::from(SCALAR_VALUES))).unwrap();
+        let below_the_gap = u32::try_from(draws.below(NonZeroU64::from(SCALAR_VALUES))).unwrap();
         let scalar = if below_the_gap < FIRST_SURROGATE {
             below_the_gap
         } else {
@@ -93,7 +90,7 @@ fn shortened_by_a_unit<Unit: DrawnUnit>(mut named: Vec<Unit>, _draws: &mut Draws
 
 /// The named units with one of them replaced by a drawn unit.
 fn with_one_unit_changed<Unit: DrawnUnit>(mut named: Vec<Unit>, draws: &mut Draws) -> Vec<Unit> {
-    let position = drawn_index(draws, named.len());
+    let position = draws.usize_below(NonZeroUsize::new(named.len()).unwrap());
     named[position] = Unit::drawn(draws);
     named
 }
@@ -130,17 +127,17 @@ fn any_units<Unit: DrawnUnit>(_named: Vec<Unit>, draws: &mut Draws) -> Vec<Unit>
 /// The units drawn beside the named units by one of the ways beside, drawn alike often.
 fn drawn_beside<Unit: DrawnUnit>(named: Vec<Unit>, draws: &mut Draws) -> Vec<Unit> {
     let ways = ways_beside::<Unit>();
-    ways[drawn_index(draws, ways.len())](named, draws)
+    draws.pick(&ways)(named, draws)
 }
 
 /// Bytes drawn beside one of the named byte strings, over all 256 byte values.
-pub fn bytes_beside(named: &[&[u8]], draws: &mut Draws) -> Vec<u8> {
-    let picked = named[drawn_index(draws, named.len())].to_vec();
+pub fn bytes_beside<const COUNT: usize>(named: &[&[u8]; COUNT], draws: &mut Draws) -> Vec<u8> {
+    let picked = draws.pick(named).to_vec();
     drawn_beside(picked, draws)
 }
 
 /// Text drawn beside one of the named strings, over every character.
-pub fn text_beside(named: &[&str], draws: &mut Draws) -> String {
-    let picked = named[drawn_index(draws, named.len())].chars().collect();
+pub fn text_beside<const COUNT: usize>(named: &[&str; COUNT], draws: &mut Draws) -> String {
+    let picked = draws.pick(named).chars().collect();
     drawn_beside(picked, draws).into_iter().collect()
 }

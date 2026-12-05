@@ -180,6 +180,7 @@ fn is_suffix_from_first_assigned(text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::seeded_draws::Draws;
+    use std::num::{NonZeroU64, NonZeroUsize};
 
     #[test]
     fn handle_grammar_accepts_lowercase_start_then_lowercase_digits_hyphens_up_to_32_spec_3_1() {
@@ -450,8 +451,11 @@ mod tests {
     const SUFFIX_FIRST_DIGITS: &[u8] = b"23456789";
     const DIGITS: &[u8] = b"0123456789";
     const FORBIDDEN_CHARACTERS: &[char] = &['A', 'Z', '_', ' ', '.', '/', '\u{e9}'];
-    const TAKEN_ODDS_AGAINST: usize = 3;
+    const TAKEN_ODDS_AGAINST: NonZeroUsize = NonZeroUsize::new(3).unwrap();
     const ASSIGNMENT_CANDIDATE_SUFFIX_LIMIT: usize = 14;
+    const HANDLE_LENGTH_CHOICES: NonZeroUsize = NonZeroUsize::new(MAX_HANDLE_LENGTH).unwrap();
+    const SUFFIX_DIGIT_COUNT_CHOICES: NonZeroUsize =
+        NonZeroUsize::new(SUFFIX_DIGITS_AFTER_FULL_LENGTH_BASE).unwrap();
 
     const HANDLE_LENGTH_STREAM: usize = 0;
     const HANDLE_FIRST_CHARACTER_STREAM: usize = 1;
@@ -464,40 +468,36 @@ mod tests {
     const FULL_LENGTH_BASE_FIRST_CHARACTER_STREAM: usize = 8;
     const TAKEN_STREAM: usize = 9;
 
-    fn below(case: u64, stream: [usize; 2], bound: usize) -> usize {
+    fn below(case: u64, stream: [usize; 2], bound: NonZeroUsize) -> usize {
         let seed = stream.iter().fold(case, |seed, part| {
-            Draws::seeded(seed.wrapping_add(u64::try_from(*part).unwrap())).below(u64::MAX)
+            Draws::seeded(seed.wrapping_add(u64::try_from(*part).unwrap())).below(NonZeroU64::MAX)
         });
-        usize::try_from(Draws::seeded(seed).below(u64::try_from(bound).unwrap())).unwrap()
+        Draws::seeded(seed).usize_below(bound)
+    }
+
+    fn drawn_from<Choice: Copy>(case: u64, stream: [usize; 2], choices: &[Choice]) -> Choice {
+        choices[below(case, stream, NonZeroUsize::new(choices.len()).unwrap())]
     }
 
     fn generated_handle(case: u64) -> String {
-        let length = below(case, [HANDLE_LENGTH_STREAM, 0], MAX_HANDLE_LENGTH).saturating_add(1);
-        let first = FIRST_CHARACTER_ALPHABET[below(
+        let length =
+            below(case, [HANDLE_LENGTH_STREAM, 0], HANDLE_LENGTH_CHOICES).saturating_add(1);
+        let first = drawn_from(
             case,
             [HANDLE_FIRST_CHARACTER_STREAM, 0],
-            FIRST_CHARACTER_ALPHABET.len(),
-        )];
-        let rest = (1..length).map(|position| {
-            HANDLE_ALPHABET[below(case, [HANDLE_REST_STREAM, position], HANDLE_ALPHABET.len())]
-        });
+            FIRST_CHARACTER_ALPHABET,
+        );
+        let rest = (1..length)
+            .map(|position| drawn_from(case, [HANDLE_REST_STREAM, position], HANDLE_ALPHABET));
         std::iter::once(first).chain(rest).map(char::from).collect()
     }
 
     fn generated_valid_suffix(case: u64) -> String {
-        let digit_count = below(
-            case,
-            [SUFFIX_LENGTH_STREAM, 0],
-            SUFFIX_DIGITS_AFTER_FULL_LENGTH_BASE,
-        )
-        .saturating_add(1);
-        let first = SUFFIX_FIRST_DIGITS[below(
-            case,
-            [SUFFIX_FIRST_DIGIT_STREAM, 0],
-            SUFFIX_FIRST_DIGITS.len(),
-        )];
+        let digit_count =
+            below(case, [SUFFIX_LENGTH_STREAM, 0], SUFFIX_DIGIT_COUNT_CHOICES).saturating_add(1);
+        let first = drawn_from(case, [SUFFIX_FIRST_DIGIT_STREAM, 0], SUFFIX_FIRST_DIGITS);
         let rest = (1..digit_count)
-            .map(|position| DIGITS[below(case, [SUFFIX_REST_STREAM, position], DIGITS.len())]);
+            .map(|position| drawn_from(case, [SUFFIX_REST_STREAM, position], DIGITS));
         std::iter::once(first).chain(rest).map(char::from).collect()
     }
 
@@ -515,15 +515,11 @@ mod tests {
     fn a_forbidden_character_anywhere_refuses_all_three_forms_spec_3_1() {
         for case in 0..PROPERTY_CASES {
             let text = generated_handle(case);
-            let forbidden = FORBIDDEN_CHARACTERS[below(
-                case,
-                [FORBIDDEN_CHARACTER_STREAM, 0],
-                FORBIDDEN_CHARACTERS.len(),
-            )];
+            let forbidden = drawn_from(case, [FORBIDDEN_CHARACTER_STREAM, 0], FORBIDDEN_CHARACTERS);
             let at = below(
                 case,
                 [FORBIDDEN_POSITION_STREAM, 0],
-                text.len().saturating_add(1),
+                NonZeroUsize::MIN.saturating_add(text.len()),
             );
             let mut spoiled = text.clone();
             spoiled.insert(at, forbidden);
@@ -544,13 +540,11 @@ mod tests {
         for case in 0..PROPERTY_CASES {
             let base = format!(
                 "{}{}",
-                char::from(
-                    FIRST_CHARACTER_ALPHABET[below(
-                        case,
-                        [FULL_LENGTH_BASE_FIRST_CHARACTER_STREAM, 0],
-                        FIRST_CHARACTER_ALPHABET.len()
-                    )]
-                ),
+                char::from(drawn_from(
+                    case,
+                    [FULL_LENGTH_BASE_FIRST_CHARACTER_STREAM, 0],
+                    FIRST_CHARACTER_ALPHABET
+                )),
                 "x".repeat(MAX_HANDLE_LENGTH - 1)
             );
             let valid_suffix = generated_valid_suffix(case);

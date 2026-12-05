@@ -78,9 +78,10 @@ mod tests {
         LARGEST_STEP_MS, PROPERTY_CASES, RELAY_POOL, SPEC_RELAY_LOSS_WAIT, relay_url,
     };
     use crate::seeded_draws::Draws;
+    use std::num::NonZeroU64;
 
     const STEPS_PER_CASE: u64 = 40;
-    const HOME_RELAY_STATES: u64 = 3;
+    const HOME_RELAY_STATES: NonZeroU64 = NonZeroU64::new(3).unwrap();
     const CONNECTED_STATE: u64 = 1;
 
     fn drawn_home_relays(draws: &mut Draws) -> Vec<HomeRelay> {

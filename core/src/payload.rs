@@ -668,6 +668,7 @@ pub(crate) mod tests {
         Addr, Departure, Infrastructure, Introduce, IntroduceAck, Message, MessageAck, Presence,
         PresenceRequest, Probe, ProbeAck, RelayUrl, Unreachable, Version,
     };
+    use std::num::{NonZeroU32, NonZeroU64};
 
     const NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([7; KEY_LEN]);
     const OTHER_NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([8; KEY_LEN]);
@@ -1498,7 +1499,8 @@ pub(crate) mod tests {
     fn observability_decision_9_a_re_encoding_past_the_wire_limit_is_named_past_the_wire_limit() {
         for case in 0..DROP_RULE_CASES {
             let bytes = SPEC_WIRE_LIMIT_BYTES.saturating_add(1).saturating_add(
-                usize::try_from(Draws::seeded(case).below(u64::from(u32::MAX))).unwrap(),
+                usize::try_from(Draws::seeded(case).below(NonZeroU64::from(NonZeroU32::MAX)))
+                    .unwrap(),
             );
             assert_eq!(
                 OpeningFailure::Encode(EncodeError::PastWireLimit { bytes }).drop_rule(),
