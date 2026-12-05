@@ -496,10 +496,7 @@ impl PeerTable {
             else {
                 return Vec::new();
             };
-            if table.stands_departed(card, now_ms) {
-                return lookup_refresh_effects(card, introduction.addr);
-            }
-            let Some(handle) = handle else {
+            let (false, Some(handle)) = (table.stands_departed(card, now_ms), handle) else {
                 return lookup_refresh_effects(card, introduction.addr);
             };
             let mut effects = lookup_refresh_effects(card, introduction.addr);
@@ -1036,17 +1033,7 @@ mod tests {
         }
     }
 
-    trait Admitted {
-        type Given;
-
-        fn admitted(self) -> Self::Given;
-
-        fn dropped_by(self) -> PayloadDropRule;
-    }
-
-    impl<Given: std::fmt::Debug> Admitted for Operated<Result<Given, PayloadDropRule>> {
-        type Given = Given;
-
+    impl<Given: std::fmt::Debug> Operated<Result<Given, PayloadDropRule>> {
         #[track_caller]
         fn admitted(self) -> Given {
             match self.value {
@@ -1071,7 +1058,7 @@ mod tests {
         assert_ne!(
             table.admit_presence(presence, now_ms).admitted(),
             vec![],
-            "the table refused a setup Presence"
+            "a setup Presence changed nothing in the table"
         );
     }
 
