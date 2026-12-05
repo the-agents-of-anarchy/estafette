@@ -236,8 +236,6 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     const DEPARTURE_CAUSE: &str = "departure";
     /// The status of a departed entry (spec 3.8).
     const GONE_STATUS: &str = "gone";
-    /// How long the recipient that holds a call's connection unserved may take to receive it: chosen, not measured, far above a loopback dial and below the 10 s a send waits for its ack.
-    const CONNECTION_HELD_WITHIN: Duration = Duration::from_secs(5);
     /// The card name of the witness, a member started only to take the observer wait of its own claim.
     const WITNESS_CARD: &str = "witness-card";
     /// The handle the witness's card requests.
@@ -806,7 +804,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
 
         bob.server_mut()
             .start_call(SEND_TOOL, &send_arguments(CAROL_HANDLE, BODY));
-        held_from_bob.wait_for_one(carol.runtime(), CONNECTION_HELD_WITHIN);
+        held_from_bob.wait_for_one(carol.runtime());
         let input_closed = Instant::now();
         bob.server_mut().close_standard_input();
         wait_for_input_ended(bob.server().events());

@@ -6,6 +6,9 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
+/// How long the node that holds a dialer's connections unserved may take to receive one: the connect timeout of spec 3.14, 5000 milliseconds.
+const CONNECTION_HELD_WITHIN: Duration = Duration::from_secs(5);
+
 /// The connections of one dialer that a node leaves unserved, and the way to serve them.
 pub struct HeldConnections {
     arrivals: watch::Receiver<bool>,
@@ -35,18 +38,21 @@ impl HeldConnections {
         )
     }
 
-    /// Waits on the node's runtime until the node holds a connection of the dialer, failing when none arrives within the bound.
+    /// Waits on the node's runtime until the node holds a connection of the dialer, failing when none arrives within the connect timeout.
     #[track_caller]
-    pub fn wait_for_one(&self, node_runtime: &Handle, within: Duration) {
+    pub fn wait_for_one(&self, node_runtime: &Handle) {
         let arrived = node_runtime.block_on(async {
             let mut arrivals = self.arrivals.clone();
-            tokio::time::timeout(within, arrivals.wait_for(|arrived| *arrived))
-                .await
-                .is_ok_and(|seen| seen.is_ok())
+            tokio::time::timeout(
+                CONNECTION_HELD_WITHIN,
+                arrivals.wait_for(|arrived| *arrived),
+            )
+            .await
+            .is_ok_and(|seen| seen.is_ok())
         });
         assert!(
             arrived,
-            "no connection of the dialer reached the holding member within {within:?}"
+            "no connection of the dialer reached the holding member within {CONNECTION_HELD_WITHIN:?}"
         );
     }
 

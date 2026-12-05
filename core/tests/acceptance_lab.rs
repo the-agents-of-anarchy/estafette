@@ -861,8 +861,6 @@ mod spec_3_15_two_members_through_the_live_host {
     const PUBLIC_NOTES_KEY: &str = "notes";
     /// The bytes compact JSON spends on a mapping of one string key and one string value beyond the two strings.
     const COMPACT_JSON_MAPPING_FRAME_BYTES: usize = r#"{"":""}"#.len();
-    /// How long the recipient that holds a call's connection unserved may take to receive it: the member's connect timeout of spec 3.14, 5000 ms.
-    const CONNECTION_HELD_WITHIN: Duration = Duration::from_secs(5);
     /// The description a member's first session gives at init.
     const FIRST_SESSION: &str = "first session";
     /// The description a member's second session on the same card gives at init, so its Presence differs from the first's.
@@ -1263,7 +1261,7 @@ mod spec_3_15_two_members_through_the_live_host {
 
         bob.member
             .start_call(SEND_TOOL, &send_arguments(&recipient_handle, BODY));
-        held_from_bob.wait_for_one(recipient.runtime(), CONNECTION_HELD_WITHIN);
+        held_from_bob.wait_for_one(recipient.runtime());
         let input_closed = Instant::now();
         bob.member.close_standard_input();
         wait_for_input_ended(bob.member.events());
