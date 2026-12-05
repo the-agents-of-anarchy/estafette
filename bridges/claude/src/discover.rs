@@ -88,8 +88,23 @@ impl fmt::Display for ProcessTableError {
 
 impl std::error::Error for ProcessTableError {}
 
+/// The path of a process's executable, which is never empty.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ExecutablePath(String);
+
+impl ExecutablePath {
+    /// Wraps the path a link read or the process listing gave, and gives none for an empty one.
+    fn from_non_empty(path: String) -> Option<Self> {
+        (!path.is_empty()).then_some(Self(path))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 struct ProcessImage {
-    executable: String,
+    executable: ExecutablePath,
     arguments: Option<Vec<String>>,
 }
 
@@ -127,17 +142,20 @@ fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
                 .parse()
                 .ok()
                 .map(|pid| {
-                    (
-                        pid,
-                        ProcessImage {
-                            executable: path.trim().to_owned(),
-                            arguments: None,
-                        },
-                    )
+                    ExecutablePath::from_non_empty(path.trim().to_owned()).map(|executable| {
+                        (
+                            pid,
+                            ProcessImage {
+                                executable,
+                                arguments: None,
+                            },
+                        )
+                    })
                 })
                 .ok_or(ProcessTableError::MalformedListingLine)
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(|images| images.into_iter().flatten().collect())
 }
 
 #[cfg(target_os = "linux")]
@@ -162,7 +180,7 @@ fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
         paths.insert(
             pid,
             ProcessImage {
-                executable: executable.to_string_lossy().into_owned(),
+                executable,
                 arguments: delimited_arguments_of(&process_path),
             },
         );
@@ -170,13 +188,15 @@ fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
     Ok(paths)
 }
 
-/// Reads the executable link of a process directory, giving none for a process that ended or is withheld.
+/// Reads the executable link of a process directory, giving none for a process that ended, is withheld or links nothing.
 #[cfg(target_os = "linux")]
 fn executable_of_process_directory(
     process_directory: &Path,
-) -> Result<Option<PathBuf>, ProcessTableError> {
+) -> Result<Option<ExecutablePath>, ProcessTableError> {
     match std::fs::read_link(process_directory.join(EXECUTABLE_LINK_NAME)) {
-        Ok(executable) => Ok(Some(executable)),
+        Ok(executable) => Ok(ExecutablePath::from_non_empty(
+            executable.to_string_lossy().into_owned(),
+        )),
         Err(error) => skip_process_unless_proc_unreadable(error).map(|()| None),
     }
 }
@@ -240,7 +260,7 @@ fn entries_from_command_lines(
             .ok()
             .ok_or(ProcessTableError::MalformedListingLine)?;
         let image = images.get(&pid);
-        let executable = image.map(|image| image.executable.clone());
+        let executable = image.map(|image| image.executable.as_str().to_owned());
         let arguments = image
             .and_then(|image| image.arguments.clone())
             .unwrap_or_else(|| arguments_after_executable(command_line, executable.as_deref()));
@@ -444,8 +464,11 @@ mod tests {
     fn spec_3_12_step_2_the_running_test_process_directory_gives_its_executable() {
         let process_directory = Path::new(PROC_DIRECTORY).join(std::process::id().to_string());
         assert_eq!(
-            executable_of_process_directory(&process_directory).unwrap(),
-            Some(std::env::current_exe().unwrap())
+            executable_of_process_directory(&process_directory)
+                .unwrap()
+                .as_ref()
+                .map(ExecutablePath::as_str),
+            std::env::current_exe().unwrap().to_str()
         );
     }
 
@@ -479,21 +502,6 @@ mod tests {
         assert_eq!(
             own_entry.executable.as_deref(),
             std::env::current_exe().unwrap().to_str()
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn spec_3_12_step_2_the_process_table_gives_no_process_an_empty_executable() {
-        let entries = PsProcessTable.list().unwrap();
-        let empty_executable_pids: Vec<Pid> = entries
-            .iter()
-            .filter(|entry| entry.executable.as_deref() == Some(""))
-            .map(|entry| entry.pid)
-            .collect();
-        assert!(
-            empty_executable_pids.is_empty(),
-            "processes with an empty executable: {empty_executable_pids:?}"
         );
     }
 
@@ -735,7 +743,7 @@ mod tests {
         BTreeMap::from([(
             Pid(pid),
             ProcessImage {
-                executable: executable.to_owned(),
+                executable: ExecutablePath::from_non_empty(executable.to_owned()).unwrap(),
                 arguments: None,
             },
         )])
@@ -750,7 +758,7 @@ mod tests {
 
     fn image_with_delimited_arguments(executable: &str, arguments: &[&str]) -> ProcessImage {
         ProcessImage {
-            executable: executable.to_owned(),
+            executable: ExecutablePath::from_non_empty(executable.to_owned()).unwrap(),
             arguments: Some(arguments.iter().map(|word| (*word).to_owned()).collect()),
         }
     }
