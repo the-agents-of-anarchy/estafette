@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -417,6 +417,7 @@ fn observability_decision_13_the_bridge_lab_window_ends_exactly_when_the_bridge_
 
 const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;
 const REFUSED_RUNTIME_DIRECTORY_EXIT_CODE: i32 = 1;
+const KILL_PROGRAM: &str = "kill";
 const BRIDGE_EXIT_DEADLINE: Duration = Duration::from_secs(10);
 const DROPPED_FRAME_LINE_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -457,24 +458,47 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    exit_status_of_a_bridge_that_must_end_by_itself(&mut bridge)?;
-    bridge.wait_with_output()
+    let mut standard_error = bridge
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("the bridge has no standard error"))?;
+    let status = exit_status_of_a_bridge_that_must_end_by_itself(bridge)?;
+    let mut stderr = Vec::new();
+    standard_error.read_to_end(&mut stderr)?;
+    Ok(Output {
+        status,
+        stdout: Vec::new(),
+        stderr,
+    })
 }
 
-/// The exit status of a bridge serving a harness that has ended, which it must reach within the deadline or be killed.
-fn exit_status_of_a_bridge_that_must_end_by_itself(bridge: &mut Child) -> io::Result<ExitStatus> {
-    let started_waiting = Instant::now();
-    while started_waiting.elapsed() < BRIDGE_EXIT_DEADLINE {
-        if let Some(status) = bridge.try_wait()? {
-            return Ok(status);
+/// The exit status of a bridge serving a harness that has ended, which it must reach within the deadline or be killed by SIGKILL within a second deadline.
+fn exit_status_of_a_bridge_that_must_end_by_itself(mut bridge: Child) -> io::Result<ExitStatus> {
+    let bridge_pid = bridge.id();
+    let (exit_seen, bridge_exited) = mpsc::channel();
+    thread::spawn(move || {
+        if exit_seen.send(bridge.wait()).is_err() {
+            eprintln!("the bridge exited after its wait was given up");
         }
-        thread::yield_now();
+    });
+    match bridge_exited.recv_timeout(BRIDGE_EXIT_DEADLINE) {
+        Ok(status) => return status,
+        Err(RecvTimeoutError::Timeout) => {}
+        Err(RecvTimeoutError::Disconnected) => {
+            return Err(io::Error::other("the bridge waiter ended with no status"));
+        }
     }
-    bridge.kill()?;
-    bridge.wait()?;
-    Err(io::Error::other(format!(
-        "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after it started"
-    )))
+    Command::new(KILL_PROGRAM)
+        .args(["-KILL", &bridge_pid.to_string()])
+        .status()?;
+    match bridge_exited.recv_timeout(BRIDGE_EXIT_DEADLINE) {
+        Ok(_) | Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(format!(
+            "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after it started"
+        ))),
+        Err(RecvTimeoutError::Timeout) => Err(io::Error::other(format!(
+            "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after SIGKILL"
+        ))),
+    }
 }
 
 #[test]
@@ -544,12 +568,14 @@ const NO_ROOM_FOR_A_PIPE: &str = "4";
 const CLOSE_INHERITED_DESCRIPTORS: &str = "exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-";
 
 /// A bridge process that is killed when dropped.
-struct ServingBridge(Child);
+struct ServingBridge(Option<Child>);
 
 impl Drop for ServingBridge {
     fn drop(&mut self) {
-        drop(self.0.kill());
-        drop(self.0.wait());
+        if let Some(bridge) = self.0.as_mut() {
+            drop(bridge.kill());
+            drop(bridge.wait());
+        }
     }
 }
 
@@ -559,25 +585,26 @@ fn dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
     temporary_directory: &Path,
 ) -> io::Result<(String, ExitStatus)> {
     let harness = LiveHarness::start()?;
-    let mut bridge = ServingBridge(
-        fixture
-            .bridge()
-            .env("TMPDIR", temporary_directory)
-            .args(["run", &harness.0.id().to_string(), "--no-debug"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?,
-    );
-    let lines = lines_forwarded(
-        bridge
-            .0
-            .stderr
-            .take()
-            .ok_or_else(|| io::Error::other("the bridge has no standard error"))?,
-    );
+    let mut child = fixture
+        .bridge()
+        .env("TMPDIR", temporary_directory)
+        .args(["run", &harness.0.id().to_string(), "--no-debug"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let standard_error = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("the bridge has no standard error"))?;
+    let mut bridge = ServingBridge(Some(child));
+    let lines = lines_forwarded(standard_error);
     let line = first_line_starting_with(&lines, DROPPED_FRAME_COUNT_NOT_WRITTEN)?;
     drop(harness);
-    let status = exit_status_of_a_bridge_that_must_end_by_itself(&mut bridge.0)?;
+    let ending_bridge = bridge
+        .0
+        .take()
+        .ok_or_else(|| io::Error::other("the bridge was already taken"))?;
+    let status = exit_status_of_a_bridge_that_must_end_by_itself(ending_bridge)?;
     Ok((line, status))
 }
 
