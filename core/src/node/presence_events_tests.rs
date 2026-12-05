@@ -23,7 +23,9 @@ use super::tests::{
 use crate::clock::{MILLIS_PER_SECOND, RuntimeClock};
 use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
 use crate::event::{EventFields, RunRecord};
-use crate::net::direct::tests::{StandingClock, test_salt, unrecorded_register};
+use crate::net::direct::tests::{
+    StandingClock, closed_within_the_documented_latency, test_salt, unrecorded_register,
+};
 use crate::net::direct::{ClientTimeouts, DirectClient, HeldConnections};
 use crate::net::endpoint::{
     BoundEndpoint, DIRECT_ALPN, LocationHash, StartedRouter, TransportRecord,
@@ -129,7 +131,7 @@ async fn observability_decision_9_a_member_records_a_neighbor_down_by_its_five_b
     let second = members.pop().unwrap();
 
     drop(second.node);
-    second.endpoint.close().await;
+    closed_within_the_documented_latency(second.endpoint.close()).await;
 
     assert_eq!(
         next_recorded(&mut recorded, "gossip.neighbor_down").await,
@@ -973,7 +975,7 @@ async fn observability_decision_9_a_member_records_entries_its_direct_answers_an
     member.node.send(WITNESS_HANDLE, SENT_BODY).await.unwrap();
     let acknowledged = next_recorded(&mut recorded, ENTRY_CHANGED).await;
     neighbors.until_recorded(WITNESS_SEED).await;
-    witness.close().await;
+    closed_within_the_documented_latency(witness.close()).await;
     let probed = next_recorded(&mut recorded, ENTRY_CHANGED).await;
 
     assert_eq!(
@@ -1365,7 +1367,7 @@ async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_t
     let mut second_witness =
         Witness::joined_through(SECOND_MARKER_SEED, None, held_loop.endpoint.endpoint()).await;
     flood_taken_by_the_first_witness(&second_witness, &mut first_witness).await;
-    first_witness.close().await;
+    closed_within_the_documented_latency(first_witness.close()).await;
     let state = Arc::clone(&held_loop.state);
     let running = tokio::spawn(held_loop.run());
     let (until_the_first_witness_went_down, _fields) = recorded_until(
