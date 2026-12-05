@@ -155,20 +155,30 @@ fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
         else {
             continue;
         };
-        match std::fs::read_link(process_directory.path().join(EXECUTABLE_LINK_NAME)) {
-            Ok(path) => {
-                paths.insert(
-                    pid,
-                    ProcessImage {
-                        executable: path.to_string_lossy().into_owned(),
-                        arguments: delimited_arguments_of(&process_directory.path()),
-                    },
-                );
-            }
-            Err(error) => skip_process_unless_proc_unreadable(error)?,
-        }
+        let process_path = process_directory.path();
+        let Some(executable) = executable_of_process_directory(&process_path)? else {
+            continue;
+        };
+        paths.insert(
+            pid,
+            ProcessImage {
+                executable: executable.to_string_lossy().into_owned(),
+                arguments: delimited_arguments_of(&process_path),
+            },
+        );
     }
     Ok(paths)
+}
+
+/// Reads the executable link of a process directory, giving none for a process that ended or is withheld.
+#[cfg(target_os = "linux")]
+fn executable_of_process_directory(
+    process_directory: &Path,
+) -> Result<Option<PathBuf>, ProcessTableError> {
+    match std::fs::read_link(process_directory.join(EXECUTABLE_LINK_NAME)) {
+        Ok(executable) => Ok(Some(executable)),
+        Err(error) => skip_process_unless_proc_unreadable(error).map(|()| None),
+    }
 }
 
 /// Lets a process whose `/proc` entry ended or is withheld be skipped, and ends the poll for any other error.
@@ -411,9 +421,31 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    const PROCESS_NUMBER_WITHOUT_AN_ENTRY: &str = "4294967295";
     const ESRCH_ERROR_NUMBER: i32 = 3;
     const MOST_ERROR_NUMBER_PROBED: i32 = 4095;
     const SKIPPED_ERROR_NUMBERS: [i32; 4] = [1, 2, ESRCH_ERROR_NUMBER, 13];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spec_3_12_step_2_a_process_directory_with_no_entry_gives_no_executable() {
+        let process_directory = Path::new(PROC_DIRECTORY).join(PROCESS_NUMBER_WITHOUT_AN_ENTRY);
+        assert_eq!(
+            executable_of_process_directory(&process_directory).unwrap(),
+            None
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spec_3_12_step_2_the_running_test_process_directory_gives_its_executable() {
+        let process_directory = Path::new(PROC_DIRECTORY).join(std::process::id().to_string());
+        assert_eq!(
+            executable_of_process_directory(&process_directory).unwrap(),
+            Some(std::env::current_exe().unwrap())
+        );
+    }
 
     #[test]
     fn spec_3_12_step_2_a_process_that_ended_while_its_proc_entry_was_read_is_skipped() {
