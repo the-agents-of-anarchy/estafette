@@ -734,7 +734,7 @@ pub(crate) mod tests {
     use crate::net::direct::tests::{StandingClock, dropping_transport};
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
-    use crate::test_waits::{found_within, unexpectedly_found_within};
+    use crate::test_waits::{LOOPBACK_ANY_PORT, found_within, unexpectedly_found_within};
 
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
@@ -830,7 +830,7 @@ pub(crate) mod tests {
     const SECOND_HOST_RELAY: &str = "https://relay-two.estafette.invalid/";
     const UNKNOWN_HOST_RELAY: &str = "https://relay-unknown.estafette.invalid/";
     use crate::event::test_fixtures::{
-        LOOPBACK_ANY_PORT, RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
+        RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
     };
     const LOCAL_DIAL_WAIT: Duration = Duration::from_millis(2000);
     const QUIC_IDLE_TIMEOUT: Duration =
