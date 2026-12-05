@@ -75,6 +75,7 @@ pub fn parse_host_line(text: &str) -> Result<HostAddr, InviteError> {
     parse_with_prefix(HOST_LINE_PREFIX, text)
 }
 
+/// Refuses an invitation that names no host.
 const fn ensure_one_host(invitation: &Invitation) -> Result<(), InviteError> {
     if invitation.hosts.is_empty() {
         return Err(InviteError::NoHost);
@@ -82,11 +83,13 @@ const fn ensure_one_host(invitation: &Invitation) -> Result<(), InviteError> {
     Ok(())
 }
 
+/// Renders the structure as the prefix followed by its lowercase hexadecimal wire bytes.
 fn render_with_prefix<T: Wire>(prefix: &str, structure: &T) -> Result<String, InviteError> {
     let bytes = wire::encode(structure).map_err(InviteError::Encode)?;
     Ok(format!("{prefix}{}", HEXLOWER.encode(&bytes)))
 }
 
+/// Parses the structure from the prefix followed by lowercase hexadecimal wire bytes.
 fn parse_with_prefix<T: Wire>(prefix: &'static str, text: &str) -> Result<T, InviteError> {
     let hex = text
         .strip_prefix(prefix)

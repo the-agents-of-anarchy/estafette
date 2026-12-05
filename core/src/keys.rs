@@ -45,9 +45,7 @@ impl std::error::Error for KeyError {}
 /// Refuses text that is not 64 hexadecimal characters or whose bytes are no Ed25519 public key.
 pub fn parse_public_key(text: &str) -> Result<PublicKey, KeyError> {
     let bytes = decode_key_bytes(text)?;
-    PublicKey::from_bytes(&bytes)
-        .ok()
-        .ok_or(KeyError::NotAnEd25519PublicKey)
+    PublicKey::from_bytes(&bytes).map_err(|_not_on_curve| KeyError::NotAnEd25519PublicKey)
 }
 
 /// Writes a public key as 64 lowercase hexadecimal characters.
@@ -110,6 +108,7 @@ pub fn generate_network_secret(
     NetworkSecret::from_bytes(bytes)
 }
 
+/// Decodes a key from exactly its hexadecimal characters.
 fn decode_key_bytes(text: &str) -> Result<[u8; KEY_LEN], KeyError> {
     let found = text.chars().count();
     if found != HEX_CHARS_PER_KEY {
