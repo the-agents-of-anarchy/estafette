@@ -225,17 +225,15 @@ mod tests {
         INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, Member, MemberPlan, PAYLOAD_WAIT, PEER,
         SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
         THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, direct_answer_after,
-        inbox_frames, keys, listed_within, message_to, settled_direct_answers, short_peer_id,
-        start_members, start_members_reaching, start_pair, start_third_through_second,
-        status_within,
+        inbox_frames, keys, listed_within, lookup_entry, message_to, settled_direct_answers,
+        short_peer_id, start_members, start_members_reaching, start_pair,
+        start_third_through_second, status_within,
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
-    use crate::stream_items::StreamExt;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        PROBE_NONCE, found_within, next_recorded_meeting, recorded_events, secret_key,
-        wall_clock_ms,
+        PROBE_NONCE, found_within, next_recorded_meeting, recorded_events, wall_clock_ms,
     };
     use crate::wire::{
         Addr, Departure, EncodeError, Introduce, IntroduceAck, Payload, ProbeAck, Request,
@@ -868,19 +866,20 @@ mod tests {
         drop(scratch);
     }
 
+    /// The one direct address that only a refused acknowledgement carries.
     const ADDRESS_ONLY_THE_REFUSED_ACK_CARRIES: SocketAddr =
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)), 9);
 
+    /// An address holding no relay and the one direct address only a refused acknowledgement carries.
     fn only_the_refused_ack_carries() -> Addr {
         Addr::from_endpoint_report([], [ADDRESS_ONLY_THE_REFUSED_ACK_CARRIES])
     }
 
+    /// The direct addresses the member's lookup holds for the seed's card, none for a missing entry.
     async fn direct_addresses_the_lookup_holds(member: &Member, seed: u8) -> Vec<SocketAddr> {
-        let lookup = member.endpoint.address_lookup().unwrap();
-        match lookup.resolve(secret_key(seed).public()).next().await {
-            Some(Ok(Ok(item))) => item.into_endpoint_addr().ip_addrs().copied().collect(),
-            _ => Vec::new(),
-        }
+        lookup_entry(&member.endpoint, seed)
+            .await
+            .map_or_else(Vec::new, |entry| entry.ip_addrs().copied().collect())
     }
 
     #[tokio::test]

@@ -193,7 +193,7 @@ impl Session {
         }
     }
 
-    /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, then waits the departure wait, recording each step as it ends.
+    /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, then waits the departure wait and ends it for the node, recording each step as it ends except the node's end of the wait.
     async fn stop(&self, departure_wait: Duration) {
         let Some(claimed) = self.enter_stopping() else {
             return;

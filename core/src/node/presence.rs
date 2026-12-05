@@ -2509,8 +2509,12 @@ pub(super) mod tests {
         .await
     }
 
-    async fn lookup_entry(member: &Member, seed: u8) -> Option<iroh::EndpointAddr> {
-        let lookup = member.endpoint.address_lookup().unwrap();
+    /// The entry the endpoint's address lookup holds for the seed's card, none for a missing entry or a failed resolve.
+    pub(in crate::node) async fn lookup_entry(
+        endpoint: &BoundEndpoint,
+        seed: u8,
+    ) -> Option<iroh::EndpointAddr> {
+        let lookup = endpoint.address_lookup().ok()?;
         match lookup.resolve(secret_key(seed).public()).next().await {
             Some(Ok(Ok(item))) => Some(item.into_endpoint_addr()),
             _ => None,
@@ -2554,7 +2558,7 @@ pub(super) mod tests {
         assert_eq!(saved.ts, Some(record_ts));
         assert!(matches!(saved.origin, HostOrigin::Learned { .. }));
         assert!(relay_map_holds(&member.endpoint, HOST_RELAY).await);
-        let looked_up = lookup_entry(&member, HOST_SEED).await.unwrap();
+        let looked_up = lookup_entry(&member.endpoint, HOST_SEED).await.unwrap();
         assert_eq!(
             looked_up.relay_urls().cloned().collect::<Vec<_>>(),
             vec![relay_url(HOST_RELAY)]
@@ -3923,8 +3927,8 @@ pub(super) mod tests {
         let _second = members.pop().unwrap();
         let first = members.pop().unwrap();
 
-        let unfed_host = lookup_entry(&first, HOST_SEED).await.unwrap();
-        let fed_host = lookup_entry(&first, SECOND_SEED).await.unwrap();
+        let unfed_host = lookup_entry(&first.endpoint, HOST_SEED).await.unwrap();
+        let fed_host = lookup_entry(&first.endpoint, SECOND_SEED).await.unwrap();
 
         assert_eq!(
             unfed_host.relay_urls().cloned().collect::<Vec<_>>(),

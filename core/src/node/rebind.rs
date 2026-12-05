@@ -202,7 +202,7 @@ impl Rebinding {
         self.member_joins.next_ask()
     }
 
-    /// Notes a rebind: the next one waits the rebind interval, the fresh topic's join is awaited, and no neighbor is held.
+    /// Notes a rebind: the next one waits the rebind interval, the fresh topic's join is awaited, no neighbor is held and no lag is noted.
     pub(super) fn rebound(&mut self, now: Instant) {
         self.schedule.rebound(now);
         self.member_joins = MemberJoins::AwaitingRebindJoin;
@@ -496,13 +496,12 @@ mod tests {
         PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SEQ,
         SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, bind, card, config_with_hosts,
         entry_meeting_within, frozen_clock, idle_presence_loop, joined_and_asked_for_presence,
-        keys, presence_from, presence_request_by, relay_url, short_peer_id, spawn_member,
-        start_members, start_members_reaching, status_within, unreachable_about,
+        keys, lookup_entry, presence_from, presence_request_by, relay_url, short_peer_id,
+        spawn_member, start_members, start_members_reaching, status_within, unreachable_about,
     };
     use crate::payload::ZERO_MAC;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
-    use crate::stream_items::StreamExt;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         KeptEvent, RecordedEvent, WaitMissed, events_kept, found_within, next_recorded,
@@ -851,14 +850,6 @@ mod tests {
             attached: false,
             addr,
             mac: ZERO_MAC,
-        }
-    }
-
-    async fn lookup_entry(endpoint: &BoundEndpoint, seed: u8) -> Option<EndpointAddr> {
-        let lookup = endpoint.address_lookup().ok()?;
-        match lookup.resolve(secret_key(seed).public()).next().await {
-            Some(Ok(Ok(item))) => Some(item.into_endpoint_addr()),
-            _ => None,
         }
     }
 
@@ -2342,14 +2333,14 @@ mod tests {
     #[test]
     fn observability_decision_9_a_rebind_is_caused_by_the_join_without_a_neighbor_only_when_it_came_before_the_deaf_timeout_ran_out()
      {
+        let started = Instant::now();
+        let deaf_timeout_ran_out = started + SPEC_DEAF_TIMEOUT;
+        let a_millisecond_before = deaf_timeout_ran_out.checked_sub(ONE_MILLISECOND).unwrap();
+        let a_millisecond_after = deaf_timeout_ran_out + ONE_MILLISECOND;
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
-            let started = Instant::now();
-            let deaf_timeout_ran_out = started + SPEC_DEAF_TIMEOUT;
             let at_a_random_instant =
                 started + Duration::from_millis(draws.below(LONGEST_DRAWN_MS));
-            let a_millisecond_before = deaf_timeout_ran_out.checked_sub(ONE_MILLISECOND).unwrap();
-            let a_millisecond_after = deaf_timeout_ran_out + ONE_MILLISECOND;
             for timed_out in [
                 at_a_random_instant,
                 a_millisecond_before,
