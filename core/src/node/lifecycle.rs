@@ -519,10 +519,13 @@ mod tests {
                 Some(signal) => stopping.signals.send(signal).unwrap(),
                 None => stopping.input_ended.send(()).unwrap(),
             }
-            tokio::time::timeout(EXITS_AT_ONCE_WITHIN, stopping.exit)
-                .await
-                .unwrap()
-                .unwrap();
+            answered_within(
+                EXITS_AT_ONCE_WITHIN,
+                "the exit of the stopping process",
+                stopping.exit,
+            )
+            .await
+            .unwrap();
 
             assert_eq!(
                 recorded_so_far(&mut recorded),
@@ -555,10 +558,13 @@ mod tests {
             steps.push((awaited, fields));
         }
         stopping.signals.send(ShutdownSignal::Hangup).unwrap();
-        let exit = tokio::time::timeout(EXITS_AT_ONCE_WITHIN, stopping.exit)
-            .await
-            .unwrap()
-            .unwrap();
+        let exit = answered_within(
+            EXITS_AT_ONCE_WITHIN,
+            "the exit of the process stopped by hangup",
+            stopping.exit,
+        )
+        .await
+        .unwrap();
         steps.extend(recorded_so_far(&mut recorded));
 
         assert_eq!(exit, Exit::AtOnce);
@@ -753,8 +759,9 @@ mod tests {
             .unwrap();
         drop(standard_input);
 
-        let noted = tokio::time::timeout(END_NOTED_WITHIN, ended).await;
-        assert_eq!(noted.unwrap(), Ok(()));
+        let noted =
+            answered_within(END_NOTED_WITHIN, "the end of standard input noted", ended).await;
+        assert_eq!(noted, Ok(()));
     }
 
     #[tokio::test]
@@ -843,10 +850,13 @@ mod tests {
             let stopping = run(&session, LONG_DEPARTURE_WAIT);
 
             stopping.signals.send(signal).unwrap();
-            let exit = tokio::time::timeout(EXITS_AT_ONCE_WITHIN, stopping.exit)
-                .await
-                .unwrap()
-                .unwrap();
+            let exit = answered_within(
+                EXITS_AT_ONCE_WITHIN,
+                "the exit of the process stopped by a signal",
+                stopping.exit,
+            )
+            .await
+            .unwrap();
 
             assert_eq!(exit, Exit::Stopped(runtime));
             assert_eq!(session.node().err(), Some(ErrorCode::Refused));
@@ -946,10 +956,13 @@ mod tests {
 
         stopping.input_ended.send(()).unwrap();
 
-        let exit = tokio::time::timeout(EXITS_AT_ONCE_WITHIN, stopping.exit)
-            .await
-            .unwrap()
-            .unwrap();
+        let exit = answered_within(
+            EXITS_AT_ONCE_WITHIN,
+            "the exit of the process whose runtime shutdown is awaited",
+            stopping.exit,
+        )
+        .await
+        .unwrap();
         assert_eq!(exit, Exit::Stopped(RuntimeShutdown::Awaited));
     }
 
