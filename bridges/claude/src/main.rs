@@ -98,6 +98,8 @@ const HIDDEN_FILE_PREFIX: char = '.';
 const ALIVE_LINE_PERIOD: Duration = Duration::from_secs(60);
 /// At most one alive line falls due inside one pause between polls, on a clock that never runs back, while that pause is shorter than the period.
 const _: () = assert!(POLL_INTERVAL.as_nanos() < ALIVE_LINE_PERIOD.as_nanos());
+/// A live bridge writes its events file more often than the trace counts it fresh.
+const _: () = assert!(ALIVE_LINE_PERIOD.as_nanos() < estafette_trace::TRACE_FRESHNESS.as_nanos());
 
 /// The command the command line selects.
 #[derive(Debug, Eq, PartialEq)]
