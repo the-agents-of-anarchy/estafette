@@ -105,6 +105,25 @@ pub async fn next_recorded_meeting(
     recorded_until(receiver, name, meets, within).await.1
 }
 
+/// The fields of the next recorded event of the name whose fields meet the condition, consuming every event before it, failing with the description of what was awaited and the events seen when none comes within the bound.
+pub async fn next_recorded_described(
+    receiver: &mut UnboundedReceiver<RecordedEvent>,
+    name: &str,
+    awaited: &str,
+    meets: impl Fn(&EventFields) -> bool + Send + Sync,
+    within: Duration,
+) -> EventFields {
+    recorded_until_awaiting(
+        receiver,
+        awaited,
+        |recorded_name, fields| recorded_name == name && meets(fields),
+        within,
+    )
+    .await
+    .1
+    .1
+}
+
 /// Every event recorded before the next one of the name whose fields meet the condition, in order, and that one's fields, failing with the name and the events seen when none comes within the bound.
 pub async fn recorded_until(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
@@ -153,6 +172,22 @@ async fn recorded_until_meeting_the_condition(
     meets: impl Fn(&str, &EventFields) -> bool + Send + Sync,
     within: Duration,
 ) -> (Vec<RecordedEvent>, RecordedEvent) {
+    recorded_until_awaiting(
+        receiver,
+        &format!("{awaited} meeting the condition"),
+        meets,
+        within,
+    )
+    .await
+}
+
+/// Every event recorded before the next one that meets the condition, in order, and that one, failing with the whole description of what was awaited and the events seen when none comes within the bound.
+async fn recorded_until_awaiting(
+    receiver: &mut UnboundedReceiver<RecordedEvent>,
+    awaited: &str,
+    meets: impl Fn(&str, &EventFields) -> bool + Send + Sync,
+    within: Duration,
+) -> (Vec<RecordedEvent>, RecordedEvent) {
     let mut before = Vec::new();
     let found = tokio::time::timeout(within, async {
         loop {
@@ -166,13 +201,13 @@ async fn recorded_until_meeting_the_condition(
     .await
     .unwrap_or_else(|_elapsed| {
         panic!(
-            "no {awaited} meeting the condition within {within:?}; seen {:?}",
+            "no {awaited} within {within:?}; seen {:?}",
             names_of(&before)
         )
     });
     let Some(event) = found else {
         panic!(
-            "the run record closed before any {awaited} meeting the condition; seen {:?}",
+            "the run record closed before any {awaited}; seen {:?}",
             names_of(&before)
         )
     };
@@ -663,6 +698,42 @@ mod tests {
 
     const MISSED_WAIT_BOUND: Duration = Duration::from_millis(50);
     const MOST_LOOKS_BEFORE_FINDING: u8 = 5;
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(
+        expected = "no gossip.payload_dropped of kind presence with seq 7 within 50ms; seen [\"gossip.topic_joined\"]"
+    )]
+    async fn a_described_wait_that_misses_fails_with_its_description_and_the_events_seen() {
+        let (record, mut receiver) = recorded_events();
+        record(GossipEvent::TopicJoined.into());
+
+        next_recorded_described(
+            &mut receiver,
+            "gossip.payload_dropped",
+            "gossip.payload_dropped of kind presence with seq 7",
+            |_fields| true,
+            MISSED_WAIT_BOUND,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[should_panic(
+        expected = "the run record closed before any gossip.payload_dropped of kind presence with seq 7; seen []"
+    )]
+    async fn a_described_wait_on_a_closed_run_record_fails_with_its_description() {
+        let (record, mut receiver) = recorded_events();
+        drop(record);
+
+        next_recorded_described(
+            &mut receiver,
+            "gossip.payload_dropped",
+            "gossip.payload_dropped of kind presence with seq 7",
+            |_fields| true,
+            RECORDED_EVENT_WITHIN,
+        )
+        .await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_condition_that_never_holds_fails_naming_it_and_its_bound() {
