@@ -314,8 +314,9 @@ mod tests {
         MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT, SECOND_HANDLE,
         SECOND_MARKER_SEED, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED,
         Witness, bind, card, entry_held_now, host_saved_within, infrastructure_of,
-        joined_and_asked_for_presence, keys, listed_within, saved_host, settable_clock,
-        short_peer_id, start_members, start_pair, start_witnessed, status_within,
+        joined_and_asked_for_presence, keys, listed_within, record_dropping_every_event,
+        saved_host, settable_clock, short_peer_id, start_members, start_pair, start_witnessed,
+        status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
@@ -434,11 +435,6 @@ mod tests {
             inbox_path: second.inbox_path,
             sidecar_path,
         }
-    }
-
-    /// A run record that drops every event.
-    fn record_dropping_every_event() -> RunRecord {
-        Arc::new(|_event: Event| {})
     }
 
     /// A session timing its departure wait on a clock that stands where it is.

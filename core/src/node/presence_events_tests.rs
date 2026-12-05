@@ -12,13 +12,14 @@ use super::tests::{
     ENTRY_CREATED, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
     LOOKUP_REPLACED, MARKER_HANDLE, MARKER_PUBLIC, MARKER_SEED, MemberPlan, NEIGHBOR_DOWN,
     NEIGHBOR_UP, NOT_AN_ANNOUNCED_HANDLE, OWNER_SEED, RELAY_MAP_EDITED, REPLAYED_PUBLIC,
-    SECOND_EFFECTIVE_FIRST_HANDLE, SECOND_HANDLE, SECOND_HOST_RELAY, SECOND_HOST_SEED,
-    SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_ANNOUNCEMENT_MAX_AGE_MS,
-    SPEC_INFRASTRUCTURE_RECORD_FUTURE_BOUND_SECONDS, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
-    THIRD_PUBLIC, THIRD_SEED, WITNESS_HANDLE, WITNESS_PUBLIC, WITNESS_SEED, Witness, bind, card,
-    entry_meeting_within, frozen_clock, idle_presence_loop, infrastructure_of, keys, message_to,
-    noting_neighbors, relay_url, settable_clock, settled_direct_answers, short_peer_id,
-    spawn_member, start_members, start_members_reaching, start_pair, start_witnessed,
+    SECOND_EFFECTIVE_FIRST_HANDLE, SECOND_EFFECTIVE_MARKER_HANDLE, SECOND_HANDLE,
+    SECOND_HOST_RELAY, SECOND_HOST_SEED, SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED,
+    SPEC_ANNOUNCEMENT_MAX_AGE_MS, SPEC_INFRASTRUCTURE_RECORD_FUTURE_BOUND_SECONDS,
+    SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, WITNESS_HANDLE,
+    WITNESS_PUBLIC, WITNESS_SEED, Witness, bind, card, entry_meeting_within, frozen_clock,
+    idle_presence_loop, infrastructure_of, keys, message_to, noting_neighbors, relay_url,
+    settable_clock, settled_direct_answers, short_peer_id, spawn_member, start_members,
+    start_members_reaching, start_pair, start_witnessed,
 };
 use crate::clock::{MILLIS_PER_SECOND, RuntimeClock};
 use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
@@ -48,7 +49,6 @@ use crate::wire::{
 };
 
 const EVENT_WAIT: Duration = Duration::from_secs(10);
-const SECOND_EFFECTIVE_MARKER_HANDLE: &str = "mark-2";
 const STALE_SEQ: u64 = FROZEN_CLOCK_MS - SPEC_ANNOUNCEMENT_MAX_AGE_MS - 1;
 const MARKER_RELAY: &str = "https://relay.marker.invalid/";
 const MARKER_DIRECT_ADDRESS: SocketAddr = SocketAddr::new(
@@ -1456,10 +1456,8 @@ async fn observability_decision_6_a_relay_map_edit_never_writes_the_relay_in_cle
     let edit = relay_map_edit_of_a_host_record("ev-rm-clear").await;
 
     let written = format!("{edit:?}");
-    assert!(
-        !written.contains("relay-host.estafette.invalid"),
-        "{written}"
-    );
+    let host_relay_host = relay_url(HOST_RELAY).host_str().unwrap().to_owned();
+    assert!(!written.contains(&host_relay_host), "{written}");
 }
 
 #[tokio::test]
