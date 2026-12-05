@@ -413,21 +413,19 @@ async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::future::Future;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
-    use std::pin::Pin;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use iroh::{EndpointAddr, SecretKey};
-    use tokio::time::Instant;
+    use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
     use crate::cli::observer::ObserverEffects;
     use crate::cli::observer::tests::{
-        LAGGED_TOPIC_MESSAGE, LaggedObservation, lagged_observation,
+        LAGGED_TOPIC_MESSAGE, LaggedObservation, SPEC_OBSERVER_WAIT, lagged_observation,
         outcome_after_the_topic_failure,
     };
     use crate::clock::{MonotonicTime, RuntimeClock};
@@ -440,14 +438,16 @@ mod tests {
     use crate::net::endpoint::NodeEndpoint;
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::sidecar::{SEED_BYTES, create_card};
-    use crate::test_clocks::ShiftedClock;
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, PROBE_NONCE,
-        answered_within, record_dropping_every_event, secret_key, wall_clock_ms,
+        RecordedEvent, TOPIC_JOINED, next_recorded_among, record_dropping_every_event,
+        recorded_events, secret_key, wall_clock_ms,
     };
     use crate::wire::Nonce;
 
     const SPEC_FIELD_SEPARATOR: char = '\t';
+    const PEER_ENTRY_CREATED: &str = "peers.entry_created";
     const PEERS_CHECK_NAME: &str = "peers";
     const FAILED_VERDICT_WORD: &str = "fail";
     const NETWORK_NAME: &str = "lab";
@@ -935,13 +935,15 @@ mod tests {
             .await
             .unwrap();
         let (mut effects, probe_relay) = lab.effects();
-        let clock = Arc::new(ClockNotingReadingsAndDeadlines::default());
-        effects.monotonic = clock.clone();
+        let clock = StandingClock::standing_now();
+        effects.monotonic = clock.monotonic();
+        let (record, mut recorded) = recorded_events();
+        effects.report = record;
 
-        let ((status, lines), ()) = tokio::join!(
-            lab.diagnose_with(effects, probe_relay),
-            clock.moved_through_the_claim_pauses()
-        );
+        let ((status, lines), ()) = tokio::join!(lab.diagnose_with(effects, probe_relay), async {
+            moved_through_the_claim_pauses(&clock).await;
+            moved_past_the_observer_wait(&clock, &mut recorded).await;
+        });
         drop(lab);
 
         assert_eq!(status, ExitStatus::Success);
@@ -950,79 +952,31 @@ mod tests {
 
     /// The deadline the doctor gives each relay's answer as built, which spec:450 leaves to the implementer.
     const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
-    /// The longest a test waits for the doctor to ask its clock to wake it at the relay deadline.
-    const RELAY_DEADLINE_ASKED_WITHIN: Duration = Duration::from_secs(10);
-    /// The runtime's clock shifted by however far the test has moved it, noting every reading and every deadline a waiter asked it to wake that waiter at.
-    #[derive(Default)]
-    struct ClockNotingReadingsAndDeadlines {
-        shifted: ShiftedClock,
-        readings: Mutex<Vec<Instant>>,
-        asked_deadlines: tokio::sync::watch::Sender<BTreeSet<Instant>>,
-    }
+    const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
+    const OBSERVER_WAIT_WAITER: &str = "the doctor's observer wait";
 
-    impl MonotonicTime for ClockNotingReadingsAndDeadlines {
-        fn now(&self) -> Instant {
-            let reading = self.shifted.now();
-            self.readings.lock().unwrap().push(reading);
-            reading
-        }
-
-        fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-            self.asked_deadlines.send_modify(|asked| {
-                asked.insert(deadline);
-            });
-            self.shifted.reached(deadline)
-        }
-    }
-
-    impl ClockNotingReadingsAndDeadlines {
-        /// Waits until waiters have asked the clock the given number of times to wake them at a deadline exactly the span past a reading the clock gave, failing by the waiter's name when they have not within the wait.
-        async fn asked_to_wake_a_span_past_a_reading(
-            &self,
-            waiter: &str,
-            span: Duration,
-            times: usize,
-        ) {
-            let mut asked_deadlines = self.asked_deadlines.subscribe();
-            answered_within(
-                RELAY_DEADLINE_ASKED_WITHIN,
-                &format!(
-                    "wake asked of the clock {times} times for {waiter} a span of {span:?} past a reading"
-                ),
-                asked_deadlines.wait_for(|asked| {
-                    let readings = self.readings.lock().unwrap();
-                    asked
-                        .iter()
-                        .filter(|deadline| {
-                            readings
-                                .iter()
-                                .any(|reading| reading.checked_add(span) == Some(**deadline))
-                        })
-                        .count()
-                        >= times
-                }),
-            )
-            .await
-            .expect("the clock holds the sender of its asked deadlines");
-        }
-
-        /// Moves every later reading forward by the span, waking each waiter whose deadline it then reads.
-        fn move_forward(&self, by: Duration) {
-            self.shifted.move_forward(by);
-        }
-
-        /// Moves the clock by one pause each time a claim has asked it to wake it a pause past a reading, through every pause of the lock retry window.
-        async fn moved_through_the_claim_pauses(&self) {
-            for pause in 1..=BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
-                self.asked_to_wake_a_span_past_a_reading(
-                    "the claim's pause between lock tries",
-                    BUILT_LOCK_RETRY_INTERVAL,
-                    usize::try_from(pause).unwrap(),
-                )
+    /// Moves the clock by one pause each time a claim has asked it to wake it a pause past its reading, through every pause of the lock retry window.
+    async fn moved_through_the_claim_pauses(clock: &StandingClock) {
+        for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
+            clock
+                .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
                 .await;
-                self.move_forward(BUILT_LOCK_RETRY_INTERVAL);
-            }
         }
+    }
+
+    /// Moves the clock by the observer wait once the doctor's observer has joined the topic and listed its first peer, so the wait ends with the peer counted.
+    async fn moved_past_the_observer_wait(
+        clock: &StandingClock,
+        recorded: &mut UnboundedReceiver<RecordedEvent>,
+    ) {
+        let mut awaited = vec![TOPIC_JOINED, PEER_ENTRY_CREATED];
+        while !awaited.is_empty() {
+            let (seen, _fields) = next_recorded_among(recorded, &awaited).await;
+            awaited.retain(|name| *name != seen);
+        }
+        clock
+            .moved_by_the_span_a_waiter_waits(OBSERVER_WAIT_WAITER, SPEC_OBSERVER_WAIT)
+            .await;
     }
 
     #[tokio::test]
@@ -1030,8 +984,10 @@ mod tests {
      {
         let lab = Lab::healthy("silent-relay").await;
         let (mut effects, _) = lab.effects();
-        let clock = Arc::new(ClockNotingReadingsAndDeadlines::default());
-        effects.monotonic = clock.clone();
+        let clock = StandingClock::standing_now();
+        effects.monotonic = clock.monotonic();
+        let (record, mut recorded) = recorded_events();
+        effects.report = record;
         let observer_started = Arc::new(AtomicBool::new(false));
         let observer_start_noted = Arc::clone(&observer_started);
         let bind_endpoint = effects.bind_endpoint;
@@ -1050,10 +1006,9 @@ mod tests {
 
         let ((status, lines), ()) = tokio::join!(lab.diagnose_with(effects, silent_probe), async {
             clock
-                .asked_to_wake_a_span_past_a_reading(
+                .asked_to_wake(
                     "the doctor's relay answers",
-                    BUILT_RELAY_ANSWER_DEADLINE,
-                    1,
+                    later_by(clock.now(), BUILT_RELAY_ANSWER_DEADLINE),
                 )
                 .await;
             assert!(
@@ -1061,6 +1016,7 @@ mod tests {
                 "the doctor ended its relays check before the clock it was handed read the relay deadline"
             );
             clock.move_forward(BUILT_RELAY_ANSWER_DEADLINE);
+            moved_past_the_observer_wait(&clock, &mut recorded).await;
         });
         drop(lab);
 
