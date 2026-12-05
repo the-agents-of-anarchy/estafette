@@ -13,7 +13,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::clock::{MonotonicClock, later_by};
+use crate::clock::{MonotonicClock, paused_for};
 use crate::dirs::Directories;
 use crate::event::InboxEvent;
 use crate::inbox::buffer::{InboxBuffer, InboxFrame, ReceivedMessage};
@@ -378,7 +378,7 @@ async fn accept_clients(acceptor: impl ClientAcceptor, shared: Arc<Shared>, cloc
                 }
                 Err(failure) => {
                     (shared.record)(InboxEvent::AcceptFailed(failure));
-                    clock.reached(later_by(clock.now(), ACCEPT_RETRY_DELAY)).await;
+                    paused_for(&*clock, ACCEPT_RETRY_DELAY).await;
                 }
             },
             Some(_) = clients.join_next() => {}

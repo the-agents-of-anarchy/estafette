@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
-use crate::clock::{MonotonicTime, later_by};
+use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
 use crate::handle::Handle;
 use crate::keys::{
@@ -313,9 +313,7 @@ async fn acquire_exclusive_lock(
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) if waited < LOCK_RETRY_WINDOW => {
-                clock
-                    .reached(later_by(clock.now(), LOCK_RETRY_INTERVAL))
-                    .await;
+                paused_for(clock, LOCK_RETRY_INTERVAL).await;
                 waited = waited.saturating_add(LOCK_RETRY_INTERVAL);
             }
             Err(TryLockError::WouldBlock) => return Err(SidecarError::CardHeld),
@@ -327,6 +325,7 @@ async fn acquire_exclusive_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::later_by;
     use crate::dirs::scratch::{self, ScratchDirectory, names_in, scratch_directory};
     use crate::net::direct::tests::StandingClock;
     use crate::seeded_draws::Draws;
