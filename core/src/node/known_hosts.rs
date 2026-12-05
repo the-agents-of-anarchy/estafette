@@ -150,7 +150,7 @@ impl KnownHosts {
             .collect()
     }
 
-    /// The known host whose relay is `relay`, if any holds an acceptable relay equal to it.
+    /// The known host whose relay is `relay`, if any holds a relay that `host_relay_url` accepts equal to it.
     pub(super) fn host_with_relay(&self, relay: &RelayUrl) -> Option<ShortId> {
         self.addresses()
             .into_iter()
