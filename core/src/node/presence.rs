@@ -1266,7 +1266,7 @@ pub(super) mod tests {
     /// The event a member records when a gossip neighbor is gone.
     pub(in crate::node) const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
     pub(in crate::node) const ENTRY_CREATED: &str = "peers.entry_created";
-    pub(in crate::node) const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
+    pub(in crate::node) use crate::event::test_fixtures::RELAY_MAP_EDITED;
     /// The longest the member takes to record a peer a gossip neighbor once the peer joined the topic through it.
     const NEIGHBOR_UP_RECORDED_WITHIN: Duration = Duration::from_secs(5);
 
