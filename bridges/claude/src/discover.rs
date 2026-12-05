@@ -470,24 +470,30 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn spec_3_12_step_2_the_walk_of_proc_records_the_running_test_process_and_no_empty_executable()
-    {
-        let images = process_images().unwrap();
-        let own_image = images
-            .get(&Pid(std::process::id()))
-            .expect("the running test process has an image");
-        assert_eq!(
-            own_image.executable,
-            std::env::current_exe().unwrap().to_string_lossy()
-        );
-        let empty_executable_pids: Vec<&Pid> = images
+    fn spec_3_12_step_2_the_process_table_gives_the_running_test_process_its_own_executable() {
+        let entries = PsProcessTable.list().unwrap();
+        let own_entry = entries
             .iter()
-            .filter(|(_, image)| image.executable.is_empty())
-            .map(|(pid, _)| pid)
+            .find(|entry| entry.pid == Pid(std::process::id()))
+            .expect("the running test process is listed");
+        assert_eq!(
+            own_entry.executable.as_deref(),
+            std::env::current_exe().unwrap().to_str()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spec_3_12_step_2_the_process_table_gives_no_process_an_empty_executable() {
+        let entries = PsProcessTable.list().unwrap();
+        let empty_executable_pids: Vec<Pid> = entries
+            .iter()
+            .filter(|entry| entry.executable.as_deref() == Some(""))
+            .map(|entry| entry.pid)
             .collect();
         assert!(
             empty_executable_pids.is_empty(),
-            "images with an empty executable: {empty_executable_pids:?}"
+            "processes with an empty executable: {empty_executable_pids:?}"
         );
     }
 
