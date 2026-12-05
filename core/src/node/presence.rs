@@ -1561,9 +1561,20 @@ pub(super) mod tests {
     async fn start_member(
         plan: MemberPlan,
         node_endpoint: NodeEndpoint,
-        (inbox, inbox_path): (Arc<InboxSocket>, PathBuf),
+        inbox: (Arc<InboxSocket>, PathBuf),
         config_path: PathBuf,
     ) -> Member {
+        try_start_member(plan, node_endpoint, inbox, config_path)
+            .await
+            .unwrap()
+    }
+
+    async fn try_start_member(
+        plan: MemberPlan,
+        node_endpoint: NodeEndpoint,
+        (inbox, inbox_path): (Arc<InboxSocket>, PathBuf),
+        config_path: PathBuf,
+    ) -> Result<Member, NodeError> {
         let endpoint = node_endpoint.endpoint().clone();
         let node = Node::start(
             node_endpoint,
@@ -1598,14 +1609,13 @@ pub(super) mod tests {
                 probe_relay: plan.probe_relay,
             },
         )
-        .await
-        .unwrap();
-        Member {
+        .await?;
+        Ok(Member {
             node,
             endpoint,
             inbox_path,
             config_path,
-        }
+        })
     }
 
     /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and the network file of its seed with no host.
@@ -4172,6 +4182,58 @@ pub(super) mod tests {
             })
         ));
         assert_eq!(accepted.keys(), &keys());
+    }
+
+    const PLAIN_HTTP_HOST_RELAY: &str = "http://relay-plain.estafette.invalid/";
+
+    /// The refusal text of a member whose start was given a known host with `relay`, and the text a host whose relay does not parse gets.
+    async fn start_refusal_of_a_host_with_relay(name: &str, relay: &str) -> (String, String) {
+        let scratch = Scratch::new(name).await;
+        let refusal = try_start_member(
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_host_relays(&[(HOST_SEED, relay)]),
+            bind(FIRST_SEED).await,
+            (
+                scratch.inbox(FIRST_SEED),
+                scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
+            ),
+            scratch.network_file(FIRST_SEED),
+        )
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+        let host_id =
+            crate::keys::render_key_bytes(configured_host(HOST_SEED, relay).id.as_bytes());
+        drop(scratch);
+        (refusal, known_host_refusal_text(&host_id))
+    }
+
+    fn known_host_refusal_text(host_id: &str) -> String {
+        format!(
+            "known host {host_id} needs a node id of 64 lowercase hexadecimal characters and a relay of an https URL of at most 128 bytes"
+        )
+    }
+
+    #[tokio::test]
+    async fn spec_d51_a_member_start_given_a_known_host_with_a_plain_http_relay_is_refused_as_an_unparsed_relay()
+     {
+        let (refusal, expected) =
+            start_refusal_of_a_host_with_relay("start-http", PLAIN_HTTP_HOST_RELAY).await;
+
+        assert_eq!(refusal, expected);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_member_start_given_a_known_host_with_an_over_length_relay_is_refused_as_an_unparsed_relay()
+     {
+        let over_length_relay =
+            format!("https://{}/", "r".repeat(crate::wire::MAX_RELAY_URL_BYTES));
+
+        let (refusal, expected) =
+            start_refusal_of_a_host_with_relay("start-long", &over_length_relay).await;
+
+        assert_eq!(refusal, expected);
     }
 
     #[tokio::test]
