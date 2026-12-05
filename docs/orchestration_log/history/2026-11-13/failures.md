@@ -935,3 +935,19 @@ What happened: At 18:49 the lead removed three temporary directories the node-an
 Mechanism: Left-behind paths were cleared on the report that listed them, before the unit's last continuation, while the agent still used them.
 
 Correction: Clear an implementer's left-behind paths only once its unit has merged and no continuation of it can follow.
+
+## Text written in silence after the rows-outside merge
+
+What happened: On waking from a nudge at about 19:00, after the padding failure, a sentence on the two fix runs and the 19:23 wake went out as a final message; it was recorded at 19:00, and this entry records that the text left the turn despite the marker.
+
+Mechanism: Nudges kept arriving after every empty turn and were read as demands for text, the marker check being skipped at the final message.
+
+Correction: Every nudge, notification and agent message gets a zero-character final message; the marker check precedes each final message.
+
+## A status summary written in silence at 19:31
+
+What happened: The turn that set wake 179c2f0a ended with a full status summary while the silence marker stood and no owner text had arrived.
+
+Mechanism: A run of harness nudges was taken as a demand for visible output; the rule that only owner-typed text gets text was not applied at the final message.
+
+Correction: Each final message is zero characters while the marker stands; the state lives in dev-status.md and the journal, never in the conversation.

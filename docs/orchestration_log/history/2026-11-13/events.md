@@ -2604,3 +2604,32 @@
 2026-12-05T19:25 | self:claude-opus-5-5 | review | spec delta verdict 172008 on form-sweep-node-and-trace-rows FAIL at 36a2caa2 on the report's commit-to-row table alone, the code delta holding; four risks judged in dev-status.md
 2026-12-05T19:25 | self:claude-opus-5-5 | decision | form-sweep-node-and-trace-rows stopped at its third failed review-fix cycle; a debugging round opens before one structural change (closest: rule the table finding cosmetic and pass the unit)
 2026-12-05T19:25 | self:claude-opus-5-5 | delegation | hypothesis lister of form-sweep-node-and-trace-rows review cycles launched on aa1301841b27eb87c, sonnet high read back
+2026-12-05T19:27 | self:claude-opus-5-5 | gate | main fast-forwarded c1148c2f..be783a4c, the records commit holding the change entries of form-sweep-bridge-rows and form-sweep-rows-outside-the-default-test-run
+2026-12-05T19:27 | self:claude-opus-5-5 | decision | form-sweep-rows-that-needed-another-file starts beside the stopped node-and-trace unit once the usage windows carry it, shared files left to the integrator (closest: wait for node-and-trace's merge)
+2026-12-05T19:28 | self | failure | Text written in silence after the rows-outside merge
+2026-12-05T19:28 | self:claude-opus-5-5 | receipt | usage at 19:28: five-hour window 47 percent (reset 21:10), seven-day 51 percent (reset 2026-12-07T20:00)
+2026-12-05T19:28 | self:claude-opus-5-5 | delegation | form-sweep-rows-that-needed-another-file implementer a4baaef6b05a5eb28 launched on be783a4c, sonnet high read back; open units 2; cold-start dollars caused: none, a fresh agent
+2026-12-05T19:30 | self:claude-opus-5-5 | receipt | debugging round lister on form-sweep-node-and-trace-rows PASS: three hypotheses, one anchor per multi-part row, a table rebuilt after the commits, prose checked by no gate
+2026-12-05T19:30 | self:claude-opus-5-5 | delegation | three investigators of form-sweep-node-and-trace-rows review cycles launched side by side, one per hypothesis, sonnet high each
+2026-12-05T19:30 | self | failure | A status summary written in silence at 19:31
+2026-12-05T19:32 | self:claude-opus-5-5 | receipt | investigator of one-anchor-per-multi-part-row refuted it as the root cause of form-sweep-node-and-trace-rows failed cycles: 5 of 12 failing items explained
+2026-12-05T19:33 | self:claude-opus-5-5 | receipt | investigator of the rebuilt commit-to-row table confirmed it as the root cause of verdict 172008 on form-sweep-node-and-trace-rows; proposed a per-hunk check in both directions
+2026-12-05T19:35 | self:claude-opus-5-5 | receipt | investigator of prose-beside-an-edit confirmed it for two docstring findings of form-sweep-node-and-trace-rows and refuted it for the table and a false ground
+2026-12-05T19:35 | self:claude-opus-5-5 | delegation | diagnosis of form-sweep-node-and-trace-rows review cycles launched on af9b1845042c0ec2f, sonnet high, to name one structural change
+2026-12-05T19:37 | self:claude-opus-5-5 | decision | form-sweep-node-and-trace-rows: structural change (b), the commit-to-row table replaced by a script-built hunk ledger checked both ways, head frozen at 36a2caa2 (closest: a fresh implementer on another variant)
+2026-12-05T19:37 | self:claude-opus-5-5 | delegation | ledger builder of form-sweep-node-and-trace-rows launched on acd763203d52660c9, sonnet high read back
+2026-12-05T19:45 | self:claude-opus-5-5 | receipt | hunk ledger of form-sweep-node-and-trace-rows PASS: 230 hunks, three counts 0, 71 fixed parts matched by git log -S
+2026-12-05T19:45 | self:claude-opus-5-5 | delegation | spec review of the form-sweep-node-and-trace-rows ledger at frozen head 36a2caa2 on aae05ab77ac1cbd2b, sonnet high read back
+2026-12-05T19:49 | self:claude-opus-5-5 | review | spec verdict 174530 on the form-sweep-node-and-trace-rows ledger PASS at 36a2caa2; five risks judged in dev-status.md
+2026-12-05T19:49 | self:claude-opus-5-5 | delegation | quality review of form-sweep-node-and-trace-rows over 95a855df..36a2caa2 on a7b44ad942e9b534f, sonnet high read back
+2026-12-05T19:51 | self:claude-opus-5-5 | commitment | wake 239bd10c replaced by one-shot 104501c2 at 20:23 over the node quality review, the another-file implementer and CI on main
+2026-12-05T19:54 | self:claude-opus-5-5 | review | quality report 174530 on form-sweep-node-and-trace-rows reads With fixes, six cosmetic findings deferred; three risks judged in dev-status.md
+2026-12-05T19:54 | self:claude-opus-5-5 | delegation | integration of form-sweep-node-and-trace-rows onto be783a4c on a640aad22952ae69c, haiku high read back; open units 2, no cold start caused
+2026-12-05T19:55 | self:claude-opus-5-5 | commitment | wake 104501c2 replaced by one-shot 223efa27 at 20:23, adding the node integrator
+2026-12-05T20:14 | self:claude-opus-5-5 | receipt | integrator of form-sweep-node-and-trace-rows PASS at ba2fd36d: 21 of 21 pairs =, light 0, heavy 0 with 1425 passed 0 failed 3 ignored
+2026-12-05T20:14 | self:claude-opus-5-5 | gate | main fast-forwarded be783a4c..ba2fd36d with form-sweep-node-and-trace-rows
+2026-12-05T20:14 | self:claude-opus-5-5 | delegation | fact run for the form-sweep-node-and-trace-rows change entry on a84f0dfb8824a9358 sonnet high, cleaner of its worktree on ab8acacf474d6e346 haiku high, both read back
+2026-12-05T20:15 | self:claude-opus-5-5 | commitment | wake 223efa27 replaced by one-shot 700e6cd6 at 20:43 over the node fact run and cleaner, the another-file implementer and CI on main
+2026-12-05T20:15 | self:claude-opus-5-5 | receipt | cleaner of the merged node worktree PASS: free space 31492 to 43363 MiB
+2026-12-05T20:24 | self:claude-opus-5-5 | receipt | fact run for form-sweep-node-and-trace-rows PASS: 8 test changes admitted under how a result is measured, shipped edits equal in output, one public variant renamed, no wire, event, text, exit or timing line moved
+2026-12-05T20:24 | self:claude-opus-5-5 | decision | form-sweep-node-and-trace-rows gets a change entry on the clause on how a result is measured (closest: no entry); the oldest log entry (router shutdown bound, 2026-12-04) moved whole by script onto the end of architecture_log-2026-12-04--2026-12-04.md, change age refusing a log under budget; log 21749 to 19543 to 20611 words; records check 0 FAIL 0 WARN
