@@ -722,7 +722,6 @@ enum Wake {
 
 /// The bootstrap node of spec 3.14: joined to the topic, broadcasting this host's record, learning other hosts, never rebinding.
 struct BootstrapNode {
-    host: wire::PublicKey,
     key: SecretKey,
     certificate: Signature,
     answers: HostAnswers,
@@ -740,6 +739,11 @@ struct BootstrapNode {
 }
 
 impl BootstrapNode {
+    /// This host's node id in wire form.
+    fn host(&self) -> wire::PublicKey {
+        wire::PublicKey::from(self.key.public())
+    }
+
     /// Serves the direct protocol and gossip on the endpoint and joins the topic through the other hosts, or alone.
     async fn start(
         files: HostFiles,
@@ -762,7 +766,6 @@ impl BootstrapNode {
             .await
             .map_err(|source| Failure::Node(NodeError::Topic(source)))?;
         Ok(Self {
-            host: wire::PublicKey::from(files.key.public()),
             key: files.key,
             certificate: files.certificate,
             answers,
@@ -832,7 +835,7 @@ impl BootstrapNode {
     async fn take_payload(&self, payload: OpenedPayload) {
         let now_ms = (self.clock)();
         match payload {
-            OpenedPayload::Infrastructure(record) if record.record().host != self.host => {
+            OpenedPayload::Infrastructure(record) if record.record().host != self.host() => {
                 self.known_hosts
                     .take_infrastructure(
                         &record,
@@ -877,7 +880,7 @@ impl BootstrapNode {
         self.last_record.write(ts, filesystem)?;
         let record = Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
-            host: self.host,
+            host: self.host(),
             relay: self.answers.relay.clone(),
             addr: self.answers.address(),
             ts,
