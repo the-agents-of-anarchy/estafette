@@ -216,7 +216,6 @@ pub(crate) mod tests {
     use iroh::Signature;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use tokio::task::JoinHandle;
-    use tokio::time::timeout;
 
     const NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([9; KEY_LEN]);
     const OWNER_SEED: u8 = 40;
@@ -323,7 +322,7 @@ pub(crate) mod tests {
         topic: &mut NetworkTopic,
         mut pick: impl FnMut(GossipEvent) -> Option<T>,
     ) -> T {
-        timeout(EVENT_WAIT, async {
+        answered_within(EVENT_WAIT, "the picked gossip event", async {
             loop {
                 let event = topic.next_event().await.unwrap().unwrap();
                 if let Some(picked) = pick(event) {
@@ -332,7 +331,6 @@ pub(crate) mod tests {
             }
         })
         .await
-        .unwrap()
     }
 
     async fn joined(topic: &mut NetworkTopic) {
@@ -734,7 +732,12 @@ pub(crate) mod tests {
         let mut topic = join_topic(&member, Vec::new()).await;
         member.gossip.shutdown().await.unwrap();
 
-        let ended = timeout(EVENT_WAIT, topic.next_event()).await.unwrap();
+        let ended = answered_within(
+            EVENT_WAIT,
+            "the end of the topic's events",
+            topic.next_event(),
+        )
+        .await;
 
         assert!(ended.is_none());
     }
@@ -759,15 +762,14 @@ pub(crate) mod tests {
         .await;
         flood_received_by(&first.gossip).await;
 
-        let first_error = timeout(LAG_WAIT, async {
+        let first_error = answered_within(LAG_WAIT, "the lagged error of the first topic", async {
             loop {
                 if let Err(error) = first_topic.next_event().await.unwrap() {
                     return error;
                 }
             }
         })
-        .await
-        .unwrap();
+        .await;
 
         assert!(matches!(first_error, GossipError::Lagged));
     }
