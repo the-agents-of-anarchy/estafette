@@ -37,7 +37,7 @@ tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["registry"] }
 
 [dev-dependencies]
-notify = { version = "=8.2.2", default-features = false, features = ["macos_kqueue"] }
+notify.workspace = true
 tokio = { version = "1", features = ["test-util"] }
 iroh-metrics = "=1.0.2"
 estafette-trace-reader = { path = "trace-reader" }
