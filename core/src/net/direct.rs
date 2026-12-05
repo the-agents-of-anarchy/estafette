@@ -77,7 +77,7 @@ pub trait DirectHost: Send + Sync + 'static {
     ) -> IntroduceAck;
 }
 
-/// Every connection the endpoint's gate let through and has not seen close, of any protocol, dialed or accepted, by the card at its other end, how many Introduce answers to each card its peer has yet to acknowledge, and the clock their silence is measured on.
+/// Every connection the endpoint's gate let through and has not seen close, of any protocol, dialed or accepted, by the card at its other end, how many Introduce answers to each card its peer has yet to acknowledge, and the monotonic clock that times their silence, the gate timeout, the server's read timeout and each request.
 #[derive(Clone)]
 pub struct HeldConnections {
     held: Arc<Mutex<HashMap<wire::PublicKey, CardConnections>>>,
@@ -102,7 +102,7 @@ impl fmt::Debug for HeldConnections {
 }
 
 impl HeldConnections {
-    /// An empty register that measures each connection's silence on the monotonic clock and records every connection it holds, each of their paths and each close to the transport record.
+    /// An empty register that reads the monotonic clock for each connection's silence, the gate and read timeouts and each request's duration, and records every connection it holds, each of their paths and each close to the transport record.
     #[must_use]
     pub fn new(monotonic: MonotonicClock, transport: TransportRecord) -> Self {
         Self {
@@ -113,7 +113,7 @@ impl HeldConnections {
         }
     }
 
-    /// What the work ends with, or none once the register's clock reads the span past the moment of the call first.
+    /// What the work ends with, or none once the register's clock reads the span past the moment the wait is first polled.
     pub(super) async fn ended_within<Ended>(
         &self,
         span: Duration,
@@ -207,21 +207,25 @@ impl HeldConnections {
     /// Holds a connection the gate just let through and follows what it hears until it closes, keeping it no more alive than its users do.
     pub(crate) fn hold(&self, connection: &Connection) {
         let card = wire::PublicKey::from(connection.remote_id());
+        let connection_id = ConnectionId::of(connection);
         let weak = connection.weak_handle();
         let closed = weak.closed();
         let paths = connection.path_events();
         self.record(|_transport| TransportEvent::ConnectionOpened {
-            connection: ConnectionId::of(connection),
+            connection: connection_id,
             peer: ShortId::from(connection.remote_id()),
             direction: Direction::of(connection.side()),
             protocol: Protocol::of(connection.alpn()),
         });
         self.record_paths_open_at_hold(connection);
         let held_at = self.monotonic.now();
-        self.add(card, HeldConnection::heard_at(connection, held_at));
+        self.add(
+            card,
+            HeldConnection::heard_at(connection, connection_id, weak.clone(), held_at),
+        );
         tokio::spawn(self.clone().follow_hearing(
             card,
-            ConnectionId::of(connection),
+            connection_id,
             weak,
             closed,
             paths,
@@ -386,11 +390,16 @@ struct HeldConnection {
 }
 
 impl HeldConnection {
-    /// The connection, taken as heard from its peer at `now`.
-    fn heard_at(connection: &Connection, now: Instant) -> Self {
+    /// The connection, known by its id and weak handle, taken as heard from its peer at `now`.
+    fn heard_at(
+        connection: &Connection,
+        id: ConnectionId,
+        weak: WeakConnectionHandle,
+        now: Instant,
+    ) -> Self {
         Self {
-            connection: connection.weak_handle(),
-            id: ConnectionId::of(connection),
+            connection: weak,
+            id,
             datagrams_heard: connection.stats().udp_rx.datagrams,
             last_heard: now,
         }
@@ -662,6 +671,7 @@ pub struct ClientTimeouts {
 }
 
 impl ClientTimeouts {
+    /// The connect, acknowledgement and probe timeouts the limits table of spec 3.14 names.
     pub const SPEC: Self = Self {
         connect: CONNECT_TIMEOUT,
         ack: ACK_TIMEOUT,
@@ -749,9 +759,10 @@ pub struct DirectServer<H> {
     shared: Arc<ServerState<H>>,
 }
 
+/// What the server shares across streams: the network keys, the endpoint's register of held connections, and the host.
 struct ServerState<H> {
     keys: NetworkKeys,
-    held: HeldConnections,
+    register: HeldConnections,
     host: H,
 }
 
@@ -761,7 +772,7 @@ impl<H: DirectHost> DirectServer<H> {
         Self {
             shared: Arc::new(ServerState {
                 keys,
-                held: endpoint.held_connections(),
+                register: endpoint.held_connections(),
                 host,
             }),
         }
@@ -838,7 +849,7 @@ impl<H: DirectHost> ServerState<H> {
         mut send: SendStream,
         recv: RecvStream,
     ) {
-        let started = self.held.monotonic.now();
+        let started = self.register.monotonic.now();
         let answered = self
             .answer_stream(sender, arrived_on, &mut send, recv)
             .await;
@@ -849,11 +860,15 @@ impl<H: DirectHost> ServerState<H> {
                 Ok(()) | Err(ClosedStream { .. }) => {}
             }
         }
-        let elapsed_ms =
-            milliseconds_of(self.held.monotonic.now().saturating_duration_since(started));
+        let elapsed_ms = milliseconds_of(
+            self.register
+                .monotonic
+                .now()
+                .saturating_duration_since(started),
+        );
         let peer = ShortId::from(arrived_on.remote_id());
         let connection = ConnectionId::of(arrived_on);
-        self.held.record(|_transport| {
+        self.register.record(|_transport| {
             DirectEvent::RequestServed(match answered {
                 Err(end) => ServedRequest::Unopened {
                     peer,
@@ -888,7 +903,7 @@ impl<H: DirectHost> ServerState<H> {
             })?;
         let summary = RequestSummary::of(&request);
         let introduce_answer = (summary == RequestSummary::Introduce)
-            .then(|| self.held.introduce_answers_in_flight.count(sender));
+            .then(|| self.register.introduce_answers_in_flight.count(sender));
         let answered = async {
             let response = self.answer(sender, arrived_on, request)?;
             let outcome = ServedOutcome::of(&response);
@@ -910,9 +925,13 @@ impl<H: DirectHost> ServerState<H> {
 
     /// Reads the whole request within the wire limit and the read timeout.
     async fn read_request(&self, recv: &mut RecvStream) -> Result<Vec<u8>, StreamEnd> {
-        let read_due = self.held.monotonic.now().checked_add(SERVER_READ_TIMEOUT);
+        let read_due = self
+            .register
+            .monotonic
+            .now()
+            .checked_add(SERVER_READ_TIMEOUT);
         match before_deadline(
-            &*self.held.monotonic,
+            &*self.register.monotonic,
             read_due,
             recv.read_to_end(WIRE_LIMIT_BYTES),
         )
@@ -950,7 +969,7 @@ impl<H: DirectHost> ServerState<H> {
             }
             Request::Probe(probe) => Ok(Response::ProbeAck(self.answer_probe(&probe))),
             Request::Introduce(introduce) => {
-                self.held.close_silent_others_of(sender, arrived_on);
+                self.register.close_silent_others_of(sender, arrived_on);
                 Ok(Response::IntroduceAck(
                     self.host.receive_introduce(sender, introduce),
                 ))
@@ -1293,6 +1312,7 @@ impl DirectClient {
         }
     }
 
+    /// The slot of the peer, created on first use.
     fn slot_of(&self, to: EndpointId) -> PeerSlot {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(slots.entry(to).or_default())
