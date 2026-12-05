@@ -1134,6 +1134,7 @@ pub(super) mod tests {
     };
     use crate::net::direct::{DirectError, GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::NodeEndpoint;
+    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::node::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
@@ -1204,7 +1205,6 @@ pub(super) mod tests {
     const SPEC_HOST_ADDED_WITHIN: Duration = Duration::from_millis(1000);
     pub(in crate::node) const SPEC_INFRASTRUCTURE_RECORD_FUTURE_BOUND_SECONDS: u64 = 300;
     pub(in crate::node) const SPEC_ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
-    const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
     pub(in crate::node) const FROZEN_CLOCK_MS: u64 = 1_800_000_000_000;
     const CLOCK_AFTER_MAX_AGE_MS: u64 = FROZEN_CLOCK_MS + 400_000;
     const STALE_RUMOR_TS: u64 = CLOCK_AFTER_MAX_AGE_MS - SPEC_ANNOUNCEMENT_MAX_AGE_MS - 1;

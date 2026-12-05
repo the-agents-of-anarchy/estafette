@@ -234,7 +234,8 @@ pub(crate) mod tests {
     const EVENTS_PAST_THE_SUBSCRIPTION_CAPACITY: u64 = 4000;
     const LAG_WAIT: Duration = Duration::from_secs(30);
     const DELIVERY_WAIT: Duration = Duration::from_secs(60);
-    const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
+    /// The 5 s a gossip topic waits for a neighbor before its join timeout (spec 3.14).
+    pub const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
     const JOIN_TIMEOUT_SLACK: Duration = Duration::from_millis(1000);
     const JUST_UNDER: Duration = Duration::from_millis(1);
     /// How long past its join timeout the outsider is shown to take nothing more from the topic.
@@ -725,7 +726,7 @@ pub(crate) mod tests {
         assert_eq!(first_outsider_event, GossipEvent::JoinTimedOut);
         assert!(
             taken_past_the_join_timeout.is_none(),
-            "the outsider took more from the topic within {NOTHING_MORE_WITHIN:?} of its join timeout: {taken_past_the_join_timeout:?}"
+            "the outsider took more from the topic once its handed clock read {NOTHING_MORE_WITHIN:?} past its join timeout: {taken_past_the_join_timeout:?}"
         );
         assert!(member_topic.receiver.neighbors().next().is_none());
     }

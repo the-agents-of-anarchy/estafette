@@ -1034,7 +1034,7 @@ pub(crate) mod tests {
         router_whose_shutdown_never_ends, router_whose_shutdown_panics,
     };
     use crate::net::endpoint::{ConnectionId, Direction, SHUTDOWN_BOUND, StartedRouter};
-    use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
+    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
@@ -2699,7 +2699,6 @@ pub(crate) mod tests {
 
     /// The longest an observer takes to act once its handed clock reads a deadline, which the runtime's timer would never reach on a clock an hour ahead.
     const ONCE_THE_CLOCK_READS_IT_WITHIN: Duration = Duration::from_secs(5);
-    const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
 
     #[tokio::test]
     async fn observability_decisions_9_and_13_tail_records_its_counters_once_its_handed_clock_reads_60_s_past_its_start_and_again_60_s_past_that_reading()
