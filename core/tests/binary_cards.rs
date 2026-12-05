@@ -15,6 +15,20 @@ mod remove_scratch;
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
 const NETWORK: &str = "acme";
+
+/// The directory of the network's cards beneath a scratch root.
+fn cards_directory_of(root: &Path) -> PathBuf {
+    root.join(format!("data/estafette/cards/{NETWORK}"))
+}
+
+/// Tolerates a failed cleanup only while the test is already failing, and reports it on standard error.
+fn tolerate_failed_cleanup_only_while_panicking(cleanup: io::Result<()>, what: &str) {
+    if let Err(failure) = cleanup {
+        let report = format!("{what}: {failure}");
+        assert!(std::thread::panicking(), "{report}");
+        drop(writeln!(io::stderr(), "{report}"));
+    }
+}
 const USAGE_ERROR_CODE: i32 = 2;
 const PUBLIC_KEY_HEX_LINE_LENGTH: usize = 65;
 const PERMISSION_BITS: u32 = 0o777;
@@ -226,7 +240,7 @@ fn binary_create_card_creates_the_program_directories_and_two_files_with_the_mod
         mode_of(&runtime_directories[0]).unwrap(),
         PRIVATE_DIRECTORY_MODE
     );
-    let cards = root.join("data/estafette/cards/acme");
+    let cards = cards_directory_of(&root);
     assert_eq!(
         mode_of(&cards.join("ana-card.yaml")).unwrap(),
         CARD_FILE_MODE
@@ -260,7 +274,7 @@ fn binary_create_card_sets_exact_file_modes_under_a_restrictive_umask_of_spec_3_
     )
     .unwrap();
     assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
-    let cards = root.join("data/estafette/cards/acme");
+    let cards = cards_directory_of(&root);
     assert_eq!(
         mode_of(&cards.join("ana-card.yaml")).unwrap(),
         CARD_FILE_MODE
@@ -327,11 +341,10 @@ struct PlantedLeftover {
 
 impl Drop for PlantedLeftover {
     fn drop(&mut self) {
-        if let Err(failure) = clear_planted_leftover(&self.path) {
-            let report = format!("planted leftover not cleared: {failure}");
-            assert!(std::thread::panicking(), "{report}");
-            drop(writeln!(io::stderr(), "{report}"));
-        }
+        tolerate_failed_cleanup_only_while_panicking(
+            clear_planted_leftover(&self.path),
+            "planted leftover not cleared",
+        );
     }
 }
 
@@ -678,10 +691,15 @@ fn binary_test_send_creates_its_operator_card_in_the_cards_dir_of_spec_3_3() {
     )
     .unwrap();
 
-    assert!(flagged.join("acme/operator.yaml").is_file());
     assert!(
-        !root
-            .join("data/estafette/cards/acme/operator.yaml")
+        flagged
+            .join(NETWORK)
+            .join(OPERATOR_CARD_FILE_NAME)
+            .is_file()
+    );
+    assert!(
+        !cards_directory_of(&root)
+            .join(OPERATOR_CARD_FILE_NAME)
             .exists()
     );
 }
@@ -729,7 +747,7 @@ fn root_with_card_extended_by(name: &str, extra_yaml: &str) -> io::Result<PathBu
     let root = common::scratch_root(SCRATCH_PREFIX, name)?;
     let created = run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"])?;
     require_success(&created)?;
-    let card_file = root.join("data/estafette/cards/acme").join(CARD_FILE_NAME);
+    let card_file = cards_directory_of(&root).join(CARD_FILE_NAME);
     let mut text = std::fs::read_to_string(&card_file)?;
     text.push_str(extra_yaml);
     std::fs::write(&card_file, text)?;
@@ -822,18 +840,17 @@ const MCP_INIT_TOOL_CALL_ID: u64 = 2;
 const MCP_INIT_TOOL: &str = "init";
 const CARD_INVALID_CODE: &str = "card_invalid";
 
-/// A directory removed when this value drops, so a failing assertion leaves nothing under the temp directory, a removal that fails failing the test unless it is already failing.
+/// A directory removed when this value drops, whether the test passed or failed, a removal that fails failing the test unless it is already failing.
 struct RemovedOnDrop {
     path: PathBuf,
 }
 
 impl Drop for RemovedOnDrop {
     fn drop(&mut self) {
-        if let Err(failure) = remove_scratch::remove_scratch(&self.path) {
-            let report = format!("directory not removed: {failure}");
-            assert!(std::thread::panicking(), "{report}");
-            drop(writeln!(io::stderr(), "{report}"));
-        }
+        tolerate_failed_cleanup_only_while_panicking(
+            remove_scratch::remove_scratch(&self.path),
+            "directory not removed",
+        );
     }
 }
 
@@ -933,7 +950,7 @@ fn binary_test_send_refuses_an_operator_card_whose_public_nests_too_deep_for_the
             .unwrap();
     let network = run_binary(&root, &["network", "create", NETWORK]).unwrap();
     require_success(&network).unwrap();
-    let cards_directory = root.join("data/estafette/cards/acme");
+    let cards_directory = cards_directory_of(&root);
     std::fs::copy(
         cards_directory.join(CARD_FILE_NAME),
         cards_directory.join(OPERATOR_CARD_FILE_NAME),
