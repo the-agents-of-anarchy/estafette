@@ -26,6 +26,7 @@ pub enum GossipEvent {
     Payload(Box<OpenedPayload>),
 }
 
+/// Why the topic failed the node: a payload that would not seal, a topic error, or a lag.
 #[derive(Debug)]
 pub enum GossipError {
     Seal(SealError),
@@ -57,6 +58,7 @@ pub struct NetworkTopic {
     monotonic: MonotonicClock,
 }
 
+/// How far the topic has come in joining: awaiting its first neighbor until the timeout, timed out, joined with a neighbor-up still to report, or joined.
 #[derive(Clone, Copy)]
 enum JoinProgress {
     AwaitingFirstNeighbor { timed_out_at: Instant },
@@ -108,24 +110,6 @@ impl NetworkTopic {
             .map_err(GossipError::Topic)
     }
 
-    /// Broadcasts the bytes as they are, so a test can send what no sealing would produce.
-    ///
-    /// # Errors
-    /// `GossipError::Topic` when the gossip actor is gone.
-    #[cfg(test)]
-    pub(crate) async fn broadcast_bytes(&self, bytes: Vec<u8>) -> Result<(), GossipError> {
-        self.sender
-            .broadcast(bytes.into())
-            .await
-            .map_err(GossipError::Topic)
-    }
-
-    /// The next event of the topic, an error naming why the topic failed, or none once the topic has closed cleanly.
-    #[cfg(test)]
-    pub(crate) async fn next_event(&mut self) -> Option<Result<GossipEvent, GossipError>> {
-        self.next_event_recording_drops(&|_dropped| {}).await
-    }
-
     /// The next event of the topic, an error naming why the topic failed, or none once the topic has closed cleanly, handing each payload the payload layer drops on the way to `record_drop`.
     pub async fn next_event_recording_drops(
         &mut self,
@@ -158,6 +142,7 @@ impl NetworkTopic {
         }
     }
 
+    /// What the node learns from one gossip event, none for a payload the payload layer dropped.
     fn surface(
         &mut self,
         event: Event,
@@ -179,6 +164,7 @@ impl NetworkTopic {
         }
     }
 
+    /// The event a neighbor-up becomes: the join itself for the first neighbor, whose own neighbor-up follows, else the neighbor-up.
     const fn announce_neighbor_up(&mut self, neighbor: EndpointId) -> GossipEvent {
         match self.join_progress {
             JoinProgress::AwaitingFirstNeighbor { .. } | JoinProgress::TimedOut => {
@@ -216,6 +202,24 @@ pub(crate) mod tests {
     use iroh::Signature;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use tokio::task::JoinHandle;
+
+    impl NetworkTopic {
+        /// Broadcasts the bytes as they are, so a test can send what no sealing would produce.
+        ///
+        /// # Errors
+        /// `GossipError::Topic` when the gossip actor is gone.
+        pub(crate) async fn broadcast_bytes(&self, bytes: Vec<u8>) -> Result<(), GossipError> {
+            self.sender
+                .broadcast(bytes.into())
+                .await
+                .map_err(GossipError::Topic)
+        }
+
+        /// The next event of the topic, an error naming why the topic failed, or none once the topic has closed cleanly.
+        pub(crate) async fn next_event(&mut self) -> Option<Result<GossipEvent, GossipError>> {
+            self.next_event_recording_drops(&|_dropped| {}).await
+        }
+    }
 
     const NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([9; KEY_LEN]);
     const OWNER_SEED: u8 = 40;
