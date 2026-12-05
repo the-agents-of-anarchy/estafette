@@ -1085,7 +1085,7 @@ pub(crate) mod tests {
     const FRAME_WAIT: Duration = Duration::from_secs(2);
     const ATTACH_WAIT: Duration = Duration::from_secs(2);
     const PAYLOAD_WAIT: Duration = Duration::from_secs(20);
-    const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
+    pub const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
     /// A sent Introduce is recorded within the payload wait, as every other event the observer's loop records.
     const SENT_INTRODUCE_WITHIN: Duration = PAYLOAD_WAIT;
 
