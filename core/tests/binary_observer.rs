@@ -117,25 +117,22 @@ fn require(holds: bool, claim: &str) -> io::Result<()> {
     }
 }
 
-/// Runs the command with the debug flag off and then by default on one fresh network, and requires the flag off to write no trace and the default to differ in standard error by the announcement alone, with the same standard output and status (spec/observability.md decision 3).
-fn no_debug_leaves_the_command_as_it_is_and_the_default_adds_the_announcement(
-    test_name: &str,
-    arguments: &[&str],
-) -> io::Result<()> {
-    let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root(test_name)?,
-    };
-    let root = scratch.path.as_path();
-    require(
-        create_network(root)?.status.success(),
-        "the network was created",
-    )?;
-
+/// Runs the command with the debug flag off and requires that it wrote no trace (spec/observability.md decision 3).
+fn run_with_no_debug_writing_no_trace(root: &Path, arguments: &[&str]) -> io::Result<Output> {
     let without_trace = run_binary(root, &[arguments, &[NO_DEBUG]].concat())?;
     require(
         !trace_files::traces_directory(&root.join(DATA_HOME)).exists(),
         "the command run with --no-debug wrote a trace directory",
     )?;
+    Ok(without_trace)
+}
+
+/// Runs the command by default and requires standard error to differ from the run without a trace by the announcement alone, with the same standard output and status (spec/observability.md decision 3).
+fn require_default_run_adds_the_announcement_alone(
+    root: &Path,
+    arguments: &[&str],
+    without_trace: &Output,
+) -> io::Result<()> {
     let by_default = run_binary(root, arguments)?;
 
     let announcement = trace_files::announcement_of_one_run(&root.join(DATA_HOME));
@@ -157,40 +154,43 @@ fn no_debug_leaves_the_command_as_it_is_and_the_default_adds_the_announcement(
     )
 }
 
+/// Compares the command run with the debug flag off against the default run on one fresh network (spec/observability.md decision 3).
+fn compare_no_debug_with_the_default_run(test_name: &str, arguments: &[&str]) -> io::Result<()> {
+    let scratch = ScratchRemovedOnDrop {
+        path: short_scratch_root(test_name)?,
+    };
+    let root = scratch.path.as_path();
+    require(
+        create_network(root)?.status.success(),
+        "the network was created",
+    )?;
+
+    let without_trace = run_with_no_debug_writing_no_trace(root, arguments)?;
+    require_default_run_adds_the_announcement_alone(root, arguments, &without_trace)
+}
+
 #[test]
 fn binary_show_peers_with_no_debug_writes_no_trace_and_by_default_adds_one_first_line_of_spec_3_13()
 {
-    no_debug_leaves_the_command_as_it_is_and_the_default_adds_the_announcement(
-        "show_peers_no_debug",
-        &["show-peers", NETWORK],
-    )
-    .unwrap();
+    compare_no_debug_with_the_default_run("show_peers_no_debug", &["show-peers", NETWORK]).unwrap();
 }
 
 #[test]
 fn binary_doctor_with_no_debug_writes_no_trace_and_by_default_adds_one_first_line_of_spec_3_13() {
-    no_debug_leaves_the_command_as_it_is_and_the_default_adds_the_announcement(
-        "doctor_no_debug",
-        &["doctor", NETWORK],
-    )
-    .unwrap();
+    compare_no_debug_with_the_default_run("doctor_no_debug", &["doctor", NETWORK]).unwrap();
 }
 
 #[test]
 fn binary_tail_refused_with_no_debug_writes_no_trace_and_by_default_adds_one_first_line_of_spec_3_13()
  {
-    no_debug_leaves_the_command_as_it_is_and_the_default_adds_the_announcement(
-        "tail_no_debug",
-        &["tail", ABSENT_NETWORK],
-    )
-    .unwrap();
+    compare_no_debug_with_the_default_run("tail_no_debug", &["tail", ABSENT_NETWORK]).unwrap();
 }
 
 #[cfg(feature = "relay")]
 #[test]
 fn binary_run_infrastructure_refused_for_want_of_a_certificate_with_no_debug_writes_no_trace_and_by_default_adds_one_first_line_of_spec_3_13()
  {
-    no_debug_leaves_the_command_as_it_is_and_the_default_adds_the_announcement(
+    compare_no_debug_with_the_default_run(
         "run_infrastructure_no_debug",
         &[
             "run-infrastructure",
