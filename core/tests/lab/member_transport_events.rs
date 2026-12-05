@@ -157,7 +157,7 @@ impl fmt::Display for RelayAddedRefusal {
             } => write!(
                 formatter,
                 "the relay of host {host} was added to the relay map at {added} ms, {} ms before the test started the host at {host_started} ms, so that line is not of the host's record",
-                milliseconds_after(*host_started, *added)
+                host_started.milliseconds_after(*added)
             ),
             Self::AddedAfterTheBound {
                 host,
@@ -167,7 +167,7 @@ impl fmt::Display for RelayAddedRefusal {
             } => write!(
                 formatter,
                 "the relay of host {host} was added to the relay map at {added} ms, {} ms after the host's first record at {first_record} ms, beyond {within:?}",
-                milliseconds_after(*added, *first_record)
+                added.milliseconds_after(*first_record)
             ),
         }
     }
@@ -326,11 +326,6 @@ fn first_relay_added_position_for<'line>(
     })
 }
 
-/// How many milliseconds `later` stands after `earlier`, none when it stands before.
-const fn milliseconds_after(later: WallMs, earlier: WallMs) -> u64 {
-    later.0.saturating_sub(earlier.0)
-}
-
 /// The verdict on the first line adding the host's relay, stamped no earlier than the host's start and no later than `within` after the first record, refusing with what was found when it is not or when the trace lost lines before it; none while no line adds the relay.
 fn relay_added_verdict(
     lines: &[TraceLine],
@@ -350,7 +345,7 @@ fn relay_added_verdict(
             added,
             host_started,
         })
-    } else if Duration::from_millis(milliseconds_after(added, first_record)) > within {
+    } else if Duration::from_millis(added.milliseconds_after(first_record)) > within {
         Err(RelayAddedRefusal::AddedAfterTheBound {
             host,
             added,
