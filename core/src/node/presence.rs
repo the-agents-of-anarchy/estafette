@@ -1043,9 +1043,14 @@ impl PresenceLoop {
             .relay_loss
             .lost_relays(&home_relays(&statuses), self.monotonic.now())
         {
-            let host = self.known_hosts.host_with_relay(&relay);
-            self.endpoint.remove_relay(&relay, host).await;
+            self.remove_relay_naming_its_host(&relay).await;
         }
+    }
+
+    /// Removes the relay from the relay map, naming the known host that owns it, if any.
+    async fn remove_relay_naming_its_host(&self, relay: &iroh::RelayUrl) {
+        let host = self.known_hosts.host_with_relay(relay);
+        self.endpoint.remove_relay(relay, host).await;
     }
 }
 
@@ -1621,6 +1626,15 @@ pub(super) mod tests {
     /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and the network file of its seed with no host.
     pub(super) async fn idle_presence_loop(scratch: &Scratch, plan: MemberPlan) -> PresenceLoop {
         let node_endpoint = bind_holding(plan.seed, plan.register.clone()).await;
+        idle_presence_loop_on(scratch, plan, node_endpoint).await
+    }
+
+    /// A member's presence loop, built as `idle_presence_loop` builds it, on the endpoint given.
+    async fn idle_presence_loop_on(
+        scratch: &Scratch,
+        plan: MemberPlan,
+        node_endpoint: NodeEndpoint,
+    ) -> PresenceLoop {
         let network = Network::new(
             config_with_hosts(Vec::new()),
             scratch.network_file(plan.seed),
@@ -4377,6 +4391,47 @@ pub(super) mod tests {
                 .remove_relay_past_the_guard(&relay_address)
                 .await
                 .is_none()
+        );
+        drop(scratch);
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn spec_3_8_a_relay_a_known_host_owns_is_removed_recording_that_host_as_its_short_id() {
+        let scratch = Scratch::new("loss-names-host").await;
+        let host_relay = relay_url(HOST_RELAY);
+        let (record, mut events) = recorded_events();
+        let endpoint = endpoint_recording_to(vec![host_relay.clone()], &record).await;
+        let mut presence_loop = idle_presence_loop_on(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
+            endpoint,
+        )
+        .await;
+        presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![configured_host(HOST_SEED, HOST_RELAY)]),
+            PathBuf::new(),
+        ));
+
+        presence_loop
+            .remove_relay_naming_its_host(&host_relay)
+            .await;
+        let removal = next_recorded_meeting(
+            &mut events,
+            RELAY_MAP_EDITED,
+            |fields| fields.contains(&("edit", serde_json::Value::from("removed"))),
+            PAYLOAD_WAIT,
+        )
+        .await;
+
+        assert!(
+            removal.contains(&(
+                "host",
+                serde_json::Value::from(
+                    crate::event::ShortId::from(secret_key(HOST_SEED).public()).text()
+                )
+            )),
+            "{removal:?}"
         );
         drop(scratch);
     }
