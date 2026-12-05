@@ -136,10 +136,7 @@ impl LabMachine {
             Err(WaitEnded::RanOut) => {
                 panic!("the network configuration did not name host {id} within {within:?}")
             }
-            Err(WaitEnded::WatcherFailed(failure)) => {
-                panic!("the file watcher failed: {failure}")
-            }
-            Err(WaitEnded::WatcherEnded) => panic!("the file watcher ended"),
+            Err(WaitEnded::Watcher(ending)) => panic!("{ending}"),
         }
     }
 }

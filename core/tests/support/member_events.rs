@@ -55,10 +55,7 @@ impl MemberEvents {
         match found {
             Ok(found) => found,
             Err(WaitEnded::RanOut) => panic!("{}", self.ran_out(awaited, within)),
-            Err(WaitEnded::WatcherFailed(failure)) => {
-                panic!("{}: the file watcher failed: {failure}", self.label)
-            }
-            Err(WaitEnded::WatcherEnded) => panic!("{}: the file watcher ended", self.label),
+            Err(WaitEnded::Watcher(ending)) => panic!("{}: {ending}", self.label),
         }
     }
 

@@ -98,11 +98,7 @@ fn wait_for_whole_lines_within(
             path.display(),
             lines_held_so_far(path)
         )),
-        Err(WaitEnded::WatcherFailed(failure)) => Err(format!(
-            "{}: the file watcher failed: {failure}",
-            path.display()
-        )),
-        Err(WaitEnded::WatcherEnded) => Err(format!("{}: the file watcher ended", path.display())),
+        Err(WaitEnded::Watcher(ending)) => Err(format!("{}: {ending}", path.display())),
     }
 }
 

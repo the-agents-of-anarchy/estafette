@@ -46,10 +46,7 @@ fn wait_until_the_bridge_has_started(fixture: &Fixture) -> Result<(), String> {
             "the bridge wrote no dropped-frames file {} within {BRIDGE_START_DEADLINE:?}",
             dropped_frames_file.display()
         )),
-        Err(WaitEnded::WatcherFailed(failure)) => {
-            Err(format!("the file watcher failed: {failure}"))
-        }
-        Err(WaitEnded::WatcherEnded) => Err("the file watcher ended".to_owned()),
+        Err(WaitEnded::Watcher(ending)) => Err(ending.to_string()),
     }
 }
 
