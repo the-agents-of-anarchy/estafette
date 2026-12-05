@@ -440,8 +440,8 @@ mod tests {
     use crate::sidecar::{SEED_BYTES, create_card};
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, PROBE_NONCE,
-        RecordedEvent, TOPIC_JOINED, next_recorded_among, record_dropping_every_event,
+        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest,
+        PROBE_NONCE, RecordedEvent, TOPIC_JOINED, next_recorded_among, record_dropping_every_event,
         recorded_events, secret_key, wall_clock_ms,
     };
     use crate::wire::Nonce;
@@ -971,7 +971,9 @@ mod tests {
     ) {
         let mut awaited = vec![TOPIC_JOINED, PEER_ENTRY_CREATED];
         while !awaited.is_empty() {
-            let (seen, _fields) = next_recorded_among(recorded, &awaited).await;
+            let (seen, _fields) = next_recorded_among(recorded, &awaited)
+                .await
+                .or_fail_the_test();
             awaited.retain(|name| *name != seen);
         }
         clock

@@ -1746,7 +1746,7 @@ mod tests {
 
         let started = tokio::select! {
             _ended = &mut run => panic!("the host's run ended before its relay's shutdown began"),
-            began = answered_within(RELAY_SHUTDOWN_BEGUN_WITHIN, "begin of the relay's shutdown", began) => began.unwrap(),
+            began = answered_within(RELAY_SHUTDOWN_BEGUN_WITHIN, "begin of the relay's shutdown", began) => began.or_fail_the_test().unwrap(),
         };
         let (_printed, outcome) = timeout(STOP_ENDS_WITHIN, run)
             .await
@@ -1811,7 +1811,7 @@ mod tests {
             ..Plan::new(HOST_SEED)
         };
 
-        let ((_printed, outcome), _peer) = tokio::join!(
+        let (run_answered, _peer) = tokio::join!(
             answered_within(
                 PEER_JOIN_WAIT,
                 "end of the host's run once its first record was due",
@@ -1822,6 +1822,7 @@ mod tests {
                 Peer::subscribed_through(PEER_SEED, &host).await
             }
         );
+        let (_printed, outcome) = run_answered.or_fail_the_test();
         drop(stop);
         let recorded = crate::net::direct::tests::recorded_so_far(&mut recorded);
 
@@ -1937,7 +1938,8 @@ mod tests {
             },
             PEER_JOIN_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         recorded_before_it_was_taken.push((PAYLOAD_ACCEPTED, request));
         recorded_before_it_was_taken
     }
@@ -2355,7 +2357,8 @@ mod tests {
                                 is_the_second_hosts_record,
                                 second_record_due.saturating_duration_since(Instant::now()),
                             )
-                            .await;
+                            .await
+                            .or_fail_the_test();
                         }
                         let first_holds_own = relay_map_holds(&first.relay_map, SPEC_RELAY_URL);
                         let first_holds_second =
@@ -2646,7 +2649,8 @@ mod tests {
                     |gathered| gathered.last() == Some(&malformed_dropped),
                     RECORDED_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 stop.send(()).unwrap();
                 gossip
             });
@@ -2796,7 +2800,8 @@ mod tests {
                     |_fields| true,
                     FAILURE_RECORDED_WITHIN,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 peer.topic
                     .broadcast(
                         &secret_key(PEER_SEED),
@@ -2810,7 +2815,8 @@ mod tests {
                     |fields| fields == &marker_fields,
                     MARKER_ACCEPTED_AFTER_THE_FAILURE_WITHIN,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 stop.send(()).unwrap();
                 taken
             });

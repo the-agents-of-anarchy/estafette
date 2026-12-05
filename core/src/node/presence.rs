@@ -1779,6 +1779,7 @@ pub(super) mod tests {
                 tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
             )
             .await
+            .or_fail_the_test()
             .unwrap();
             frames.push(serde_json::from_str(&line).unwrap());
         }
@@ -1846,7 +1847,8 @@ pub(super) mod tests {
                 |fields| fields.contains(&(PEER, short_peer_id(SECOND_SEED))),
                 INTRODUCE_ROUND_TRIP,
             )
-            .await;
+            .await
+            .or_fail_the_test();
         }
         let after_introduce = listed_within(&first, SECOND_SEED, Duration::ZERO)
             .await
@@ -1975,7 +1977,8 @@ pub(super) mod tests {
             answered_within(WITNESS_JOIN_WAIT, "the witness's join", async {
                 while topic.next_event().await.unwrap().unwrap() != GossipEvent::Joined {}
             })
-            .await;
+            .await
+            .or_fail_the_test();
             Self {
                 gossip,
                 topic,
@@ -2727,6 +2730,7 @@ pub(super) mod tests {
             PAYLOAD_WAIT,
         )
         .await
+        .or_fail_the_test()
         .0
     }
 
@@ -2745,6 +2749,7 @@ pub(super) mod tests {
             PAYLOAD_WAIT,
         )
         .await
+        .or_fail_the_test()
         .0
     }
 
@@ -2764,6 +2769,7 @@ pub(super) mod tests {
             PAYLOAD_WAIT,
         )
         .await
+        .or_fail_the_test()
         .0
     }
 
@@ -2804,7 +2810,8 @@ pub(super) mod tests {
             },
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
     }
 
     /// Waits until the member takes the payload of the kind, signed by the card of the seed and stamped with the seq, failing naming that payload when it records no such taking within the wait for a payload.
@@ -2823,7 +2830,8 @@ pub(super) mod tests {
             |fields| names_payload(fields, kind, signer_seed, seq),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
     }
 
     /// The whole message a task panicked with, failing the test when the task did not panic with formatted text.
@@ -2913,6 +2921,7 @@ pub(super) mod tests {
             PAYLOAD_WAIT,
         )
         .await
+        .or_fail_the_test()
         .0
     }
 
@@ -2921,14 +2930,17 @@ pub(super) mod tests {
         recorded: &mut UnboundedReceiver<RecordedEvent>,
     ) -> Vec<RecordedEvent> {
         let (mut before, _joined) =
-            recorded_until(recorded, TOPIC_JOINED, |_fields| true, PAYLOAD_WAIT).await;
+            recorded_until(recorded, TOPIC_JOINED, |_fields| true, PAYLOAD_WAIT)
+                .await
+                .or_fail_the_test();
         let (before_the_ask, _asked) = recorded_until(
             recorded,
             PAYLOAD_BROADCAST,
             |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_REQUEST_KIND))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         before.extend(before_the_ask);
         before
     }
@@ -2944,6 +2956,7 @@ pub(super) mod tests {
             INTERVAL_SNAPSHOT_WITHIN,
         )
         .await
+        .or_fail_the_test()
         .0
     }
 
@@ -3375,7 +3388,8 @@ pub(super) mod tests {
             |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         witness
             .broadcast_as(
@@ -3703,7 +3717,9 @@ pub(super) mod tests {
         lonely.node.start_stopping();
 
         let _witness = Witness::joined_through(WITNESS_SEED, None, &lonely.endpoint).await;
-        recorded_until(&mut recorded, TOPIC_JOINED, |_fields| true, PAYLOAD_WAIT).await;
+        recorded_until(&mut recorded, TOPIC_JOINED, |_fields| true, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
         let joined = Instant::now();
         let after_the_join = recorded_until_the_interval_snapshot(&mut recorded).await;
 
@@ -3811,7 +3827,8 @@ pub(super) mod tests {
                     },
                     PAYLOAD_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 witness
                     .broadcast_as(
                         MARKER_SEED,
@@ -3837,7 +3854,8 @@ pub(super) mod tests {
             |fields| fields.contains(&(PEER, short_peer_id(SECOND_MARKER_SEED))),
             TWO_UNREACHABLE_INTRODUCES_FAIL_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(witness.introduces_taken_from(SECOND_SEED), 1);
         drop(scratch);
@@ -4504,7 +4522,8 @@ pub(super) mod tests {
                         |_fields| true,
                         ASSIGNED_ONCE_THE_CLOCK_READS_THE_WAIT_WITHIN,
                     )
-                    .await;
+                    .await
+                    .or_fail_the_test();
                 }
                 before_the_wait
             }
@@ -4660,7 +4679,8 @@ pub(super) mod tests {
                     |fields| fields.contains(&("edit", serde_json::Value::from("removed"))),
                     PAYLOAD_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 let named_host = removal
                     .iter()
                     .find(|(key, _value)| *key == "host")
@@ -4811,6 +4831,7 @@ pub(super) mod tests {
                     HOME_RELAY_STATUS_WITHIN,
                 )
                 .await
+                .or_fail_the_test()
                 .0;
                 if !before_connected
                     .iter()
@@ -4822,7 +4843,8 @@ pub(super) mod tests {
                         |_fields| true,
                         PAYLOAD_WAIT,
                     )
-                    .await;
+                    .await
+                    .or_fail_the_test();
                 }
                 clock.move_forward(SPEC_JOIN_TIMEOUT);
                 next_recorded_meeting(
@@ -4831,7 +4853,8 @@ pub(super) mod tests {
                     |_fields| true,
                     PAYLOAD_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
             }
         );
         MemberOnALocalRelay {
@@ -4855,6 +4878,7 @@ pub(super) mod tests {
             HOME_RELAY_STATUS_WITHIN,
         )
         .await
+        .or_fail_the_test()
         .0
     }
 
@@ -4867,7 +4891,8 @@ pub(super) mod tests {
             |fields| fields.contains(&("connected", serde_json::Value::from(true))),
             HOME_RELAY_STATUS_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
     }
 
     #[cfg(feature = "relay")]
@@ -4936,7 +4961,8 @@ pub(super) mod tests {
             |_fields| true,
             RELAY_LOSS_REMOVAL_SLACK,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             removal,
@@ -4979,7 +5005,9 @@ pub(super) mod tests {
         meets: impl Fn(&crate::event::EventFields) -> bool + Send + Sync,
         within: Duration,
     ) {
-        let (before, found) = recorded_until(events, name, meets, within).await;
+        let (before, found) = recorded_until(events, name, meets, within)
+            .await
+            .or_fail_the_test();
         taken.extend(before);
         taken.push((name, found));
     }
@@ -5180,7 +5208,8 @@ pub(super) mod tests {
             ),
             async {
                 next_recorded_meeting(&mut events, STATE_COUNTERS, |_fields| true, PAYLOAD_WAIT)
-                    .await;
+                    .await
+                    .or_fail_the_test();
                 clock.move_forward(SPEC_JOIN_TIMEOUT);
                 next_recorded_meeting(
                     &mut events,
@@ -5188,7 +5217,8 @@ pub(super) mod tests {
                     |_fields| true,
                     PAYLOAD_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
             }
         );
         let client = tokio::net::UnixStream::connect(&member.inbox_path)
@@ -5200,7 +5230,8 @@ pub(super) mod tests {
             |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         AnnouncedMember {
             member,
             _client: client,
@@ -5248,7 +5279,8 @@ pub(super) mod tests {
             |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
             ANNOUNCED_ONCE_THE_CLOCK_READS_IT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             broadcasts_of(&before_the_interval_ends, PRESENCE_KIND),
@@ -5285,7 +5317,8 @@ pub(super) mod tests {
             |_fields| true,
             HOME_RELAY_STATUS_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         clock
             .asked_exactly(
                 "the end of the reannounce interval",
@@ -5299,7 +5332,8 @@ pub(super) mod tests {
             |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
             ANNOUNCED_ONCE_THE_CLOCK_READS_IT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             first_deferral,
@@ -5357,14 +5391,22 @@ pub(super) mod tests {
             ]
         };
 
-        let mut connected = next_recorded(&mut events, "transport.home_relay").await;
+        let mut connected = next_recorded(&mut events, "transport.home_relay")
+            .await
+            .or_fail_the_test();
         while connected != home_relay(true) {
-            connected = next_recorded(&mut events, "transport.home_relay").await;
+            connected = next_recorded(&mut events, "transport.home_relay")
+                .await
+                .or_fail_the_test();
         }
         relay.shutdown().await.unwrap();
-        let mut lost = next_recorded(&mut events, "transport.home_relay").await;
+        let mut lost = next_recorded(&mut events, "transport.home_relay")
+            .await
+            .or_fail_the_test();
         while lost != home_relay(false) {
-            lost = next_recorded(&mut events, "transport.home_relay").await;
+            lost = next_recorded(&mut events, "transport.home_relay")
+                .await
+                .or_fail_the_test();
         }
 
         assert_eq!(lost, home_relay(false));

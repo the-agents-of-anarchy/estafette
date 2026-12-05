@@ -20,6 +20,9 @@ const SPEC_SHORT_ID_BYTES: usize = 5;
 /// The prefix of the name of every gossip event.
 const GOSSIP_EVENT_PREFIX: &str = "gossip.";
 
+/// What a wait on the gossip events awaits, named in its miss.
+const COMPLETE_GOSSIP_EVENTS: &str = "gossip events meeting the completeness condition";
+
 /// The probe nonce every in-process node of a test fills its probes with.
 pub const PROBE_NONCE: Nonce = *b"0123456789abcdef";
 
@@ -73,51 +76,53 @@ pub fn events_kept() -> (RunRecord, Arc<Mutex<Vec<KeptEvent>>>) {
     (record, events)
 }
 
-/// Waits for the next recorded event of the name, within the bound, failing with the name and the events seen.
+/// Waits for the next recorded event of the name, within the bound, missing with the name and the events seen.
 pub async fn next_recorded(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     name: &str,
-) -> EventFields {
+) -> Result<EventFields, WaitMissed> {
     next_recorded_within(receiver, name, RECORDED_EVENT_WITHIN).await
 }
 
-/// Waits for the next recorded event of the name, within the given bound, failing with the name and the events seen.
+/// Waits for the next recorded event of the name, within the given bound, missing with the name and the events seen.
 pub async fn next_recorded_within(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     name: &str,
     within: Duration,
-) -> EventFields {
+) -> Result<EventFields, WaitMissed> {
     next_recorded_meeting(receiver, name, |_fields| true, within).await
 }
 
-/// Waits for the next recorded event of any of the names, within the bound, failing with the names and the events seen.
+/// Waits for the next recorded event of any of the names, within the bound, missing with the names and the events seen.
 pub async fn next_recorded_among(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     names: &[&str],
-) -> RecordedEvent {
+) -> Result<RecordedEvent, WaitMissed> {
     recorded_until_among(receiver, names, |_fields| true, RECORDED_EVENT_WITHIN)
         .await
-        .1
+        .map(|(_before, event)| event)
 }
 
-/// The fields of the next recorded event of the name whose fields meet the condition, consuming every event before it, failing with the name and the events seen when none comes within the bound.
+/// The fields of the next recorded event of the name whose fields meet the condition, consuming every event before it, missing with the name and the events seen when none comes within the bound.
 pub async fn next_recorded_meeting(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     name: &str,
     meets: impl Fn(&EventFields) -> bool + Send + Sync,
     within: Duration,
-) -> EventFields {
-    recorded_until(receiver, name, meets, within).await.1
+) -> Result<EventFields, WaitMissed> {
+    recorded_until(receiver, name, meets, within)
+        .await
+        .map(|(_before, fields)| fields)
 }
 
-/// The fields of the next recorded event of the name whose fields meet the condition, consuming every event before it, failing with the description of what was awaited and the events seen when none comes within the bound.
+/// The fields of the next recorded event of the name whose fields meet the condition, consuming every event before it, missing with the description of what was awaited and the events seen when none comes within the bound.
 pub async fn next_recorded_described(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     name: &str,
     awaited: &str,
     meets: impl Fn(&EventFields) -> bool + Send + Sync,
     within: Duration,
-) -> EventFields {
+) -> Result<EventFields, WaitMissed> {
     recorded_until_awaiting(
         receiver,
         awaited,
@@ -125,28 +130,28 @@ pub async fn next_recorded_described(
         within,
     )
     .await
-    .1
-    .1
+    .map(|(_before, (_name, fields))| fields)
 }
 
-/// Every event recorded before the next one of the name whose fields meet the condition, in order, and that one's fields, failing with the name and the events seen when none comes within the bound.
+/// Every event recorded before the next one of the name whose fields meet the condition, in order, and that one's fields, missing with the name and the events seen when none comes within the bound.
 pub async fn recorded_until(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     name: &str,
     meets: impl Fn(&EventFields) -> bool + Send + Sync,
     within: Duration,
-) -> (Vec<RecordedEvent>, EventFields) {
-    let (before, (_name, fields)) = recorded_until_among(receiver, &[name], meets, within).await;
-    (before, fields)
+) -> Result<(Vec<RecordedEvent>, EventFields), WaitMissed> {
+    recorded_until_among(receiver, &[name], meets, within)
+        .await
+        .map(|(before, (_name, fields))| (before, fields))
 }
 
-/// Every event recorded before the next one of any of the names whose fields meet the condition, in order, and that one, failing with the names and the events seen when none comes within the bound.
+/// Every event recorded before the next one of any of the names whose fields meet the condition, in order, and that one, missing with the names and the events seen when none comes within the bound.
 async fn recorded_until_among(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     names: &[&str],
     meets: impl Fn(&EventFields) -> bool + Send + Sync,
     within: Duration,
-) -> (Vec<RecordedEvent>, RecordedEvent) {
+) -> Result<(Vec<RecordedEvent>, RecordedEvent), WaitMissed> {
     recorded_until_meeting_the_condition(
         receiver,
         &names.join(" or "),
@@ -156,10 +161,10 @@ async fn recorded_until_among(
     .await
 }
 
-/// The next event recorded under any name, failing with the events seen when none comes within the bound.
+/// The next event recorded under any name, missing with the events seen when none comes within the bound.
 pub async fn next_recorded_of_any_name(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
-) -> RecordedEvent {
+) -> Result<RecordedEvent, WaitMissed> {
     recorded_until_meeting_the_condition(
         receiver,
         "event of any name",
@@ -167,16 +172,16 @@ pub async fn next_recorded_of_any_name(
         RECORDED_EVENT_WITHIN,
     )
     .await
-    .1
+    .map(|(_before, event)| event)
 }
 
-/// Every event recorded before the next one that meets the condition, in order, and that one, failing with what was awaited and the events seen when none comes within the bound.
+/// Every event recorded before the next one that meets the condition, in order, and that one, missing with what was awaited and the events seen when none comes within the bound.
 async fn recorded_until_meeting_the_condition(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     awaited: &str,
     meets: impl Fn(&str, &EventFields) -> bool + Send + Sync,
     within: Duration,
-) -> (Vec<RecordedEvent>, RecordedEvent) {
+) -> Result<(Vec<RecordedEvent>, RecordedEvent), WaitMissed> {
     recorded_until_awaiting(
         receiver,
         &format!("{awaited} meeting the condition"),
@@ -186,13 +191,13 @@ async fn recorded_until_meeting_the_condition(
     .await
 }
 
-/// Every event recorded before the next one that meets the condition, in order, and that one, failing with the whole description of what was awaited and the events seen when none comes within the bound.
+/// Every event recorded before the next one that meets the condition, in order, and that one, missing with the whole description of what was awaited and the events seen when none comes within the bound.
 async fn recorded_until_awaiting(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     awaited: &str,
     meets: impl Fn(&str, &EventFields) -> bool + Send + Sync,
     within: Duration,
-) -> (Vec<RecordedEvent>, RecordedEvent) {
+) -> Result<(Vec<RecordedEvent>, RecordedEvent), WaitMissed> {
     let mut before = Vec::new();
     let found = tokio::time::timeout(within, async {
         loop {
@@ -203,51 +208,51 @@ async fn recorded_until_awaiting(
             before.push((recorded_name, fields));
         }
     })
-    .await
-    .unwrap_or_else(|_elapsed| {
-        panic!(
-            "no {awaited} within {within:?}; seen {:?}",
-            names_of(&before)
-        )
-    });
-    let Some(event) = found else {
-        panic!(
-            "the run record closed before any {awaited}; seen {:?}",
-            names_of(&before)
-        )
-    };
-    (before, event)
+    .await;
+    match found {
+        Ok(Some(event)) => Ok((before, event)),
+        Ok(None) => Err(WaitMissed::run_record_closed(awaited, &names_of(&before))),
+        Err(_elapsed) => Err(WaitMissed::bound_ran_out_after_seeing(
+            awaited,
+            within,
+            &names_of(&before),
+        )),
+    }
 }
 
 fn names_of(events: &[RecordedEvent]) -> Vec<&'static str> {
     events.iter().map(|(name, _fields)| *name).collect()
 }
 
-/// Every gossip event recorded, in order, until the gathered events meet the condition, failing with what was gathered when they do not within the bound.
+/// Every gossip event recorded, in order, until the gathered events meet the condition, missing with what was gathered when they do not within the bound.
 pub async fn gossip_events_recorded_until(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     complete: impl Fn(&[RecordedEvent]) -> bool + Send + Sync,
     within: Duration,
-) -> Vec<RecordedEvent> {
+) -> Result<Vec<RecordedEvent>, WaitMissed> {
     let mut gossip = Vec::new();
     let arrived = tokio::time::timeout(within, async {
         while !complete(&gossip) {
-            let (name, fields) = receiver.recv().await.unwrap_or_else(|| {
-                panic!(
-                    "the run record closed with {gossip:?} gathered before the gossip events were complete"
-                )
-            });
+            let (name, fields) = receiver.recv().await?;
             if name.starts_with(GOSSIP_EVENT_PREFIX) {
                 gossip.push((name, fields));
             }
         }
+        Some(())
     })
     .await;
-    assert!(
-        arrived.is_ok(),
-        "the gossip events were not complete within {within:?}; gathered {gossip:?}"
-    );
-    gossip
+    match arrived {
+        Ok(Some(())) => Ok(gossip),
+        Ok(None) => Err(WaitMissed::run_record_closed(
+            COMPLETE_GOSSIP_EVENTS,
+            &gossip,
+        )),
+        Err(_elapsed) => Err(WaitMissed::bound_ran_out_after_seeing(
+            COMPLETE_GOSSIP_EVENTS,
+            within,
+            &gossip,
+        )),
+    }
 }
 
 /// The field the events name a card by: the first bytes of its key in lowercase hex.
@@ -255,27 +260,51 @@ pub fn short_id_field(card: &PublicKey) -> serde_json::Value {
     serde_json::Value::from(data_encoding::HEXLOWER.encode(&card.as_bytes()[..SPEC_SHORT_ID_BYTES]))
 }
 
-/// The answer of the request, failing with the name of what was awaited when it does not come within the bound.
+/// The answer of the request, or the name of what was awaited and the bound when it does not come within the bound.
 pub async fn answered_within<Answer>(
     within: Duration,
     awaited: &str,
     request: impl Future<Output = Answer>,
-) -> Answer {
+) -> Result<Answer, WaitMissed> {
     tokio::time::timeout(within, request)
         .await
-        .unwrap_or_else(|_elapsed| panic!("no {awaited} within {within:?}"))
+        .map_err(|_elapsed| WaitMissed::new(awaited, within))
 }
 
-/// What a wait that ran out of time was waiting for and for how long.
+/// What a wait that missed was waiting for, and how it ended without it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WaitMissed {
     awaited: String,
-    within: Duration,
+    ending: Ending,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    BoundRanOut {
+        within: Duration,
+        seen: Option<String>,
+    },
+    RunRecordClosed {
+        seen: String,
+    },
 }
 
 impl std::fmt::Display for WaitMissed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "no {} within {:?}", self.awaited, self.within)
+        let awaited = &self.awaited;
+        match &self.ending {
+            Ending::BoundRanOut { within, seen: None } => {
+                write!(formatter, "no {awaited} within {within:?}")
+            }
+            Ending::BoundRanOut {
+                within,
+                seen: Some(seen),
+            } => write!(formatter, "no {awaited} within {within:?}; seen {seen}"),
+            Ending::RunRecordClosed { seen } => write!(
+                formatter,
+                "the run record closed before any {awaited}; seen {seen}"
+            ),
+        }
     }
 }
 
@@ -284,7 +313,30 @@ impl WaitMissed {
     pub fn new(awaited: &str, within: Duration) -> Self {
         Self {
             awaited: awaited.to_owned(),
-            within,
+            ending: Ending::BoundRanOut { within, seen: None },
+        }
+    }
+
+    fn bound_ran_out_after_seeing(
+        awaited: &str,
+        within: Duration,
+        seen: &impl std::fmt::Debug,
+    ) -> Self {
+        Self {
+            awaited: awaited.to_owned(),
+            ending: Ending::BoundRanOut {
+                within,
+                seen: Some(format!("{seen:?}")),
+            },
+        }
+    }
+
+    fn run_record_closed(awaited: &str, seen: &impl std::fmt::Debug) -> Self {
+        Self {
+            awaited: awaited.to_owned(),
+            ending: Ending::RunRecordClosed {
+                seen: format!("{seen:?}"),
+            },
         }
     }
 }
@@ -486,8 +538,14 @@ mod tests {
         *payload.downcast::<String>().unwrap()
     }
 
+    /// Held by a test for as long as it holds the process's panic hook, which tests running side by side would otherwise replace under each other.
+    static PANIC_HOOK_HELD_BY_ONE_TEST: Mutex<()> = Mutex::new(());
+
     /// The file and line the panic of the body names, failing when the body does not panic.
     fn panic_location_of(body: impl FnOnce()) -> (String, u32) {
+        let _hook_held = PANIC_HOOK_HELD_BY_ONE_TEST
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let seen = Arc::new(Mutex::new(None));
         let previous: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
             Arc::from(std::panic::take_hook());
@@ -516,6 +574,68 @@ mod tests {
             Err(WaitMissed::new("caller-line probe", MISSED_WAIT_BOUND));
 
         let (file, line) = panic_location_of(|| {
+            calling_line.set(line!() + 1);
+            missed.or_fail_the_test();
+        });
+
+        assert_eq!((file.as_str(), line), (file!(), calling_line.get()));
+    }
+
+    fn runtime_with_paused_time() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_missed_event_wait_fails_the_test_at_the_callers_line() {
+        let (record, mut receiver) = recorded_events();
+        drop(record);
+        let runtime = runtime_with_paused_time();
+        let calling_line = std::cell::Cell::new(0);
+
+        let (file, line) = panic_location_of(|| {
+            let missed = runtime.block_on(next_recorded(&mut receiver, "process.started"));
+            calling_line.set(line!() + 1);
+            missed.or_fail_the_test();
+        });
+
+        assert_eq!((file.as_str(), line), (file!(), calling_line.get()));
+    }
+
+    #[test]
+    fn a_missed_answer_wait_fails_the_test_at_the_callers_line() {
+        let runtime = runtime_with_paused_time();
+        let calling_line = std::cell::Cell::new(0);
+
+        let (file, line) = panic_location_of(|| {
+            let missed = runtime.block_on(answered_within(
+                MISSED_WAIT_BOUND,
+                "answer",
+                std::future::pending::<()>(),
+            ));
+            calling_line.set(line!() + 1);
+            missed.or_fail_the_test();
+        });
+
+        assert_eq!((file.as_str(), line), (file!(), calling_line.get()));
+    }
+
+    #[test]
+    fn a_missed_gossip_wait_fails_the_test_at_the_callers_line() {
+        let (record, mut receiver) = recorded_events();
+        drop(record);
+        let runtime = runtime_with_paused_time();
+        let calling_line = std::cell::Cell::new(0);
+
+        let (file, line) = panic_location_of(|| {
+            let missed = runtime.block_on(gossip_events_recorded_until(
+                &mut receiver,
+                |_gathered| false,
+                MISSED_WAIT_BOUND,
+            ));
             calling_line.set(line!() + 1);
             missed.or_fail_the_test();
         });
@@ -588,7 +708,9 @@ mod tests {
         let (record, mut receiver) = recorded_events();
         drop(record);
 
-        next_recorded(&mut receiver, "process.started").await;
+        next_recorded(&mut receiver, "process.started")
+            .await
+            .or_fail_the_test();
     }
 
     #[test]
@@ -620,7 +742,8 @@ mod tests {
             |gathered| gathered.len() == 2,
             RECORDED_EVENT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             gossip
@@ -633,7 +756,7 @@ mod tests {
 
     #[tokio::test]
     #[should_panic(
-        expected = "the run record closed with [(\"gossip.topic_joined\", [])] gathered before the gossip events were complete"
+        expected = "the run record closed before any gossip events meeting the completeness condition; seen [(\"gossip.topic_joined\", [])]"
     )]
     async fn a_closed_run_record_fails_naming_the_gossip_events_gathered() {
         let (record, mut receiver) = recorded_events();
@@ -645,7 +768,25 @@ mod tests {
             |gathered| gathered.len() == 2,
             RECORDED_EVENT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(
+        expected = "no gossip events meeting the completeness condition within 50ms; seen [(\"gossip.topic_joined\", [])]"
+    )]
+    async fn a_gossip_wait_that_runs_out_fails_naming_the_events_gathered() {
+        let (record, mut receiver) = recorded_events();
+        record(GossipEvent::TopicJoined.into());
+
+        gossip_events_recorded_until(
+            &mut receiver,
+            |gathered| gathered.len() == 2,
+            MISSED_WAIT_BOUND,
+        )
+        .await
+        .or_fail_the_test();
     }
 
     #[tokio::test]
@@ -659,7 +800,8 @@ mod tests {
             &mut receiver,
             &["gossip.neighbor_down", "process.clock_before_unix_epoch"],
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(name, "process.clock_before_unix_epoch");
     }
@@ -671,8 +813,12 @@ mod tests {
         record(ProcessEvent::ClockBeforeUnixEpoch.into());
         drop(record);
 
-        let (first, _first_fields) = next_recorded_of_any_name(&mut receiver).await;
-        let (second, _second_fields) = next_recorded_of_any_name(&mut receiver).await;
+        let (first, _first_fields) = next_recorded_of_any_name(&mut receiver)
+            .await
+            .or_fail_the_test();
+        let (second, _second_fields) = next_recorded_of_any_name(&mut receiver)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(
             [first, second],
@@ -688,7 +834,9 @@ mod tests {
         let (record, mut receiver) = recorded_events();
         drop(record);
 
-        next_recorded_of_any_name(&mut receiver).await;
+        next_recorded_of_any_name(&mut receiver)
+            .await
+            .or_fail_the_test();
     }
 
     #[tokio::test]
@@ -704,7 +852,8 @@ mod tests {
             &mut receiver,
             &["gossip.neighbor_down", "gossip.neighbor_up"],
         )
-        .await;
+        .await
+        .or_fail_the_test();
     }
 
     const MISSED_WAIT_BOUND: Duration = Duration::from_millis(50);
@@ -725,7 +874,8 @@ mod tests {
             |_fields| true,
             MISSED_WAIT_BOUND,
         )
-        .await;
+        .await
+        .or_fail_the_test();
     }
 
     #[tokio::test]
@@ -743,7 +893,8 @@ mod tests {
             |_fields| true,
             RECORDED_EVENT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
     }
 
     #[tokio::test(start_paused = true)]

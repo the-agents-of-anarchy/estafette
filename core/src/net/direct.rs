@@ -1866,13 +1866,16 @@ pub(crate) mod tests {
             "reset of the stream the server read timeout ended",
             silent_recv.read_to_end(WIRE_LIMIT_BYTES),
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             reset_code_of(&outcome),
             Some(VarInt::from_u32(READ_TIMEOUT_RESET_CODE_ON_THE_WIRE))
         );
-        let recorded = next_recorded(&mut served, "direct.request_served").await;
+        let recorded = next_recorded(&mut served, "direct.request_served")
+            .await
+            .or_fail_the_test();
         let served_connection = recorded_field(&recorded, "connection");
         assert_eq!(
             recorded,
@@ -1925,6 +1928,7 @@ pub(crate) mod tests {
             slow_recv.read_to_end(WIRE_LIMIT_BYTES),
         )
         .await
+        .or_fail_the_test()
         .unwrap();
 
         assert!(matches!(
@@ -2314,7 +2318,8 @@ pub(crate) mod tests {
             |_fields| true,
             COUNTERS_SNAPSHOT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         (tokio::time::Instant::now(), fields)
     }
 
@@ -2358,7 +2363,8 @@ pub(crate) mod tests {
             meets,
             SNAPSHOT_ONCE_THE_CLOCK_READS_IT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         (before_the_clock_moved, snapshot)
     }
 
@@ -2375,7 +2381,8 @@ pub(crate) mod tests {
             "endpoint close",
             close,
         )
-        .await;
+        .await
+        .or_fail_the_test();
     }
 
     /// The kind a direct request that introduces its sender is recorded under.
@@ -2401,6 +2408,7 @@ pub(crate) mod tests {
             within,
         )
         .await
+        .or_fail_the_test()
     }
 
     /// The salt every test register hashes locations under.
@@ -2475,13 +2483,22 @@ pub(crate) mod tests {
         let peer_short = ShortId::from(&card_of(CLIENT_SEED)).text();
         let this_short = ShortId::from(&card_of(SERVER_SEED)).text();
 
-        let opened = next_recorded(&mut this_side, "transport.connection_opened").await;
-        let accepted = next_recorded(&mut peer_side, "transport.connection_opened").await;
+        let opened = next_recorded(&mut this_side, "transport.connection_opened")
+            .await
+            .or_fail_the_test();
+        let accepted = next_recorded(&mut peer_side, "transport.connection_opened")
+            .await
+            .or_fail_the_test();
         register.close_silent_of(card_of(CLIENT_SEED));
-        let closing = next_recorded(&mut this_side, "transport.connection_closing").await;
-        let closed_on_this_side =
-            next_recorded(&mut this_side, "transport.connection_closed").await;
-        let closed_on_the_peer = next_recorded(&mut peer_side, "transport.connection_closed").await;
+        let closing = next_recorded(&mut this_side, "transport.connection_closing")
+            .await
+            .or_fail_the_test();
+        let closed_on_this_side = next_recorded(&mut this_side, "transport.connection_closed")
+            .await
+            .or_fail_the_test();
+        let closed_on_the_peer = next_recorded(&mut peer_side, "transport.connection_closed")
+            .await
+            .or_fail_the_test();
 
         let connection = serde_json::Value::from(dialed.stable_id());
         assert_eq!(
@@ -2562,8 +2579,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-        let opened = next_recorded(&mut this_side, "transport.path_opened").await;
-        let selected = next_recorded(&mut this_side, "transport.path_selected").await;
+        let opened = next_recorded(&mut this_side, "transport.path_opened")
+            .await
+            .or_fail_the_test();
+        let selected = next_recorded(&mut this_side, "transport.path_selected")
+            .await
+            .or_fail_the_test();
 
         let selected_path = dialed
             .paths()
@@ -2804,7 +2825,9 @@ pub(crate) mod tests {
         ];
 
         link.relay.shutdown().await.unwrap();
-        let closed = next_recorded(&mut link.this_side, "transport.path_closed").await;
+        let closed = next_recorded(&mut link.this_side, "transport.path_closed")
+            .await
+            .or_fail_the_test();
 
         assert_eq!(
             field(&closed, "connection"),
@@ -2857,14 +2880,16 @@ pub(crate) mod tests {
             is_direct,
             DIRECT_PATH_OPENED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         let selected = next_recorded_meeting(
             &mut link.this_side,
             "transport.path_selected",
             is_direct,
             DIRECT_PATH_OPENED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, path_events.next()).await {
             match event {
@@ -2945,18 +2970,28 @@ pub(crate) mod tests {
             client.send_message(server_id, message_to(card_of(SERVER_SEED), BODY)),
         )
         .await
+        .or_fail_the_test()
         .unwrap();
-        let first_sent = next_recorded(&mut sent, REQUEST_SENT).await;
-        let first_served = next_recorded(&mut served, "direct.request_served").await;
+        let first_sent = next_recorded(&mut sent, REQUEST_SENT)
+            .await
+            .or_fail_the_test();
+        let first_served = next_recorded(&mut served, "direct.request_served")
+            .await
+            .or_fail_the_test();
         answered_within(
             SEND_ANSWERED_WITHIN,
             SEND_AWAITED,
             client.send_message(server_id, message_to(card_of(CLIENT_SEED), BODY)),
         )
         .await
+        .or_fail_the_test()
         .unwrap();
-        let refused_sent = next_recorded(&mut sent, REQUEST_SENT).await;
-        let refused_served = next_recorded(&mut served, "direct.request_served").await;
+        let refused_sent = next_recorded(&mut sent, REQUEST_SENT)
+            .await
+            .or_fail_the_test();
+        let refused_served = next_recorded(&mut served, "direct.request_served")
+            .await
+            .or_fail_the_test();
 
         let connection = field(&first_sent, "connection").cloned().unwrap();
         let server_short = ShortId::from(&card_of(SERVER_SEED)).text();
@@ -3039,7 +3074,9 @@ pub(crate) mod tests {
         let unknown = SecretKey::from_bytes(&[SERVER_SEED; KEY_LEN]).public();
 
         let probed = client.probe(unknown, Nonce::default()).await;
-        let recorded = next_recorded(&mut sent, REQUEST_SENT).await;
+        let recorded = next_recorded(&mut sent, REQUEST_SENT)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(probed.unwrap_err(), DirectError::Unreachable);
         assert_eq!(
@@ -3493,7 +3530,8 @@ pub(crate) mod tests {
             "end of a stream left unfinished on the restarted connection",
             unfinished_stream_end(&restarted, &clock),
         )
-        .await;
+        .await
+        .or_fail_the_test();
         let restarted_closed = restarted.close_reason();
 
         let restarted_reported_a_selected_path = reported_before.get(1) == Some(&true);
@@ -3997,6 +4035,7 @@ pub(crate) mod tests {
                 .probe(restart.link.client_node.endpoint().id(), PROBE_NONCE),
         )
         .await
+        .or_fail_the_test()
     }
 
     /// The longest the test waits for the member's dial to send its first flight.
@@ -4081,6 +4120,7 @@ pub(crate) mod tests {
             ),
         )
         .await
+        .or_fail_the_test()
     }
 
     #[tokio::test]
@@ -4136,8 +4176,9 @@ pub(crate) mod tests {
                     if !dial_met_no_selected_path(introduces_connections, &probed) {
                         return None;
                     }
-                    let closing =
-                        next_recorded(&mut recorded, "transport.connection_closing").await;
+                    let closing = next_recorded(&mut recorded, "transport.connection_closing")
+                        .await
+                        .or_fail_the_test();
                     Some((introduces_connections.to_vec(), probed, closing))
                 },
             )
@@ -4287,7 +4328,8 @@ pub(crate) mod tests {
             "the probe the member started while answering the introduce",
             probe,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         let introduced = recording.introduced.lock().unwrap().clone();
         assert_eq!(introduced.len(), 1);
@@ -4695,6 +4737,7 @@ pub(crate) mod tests {
         clock.move_forward(ONE_MILLISECOND_SHORT);
         let outcome = answered_within(WAKE_ASKED_WAIT, "end of the unanswered probe", probing)
             .await
+            .or_fail_the_test()
             .unwrap();
 
         assert_eq!(outcome, Err(DirectError::Timeout));

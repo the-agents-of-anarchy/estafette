@@ -992,7 +992,8 @@ mod tests {
                 |fields| fields.contains(&(PEER, short_peer_id(HOST_SEED))),
                 REPORT_HEARD_WITHIN,
             )
-            .await;
+            .await
+            .or_fail_the_test();
             before_the_last_report.extend(before_the_report);
         }
 
@@ -1040,7 +1041,9 @@ mod tests {
         )
         .await;
         peer.introduce_to(&member_endpoint).await;
-        next_recorded(&mut events, STATE_COUNTERS).await;
+        next_recorded(&mut events, STATE_COUNTERS)
+            .await
+            .or_fail_the_test();
         clock.move_forward(SPEC_JOIN_TIMEOUT);
         let member = starting.await.unwrap();
 
@@ -1050,7 +1053,8 @@ mod tests {
             |_fields| true,
             SPEC_JOIN_TIMEOUT + REBIND_SLACK,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         found_within(
             RELAYS_ASKED_WITHIN,
             "rebind asking every known host relay",
@@ -1080,8 +1084,12 @@ mod tests {
             "relays were judged before the clock read the probe timeout past the probe: {judged_early:?}"
         );
         clock.move_forward(PROBE_TIMEOUT_LEFT_AFTER_THE_ANSWER_WITHIN_IT);
-        next_recorded(&mut events, RELAY_PROBED).await;
-        next_recorded(&mut events, RELAY_PROBED).await;
+        next_recorded(&mut events, RELAY_PROBED)
+            .await
+            .or_fail_the_test();
+        next_recorded(&mut events, RELAY_PROBED)
+            .await
+            .or_fail_the_test();
         let stripped = entry_within(
             &member,
             PEER_SEED,
@@ -1111,22 +1119,29 @@ mod tests {
         peer.introduce_to(&member_endpoint).await;
         let _member = starting.await.unwrap();
 
-        let rebinding = next_recorded(&mut events, "transport.rebinding").await;
+        let rebinding = next_recorded(&mut events, "transport.rebinding")
+            .await
+            .or_fail_the_test();
         let (before_the_snapshot, at_the_rebind) = recorded_until(
             &mut events,
             STATE_COUNTERS,
             |_fields| true,
             SNAPSHOT_AT_THE_REBIND_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         assert!(
             !before_the_snapshot
                 .iter()
                 .any(|(name, _fields)| SHOWS_THE_OLD_ENDPOINT_CLOSED.contains(name)),
             "the counters are read before the old endpoint closes: {before_the_snapshot:?}"
         );
-        let first_probe = next_recorded(&mut events, RELAY_PROBED).await;
-        let second_probe = next_recorded(&mut events, RELAY_PROBED).await;
+        let first_probe = next_recorded(&mut events, RELAY_PROBED)
+            .await
+            .or_fail_the_test();
+        let second_probe = next_recorded(&mut events, RELAY_PROBED)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(
             rebinding,
@@ -1203,8 +1218,12 @@ mod tests {
         ));
 
         let flow = presence_loop.rebind(RebindCause::Deaf).await;
-        let first_skipped = next_recorded(&mut events, "transport.known_host_skipped").await;
-        let second_skipped = next_recorded(&mut events, "transport.known_host_skipped").await;
+        let first_skipped = next_recorded(&mut events, "transport.known_host_skipped")
+            .await
+            .or_fail_the_test();
+        let second_skipped = next_recorded(&mut events, "transport.known_host_skipped")
+            .await
+            .or_fail_the_test();
 
         assert_eq!(flow, std::ops::ControlFlow::Continue(()));
         assert_eq!(
@@ -1247,8 +1266,12 @@ mod tests {
         ));
 
         let flow = presence_loop.rebind(RebindCause::Deaf).await;
-        let first_skipped = next_recorded(&mut events, "transport.known_host_skipped").await;
-        let second_skipped = next_recorded(&mut events, "transport.known_host_skipped").await;
+        let first_skipped = next_recorded(&mut events, "transport.known_host_skipped")
+            .await
+            .or_fail_the_test();
+        let second_skipped = next_recorded(&mut events, "transport.known_host_skipped")
+            .await
+            .or_fail_the_test();
 
         assert_eq!(flow, std::ops::ControlFlow::Continue(()));
         assert_eq!(
@@ -1333,15 +1356,20 @@ mod tests {
         peer.introduce_to(&member_endpoint).await;
         let _member = starting.await.unwrap();
 
-        next_recorded(&mut events, REBINDING).await;
-        let at_the_rebind = next_recorded(&mut events, STATE_COUNTERS).await;
+        next_recorded(&mut events, REBINDING)
+            .await
+            .or_fail_the_test();
+        let at_the_rebind = next_recorded(&mut events, STATE_COUNTERS)
+            .await
+            .or_fail_the_test();
         let (before_the_fresh_snapshot, at_the_fresh_bind) = recorded_until(
             &mut events,
             STATE_COUNTERS,
             |_fields| true,
             SNAPSHOT_AT_THE_REBIND_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(
             was_taken_at(&at_the_fresh_bind, REBOUND_MOMENT),
@@ -1519,7 +1547,9 @@ mod tests {
                 ],
             ),
             async {
-                next_recorded(&mut events, STATE_COUNTERS).await;
+                next_recorded(&mut events, STATE_COUNTERS)
+                    .await
+                    .or_fail_the_test();
                 let mut at_the_intervals = Vec::new();
                 let mut asked = deadline_of_the_gossip_join_timeout(&clock);
                 for interval in ["first", "second"] {
@@ -1701,10 +1731,14 @@ mod tests {
             vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record)],
         )
         .await;
-        let at_start = next_recorded(&mut events, STATE_COUNTERS).await;
+        let at_start = next_recorded(&mut events, STATE_COUNTERS)
+            .await
+            .or_fail_the_test();
 
         members.first().unwrap().node.start_stopping();
-        let at_stop = next_recorded(&mut events, STATE_COUNTERS).await;
+        let at_stop = next_recorded(&mut events, STATE_COUNTERS)
+            .await
+            .or_fail_the_test();
 
         assert!(was_taken_at(&at_start, START_MOMENT), "{at_start:?}");
         assert!(was_taken_at(&at_stop, STOP_MOMENT), "{at_stop:?}");
@@ -1820,7 +1854,8 @@ mod tests {
             },
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         asking_clock.move_forward(SPEC_DEAF_TIMEOUT);
         let ask_at_the_rebinds_join = request_seq(
             witness
@@ -1843,7 +1878,8 @@ mod tests {
             },
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(request_seq(first_ask) < ask_at_the_rebinds_join);
         assert_eq!(
@@ -1879,7 +1915,8 @@ mod tests {
             is_snapshot_after_the_start,
             INTERVAL_SNAPSHOT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             rebinds_among(&before_the_next_snapshot),
@@ -1999,15 +2036,20 @@ mod tests {
         }
         let _member = starting.await.unwrap();
 
-        next_recorded(&mut events, REBINDING).await;
-        next_recorded(&mut events, STATE_COUNTERS).await;
+        next_recorded(&mut events, REBINDING)
+            .await
+            .or_fail_the_test();
+        next_recorded(&mut events, STATE_COUNTERS)
+            .await
+            .or_fail_the_test();
         let (between_the_snapshots, _at_the_fresh_bind) = recorded_until(
             &mut events,
             STATE_COUNTERS,
             |_fields| true,
             SNAPSHOT_AT_THE_REBIND_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         let replaced: Vec<&EventFields> = between_the_snapshots
             .iter()
@@ -2128,7 +2170,9 @@ mod tests {
         .or_fail_the_test();
         clock.move_forward(SPEC_DEAF_TIMEOUT);
         let rebound_at = clock.now();
-        recorded_until(&mut events, REBINDING, |_fields| true, PAYLOAD_WAIT).await;
+        recorded_until(&mut events, REBINDING, |_fields| true, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
         joined_and_asked_for_presence(&mut events).await;
         let first_ask_due = later_by(clock.now(), SPEC_MEMBER_JOIN_WAIT);
         let mut asked = BTreeSet::from([
@@ -2157,7 +2201,8 @@ mod tests {
             event_names_the_peer,
             NEIGHBOR_UP_RECORDED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         closed_within_the_documented_latency(unreachable_member.endpoint.endpoint().close()).await;
         recorded_until(
             &mut events,
@@ -2165,7 +2210,8 @@ mod tests {
             event_names_the_peer,
             NEIGHBOR_DOWN_RECORDED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         let second_ask_due = later_by(first_ask_reading, SPEC_MEMBER_JOIN_INTERVAL);
         asked.insert(second_ask_due);
         clock
@@ -2234,7 +2280,8 @@ mod tests {
             is_snapshot_after_the_start,
             INTERVAL_SNAPSHOT_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         assert_eq!(
             rebinds_among(&while_no_peer_was_online),
             0,
@@ -2245,7 +2292,9 @@ mod tests {
         member.node.send(PEER_HANDLE, SENT_BODY).await.unwrap();
         let reached = Instant::now();
         let (_before_the_rebind, _cause) =
-            recorded_until(&mut events, REBINDING, |_fields| true, REBIND_SLACK).await;
+            recorded_until(&mut events, REBINDING, |_fields| true, REBIND_SLACK)
+                .await
+                .or_fail_the_test();
 
         assert!(reached.elapsed() < REBIND_SLACK);
         drop(scratch);

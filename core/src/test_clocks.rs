@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
-use crate::test_waits::answered_within;
+use crate::test_waits::{OrFailTheTest, answered_within};
 
 /// How far ahead of the runtime's now a clock stands so that no deadline read from it falls due on the runtime's timer while a test runs.
 const AHEAD_OF_THE_RUNTIME: Duration = Duration::from_secs(3600);
@@ -61,6 +61,7 @@ impl StandingClock {
             asked_deadlines.wait_for(|asked| asked.contains(&deadline)),
         )
         .await
+        .or_fail_the_test()
         .expect("the clock holds the sender of its asked deadlines");
     }
 

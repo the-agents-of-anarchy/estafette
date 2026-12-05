@@ -443,7 +443,8 @@ mod tests {
                     |fields| fields.contains(&(PEER, short_peer_id(WITNESS_SEED))),
                     INTRODUCE_ROUND_TRIP,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
             }
             IntroduceApplied::PeerSetUnreachable => {
                 status_within(

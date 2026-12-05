@@ -520,6 +520,7 @@ mod tests {
                 stopping.exit,
             )
             .await
+            .or_fail_the_test()
             .unwrap();
 
             assert_eq!(
@@ -548,7 +549,9 @@ mod tests {
             "process.held_connections_dropped",
         ] {
             let (before, fields) =
-                recorded_until(&mut recorded, awaited, |_fields| true, EXITS_AT_ONCE_WITHIN).await;
+                recorded_until(&mut recorded, awaited, |_fields| true, EXITS_AT_ONCE_WITHIN)
+                    .await
+                    .or_fail_the_test();
             steps.extend(before);
             steps.push((awaited, fields));
         }
@@ -559,6 +562,7 @@ mod tests {
             stopping.exit,
         )
         .await
+        .or_fail_the_test()
         .unwrap();
         steps.extend(recorded_so_far(&mut recorded));
 
@@ -759,8 +763,9 @@ mod tests {
             .unwrap();
         drop(standard_input);
 
-        let noted =
-            answered_within(END_NOTED_WITHIN, "the end of standard input noted", ended).await;
+        let noted = answered_within(END_NOTED_WITHIN, "the end of standard input noted", ended)
+            .await
+            .or_fail_the_test();
         assert_eq!(noted, Ok(()));
     }
 
@@ -856,6 +861,7 @@ mod tests {
                 stopping.exit,
             )
             .await
+            .or_fail_the_test()
             .unwrap();
 
             assert_eq!(exit, Exit::Stopped(runtime));
@@ -877,7 +883,8 @@ mod tests {
             |_fields| true,
             STOPPING_STEP_RECORDED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         stopping.signals.send(ShutdownSignal::Hangup).unwrap();
 
         let exit = tokio::time::timeout(EXITS_AT_ONCE_WITHIN, stopping.exit)
@@ -914,7 +921,8 @@ mod tests {
             |_fields| true,
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         stopping.signals.send(ShutdownSignal::Hangup).unwrap();
 
         let exit = tokio::time::timeout(EXITS_AT_ONCE_WITHIN, stopping.exit)
@@ -962,6 +970,7 @@ mod tests {
             stopping.exit,
         )
         .await
+        .or_fail_the_test()
         .unwrap();
         assert_eq!(exit, Exit::Stopped(RuntimeShutdown::Awaited));
     }
@@ -1001,7 +1010,8 @@ mod tests {
             |_fields| true,
             STOPPING_STEP_RECORDED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             second
@@ -1041,7 +1051,8 @@ mod tests {
             |_fields| true,
             STOPPING_STEP_RECORDED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(!sidecar::is_held(&second.sidecar_path).unwrap());
         assert!(!stopping.exit.is_finished());
@@ -1093,7 +1104,8 @@ mod tests {
             |fields| fields.contains(&(TS_FIELD, serde_json::Value::from(moved_record_ts))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         let before_stop = saved_host(&member.config_path, HOST_SEED);
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
@@ -1157,7 +1169,8 @@ mod tests {
                 |fields| fields.contains(&(TS_FIELD, serde_json::Value::from(record_ts))),
                 PAYLOAD_WAIT,
             )
-            .await;
+            .await
+            .or_fail_the_test();
         }
         let config_directory = member.config_path.parent().unwrap().to_owned();
         set_mode(&config_directory, directory_mode_while_stopping);
@@ -1170,7 +1183,8 @@ mod tests {
             |_fields| true,
             CONFIG_SAVED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         let first_rewrite = (CONFIGURATION_REWRITE_DECIDED, first_rewrite_fields);
         pass_the_departure_wait(&session_clock, TEST_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
@@ -1300,7 +1314,9 @@ mod tests {
         recorded: &mut mpsc::UnboundedReceiver<RecordedEvent>,
     ) {
         clock.move_forward(SPEC_DEAF_TIMEOUT);
-        recorded_until(recorded, REBINDING, |_fields| true, CONNECTION_WAIT).await;
+        recorded_until(recorded, REBINDING, |_fields| true, CONNECTION_WAIT)
+            .await
+            .or_fail_the_test();
         tokio::time::timeout(CONNECTION_WAIT, probe_asked.recv())
             .await
             .unwrap_or_else(|_elapsed| {
@@ -1367,7 +1383,8 @@ mod tests {
             |fields| fields.contains(&(TS_FIELD, serde_json::Value::from(record_ts))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         if node_loop == NodeLoop::HeldInARebind {
             hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked, &mut recorded).await;
         }
@@ -1380,7 +1397,8 @@ mod tests {
             |_fields| true,
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         held.release_probe.notify_one();
         pass_the_departure_wait(&session_clock, TEST_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
@@ -1523,7 +1541,8 @@ mod tests {
             |fields| fields.contains(&(PEER_FIELD, short_peer_id(MARKER_SEED))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         clock
             .asked_to_wake(
                 "the departure wait",
@@ -1539,7 +1558,8 @@ mod tests {
             |fields| fields.contains(&(PEER_FIELD, short_peer_id(SECOND_MARKER_SEED))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(!stopping.exit.is_finished());
         drop(scratch);
@@ -1583,7 +1603,8 @@ mod tests {
                 |fields| fields.contains(&(PEER_FIELD, short_peer_id(WITNESS_SEED))),
                 CONNECTION_WAIT,
             )
-            .await;
+            .await
+            .or_fail_the_test();
         }
         let session_clock = StandingClock::standing_now();
         let session = Arc::new(Session::new(record, session_clock.monotonic()));
@@ -1603,7 +1624,8 @@ mod tests {
             |_fields| true,
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         reading.store(
             stop_ms.saturating_add(LATE_NEIGHBOR_AFTER_STOP_MS),
             std::sync::atomic::Ordering::SeqCst,
@@ -1741,7 +1763,8 @@ mod tests {
             |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
         let (until_the_wait_ended, _fields) = recorded_until(
             &mut recorded,
@@ -1749,13 +1772,15 @@ mod tests {
             |_fields| true,
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         answered_within(
             CONNECTION_WAIT,
             "the exit of the process once the departure wait is over",
             exit,
         )
         .await
+        .or_fail_the_test()
         .unwrap();
         let after_the_exit = recorded_so_far(&mut recorded);
 
@@ -1830,7 +1855,8 @@ mod tests {
             |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         LoneMemberStopped {
             endpoint: member.endpoint,
             _node: node,
@@ -1899,7 +1925,8 @@ mod tests {
             |fields| fields.contains(&(PEER_FIELD, short_peer_id(MARKER_SEED))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             departure_broadcasts(&stopped.until_the_stop_counters)
@@ -1941,7 +1968,8 @@ mod tests {
             |_fields| true,
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         let witness = Witness::joined_through(WITNESS_SEED, None, &stopped.endpoint).await;
         witness.broadcast_marker(MARKER_SEED).await;
@@ -1951,7 +1979,8 @@ mod tests {
             |fields| fields.contains(&(PEER_FIELD, short_peer_id(MARKER_SEED))),
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             departure_broadcasts(&stopped.until_the_stop_counters)
@@ -1992,7 +2021,8 @@ mod tests {
             |_fields| true,
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
@@ -2012,7 +2042,8 @@ mod tests {
             |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         assert!(
             !holds_a_departure_broadcast(&until_the_stop_counters),
             "the stop was taken with a neighbor, not at none"
@@ -2035,7 +2066,8 @@ mod tests {
             |_fields| true,
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         let session = Arc::new(session_on_a_standing_clock(record));
         let (_, lock) = scratch.locked_card(FIRST_SEED).await;
         session
@@ -2049,7 +2081,8 @@ mod tests {
             |fields| fields.contains(&(MOMENT_FIELD, serde_json::Value::from(STOP_MOMENT))),
             CONNECTION_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         held.clock.move_forward(SPEC_DEAF_TIMEOUT);
         let rebinding = unexpectedly_found_within(NOTHING_MORE_WITHIN, async || {
@@ -2080,7 +2113,8 @@ mod tests {
             |_fields| true,
             STOPPING_STEP_RECORDED_WITHIN,
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         let witness =
             Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &second.endpoint).await;
@@ -2091,7 +2125,8 @@ mod tests {
             |_fields| true,
             WITNESSED_DEPARTURE_WAIT.saturating_add(EXITS_AT_ONCE_WITHIN),
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(
             witness_joined.elapsed() >= NOTHING_MORE_WITHIN,
@@ -2152,7 +2187,8 @@ mod tests {
             |_fields| true,
             WITNESSED_DEPARTURE_WAIT.saturating_add(EXITS_AT_ONCE_WITHIN),
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(
             attached.elapsed() >= NOTHING_MORE_WITHIN,
