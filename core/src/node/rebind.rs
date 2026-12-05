@@ -508,6 +508,7 @@ mod tests {
         KeptEvent, RecordedEvent, WaitMissed, events_kept, found_within, next_recorded,
         recorded_events, recorded_until, secret_key, wall_clock_ms,
     };
+    use crate::trace::tests::private_directory_creator_of_this_process;
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
@@ -1567,15 +1568,6 @@ mod tests {
         })
         .unwrap();
         (root, directory)
-    }
-
-    /// Creates a directory private to the user of this process on the operating system's files.
-    fn private_directory_creator_of_this_process()
-    -> impl Fn(&std::path::Path) -> std::io::Result<()> {
-        use crate::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
-
-        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
-        move |path| filesystem.create_private_directory(path)
     }
 
     /// The trace clocks reading the milliseconds since the Unix epoch of the machine's clock.
