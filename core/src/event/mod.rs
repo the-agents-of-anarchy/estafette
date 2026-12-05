@@ -44,6 +44,8 @@ mod peer_table;
 mod process;
 mod short_id;
 mod state;
+#[cfg(test)]
+pub(crate) mod test_fixtures;
 mod transport;
 
 pub use direct::DirectEvent;
