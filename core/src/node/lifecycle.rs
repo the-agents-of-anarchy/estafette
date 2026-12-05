@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::clock::{MonotonicClock, later_by};
+use crate::clock::{MonotonicClock, paused_for};
 use crate::errors::ErrorCode;
 use crate::event::{ProcessEvent, RunRecord};
 use crate::handle::{Handle, LocalHandle};
@@ -205,9 +205,7 @@ impl Session {
         claimed.node.rewrite_configuration_if_newer();
         claimed.node.drop_held_connections().await;
         self.record(ProcessEvent::HeldConnectionsDropped);
-        self.monotonic
-            .reached(later_by(self.monotonic.now(), departure_wait))
-            .await;
+        paused_for(&*self.monotonic, departure_wait).await;
         claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver {
             waited: departure_wait,
@@ -301,7 +299,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock};
+    use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::event::{Event, RunRecord};
     use crate::net::direct::tests::{SPEC_DEAF_TIMEOUT, StandingClock};

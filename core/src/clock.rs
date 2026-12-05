@@ -38,6 +38,11 @@ pub(crate) fn later_by(at: Instant, span: Duration) -> Instant {
     at.checked_add(span).unwrap_or(at)
 }
 
+/// Waits until the clock reads the span past its reading now.
+pub(crate) async fn paused_for(clock: &dyn MonotonicTime, span: Duration) {
+    clock.reached(later_by(clock.now(), span)).await;
+}
+
 /// What the work ends with, or none once the clock reads the deadline first; work with no deadline is waited for whole.
 pub(crate) async fn before_deadline<Ended>(
     clock: &dyn MonotonicTime,
@@ -59,5 +64,50 @@ pub(crate) async fn deadline_reached(clock: &dyn MonotonicTime, deadline: Option
     match deadline {
         Some(deadline) => clock.reached(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    const PAUSE_CASES: u64 = 64;
+
+    /// A clock frozen at one instant that records the deadline it was asked to wake at and wakes at once.
+    struct ClockRecordingTheDeadlineAsked {
+        frozen_at: Instant,
+        deadline_asked: Mutex<Option<Instant>>,
+    }
+
+    impl MonotonicTime for ClockRecordingTheDeadlineAsked {
+        fn now(&self) -> Instant {
+            self.frozen_at
+        }
+
+        fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            *self.deadline_asked.lock().unwrap() = Some(deadline);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_14_a_pause_asks_the_handed_clock_to_wake_exactly_its_span_after_the_reading() {
+        for case in 0..PAUSE_CASES {
+            let clock = ClockRecordingTheDeadlineAsked {
+                frozen_at: Instant::now(),
+                deadline_asked: Mutex::new(None),
+            };
+            let span = Duration::from_millis(1 + case * 7);
+
+            paused_for(&clock, span).await;
+
+            assert_eq!(
+                *clock.deadline_asked.lock().unwrap(),
+                Some(later_by(clock.frozen_at, span)),
+                "case {case}"
+            );
+        }
     }
 }
