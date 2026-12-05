@@ -38,7 +38,6 @@ mod observability {
     const LISTING_RACE_STARTS: u32 = 20_000;
     const CHURNING_ENTRY_NAMES: u64 = 64;
     const CHURNING_ENTRY_CONTENT: &[u8] = b"x";
-    const RUN_HEX: &str = "a1b2c3d4e5f60718";
     const START_WALL_MS: u64 = 951_868_799_123;
     const START_STAMP: &str = "20000229T235959Z";
     const SMALL_FRESHNESS_MS: u64 = 10_000;
@@ -91,6 +90,15 @@ mod observability {
     }
 
     /// The names of the files in the directory, sorted.
+    /// The run's id as the file names and lines spell it: `RUN_BYTES` in lowercase hex.
+    fn run_hex() -> String {
+        RUN_BYTES
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
     fn names_in(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(directory)
             .unwrap()
@@ -123,12 +131,12 @@ mod observability {
 
         assert_eq!(
             names_in(&directory.path()),
-            [format!("{START_STAMP}-{RUN_HEX}-bridge.events.jsonl")]
+            [format!("{START_STAMP}-{}-bridge.events.jsonl", run_hex())]
         );
         assert_eq!(
             run.events_file(),
             directory
-                .files_of(&format!("{START_STAMP}-{RUN_HEX}-bridge"))
+                .files_of(&format!("{START_STAMP}-{}-bridge", run_hex()))
                 .events
         );
         remove_scratch(&root).unwrap();
@@ -137,7 +145,8 @@ mod observability {
     /// The line a bridge run writes for `ONE_EVENT` as its line `n`: the header in its order and no node.
     fn one_event_line(n: u64) -> String {
         format!(
-            "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{START_WALL_MS},\"event\":\"{ONE_EVENT}\"}}\n"
+            "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{START_WALL_MS},\"event\":\"{ONE_EVENT}\"}}\n",
+            run_hex()
         )
     }
 
@@ -227,7 +236,7 @@ mod observability {
 
         let kept: Vec<String> = names_in(&traces)
             .into_iter()
-            .filter(|name| !name.contains(RUN_HEX))
+            .filter(|name| !name.contains(&run_hex()))
             .collect();
         assert_eq!(
             kept,
