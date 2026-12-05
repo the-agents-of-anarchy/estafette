@@ -1125,6 +1125,16 @@ mod tests {
         NODE_TEST_SLOTS.acquire().await.unwrap()
     }
 
+    /// Waits for the work for the response wait, failing the test naming what was awaited.
+    async fn within_response_wait<Output>(
+        awaited: &str,
+        work: impl Future<Output = Output>,
+    ) -> Output {
+        tokio::time::timeout(RESPONSE_WAIT, work)
+            .await
+            .unwrap_or_else(|_elapsed| panic!("{awaited} did not arrive within {RESPONSE_WAIT:?}"))
+    }
+
     struct EveryProcessRuns;
 
     impl ProcessTable for EveryProcessRuns {
@@ -1470,10 +1480,12 @@ mod tests {
             .await;
             loop {
                 let mut line = String::new();
-                tokio::time::timeout(RESPONSE_WAIT, self.from_server.read_line(&mut line))
-                    .await
-                    .unwrap()
-                    .unwrap();
+                within_response_wait(
+                    "the server's next line",
+                    self.from_server.read_line(&mut line),
+                )
+                .await
+                .unwrap();
                 let message: Value = serde_json::from_str(&line).unwrap();
                 if message["id"] == json!(id) {
                     return message;
@@ -1497,10 +1509,12 @@ mod tests {
             let mut answered = std::collections::BTreeMap::new();
             while answered.len() < calls.len() {
                 let mut line = String::new();
-                tokio::time::timeout(RESPONSE_WAIT, self.from_server.read_line(&mut line))
-                    .await
-                    .unwrap()
-                    .unwrap();
+                within_response_wait(
+                    "the server's next line",
+                    self.from_server.read_line(&mut line),
+                )
+                .await
+                .unwrap();
                 let message: Value = serde_json::from_str(&line).unwrap();
                 answered.insert(
                     message["id"].as_u64().unwrap(),
@@ -1642,12 +1656,9 @@ mod tests {
         client.initialize().await;
 
         client.to_server.shutdown().await.unwrap();
-        let exit = tokio::time::timeout(RESPONSE_WAIT, client.exit).await;
+        let exit = within_response_wait("the server's exit", client.exit).await;
 
-        assert_eq!(
-            exit.unwrap().unwrap(),
-            Exit::Stopped(RuntimeShutdown::Awaited)
-        );
+        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
     }
 
     #[tokio::test]
@@ -1657,12 +1668,9 @@ mod tests {
         client.initialize().await;
 
         client.signals.send(ShutdownSignal::Terminate).unwrap();
-        let exit = tokio::time::timeout(RESPONSE_WAIT, client.exit).await;
+        let exit = within_response_wait("the server's exit", client.exit).await;
 
-        assert_eq!(
-            exit.unwrap().unwrap(),
-            Exit::Stopped(RuntimeShutdown::InBackground)
-        );
+        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::InBackground));
     }
 
     #[tokio::test]
@@ -1672,12 +1680,9 @@ mod tests {
         client.initialize().await;
 
         client.signals.send(ShutdownSignal::Interrupt).unwrap();
-        let exit = tokio::time::timeout(RESPONSE_WAIT, client.exit).await;
+        let exit = within_response_wait("the server's exit", client.exit).await;
 
-        assert_eq!(
-            exit.unwrap().unwrap(),
-            Exit::Stopped(RuntimeShutdown::Awaited)
-        );
+        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
     }
 
     #[tokio::test]
@@ -1687,12 +1692,9 @@ mod tests {
         client.initialize().await;
 
         client.signals.send(ShutdownSignal::Hangup).unwrap();
-        let exit = tokio::time::timeout(RESPONSE_WAIT, client.exit).await;
+        let exit = within_response_wait("the server's exit", client.exit).await;
 
-        assert_eq!(
-            exit.unwrap().unwrap(),
-            Exit::Stopped(RuntimeShutdown::Awaited)
-        );
+        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
     }
 
     /// The node's second interval snapshot is due strictly after the server's first unclaimed one, since the node starts no earlier than the server.
@@ -1831,9 +1833,8 @@ mod tests {
                 "params": { "requestId": 1, "reason": CLIENT_SECRET_TEXT }
             }))
             .await;
-        let record = tokio::time::timeout(RESPONSE_WAIT, records.recv())
+        let record = within_response_wait("the handshake failure's record", records.recv())
             .await
-            .unwrap()
             .unwrap();
 
         assert!(record.starts_with("the MCP handshake failed"), "{record}");
@@ -1943,7 +1944,7 @@ mod tests {
             .envelope("send", json!({ "to": longest, "body": "hi" }))
             .await;
         let two_byte_characters_within_the_limit =
-            "é".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS / 2 + 1);
+            "é".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS / "é".len() + 1);
         let two_byte_characters_past_the_limit = "é".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS + 1);
         let sent_within_by_characters = client
             .envelope(
@@ -2800,9 +2801,8 @@ mod tests {
         });
         let (mut amy, mut bob) = claimed_pair_with_amy_recording_to(&machine, record).await;
         bob.to_server.shutdown().await.unwrap();
-        tokio::time::timeout(RESPONSE_WAIT, &mut bob.exit)
+        within_response_wait("bob's exit", &mut bob.exit)
             .await
-            .unwrap()
             .unwrap();
         recorded_so_far(&mut received);
 
