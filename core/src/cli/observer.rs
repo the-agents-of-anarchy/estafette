@@ -30,10 +30,10 @@ use crate::errors::ErrorCode;
 use crate::event::{Event, RunRecord, TransportEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
-use crate::mcp::EndpointBinding;
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, message_id_text};
 use crate::net::endpoint::{
-    BoundEndpoint, NodeEndpoint, RouterShutdownFailure, SnapshotMoment, StartedRouter,
+    BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
+    StartedRouter,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::node::{

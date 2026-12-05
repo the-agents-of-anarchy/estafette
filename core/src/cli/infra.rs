@@ -31,11 +31,10 @@ use crate::event::{RunRecord, TransportEvent};
 use crate::handle::Handle;
 use crate::invite::{InviteError, render_host_line};
 use crate::keys::{KeyError, generate_secret_key, parse_secret_key, render_secret_key};
-use crate::mcp::EndpointBinding;
 use crate::net::direct::DirectHost;
 use crate::net::endpoint::{
-    BoundEndpoint, NodeEndpoint, RouterShutdownFailure, SnapshotMoment, StartedRouter,
-    within_the_bound,
+    BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
+    StartedRouter, within_the_bound,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::node::{
