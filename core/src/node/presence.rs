@@ -1224,6 +1224,10 @@ pub(super) mod tests {
     const PAYLOAD_DROPPED: &str = "gossip.payload_dropped";
     const RULE: &str = "rule";
     const NOT_ABOVE_REQUESTER_SEQ_RULE: &str = "not_above_requester_seq";
+    const NOT_NEWER_THAN_HELD_RULE: &str = "not_newer_than_held";
+    const NOT_NEWER_THAN_DEPARTURE_RULE: &str = "not_newer_than_departure";
+    const FROM_OWN_CARD_RULE: &str = "from_own_card";
+    const DEPARTURE_KIND: &str = "departure";
     const OLDER_THAN_MAX_AGE_RULE: &str = "older_than_max_age";
     const AHEAD_OF_MAX_AGE_RULE: &str = "ahead_of_max_age";
     const PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
@@ -2196,7 +2200,8 @@ pub(super) mod tests {
      {
         let scratch = Scratch::new("t20").await;
         let earlier_session_seq = wall_clock_ms();
-        let (first, _second) = start_pair(&scratch).await;
+        let (record, mut recorded) = recorded_events();
+        let (first, _second) = start_pair_reporting_first(&scratch, record).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
             .or_fail_the_test();
@@ -2213,7 +2218,12 @@ pub(super) mod tests {
                 ),
             )
             .await;
-        marker_reaches(&first, &witness, MARKER_SEED).await;
+        recorded_payload_dropped_by(
+            &mut recorded,
+            NOT_NEWER_THAN_HELD_RULE,
+            (PRESENCE_KIND, SECOND_SEED, earlier_session_seq),
+        )
+        .await;
         let after_replay = listed_within(&first, SECOND_SEED, Duration::ZERO)
             .await
             .or_fail_the_test();
@@ -2243,7 +2253,12 @@ pub(super) mod tests {
                 ),
             )
             .await;
-        marker_reaches(&first, &witness, SECOND_MARKER_SEED).await;
+        recorded_payload_dropped_by(
+            &mut recorded,
+            NOT_NEWER_THAN_HELD_RULE,
+            (PRESENCE_KIND, SECOND_SEED, earlier_session_seq + 1),
+        )
+        .await;
 
         let after_departure = listed_within(&first, SECOND_SEED, Duration::ZERO)
             .await
@@ -2259,12 +2274,14 @@ pub(super) mod tests {
         let scratch = Scratch::new("late-departure").await;
         let started_ms = wall_clock_ms();
         let (clock, reading) = settable_clock(started_ms);
+        let (record, mut recorded) = recorded_events();
         let mut members = start_members(
             &scratch,
             vec![
                 MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                     .with_hosts(&[SECOND_SEED])
-                    .with_clock(clock),
+                    .with_clock(clock)
+                    .with_report(record),
                 MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
                     .with_hosts(&[FIRST_SEED]),
             ],
@@ -2305,7 +2322,12 @@ pub(super) mod tests {
                 ),
             )
             .await;
-        marker_reaches(&first, &witness, MARKER_SEED).await;
+        recorded_payload_dropped_by(
+            &mut recorded,
+            NOT_NEWER_THAN_HELD_RULE,
+            (PRESENCE_KIND, SECOND_SEED, departure_seq.saturating_sub(1)),
+        )
+        .await;
 
         let after_the_presence = listed_within(&first, SECOND_SEED, Duration::ZERO)
             .await
@@ -2316,6 +2338,7 @@ pub(super) mod tests {
         witness
             .broadcast_as(THIRD_SEED, departure_of(THIRD_SEED, departure_seq))
             .await;
+        recorded_payload_taken(&mut recorded, (DEPARTURE_KIND, THIRD_SEED, departure_seq)).await;
         witness
             .broadcast_as(
                 THIRD_SEED,
@@ -2327,7 +2350,12 @@ pub(super) mod tests {
                 ),
             )
             .await;
-        marker_reaches(&first, &witness, SECOND_MARKER_SEED).await;
+        recorded_payload_dropped_by(
+            &mut recorded,
+            NOT_NEWER_THAN_DEPARTURE_RULE,
+            (PRESENCE_KIND, THIRD_SEED, departure_seq.saturating_sub(1)),
+        )
+        .await;
         let unheld_card_after_its_departure =
             listed_within(&first, THIRD_SEED, Duration::ZERO).await;
         assert!(
@@ -2696,6 +2724,50 @@ pub(super) mod tests {
         )
         .await
         .0
+    }
+
+    /// Whether the fields name a payload of the kind, signed by the card of the seed and stamped with the seq.
+    fn names_payload(
+        fields: &crate::event::EventFields,
+        kind: &str,
+        signer_seed: u8,
+        seq: u64,
+    ) -> bool {
+        fields.contains(&(KIND, serde_json::Value::from(kind)))
+            && fields.contains(&(PEER, short_peer_id(signer_seed)))
+            && fields.contains(&(SEQ, serde_json::Value::from(seq)))
+    }
+
+    /// Waits until the member drops the payload of the kind, signed by the card of the seed and stamped with the seq, by the rule, failing by name when it records no such drop within the wait for a payload.
+    async fn recorded_payload_dropped_by(
+        recorded: &mut UnboundedReceiver<RecordedEvent>,
+        rule: &str,
+        (kind, signer_seed, seq): (&str, u8, u64),
+    ) {
+        next_recorded_meeting(
+            recorded,
+            PAYLOAD_DROPPED,
+            |fields| {
+                names_payload(fields, kind, signer_seed, seq)
+                    && fields.contains(&(RULE, serde_json::Value::from(rule)))
+            },
+            PAYLOAD_WAIT,
+        )
+        .await;
+    }
+
+    /// Waits until the member takes the payload of the kind, signed by the card of the seed and stamped with the seq, failing by name when it records no such taking within the wait for a payload.
+    async fn recorded_payload_taken(
+        recorded: &mut UnboundedReceiver<RecordedEvent>,
+        (kind, signer_seed, seq): (&str, u8, u64),
+    ) {
+        next_recorded_meeting(
+            recorded,
+            PAYLOAD_ACCEPTED,
+            |fields| names_payload(fields, kind, signer_seed, seq),
+            PAYLOAD_WAIT,
+        )
+        .await;
     }
 
     /// Every event the member recorded before its broadcast of the Presence carrying the seq, failing when it records none within the wait for a payload.
@@ -4038,28 +4110,37 @@ pub(super) mod tests {
     #[tokio::test]
     async fn spec_3_8_presence_and_departure_for_this_nodes_own_card_are_ignored() {
         let scratch = Scratch::new("own-card").await;
+        let (record, mut recorded) = recorded_events();
         let (member, witness) = start_witnessed(
             &scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
             None,
         )
         .await;
+        let presence_seq = wall_clock_ms();
+        let departure_seq = wall_clock_ms();
 
         witness
             .broadcast_as(
                 FIRST_SEED,
-                presence_of(
-                    FIRST_SEED,
-                    IMPOSTOR_HANDLE,
-                    REPLAYED_PUBLIC,
-                    wall_clock_ms(),
-                ),
+                presence_of(FIRST_SEED, IMPOSTOR_HANDLE, REPLAYED_PUBLIC, presence_seq),
             )
             .await;
+        recorded_payload_dropped_by(
+            &mut recorded,
+            FROM_OWN_CARD_RULE,
+            (PRESENCE_KIND, FIRST_SEED, presence_seq),
+        )
+        .await;
         witness
-            .broadcast_as(FIRST_SEED, departure_of(FIRST_SEED, wall_clock_ms()))
+            .broadcast_as(FIRST_SEED, departure_of(FIRST_SEED, departure_seq))
             .await;
-        marker_reaches(&member, &witness, MARKER_SEED).await;
+        recorded_payload_dropped_by(
+            &mut recorded,
+            FROM_OWN_CARD_RULE,
+            (DEPARTURE_KIND, FIRST_SEED, departure_seq),
+        )
+        .await;
 
         assert!(
             member
