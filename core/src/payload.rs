@@ -100,6 +100,7 @@ macro_rules! on_each_payload_variant {
     };
 }
 
+/// The kind and the signer a payload names for itself.
 fn signer_of(payload: &Payload) -> (SignedPayloadKind, wire::PublicKey) {
     let facts = payload.facts();
     (facts.kind, facts.signer)
@@ -302,18 +303,26 @@ pub struct PayloadRefusal {
     pub rule: PayloadDropRule,
 }
 
+/// The signature a payload carries.
 const fn signature_of(payload: &Payload) -> SignatureBytes {
     on_each_payload_variant!(payload, inner => inner.sig)
 }
 
-trait MacCarrying: Clone {
+/// A structure that carries a mac and is written to the wire as `Self::Wired`.
+trait MacCarrying: Clone + Into<<Self as MacCarrying>::Wired> {
+    /// What the structure is encoded as.
     type Wired: Wire;
 
+    /// The mac the structure carries.
     fn mac(&self) -> Mac;
 
+    /// The structure with its mac replaced.
     fn with_mac(self, mac: Mac) -> Self;
 
-    fn wired(self) -> Self::Wired;
+    /// The structure as the type that is encoded.
+    fn wired(self) -> Self::Wired {
+        self.into()
+    }
 }
 
 impl MacCarrying for Payload {
@@ -325,10 +334,6 @@ impl MacCarrying for Payload {
 
     fn with_mac(mut self, mac: Mac) -> Self {
         on_each_payload_variant!(&mut self, inner => inner.mac = mac);
-        self
-    }
-
-    fn wired(self) -> Self {
         self
     }
 }
@@ -352,10 +357,6 @@ impl MacCarrying for Request {
         }
         self
     }
-
-    fn wired(self) -> Self {
-        self
-    }
 }
 
 /// A direct response that carries a mac, which a `MessageAck` does not.
@@ -365,13 +366,30 @@ enum MackedResponse {
     IntroduceAck(IntroduceAck),
 }
 
-impl MackedResponse {
-    /// The response as a macked one, or the `MessageAck` that carries no mac.
-    fn of(response: Response) -> Result<Self, MessageAck> {
+/// A direct response told by whether it carries a mac.
+enum ResponseByMac {
+    Macked(MackedResponse),
+    MacLess(MessageAck),
+}
+
+impl ResponseByMac {
+    /// The response as a macked one, or as the `MessageAck` that carries no mac.
+    fn of(response: Response) -> Self {
         match response {
-            Response::MessageAck(message_ack) => Err(message_ack),
-            Response::ProbeAck(probe_ack) => Ok(Self::ProbeAck(probe_ack)),
-            Response::IntroduceAck(introduce_ack) => Ok(Self::IntroduceAck(introduce_ack)),
+            Response::MessageAck(message_ack) => Self::MacLess(message_ack),
+            Response::ProbeAck(probe_ack) => Self::Macked(MackedResponse::ProbeAck(probe_ack)),
+            Response::IntroduceAck(introduce_ack) => {
+                Self::Macked(MackedResponse::IntroduceAck(introduce_ack))
+            }
+        }
+    }
+}
+
+impl From<MackedResponse> for Response {
+    fn from(macked: MackedResponse) -> Self {
+        match macked {
+            MackedResponse::ProbeAck(probe_ack) => Self::ProbeAck(probe_ack),
+            MackedResponse::IntroduceAck(introduce_ack) => Self::IntroduceAck(introduce_ack),
         }
     }
 }
@@ -393,24 +411,20 @@ impl MacCarrying for MackedResponse {
         }
         self
     }
-
-    fn wired(self) -> Response {
-        match self {
-            Self::ProbeAck(probe_ack) => Response::ProbeAck(probe_ack),
-            Self::IntroduceAck(introduce_ack) => Response::IntroduceAck(introduce_ack),
-        }
-    }
 }
 
+/// The payload with its signature replaced.
 const fn with_signature(mut payload: Payload, signature: SignatureBytes) -> Payload {
     on_each_payload_variant!(&mut payload, inner => inner.sig = signature);
     payload
 }
 
+/// The encoding of the structure with its mac zeroed, the bytes the mac covers.
 fn mac_zeroed_encoding<T: MacCarrying>(structure: &T) -> Result<Vec<u8>, EncodeError> {
     encode(&structure.clone().with_mac(ZERO_MAC).wired())
 }
 
+/// The structure carrying the mac of its own zeroed encoding.
 fn with_computed_mac<T: MacCarrying>(keys: &NetworkKeys, structure: T) -> Result<T, EncodeError> {
     let mac = keys.mac(&mac_zeroed_encoding(&structure)?);
     Ok(structure.with_mac(mac))
@@ -424,10 +438,12 @@ fn verify_mac<T: MacCarrying, Refusal: From<EncodeError> + From<CryptoError>>(
     Ok(keys.verify_mac(&mac_zeroed_encoding(structure)?, &structure.mac())?)
 }
 
+/// Computes the structure's mac and encodes it with the mac set.
 fn seal_with_mac<T: MacCarrying>(keys: &NetworkKeys, structure: T) -> Result<Vec<u8>, EncodeError> {
     encode(&with_computed_mac(keys, structure)?.wired())
 }
 
+/// The encoding of the payload with its signature and mac zeroed, the bytes the signature covers.
 fn signature_zeroed_encoding(payload: &Payload) -> Result<Vec<u8>, EncodeError> {
     encode(&with_signature(
         payload.clone().with_mac(ZERO_MAC),
@@ -435,6 +451,7 @@ fn signature_zeroed_encoding(payload: &Payload) -> Result<Vec<u8>, EncodeError> 
     ))
 }
 
+/// Accepts the payload only when its named signer signed it for its kind.
 fn verify_signature(payload: &Payload) -> Result<(), OpeningFailure> {
     let (kind, signer_bytes) = signer_of(payload);
     let Ok(signer) = PublicKey::from_bytes(signer_bytes.as_bytes()) else {
@@ -479,6 +496,7 @@ pub(crate) fn sealed_by_any_key(
     sign_then_mac(keys, kind, signer, payload)
 }
 
+/// Signs the payload, macs it and encodes it, refusing an encoding past the gossip frame.
 fn sign_then_mac(
     keys: &NetworkKeys,
     kind: SignedPayloadKind,
@@ -583,6 +601,7 @@ fn validated_infrastructure(
     })
 }
 
+/// Accepts the public mapping of a Presence only when a card may carry it.
 fn verify_presence_public(public: &[u8]) -> Result<(), OpeningFailure> {
     if is_card_public(public) {
         Ok(())
@@ -600,21 +619,15 @@ pub(crate) fn open_described_payload(
     owner: &PublicKey,
     bytes: &[u8],
 ) -> Result<OpenedPayload, PayloadRefusal> {
-    opened_or_failure(keys, owner, bytes).map_err(|(facts, failure)| PayloadRefusal {
-        facts,
-        rule: failure.drop_rule(),
-    })
-}
-
-/// Decodes, then checks mac, signature and the kind's rules in that order, giving for a failure what the payload said of itself when it decoded.
-fn opened_or_failure(
-    keys: &NetworkKeys,
-    owner: &PublicKey,
-    bytes: &[u8],
-) -> Result<OpenedPayload, (Option<PayloadFacts>, OpeningFailure)> {
-    let payload: Payload = decode(bytes).map_err(|undecoded| (None, undecoded.into()))?;
+    let payload: Payload = decode(bytes).map_err(|undecoded| PayloadRefusal {
+        facts: None,
+        rule: OpeningFailure::from(undecoded).drop_rule(),
+    })?;
     let facts = payload.facts();
-    let refused = |failure: OpeningFailure| (Some(facts), failure);
+    let refused = |failure: OpeningFailure| PayloadRefusal {
+        facts: Some(facts),
+        rule: failure.drop_rule(),
+    };
     verify_mac(keys, &payload).map_err(refused)?;
     verify_signature(&payload).map_err(refused)?;
     Ok(match payload {
@@ -657,9 +670,9 @@ pub(crate) fn seal_response(
     keys: &NetworkKeys,
     response: Response,
 ) -> Result<Vec<u8>, EncodeError> {
-    match MackedResponse::of(response) {
-        Ok(macked) => seal_with_mac(keys, macked),
-        Err(message_ack) => encode(&Response::MessageAck(message_ack)),
+    match ResponseByMac::of(response) {
+        ResponseByMac::Macked(macked) => seal_with_mac(keys, macked),
+        ResponseByMac::MacLess(message_ack) => encode(&Response::MessageAck(message_ack)),
     }
 }
 
@@ -668,12 +681,12 @@ pub(crate) fn seal_response(
 /// # Errors
 /// `OpenError` for bytes that do not decode and for a wrong mac.
 pub fn open_response(keys: &NetworkKeys, bytes: &[u8]) -> Result<Response, OpenError> {
-    match MackedResponse::of(decode(bytes)?) {
-        Ok(macked) => {
+    match ResponseByMac::of(decode(bytes)?) {
+        ResponseByMac::Macked(macked) => {
             verify_mac::<MackedResponse, OpenError>(keys, &macked)?;
             Ok(macked.wired())
         }
-        Err(message_ack) => Ok(Response::MessageAck(message_ack)),
+        ResponseByMac::MacLess(message_ack) => Ok(Response::MessageAck(message_ack)),
     }
 }
 
