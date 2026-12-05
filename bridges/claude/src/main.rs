@@ -953,21 +953,20 @@ fn messaging_socket_state(
 
 /// Gathers the doctor inputs, writes the report to the output and tells whether every check passed.
 fn run_doctor_command(
-    own_pid: Pid,
-    messaging_socket: Option<&Path>,
-    settings_paths: Vec<PathBuf>,
-    runtime_directory_inputs: RuntimeDirectoryInputs,
+    environment: &Environment,
+    working_dir: &Path,
     files: &impl Files,
     processes: &impl ProcessTable,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
-    let mut settings_files: Vec<SettingsFile> = settings_paths
-        .into_iter()
-        .map(|path| read_settings_file(|file| files.read_text(file), path))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut settings_files: Vec<SettingsFile> =
+        settings_file_paths(environment.claude_config_directory(), working_dir)
+            .into_iter()
+            .map(|path| read_settings_file(|file| files.read_text(file), path))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect();
     let managed = read_managed_settings(
         |path| files.read_text(path),
         |directory| files.list_directory(directory),
@@ -975,11 +974,14 @@ fn run_doctor_command(
     );
     settings_files.extend(managed.files);
     let inputs = DoctorInputs {
-        own_pid,
-        messaging_socket: messaging_socket_state(messaging_socket, |socket| files.exists(socket)),
+        own_pid: environment.own_pid,
+        messaging_socket: messaging_socket_state(
+            environment.messaging_socket.as_deref(),
+            |socket| files.exists(socket),
+        ),
         settings_files,
         unreadable_settings: managed.unreadable,
-        runtime_inputs: runtime_directory_inputs,
+        runtime_inputs: environment.runtime_inputs(files.user_id()),
     };
     let report = run_doctor(
         &inputs,
@@ -1126,10 +1128,8 @@ fn main() -> ExitCode {
                 let working_dir =
                     std::env::current_dir().map_err(CommandError::WorkingDirectoryUnreadable)?;
                 run_doctor_command(
-                    environment.own_pid,
-                    environment.messaging_socket.as_deref(),
-                    settings_file_paths(environment.claude_config_directory(), &working_dir),
-                    environment.runtime_inputs(files.user_id()),
+                    &environment,
+                    &working_dir,
                     &files,
                     &PsProcessTable,
                     &mut std::io::stdout(),
@@ -2670,27 +2670,9 @@ mod tests {
         }
     }
 
-    fn run_doctor_command_for(
-        environment: &Environment,
-        working_dir: &Path,
-        files: &impl Files,
-        processes: &impl ProcessTable,
-        output: &mut impl Write,
-    ) -> Result<bool, CommandError> {
-        run_doctor_command(
-            environment.own_pid,
-            environment.messaging_socket.as_deref(),
-            settings_file_paths(environment.claude_config_directory(), working_dir),
-            environment.runtime_inputs(files.user_id()),
-            files,
-            processes,
-            output,
-        )
-    }
-
     fn doctor_output_with(files: &StandInFiles) -> (Result<bool, CommandError>, String) {
         let mut output = Vec::new();
-        let outcome = run_doctor_command_for(
+        let outcome = run_doctor_command(
             &doctor_environment(),
             Path::new(TEST_WORKING_DIR),
             files,
@@ -2736,7 +2718,7 @@ mod tests {
 
     #[test]
     fn spec_3_12_a_doctor_report_that_cannot_be_written_ends_the_doctor_with_the_write_error() {
-        let outcome = run_doctor_command_for(
+        let outcome = run_doctor_command(
             &doctor_environment(),
             Path::new(TEST_WORKING_DIR),
             &StandInFiles::default(),
@@ -3825,7 +3807,7 @@ mod tests {
             ..doctor_environment()
         };
         let mut output = Vec::new();
-        run_doctor_command_for(
+        run_doctor_command(
             &environment,
             Path::new(TEST_WORKING_DIR),
             &files,
