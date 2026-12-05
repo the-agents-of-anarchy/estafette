@@ -11,7 +11,7 @@ use crate::events_lines::{PAYLOAD_ACCEPTED_EVENT, is_accepted_payload_of, short_
 use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use crate::killable_host::KillInstant;
 use crate::member_events::MemberEvents;
-use crate::trace_reader::{TraceLine, lines_of_files_still_present, trace_files_in};
+use estafette_trace_reader::{TraceLine, lines_of_files_still_present, trace_files_in};
 
 /// How long a member may take to accept a record of the live host, which sends one every 5 s: chosen, not measured.
 const LIVE_HOST_RECORD_WAIT: Duration = Duration::from_secs(60);
@@ -265,7 +265,7 @@ mod tests {
     };
     use crate::killable_host::KillInstant;
     use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
-    use crate::trace_reader::{TraceLine, WritingProcess, parse_trace_lines};
+    use estafette_trace_reader::{TraceLine, WritingProcess, parse_trace_lines};
 
     const DOOMED_RELAY: &str = "https://doomed.example/";
     const LIVE_RELAY: &str = "https://live.example/";

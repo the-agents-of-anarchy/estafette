@@ -2,7 +2,7 @@ use data_encoding::HEXLOWER;
 use iroh::{EndpointId, SecretKey};
 use serde_json::Value;
 
-use crate::trace_reader::TraceLine;
+use estafette_trace_reader::TraceLine;
 
 /// The event a member records for each gossip payload it drops (spec/observability.md decisions 6 and 9).
 pub const PAYLOAD_DROPPED_EVENT: &str = "gossip.payload_dropped";

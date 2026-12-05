@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use crate::member_events::COUNTERS_EVENT;
-use crate::trace_reader::TraceLine;
+use estafette_trace_reader::TraceLine;
 
 /// The field of a counters snapshot naming its moment, and the moment a node records once it runs on a bound endpoint (spec/observability.md decision 9).
 pub const MOMENT_FIELD: &str = "moment";

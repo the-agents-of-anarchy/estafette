@@ -65,8 +65,6 @@ mod timed_step;
 #[path = "one_machine/trace_events.rs"]
 mod trace_events;
 #[cfg(test)]
-use estafette_trace_reader as trace_reader;
-#[cfg(test)]
 use scratch_machine::{remove_scratch, this_process_directory};
 
 /// The id of every Message a test builds by hand, which no check of these tests reads.
@@ -122,7 +120,7 @@ fn built_trace_line(
     n: u64,
     event: &str,
     fields: &serde_json::Value,
-) -> trace_reader::TraceLine {
+) -> estafette_trace_reader::TraceLine {
     let mut object = serde_json::json!({
         BUILT_FORMAT_VERSION_KEY: BUILT_FORMAT_VERSION,
         BUILT_RUN_KEY: run,
@@ -137,9 +135,11 @@ fn built_trace_line(
     }
     let mut text = serde_json::to_string(&object).unwrap();
     text.push('\n');
-    let mut lines =
-        trace_reader::parse_trace_lines(text.as_bytes(), trace_reader::WritingProcess::Ended)
-            .unwrap();
+    let mut lines = estafette_trace_reader::parse_trace_lines(
+        text.as_bytes(),
+        estafette_trace_reader::WritingProcess::Ended,
+    )
+    .unwrap();
     lines.pop().unwrap()
 }
 
@@ -184,8 +184,8 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::scratch_machine::{Card, KeptFilesPolicy};
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
     use crate::timed_step::timed;
-    use crate::trace_reader::{TraceLine, WallMs};
     use crate::{MESSAGE_ID, send};
+    use estafette_trace_reader::{TraceLine, WallMs};
 
     /// The body of bob's Message stamped just before his Departure's seq (spec 3.8).
     const SENT_BEFORE_THE_DEPARTURE: &str = "sent before the departure";
@@ -1574,7 +1574,7 @@ mod spec_3_15_with_one_member {
     use crate::payloads::{presence_signed_by, presence_signed_by_at};
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
-    use crate::trace_reader::TraceLine;
+    use estafette_trace_reader::TraceLine;
 
     /// Spec 3.15 test 6: the two inits are written within this long of each other.
     const SPEC_SIMULTANEOUS_INIT_WINDOW: Duration = Duration::from_millis(100);
@@ -3183,7 +3183,7 @@ mod observability_decision_9_on_one_machine {
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
     use crate::member::{Member, SPEC_SINCE_EVERY_FRAME};
     use crate::scratch_machine::KeptFilesPolicy;
-    use crate::trace_reader::{TraceLine, events_lines_in};
+    use estafette_trace_reader::{TraceLine, events_lines_in};
 
     /// The body amy sends bob before bob's inbox client attaches.
     const UNATTACHED_BODY: &str = "sent while bob has no inbox client";

@@ -31,8 +31,6 @@ mod trace_files;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 use common::this_process_directory;
-#[cfg(test)]
-use estafette_trace_reader as trace_reader;
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 

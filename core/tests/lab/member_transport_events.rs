@@ -8,7 +8,7 @@ use crate::events_lines::{
     is_acknowledged_request_of_kind,
 };
 use crate::member_events::MemberEvents;
-use crate::trace_reader::{TraceLine, WallMs};
+use estafette_trace_reader::{TraceLine, WallMs};
 
 /// How long a member may take to record the addition of the added host's relay to its relay map after the host's first record: chosen, not measured, so only a line never written fails the wait and a late one fails by its stamp.
 const RELAY_MAP_EDIT_WAIT: Duration = Duration::from_secs(30);
@@ -464,7 +464,7 @@ mod tests {
     };
     use crate::member_events::MemberEvents;
     use crate::this_process_directory::fresh_directory_of_this_process_in;
-    use crate::trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
+    use estafette_trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
 
     const ADDED_HOST: &str = "a1b2c3d4e5";
     const OTHER_HOST: &str = "f6e5d4c3b2";
@@ -1232,7 +1232,7 @@ mod sentences {
     use super::{
         MemberRebindFinding, MembersRebound, MessageLine, RelayAddedRefusal, RelayPathRefusal,
     };
-    use crate::trace_reader::WallMs;
+    use estafette_trace_reader::WallMs;
 
     const HOST: &str = "a1b2c3d4e5";
     const MESSAGE: &str = "0000018c7f3a1e5b";

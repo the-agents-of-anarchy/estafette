@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::mcp_server::{McpServer, SEND_TOOL, UNREACHABLE_CODE, gone};
 use crate::member_events::MemberEvents;
 use crate::message_body::BODY;
-use crate::trace_reader::TraceLine;
+use estafette_trace_reader::TraceLine;
 
 /// Spec 3.15 test 4: a member lists a peer that stopped cleanly gone within this long.
 const SPEC_GONE_WITHIN: Duration = Duration::from_millis(1000);
