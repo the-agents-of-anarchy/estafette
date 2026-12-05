@@ -1087,7 +1087,8 @@ pub mod tests {
     const ATTACH_WAIT: Duration = Duration::from_secs(2);
     const PAYLOAD_WAIT: Duration = Duration::from_secs(20);
     const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
-    const SENT_INTRODUCE_WITHIN: Duration = Duration::from_secs(10);
+    /// A sent Introduce is recorded within the payload wait, as every other event the observer's loop records.
+    const SENT_INTRODUCE_WITHIN: Duration = PAYLOAD_WAIT;
 
     struct EveryProcessRuns;
 
@@ -1559,7 +1560,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_13_tail_prints_each_presence_payload_as_it_arrives_until_interrupted() {
+    async fn spec_3_13_tail_prints_a_members_presence_line_as_it_arrives_until_interrupted() {
         let lab = Lab::new("tail").await;
         let members = lab.start_members(two_members()).await;
         lab.write_network_config(&[FIRST_SEED, SECOND_SEED]);
@@ -2248,8 +2249,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_15_show_peers_sends_one_presence_request_after_joining_and_answers_none()
-     {
+    async fn spec_3_13_show_peers_sends_one_presence_request_after_joining_and_answers_none() {
         let lab = Lab::new("presence-request").await;
         let mut neighbor = start_silent_neighbor().await;
         lab.write_network_config(&[NEIGHBOR_SEED]);
@@ -2576,14 +2576,14 @@ pub mod tests {
             (
                 "gossip.payload_broadcast",
                 vec![
-                    ("kind", serde_json::Value::from("presence_request")),
+                    ("kind", serde_json::Value::from(PRESENCE_REQUEST_EVENT_KIND)),
                     ("seq", serde_json::Value::from(OBSERVER_CLOCK_MS)),
                 ],
             ),
             ("gossip.neighbor_up", vec![("peer", neighbor_short_id())]),
             (
                 PAYLOAD_ACCEPTED,
-                neighbor_payload_fields("presence", ("seq", OBSERVER_CLOCK_MS - 1)),
+                neighbor_payload_fields(PRESENCE_EVENT_KIND, ("seq", OBSERVER_CLOCK_MS - 1)),
             ),
             ("gossip.payload_dropped", {
                 let mut fields = neighbor_payload_fields(
@@ -2599,7 +2599,7 @@ pub mod tests {
             ),
             (
                 PAYLOAD_ACCEPTED,
-                neighbor_payload_fields("presence_request", ("seq", NEIGHBOR_REQUEST_SEQ)),
+                neighbor_payload_fields(PRESENCE_REQUEST_EVENT_KIND, ("seq", NEIGHBOR_REQUEST_SEQ)),
             ),
             (
                 "gossip.payload_dropped",
@@ -2845,6 +2845,7 @@ pub mod tests {
     const CONNECTION_CLOSED_EVENT: &str = "transport.connection_closed";
     const CONNECTION_FIELD: &str = "connection";
     const PATH_SELECTED_EVENT: &str = "transport.path_selected";
+    const PATH_OPENED_EVENT: &str = "transport.path_opened";
     const PEER_FIELD: &str = "peer";
     const PROTOCOL_FIELD: &str = "protocol";
     const KIND_FIELD: &str = "kind";
@@ -2876,6 +2877,7 @@ pub mod tests {
     }
 
     impl ClockLeapingOnceReleased {
+        /// The clock standing at the runtime's now, not yet released.
         fn standing() -> Self {
             Self {
                 standing: StandingClock::standing_now(),
@@ -2885,11 +2887,15 @@ pub mod tests {
 
         /// From the next reading on, the clock moves an hour on at every reading, starting at the runtime's now.
         fn release_into_leaping(&self) {
-            self.leaping
-                .set(LeapingClock::leaping_by(CLOCK_STEP_PAST_ANY_SILENCE))
-                .unwrap_or_default();
+            assert!(
+                self.leaping
+                    .set(LeapingClock::leaping_by(CLOCK_STEP_PAST_ANY_SILENCE))
+                    .is_ok(),
+                "the clock was released twice"
+            );
         }
 
+        /// The clock as a node or a register takes it.
         fn monotonic(&self) -> MonotonicClock {
             Arc::new(self.clone())
         }
@@ -2913,12 +2919,27 @@ pub mod tests {
         }
     }
 
-    async fn answer_on(connection: &iroh::endpoint::Connection, request: wire::Request) -> Vec<u8> {
+    /// The answer the connection gives to the sealed request, none when the connection fails first.
+    async fn exchange_on(
+        connection: &iroh::endpoint::Connection,
+        request: wire::Request,
+    ) -> Option<Vec<u8>> {
         let sealed = crate::payload::seal_request(&network_keys(), request).unwrap();
-        let (mut send, mut receive) = connection.open_bi().await.unwrap();
-        send.write_all(&sealed).await.unwrap();
-        send.finish().unwrap();
-        receive.read_to_end(wire::WIRE_LIMIT_BYTES).await.unwrap()
+        let (mut send, mut receive) = connection.open_bi().await.ok()?;
+        send.write_all(&sealed).await.ok()?;
+        send.finish().ok()?;
+        receive.read_to_end(wire::WIRE_LIMIT_BYTES).await.ok()
+    }
+
+    /// The answer the connection gives to the request, failing by name when the connection neither answers nor fails within the payload wait.
+    async fn answer_on(connection: &iroh::endpoint::Connection, request: wire::Request) -> Vec<u8> {
+        answered_within(
+            PAYLOAD_WAIT,
+            "answer of the connection to the request",
+            exchange_on(connection, request),
+        )
+        .await
+        .expect("the connection failed instead of answering")
     }
 
     /// Whether the connection carries the request and returns an answer, a closed connection answering nothing, failing by name when the connection neither answers nor fails within the payload wait.
@@ -2926,20 +2947,13 @@ pub mod tests {
         connection: &iroh::endpoint::Connection,
         request: wire::Request,
     ) -> bool {
-        let sealed = crate::payload::seal_request(&network_keys(), request).unwrap();
         answered_within(
             PAYLOAD_WAIT,
             "answer or failure of the probe on the live direct connection",
-            async {
-                let Ok((mut send, mut receive)) = connection.open_bi().await else {
-                    return false;
-                };
-                send.write_all(&sealed).await.is_ok()
-                    && send.finish().is_ok()
-                    && receive.read_to_end(wire::WIRE_LIMIT_BYTES).await.is_ok()
-            },
+            exchange_on(connection, request),
         )
         .await
+        .is_some()
     }
 
     fn introduce_from_neighbor() -> wire::Request {
@@ -3127,7 +3141,7 @@ pub mod tests {
     }
 
     /// Has the neighbor broadcast a Presence of that seq and waits until the observer records it as accepted, failing by the event's name when it does not within the payload wait, and returns every event recorded before the acceptance.
-    async fn neighbor_announces_with_seq_and_the_observer_accepts_it(
+    async fn events_before_the_observer_accepts_the_neighbors_presence_at_seq(
         neighbor: &SilentNeighbor,
         recorded: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         seq: u64,
@@ -3154,21 +3168,51 @@ pub mod tests {
     }
 
     /// Whether the events hold a path selected on the connection, which iroh records only when it moves its selection onto one of that connection's paths.
-    fn selects_a_path_of(events: &[RecordedEvent], connection: ConnectionId) -> bool {
+    fn selects_a_path_of(events: &[RecordedEvent], connection_number: usize) -> bool {
         events.iter().any(|(name, fields)| {
             *name == PATH_SELECTED_EVENT
                 && field(fields, CONNECTION_FIELD)
-                    == Some(&serde_json::Value::from(connection.value()))
+                    == Some(&serde_json::Value::from(connection_number))
         })
     }
 
-    /// What the observer did and showed in one restart of the neighbor's process that iroh left with every live connection of the card on a selected path.
+    #[test]
+    fn selects_a_path_of_tells_the_connection_whose_path_was_selected_from_every_other_event() {
+        const SELECTED_CONNECTION: usize = 7;
+        const OTHER_CONNECTION: usize = 9;
+        let selected = |connection: usize| {
+            (
+                PATH_SELECTED_EVENT,
+                vec![(CONNECTION_FIELD, serde_json::Value::from(connection))],
+            )
+        };
+        let other_event = (
+            PATH_OPENED_EVENT,
+            vec![(
+                CONNECTION_FIELD,
+                serde_json::Value::from(SELECTED_CONNECTION),
+            )],
+        );
+
+        assert!(selects_a_path_of(
+            &[other_event.clone(), selected(SELECTED_CONNECTION)],
+            SELECTED_CONNECTION
+        ));
+        assert!(!selects_a_path_of(
+            &[other_event, selected(OTHER_CONNECTION)],
+            SELECTED_CONNECTION
+        ));
+        assert!(!selects_a_path_of(&[], SELECTED_CONNECTION));
+    }
+
+    /// What the observer did and showed in one restart of the neighbor's process whose setup held: every live connection of the card reported a selected path and none was selected on the gone process's connection.
     struct RestartObserved {
         earlier_closed: Option<iroh::endpoint::ConnectionError>,
         live_direct_answered_after_the_close: bool,
         neighbor_events: Vec<GossipEvent>,
     }
 
+    /// The card of the silent neighbor, the public key of its seed.
     fn neighbors_card() -> wire::PublicKey {
         wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public())
     }
@@ -3272,7 +3316,7 @@ pub mod tests {
                 )
                 .await;
             answer_on(&live_direct, probe_from_neighbor()).await;
-            neighbor_announces_with_seq_and_the_observer_accepts_it(
+            events_before_the_observer_accepts_the_neighbors_presence_at_seq(
                 &neighbor,
                 &mut recorded,
                 first_seq,
@@ -3285,7 +3329,7 @@ pub mod tests {
                 return None;
             }
             let recorded_before_the_second_presence_was_accepted =
-                neighbor_announces_with_seq_and_the_observer_accepts_it(
+                events_before_the_observer_accepts_the_neighbors_presence_at_seq(
                     &neighbor,
                     &mut recorded,
                     first_seq.saturating_add(1),
@@ -3293,7 +3337,7 @@ pub mod tests {
                 .await;
             if selects_a_path_of(
                 &recorded_before_the_second_presence_was_accepted,
-                gone_process_connection,
+                gone_process_connection.value(),
             ) {
                 abandon_attempt(earlier, interrupt).await;
                 return None;
@@ -3301,7 +3345,7 @@ pub mod tests {
             let earlier_closed = earlier.connection_end_within(SUPERSEDED_CLOSE_WAIT).await;
             let live_direct_answered_after_the_close =
                 probe_answered_on(&live_direct, probe_from_neighbor()).await;
-            neighbor_announces_with_seq_and_the_observer_accepts_it(
+            events_before_the_observer_accepts_the_neighbors_presence_at_seq(
                 &neighbor,
                 &mut recorded,
                 first_seq.saturating_add(2),
@@ -3326,8 +3370,8 @@ pub mod tests {
         observed
     }
 
-    /// The restart observed from a fresh observer, set up again until iroh leaves every live connection of the card on a selected path, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
-    async fn restart_observed_with_the_live_connections_on_selected_paths() -> RestartObserved {
+    /// The restart observed from a fresh observer, set up again until a setup holds, failing by the setup's name after `RESTART_ATTEMPTS` attempts.
+    async fn restart_observed_in_a_setup_that_held() -> RestartObserved {
         for _ in 0..RESTART_ATTEMPTS {
             if let Some(observed) = attempt_restart_observation().await {
                 return observed;
@@ -3345,7 +3389,7 @@ pub mod tests {
             earlier_closed,
             live_direct_answered_after_the_close,
             neighbor_events,
-        } = restart_observed_with_the_live_connections_on_selected_paths().await;
+        } = restart_observed_in_a_setup_that_held().await;
 
         let Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) = earlier_closed else {
             panic!("the observer kept the earlier process's connection: {earlier_closed:?}");
@@ -3720,6 +3764,9 @@ pub mod tests {
 
     const OBSERVER_JOINED_WITHIN: Duration = Duration::from_secs(10);
     const OBSERVER_TAKES_THE_TOPIC_FAILURE_WITHIN: Duration = Duration::from_secs(120);
+    /// The peer the show-peers test holds before its topic lags, which the lag must leave out of the printed lines.
+    const PEER_HELD_BEFORE_THE_LAG: &str = "amy";
+    /// How long past the shutdown bound a command may take to end, the allowance for a loaded machine.
     const SHUTDOWN_END_MARGIN: Duration = Duration::from_secs(5);
     const OBSERVER_ENDS_AFTER_ITS_TOPIC_FAILURE_WITHIN: Duration =
         SHUTDOWN_BOUND.saturating_add(SHUTDOWN_END_MARGIN);
@@ -3756,11 +3803,11 @@ pub mod tests {
     pub struct LaggedObservation {
         pub(crate) observation: Observation,
         pub(crate) router: StartedRouter,
-        pub(crate) keepers: LabAndNeighbor,
+        pub(crate) keepers: ObservationKeepers,
     }
 
-    /// The lab and the silent neighbor an observation runs against, alive until dropped.
-    pub struct LabAndNeighbor {
+    /// What keeps an observation alive: the lab and the silent neighbor it runs against, until dropped.
+    pub struct ObservationKeepers {
         _lab: Lab,
         _neighbor: SilentNeighbor,
     }
@@ -3773,7 +3820,7 @@ pub mod tests {
         LaggedObservation {
             router: observation.router.clone(),
             observation,
-            keepers: LabAndNeighbor {
+            keepers: ObservationKeepers {
                 _lab: lab,
                 _neighbor: neighbor,
             },
@@ -3855,8 +3902,11 @@ pub mod tests {
             left,
             vec![(
                 ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND,
-                vec![(BOUND_FIELD, serde_json::Value::from(5000_u64))],
-                Some(ROUTER_SHUTDOWN_UNFINISHED_LINE.to_owned())
+                vec![(
+                    BOUND_FIELD,
+                    serde_json::Value::from(shutdown_bound_milliseconds())
+                )],
+                Some(router_shutdown_unfinished_line())
             )]
         );
     }
@@ -3918,11 +3968,11 @@ pub mod tests {
 
     #[tokio::test]
     async fn spec_3_13_show_peers_whose_topic_lagged_ends_in_the_topic_failure_with_no_peer_list() {
-        let lab = Lab::new("lagged-show-peers").await;
-        let mut neighbor = start_silent_neighbor().await;
-        let observation = observation_whose_topic_lagged(&lab, &mut neighbor).await;
-
-        let router = observation.router.clone();
+        let LaggedObservation {
+            observation,
+            router,
+            keepers,
+        } = lagged_observation("lagged-show-peers").await;
 
         let outcome =
             outcome_after_the_topic_failure(&router, "show-peers", observation.collect_peers())
@@ -3939,17 +3989,17 @@ pub mod tests {
             ObserverCommandError(failure).to_string(),
             LAGGED_TOPIC_MESSAGE
         );
-        drop(lab);
+        drop(keepers);
     }
 
     #[tokio::test]
     async fn spec_3_13_tail_whose_topic_lagged_ends_in_the_topic_failure() {
-        let lab = Lab::new("lagged-tail").await;
-        let mut neighbor = start_silent_neighbor().await;
-        let observation = observation_whose_topic_lagged(&lab, &mut neighbor).await;
+        let LaggedObservation {
+            observation,
+            router,
+            keepers,
+        } = lagged_observation("lagged-tail").await;
         let mut tail_output = Vec::new();
-
-        let router = observation.router.clone();
 
         let outcome =
             outcome_after_the_topic_failure(&router, "tail", observation.tail(&mut tail_output))
@@ -3966,7 +4016,7 @@ pub mod tests {
             ObserverCommandError(failure).to_string(),
             LAGGED_TOPIC_MESSAGE
         );
-        drop(lab);
+        drop(keepers);
     }
 
     #[tokio::test]
@@ -3977,11 +4027,13 @@ pub mod tests {
             keepers,
         } = lagged_observation("lagged-show-peers-held-peer").await;
         let now_ms = observation.host.now_ms();
-        drop(
-            observation.host.rows.change(|table| {
-                table.receive_message(card_of(1), &message_from("amy", true), now_ms)
-            }),
-        );
+        drop(observation.host.rows.change(|table| {
+            table.receive_message(
+                card_of(1),
+                &message_from(PEER_HELD_BEFORE_THE_LAG, true),
+                now_ms,
+            )
+        }));
         assert_eq!(
             observation
                 .host
@@ -4006,8 +4058,16 @@ pub mod tests {
         assert_eq!(stdout, Vec::<u8>::new());
     }
 
-    const ROUTER_SHUTDOWN_UNFINISHED_LINE: &str =
-        "the router did not finish shutting down within 5000 ms";
+    fn shutdown_bound_milliseconds() -> u64 {
+        u64::try_from(SHUTDOWN_BOUND.as_millis()).unwrap()
+    }
+
+    fn router_shutdown_unfinished_line() -> String {
+        format!(
+            "the router did not finish shutting down within {} ms",
+            shutdown_bound_milliseconds()
+        )
+    }
 
     const ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND: &str = "transport.router_shutdown_left_at_its_bound";
     const BOUND_FIELD: &str = "bound_ms";
