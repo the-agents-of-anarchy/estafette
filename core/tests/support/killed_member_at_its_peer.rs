@@ -3,8 +3,7 @@ use std::time::{Duration, Instant};
 use estafette::net::endpoint::QUIC_KEEP_ALIVE_INTERVAL;
 use serde_json::json;
 
-use crate::mcp_server::{McpServer, unreachable};
-use crate::member_ended_at_its_peer::UNREACHABLE_CODE;
+use crate::mcp_server::{McpServer, UNREACHABLE_CODE, unreachable};
 use crate::message_body::BODY;
 
 /// The QUIC idle timeout of spec 3.14, after which a killed peer's gossip neighbor-down event comes (spec 3.15 test 5).

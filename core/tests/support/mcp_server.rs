@@ -49,7 +49,9 @@ pub const ONLINE: &str = "online";
 /// The status the peers tool gives a peer whose Departure arrived (spec 3.1).
 const GONE: &str = "gone";
 /// The status the peers tool gives a peer that failed its probe (spec 3.1).
-const UNREACHABLE: &str = "unreachable";
+pub const UNREACHABLE_STATUS: &str = "unreachable";
+/// The code of a send to a member that is no longer there (spec 3.10).
+pub const UNREACHABLE_CODE: &str = "unreachable";
 
 /// A running `estafette mcp` process driven as an MCP client over its standard streams, with the events it records, stopped when dropped.
 pub struct McpServer {
@@ -271,7 +273,7 @@ pub fn gone(peer: &Value) -> bool {
 
 /// Whether the peers tool lists the peer unreachable.
 pub fn unreachable(peer: &Value) -> bool {
-    peer[STATUS_KEY] == json!(UNREACHABLE)
+    peer[STATUS_KEY] == json!(UNREACHABLE_STATUS)
 }
 
 #[cfg(test)]

@@ -41,13 +41,13 @@ pub struct LocalNetwork {
     keys: NetworkKeys,
 }
 
-/// Two members, amy and bob, joined through a host, each listing the other online, with the envelope of bob's claim.
+/// Two members, amy and bob, joined through a host, each listing the other online, with the inbox path bob's claim returned.
 pub struct MetPair {
     pub amy: Member,
     pub amy_card: Card,
     pub bob: Member,
     pub bob_card: Card,
-    pub bob_claim: Value,
+    pub bob_inbox_path: Value,
 }
 
 impl LocalNetwork {
@@ -163,7 +163,7 @@ impl LocalNetwork {
         let mut amy = self.start_member();
         amy.init_through(&amy_card, host);
         let mut bob = self.start_member();
-        let bob_claim = bob.init_through(&bob_card, host);
+        let bob_inbox_path = bob.init_through(&bob_card, host)["result"]["inbox_path"].clone();
         amy.server_mut()
             .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
         bob.server_mut()
@@ -173,7 +173,7 @@ impl LocalNetwork {
             amy_card,
             bob,
             bob_card,
-            bob_claim,
+            bob_inbox_path,
         }
     }
 

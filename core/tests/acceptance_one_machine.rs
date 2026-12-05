@@ -84,6 +84,33 @@ fn send(from: &mut member::Member, to: &str) -> serde_json::Value {
 /// The run every line built by `built_trace_line` belongs to.
 #[cfg(test)]
 const BUILT_RUN: &str = "fixture-run";
+/// The format version every built line carries, which the trace reader knows.
+#[cfg(test)]
+const BUILT_FORMAT_VERSION: u64 = 2;
+/// The node every built line names.
+#[cfg(test)]
+const BUILT_NODE: &str = "fixture";
+/// The key of a built line's format version.
+#[cfg(test)]
+const BUILT_FORMAT_VERSION_KEY: &str = "v";
+/// The key of a built line's run.
+#[cfg(test)]
+const BUILT_RUN_KEY: &str = "run";
+/// The key of a built line's number in its run.
+#[cfg(test)]
+const BUILT_SEQUENCE_KEY: &str = "n";
+/// The key of a built line's monotonic time.
+#[cfg(test)]
+const BUILT_MONOTONIC_KEY: &str = "mono_ms";
+/// The key of a built line's wall time.
+#[cfg(test)]
+const BUILT_WALL_KEY: &str = "wall_ms";
+/// The key of a built line's node.
+#[cfg(test)]
+const BUILT_NODE_KEY: &str = "node";
+/// The key of a built line's event name.
+#[cfg(test)]
+const BUILT_EVENT_KEY: &str = "event";
 
 /// A trace line of the run, written as number `n`, naming the event and holding the fields.
 #[cfg(test)]
@@ -94,7 +121,13 @@ fn built_trace_line(
     fields: &serde_json::Value,
 ) -> trace_reader::TraceLine {
     let mut object = serde_json::json!({
-        "v": 2, "run": run, "n": n, "mono_ms": n, "wall_ms": n, "node": "fixture", "event": event,
+        BUILT_FORMAT_VERSION_KEY: BUILT_FORMAT_VERSION,
+        BUILT_RUN_KEY: run,
+        BUILT_SEQUENCE_KEY: n,
+        BUILT_MONOTONIC_KEY: n,
+        BUILT_WALL_KEY: n,
+        BUILT_NODE_KEY: BUILT_NODE,
+        BUILT_EVENT_KEY: event,
     });
     if let (Some(members), Some(extra)) = (object.as_object_mut(), fields.as_object()) {
         members.extend(extra.clone());
@@ -130,11 +163,14 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::local_network::{
         AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, CAROL_HANDLE, LocalNetwork, MetPair,
     };
-    use crate::mcp_server::{PRESENCE_WAIT, SEND_TOOL, gone, online, send_arguments, unreachable};
+    use crate::mcp_server::{
+        PRESENCE_WAIT, SEND_TOOL, UNREACHABLE_CODE, UNREACHABLE_STATUS, gone, online,
+        send_arguments, unreachable,
+    };
     use crate::member::{Member, loopback_address, loopback_address_of};
     use crate::member_ended_at_its_peer::{
-        UNREACHABLE_CODE, assert_send_answered_after_input_ended,
-        assert_stopped_member_is_gone_then_unreachable, wait_for_input_ended,
+        assert_send_answered_after_input_ended, assert_stopped_member_is_gone_then_unreachable,
+        wait_for_input_ended,
     };
     use crate::message_body::BODY;
     use crate::new_presence_window::{
@@ -185,8 +221,6 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     const FAILED_OUTCOME: &str = "failed";
     /// The event a member records when gossip reports a neighbor up.
     const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
-    /// The status of an entry whose probe or request failed (spec 3.8).
-    const UNREACHABLE_STATUS: &str = "unreachable";
     /// The cause an events line gives an entry a failed probe moved.
     const PROBE_FAILED_CAUSE: &str = "probe_failed";
     /// The event a member records when its table gains an entry.
@@ -809,7 +843,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     }
 
     #[test]
-    fn spec_3_15_test_5_one_neighbor_down_then_one_failed_probe_then_the_change_meets_the_count() {
+    fn detection_count_one_neighbor_down_then_one_failed_probe_then_the_change_meets_the_count() {
         let lines = [
             neighbor_down_line(1, BOB_FIXTURE),
             failed_probe_line(2, BOB_FIXTURE),
@@ -830,7 +864,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     }
 
     #[test]
-    fn spec_3_15_test_5_a_second_neighbor_down_before_the_change_fails_the_count() {
+    fn detection_count_a_second_neighbor_down_before_the_change_fails_the_count() {
         let lines = [
             neighbor_down_line(1, BOB_FIXTURE),
             neighbor_down_line(2, BOB_FIXTURE),
@@ -844,7 +878,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     }
 
     #[test]
-    fn spec_3_15_test_5_a_second_failed_probe_before_the_change_fails_the_count() {
+    fn detection_count_a_second_failed_probe_before_the_change_fails_the_count() {
         let lines = [
             neighbor_down_line(1, BOB_FIXTURE),
             failed_probe_line(2, BOB_FIXTURE),
@@ -858,7 +892,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     }
 
     #[test]
-    fn spec_3_15_test_5_a_change_that_precedes_the_probe_fails_the_count() {
+    fn detection_count_a_change_that_precedes_the_probe_fails_the_count() {
         let lines = [
             neighbor_down_line(1, BOB_FIXTURE),
             probe_failed_change_line(2, BOB_FIXTURE),
@@ -871,7 +905,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     }
 
     #[test]
-    fn spec_3_15_test_5_a_probe_that_precedes_the_neighbor_down_fails_the_count() {
+    fn detection_count_a_probe_that_precedes_the_neighbor_down_fails_the_count() {
         let lines = [
             failed_probe_line(1, BOB_FIXTURE),
             neighbor_down_line(2, BOB_FIXTURE),
@@ -884,7 +918,40 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     }
 
     #[test]
-    fn spec_3_15_test_5_lines_of_another_peer_and_no_change_are_not_counted() {
+    fn detection_count_meets_exactly_one_neighbor_down_then_one_failed_probe_over_every_sequence_of_up_to_four_lines()
+     {
+        const LONGEST_SEQUENCE: u32 = 4;
+        for length in 0..=LONGEST_SEQUENCE {
+            for pattern in 0..(1_u32 << length) {
+                let is_probe: Vec<bool> = (0..length)
+                    .map(|position| (pattern >> position) & 1 == 1)
+                    .collect();
+                let mut lines: Vec<TraceLine> = is_probe
+                    .iter()
+                    .zip(1..)
+                    .map(|(&probe, n)| {
+                        if probe {
+                            failed_probe_line(n, BOB_FIXTURE)
+                        } else {
+                            neighbor_down_line(n, BOB_FIXTURE)
+                        }
+                    })
+                    .collect();
+                lines.push(probe_failed_change_line(u64::from(length) + 1, BOB_FIXTURE));
+
+                let detection = detection_of_bob(&lines, BOB_FIXTURE).unwrap();
+
+                assert_eq!(
+                    detection.is_one_neighbor_down_then_one_failed_probe_then_the_change(),
+                    is_probe == [false, true],
+                    "{is_probe:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn detection_count_lines_of_another_peer_and_no_change_are_not_counted() {
         let lines = [
             neighbor_down_line(1, HOST_FIXTURE),
             neighbor_down_line(2, BOB_FIXTURE),
@@ -1195,10 +1262,10 @@ mod spec_3_15_test_1_on_one_machine {
         let MetPair {
             mut amy,
             bob,
-            bob_claim,
+            bob_inbox_path,
             ..
         } = network.amy_and_bob_met(&host);
-        let mut inbox = InboxClient::connect(&bob_claim["result"]["inbox_path"], 0);
+        let mut inbox = InboxClient::connect(&bob_inbox_path, 0);
         bob.wait_for_event(CLIENT_CONNECTED_EVENT, CLIENT_CONNECTED_WITHIN);
 
         let sent = send(&mut amy, BOB_HANDLE);
@@ -1330,11 +1397,11 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
             "ann joins through the host without a card and claims a card requesting amy's handle",
             || ann.init_through(&ann_card, &host),
         );
-        let at_amy = timed("amy lists ann online as <h>-2", || {
+        timed("amy lists ann online as <h>-2", || {
             amy.server_mut()
                 .peer_within(&second_effective, PRESENCE_WAIT, online)
         });
-        let at_bob = timed("bob lists ann online as <h>-2", || {
+        timed("bob lists ann online as <h>-2", || {
             bob.server_mut()
                 .peer_within(&second_effective, PRESENCE_WAIT, online)
         });
@@ -1356,21 +1423,21 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         let restarted_claim = timed("the restarted amy claims its card", || {
             restarted.init_through(&amy_card, &second_host)
         });
-        let restarted_at_ann = timed("ann lists the restarted amy online as <h>", || {
+        timed("ann lists the restarted amy online as <h>", || {
             ann.server_mut().peer_within(TAKEN, PRESENCE_WAIT, online)
         });
         let own_after_restart = timed("ann's peers tool answers", || {
             ann.server_mut().call("peers", &json!({}))
         });
-        let restarted_at_bob = timed("bob lists the restarted amy online as <h>", || {
+        timed("bob lists the restarted amy online as <h>", || {
             bob.server_mut().peer_within(TAKEN, PRESENCE_WAIT, online)
         });
-        let ann_at_restarted = timed("the restarted amy lists ann online as <h>-2", || {
+        timed("the restarted amy lists ann online as <h>-2", || {
             restarted
                 .server_mut()
                 .peer_within(&second_effective, PRESENCE_WAIT, online)
         });
-        let ann_at_bob_after_restart = timed(
+        timed(
             "bob still lists ann online as <h>-2 after the restart",
             || {
                 bob.server_mut()
@@ -1379,13 +1446,7 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         );
 
         assert_eq!(ann_claim["result"]["handle"], json!(second_effective));
-        assert_eq!(at_amy["handle"], json!(second_effective));
-        assert_eq!(at_bob["handle"], json!(second_effective));
         assert_eq!(restarted_claim["result"]["handle"], json!(TAKEN));
-        assert_eq!(restarted_at_ann["handle"], json!(TAKEN));
-        assert_eq!(restarted_at_bob["handle"], json!(TAKEN));
-        assert_eq!(ann_at_restarted["handle"], json!(second_effective));
-        assert_eq!(ann_at_bob_after_restart["handle"], json!(second_effective));
         assert_eq!(own_after_restart["you"]["handle"], json!(second_effective));
     }
 
@@ -1670,7 +1731,7 @@ mod spec_3_15_with_one_member {
     }
 
     #[test]
-    fn spec_3_15_test_21_a_dialed_closing_written_only_before_the_rebound_line_does_not_meet_the_bound()
+    fn gate_closing_bound_a_dialed_closing_written_only_before_the_rebound_line_does_not_meet_the_bound()
      {
         let rebound = rebound_line(crate::BUILT_RUN, 10);
         let lines = [
@@ -1693,7 +1754,7 @@ mod spec_3_15_with_one_member {
     }
 
     #[test]
-    fn spec_3_15_test_21_a_dialed_closing_written_after_the_rebound_line_meets_the_bound() {
+    fn gate_closing_bound_a_dialed_closing_written_after_the_rebound_line_meets_the_bound() {
         let rebound = rebound_line(crate::BUILT_RUN, 10);
         let lines = [
             gate_closing_line(crate::BUILT_RUN, 9, "feedfeedfe", DIALED_DIRECTION),
@@ -1710,7 +1771,7 @@ mod spec_3_15_with_one_member {
     }
 
     #[test]
-    fn spec_3_15_test_21_a_closing_of_another_peer_side_or_run_after_the_bound_does_not_meet_it() {
+    fn gate_closing_bound_a_closing_of_another_peer_side_or_run_after_the_bound_does_not_meet_it() {
         let rebound = rebound_line(crate::BUILT_RUN, 10);
         let lines = [
             gate_closing_line(crate::BUILT_RUN, 11, "0000000000", DIALED_DIRECTION),
@@ -1998,7 +2059,7 @@ mod spec_3_16_absences_on_one_machine {
     use crate::local_network::{
         AMY_CARD, AMY_HANDLE, BOB_HANDLE, CAROL_HANDLE, LocalNetwork, MetPair,
     };
-    use crate::mcp_server::{PRESENCE_WAIT, gone, online};
+    use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, gone, online};
     use crate::member::{loopback_address, loopback_address_of};
     use crate::message_body::BODY;
     use crate::payload_placeholders::wall_clock_ms;
@@ -2155,7 +2216,11 @@ mod spec_3_16_absences_on_one_machine {
             });
         restarted.wait_for_time_to_pass(WallMs(wall_clock_ms()), REDELIVERY_WATCH);
 
-        assert_eq!(refused["error"]["code"], json!("unreachable"), "{refused}");
+        assert_eq!(
+            refused["error"]["code"],
+            json!(UNREACHABLE_CODE),
+            "{refused}"
+        );
         assert_eq!(restarted.inbox_bodies(), Vec::<Value>::new());
         assert_eq!(
             base_directory_files_holding(&network, BODY),
@@ -2813,32 +2878,64 @@ mod observability_decision_6_on_one_machine {
         NeverInACleanRun,
     }
 
-    /// The events of a connection, each of which names its connection (decision 9), with whether the exchange writes it: four runs wrote the first seven every time and none wrote the last three, which need a closing with a code, a lagged path stream or a gate refusal.
-    const CONNECTION_EVENTS: [(&str, WrittenByTheExchange); 10] = [
+    /// Which lines of an event name a connection (decision 9).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LinesNamingAConnection {
+        Every,
+        OnlyThoseThatWentOverOne,
+    }
+
+    /// The events of a connection with whether the exchange writes each and which of its lines name a connection: four runs wrote the first seven every time and none wrote the last three, which need a closing with a code, a lagged path stream or a gate refusal.
+    const CONNECTION_EVENTS: [(&str, WrittenByTheExchange, LinesNamingAConnection); 10] = [
         (
             "transport.connection_opened",
             WrittenByTheExchange::EveryRun,
+            LinesNamingAConnection::Every,
         ),
         (
             "transport.connection_closed",
             WrittenByTheExchange::EveryRun,
+            LinesNamingAConnection::Every,
         ),
-        ("transport.path_opened", WrittenByTheExchange::EveryRun),
-        ("transport.path_closed", WrittenByTheExchange::EveryRun),
-        ("transport.path_selected", WrittenByTheExchange::EveryRun),
-        ("direct.request_served", WrittenByTheExchange::EveryRun),
-        (SENT_REQUEST_EVENT, WrittenByTheExchange::EveryRun),
+        (
+            "transport.path_opened",
+            WrittenByTheExchange::EveryRun,
+            LinesNamingAConnection::Every,
+        ),
+        (
+            "transport.path_closed",
+            WrittenByTheExchange::EveryRun,
+            LinesNamingAConnection::Every,
+        ),
+        (
+            "transport.path_selected",
+            WrittenByTheExchange::EveryRun,
+            LinesNamingAConnection::Every,
+        ),
+        (
+            "direct.request_served",
+            WrittenByTheExchange::EveryRun,
+            LinesNamingAConnection::Every,
+        ),
+        (
+            SENT_REQUEST_EVENT,
+            WrittenByTheExchange::EveryRun,
+            LinesNamingAConnection::OnlyThoseThatWentOverOne,
+        ),
         (
             "transport.connection_closing",
             WrittenByTheExchange::NeverInACleanRun,
+            LinesNamingAConnection::Every,
         ),
         (
             "transport.path_events_missed",
             WrittenByTheExchange::NeverInACleanRun,
+            LinesNamingAConnection::Every,
         ),
         (
             "transport.gate_closed",
             WrittenByTheExchange::NeverInACleanRun,
+            LinesNamingAConnection::Every,
         ),
     ];
     /// The event of a request a node sent, which names a connection only when one was in hand, and then also says whether it was held or dialed (decision 9).
@@ -2846,10 +2943,11 @@ mod observability_decision_6_on_one_machine {
     /// The key of a sent request's line that says the request went over a connection.
     const CONNECTION_SOURCE_KEY: &str = "connection_source";
 
-    /// Whether the line is of a connection: one of the named events, a sent request only when it went over a connection.
-    fn is_of_a_connection(line: &Value, name: &str) -> bool {
+    /// Whether the line is of the named event and of a connection, as the table says which of the event's lines are.
+    fn is_of_a_connection(line: &Value, name: &str, naming: LinesNamingAConnection) -> bool {
         line["event"] == name
-            && (name != SENT_REQUEST_EVENT || line.get(CONNECTION_SOURCE_KEY).is_some())
+            && (naming == LinesNamingAConnection::Every
+                || line.get(CONNECTION_SOURCE_KEY).is_some())
     }
 
     #[test]
@@ -2872,10 +2970,10 @@ mod observability_decision_6_on_one_machine {
 
         let lines: Vec<Value> = events_files(&network).into_values().flatten().collect();
 
-        for (name, written) in CONNECTION_EVENTS {
+        for (name, written, naming) in CONNECTION_EVENTS {
             let of_the_name: Vec<&Value> = lines
                 .iter()
-                .filter(|line| is_of_a_connection(line, name))
+                .filter(|line| is_of_a_connection(line, name, naming))
                 .collect();
             assert!(
                 written == WrittenByTheExchange::NeverInACleanRun || !of_the_name.is_empty(),
