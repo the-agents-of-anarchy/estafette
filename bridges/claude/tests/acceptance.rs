@@ -528,6 +528,8 @@ fn spec_3_3_the_bridge_refuses_a_symbolic_link_in_place_of_the_runtime_directory
 const READ_SEARCH_ONLY_DIRECTORY_MODE: u32 = 0o500;
 const DROPPED_FRAME_COUNT_NOT_WRITTEN: &str = "cannot write the dropped-frame count: ";
 const EXIT_CHECK_FAILED_CODE: i32 = 3;
+/// The operating system's number for a process that has no descriptor left to open one more file.
+const TOO_MANY_OPEN_FILES_ERROR_NUMBER: i32 = 24;
 /// The descriptor limit that leaves the three standard streams open and one descriptor free, where a pipe needs two.
 const NO_ROOM_FOR_A_PIPE: &str = "4";
 /// Closes the descriptors a test runner may leave open, such as the heavy gate's lock, which a process under so low a limit aborts on.
@@ -719,7 +721,10 @@ fn spec_3_3_the_bridge_refuses_to_start_when_it_cannot_make_a_pipe_to_learn_its_
     );
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "cannot learn the user this process runs as: it could not make a pipe: Too many open files (os error 24)\n"
+        format!(
+            "cannot learn the user this process runs as: it could not make a pipe: {}\n",
+            std::io::Error::from_raw_os_error(TOO_MANY_OPEN_FILES_ERROR_NUMBER)
+        )
     );
 }
 
