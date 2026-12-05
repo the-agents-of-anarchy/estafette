@@ -9,7 +9,7 @@ use super::addresses::{lookup_replaced_event, replace_lookup_entry};
 use super::node_error::NodeError;
 use super::payload_records::admission_record;
 use crate::clock::MILLIS_PER_SECOND;
-use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, UnixMillis};
+use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, UnixMillis, host_relay_url};
 use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
 use crate::keys::render_key_bytes;
 use crate::net::endpoint::NodeEndpoint;
@@ -52,14 +52,11 @@ pub struct SkippedHost {
     pub reason: HostUnparsed,
 }
 
-/// The host's node id and relay, or the part that does not parse.
+/// The host's node id and relay, or the part that does not parse or that the host relay rule refuses.
 fn known_host_address(host: &Host) -> Result<KnownHostAddress, HostUnparsed> {
     Ok(KnownHostAddress {
         id: EndpointId::from_bytes(host.id.as_bytes()).map_err(|_unparsed| HostUnparsed::Id)?,
-        relay: host
-            .relay
-            .parse()
-            .map_err(|_unparsed| HostUnparsed::Relay)?,
+        relay: host_relay_url(&host.relay).ok_or(HostUnparsed::Relay)?,
     })
 }
 
@@ -313,6 +310,7 @@ mod tests {
     const NOT_A_NODE_ID: wire::PublicKey =
         wire::PublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
     const NOT_A_RELAY_URL: &str = "not a relay url";
+    const PLAIN_HTTP_RELAY: &str = "http://relay-plain.estafette.invalid/";
     const SPEC_REFUSAL_ACCEPTED: &str =
         "64 lowercase hexadecimal characters and a relay of an https URL of at most 128 bytes";
 
@@ -425,6 +423,55 @@ mod tests {
                     render_key_bytes(live_id.as_bytes())
                 ),
             ]
+        );
+    }
+
+    /// Spec 3.5, 3.8 and D51: a configured host whose relay is plain http refuses the start with the text of a host whose relay does not parse.
+    #[test]
+    fn spec_d51_a_configured_host_with_a_plain_http_relay_refuses_the_start_as_an_unparsed_relay() {
+        let host = Host {
+            id: wire::PublicKey::from(secret_key(HOST_SEED).public()),
+            relay: PLAIN_HTTP_RELAY.to_owned(),
+            ts: None,
+            origin: HostOrigin::Configured,
+        };
+
+        let refusal = known_host_addresses(&config_with_hosts(vec![host.clone()]))
+            .err()
+            .unwrap()
+            .to_string();
+
+        assert_eq!(
+            refusal,
+            format!(
+                "known host {} needs a node id of {SPEC_REFUSAL_ACCEPTED}",
+                render_key_bytes(host.id.as_bytes())
+            )
+        );
+    }
+
+    /// Spec 3.5, 3.8 and the wire's relay limit: a configured host whose relay is past the limit refuses the start with the text of a host whose relay does not parse.
+    #[test]
+    fn spec_3_8_a_configured_host_with_an_over_length_relay_refuses_the_start_as_an_unparsed_relay()
+    {
+        let host = Host {
+            id: wire::PublicKey::from(secret_key(HOST_SEED).public()),
+            relay: format!("https://{}/", "r".repeat(wire::MAX_RELAY_URL_BYTES)),
+            ts: None,
+            origin: HostOrigin::Configured,
+        };
+
+        let refusal = known_host_addresses(&config_with_hosts(vec![host.clone()]))
+            .err()
+            .unwrap()
+            .to_string();
+
+        assert_eq!(
+            refusal,
+            format!(
+                "known host {} needs a node id of {SPEC_REFUSAL_ACCEPTED}",
+                render_key_bytes(host.id.as_bytes())
+            )
         );
     }
 

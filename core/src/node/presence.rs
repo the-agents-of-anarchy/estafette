@@ -4601,7 +4601,7 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// A member's run on the standing clock whose relay map gained the relay of a host record and lost the relay of a configured host, with every event the member recorded from its start to the removal.
+    /// A member's run on the standing clock whose relay map gained the relay of a host record and lost a local relay no known host owns, with every event the member recorded from its start to the removal.
     #[cfg(feature = "relay")]
     struct RelayMapGainedAndLostARelay {
         added_relay: RelayUrl,
@@ -4623,7 +4623,7 @@ pub(super) mod tests {
         taken.push((name, found));
     }
 
-    /// Runs a member whose configured host owns the local relay it is bound to, adds the relay of a witnessed host record, then stops the local relay and moves the clock past the relay loss wait.
+    /// Runs a member with a known host whose relay is not the local one it is bound to, adds the relay of a witnessed host record, then stops the local relay and moves the clock past the relay loss wait.
     #[cfg(feature = "relay")]
     async fn relay_map_gaining_and_losing_a_relay(
         scratch: &Scratch,
@@ -4638,7 +4638,7 @@ pub(super) mod tests {
         let starting = tokio::spawn(start_member(
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                 .with_monotonic(clock.monotonic())
-                .with_host_relays(&[(HOST_SEED, removed_relay.as_str())])
+                .with_host_relays(&[(HOST_SEED, HOST_RELAY)])
                 .with_report(record),
             endpoint,
             (
@@ -4727,8 +4727,7 @@ pub(super) mod tests {
 
     #[cfg(feature = "relay")]
     #[tokio::test]
-    async fn spec_3_8_a_removed_relay_a_known_host_owns_is_recorded_with_that_host_as_its_short_id()
-    {
+    async fn spec_3_8_a_removed_relay_no_known_host_owns_is_recorded_with_no_host() {
         let scratch = Scratch::new("loss-host").await;
 
         let RelayMapGainedAndLostARelay { events, .. } =
@@ -4740,12 +4739,7 @@ pub(super) mod tests {
             .map(|(_name, fields)| fields.clone())
             .unwrap();
         assert!(
-            removal.contains(&(
-                "host",
-                serde_json::Value::from(
-                    crate::event::ShortId::from(secret_key(HOST_SEED).public()).text()
-                )
-            )),
+            removal.iter().all(|(key, _value)| *key != "host"),
             "{removal:?}"
         );
         drop(scratch);
