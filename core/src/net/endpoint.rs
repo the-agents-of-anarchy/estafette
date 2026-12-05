@@ -784,6 +784,7 @@ pub(crate) mod tests {
     use crate::event::ShortId;
     use crate::net::direct::tests::{StandingClock, dropping_transport};
     use crate::seeded_draws::Draws;
+    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{found_within, unexpectedly_found_within};
 
     const SPEC_DIRECT_ALPN: &[u8] = b"estafette/direct/1";
@@ -1278,7 +1279,7 @@ pub(crate) mod tests {
                 async || gate_closed.load(Ordering::SeqCst).then_some(()),
             )
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         };
         let (dialed, ()) =
             tokio::join!(dial_to_the_silent_peer, handed_clock_moved_to_the_deadline);
@@ -1344,7 +1345,7 @@ pub(crate) mod tests {
             .then_some(())
         })
         .await
-        .unwrap_or_else(|missed| missed.fail_the_test());
+        .or_fail_the_test();
         vanish.send(()).unwrap();
         let _silenced_peer = tokio::task::spawn_blocking(move || vanishing_peer.join())
             .await

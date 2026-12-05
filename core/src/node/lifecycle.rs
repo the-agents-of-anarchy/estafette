@@ -318,6 +318,7 @@ mod tests {
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
+    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
         next_recorded_meeting, recorded_events, recorded_until, unexpectedly_found_within,
@@ -419,7 +420,7 @@ mod tests {
         let (first, second) = start_pair(scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         let (sidecar_path, lock) = scratch.locked_card(SECOND_SEED).await;
         let session = Arc::new(Session::new(record, monotonic));
         session
@@ -770,7 +771,7 @@ mod tests {
         drop(second.session);
         drop(second.endpoint);
 
-        gone.unwrap_or_else(|missed| missed.fail_the_test());
+        gone.or_fail_the_test();
         assert_eq!(exit, Exit::Stopped(RuntimeShutdown::Awaited));
         assert_eq!(
             second
@@ -815,7 +816,7 @@ mod tests {
 
         second_gone_at_first_within(&second.first, SPEC_GONE_WITHIN)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         drop(scratch);
     }
 
@@ -828,7 +829,7 @@ mod tests {
         stopping.signals.send(ShutdownSignal::Terminate).unwrap();
         let gone = second_gone_at_first_within(&second.first, SPEC_GONE_WITHIN).await;
 
-        gone.unwrap_or_else(|missed| missed.fail_the_test());
+        gone.or_fail_the_test();
         pass_the_departure_wait(&clock, SHORT_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
         drop(scratch);
@@ -1088,7 +1089,7 @@ mod tests {
             host_saved_within(&member.config_path, HOST_SEED, CONFIG_SAVED_WITHIN).await;
 
         assert_eq!(before_stop.and_then(|host| host.ts), None);
-        let saved = after_stop.unwrap_or_else(|missed| missed.fail_the_test());
+        let saved = after_stop.or_fail_the_test();
         assert_eq!(saved.ts, Some(moved_record_ts));
         assert!(matches!(saved.origin, HostOrigin::Configured));
         drop(witness);
@@ -2094,7 +2095,7 @@ mod tests {
             (!second.inbox_path.exists()).then_some(())
         })
         .await
-        .unwrap_or_else(|missed| missed.fail_the_test());
+        .or_fail_the_test();
         drop(scratch);
     }
 

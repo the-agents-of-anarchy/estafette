@@ -229,6 +229,7 @@ mod tests {
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
     use crate::stream_items::StreamExt;
+    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         PROBE_NONCE, found_within, next_recorded_meeting, recorded_events, secret_key,
         wall_clock_ms,
@@ -348,7 +349,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test())
+            .or_fail_the_test()
         }
     }
 
@@ -454,7 +455,7 @@ mod tests {
                     INTRODUCE_ROUND_TRIP,
                 )
                 .await
-                .unwrap_or_else(|missed| missed.fail_the_test());
+                .or_fail_the_test();
             }
             IntroduceApplied::ChangedNothing => {
                 direct_answer_after(
@@ -477,7 +478,7 @@ mod tests {
         let (first, second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
 
         let delivery = first.node.send(SECOND_HANDLE, BODY).await.unwrap();
 
@@ -507,7 +508,7 @@ mod tests {
         let (first, second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
 
         let sent_from = wall_clock_ms();
         let delivery = first.node.send(SECOND_HANDLE, BODY).await.unwrap();
@@ -537,7 +538,7 @@ mod tests {
         let (first, second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         let inbox_client = tokio::net::UnixStream::connect(&second.inbox_path)
             .await
             .unwrap();
@@ -626,7 +627,7 @@ mod tests {
         let first = members.pop().unwrap();
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         let mut connected = detaching.connected.subscribe();
         *detaching.client.lock().unwrap() = Some(
             tokio::net::UnixStream::connect(&second.inbox_path)
@@ -660,7 +661,7 @@ mod tests {
         let (first, second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         let witness = Witness::joined_through(WITNESS_SEED, None, &first.endpoint).await;
         witness
             .broadcast_as(
@@ -682,7 +683,7 @@ mod tests {
             PAYLOAD_WAIT,
         )
         .await
-        .unwrap_or_else(|missed| missed.fail_the_test());
+        .or_fail_the_test();
 
         let delivery = first.node.send(SECOND_HANDLE, BODY).await.unwrap();
 
@@ -698,7 +699,7 @@ mod tests {
         let (first, _second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
 
         let refused = first.node.send(NO_ONE, BODY).await;
 
@@ -715,7 +716,7 @@ mod tests {
         let (first, second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         closed_within_the_documented_latency(second.endpoint.close()).await;
         let oversized = "x".repeat(MESSAGE_BODY_LIMIT_BYTES + 1);
 
@@ -731,7 +732,7 @@ mod tests {
         let (first, second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         let at_limit = "x".repeat(MESSAGE_BODY_LIMIT_BYTES);
 
         let delivery = first.node.send(SECOND_HANDLE, &at_limit).await;
@@ -758,7 +759,7 @@ mod tests {
         assert_eq!(failed.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
         let status = listed_within(&first, WITNESS_SEED, Duration::ZERO)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test())
+            .or_fail_the_test()
             .status;
         assert_eq!(status, Status::Unreachable);
         drop(scratch);
@@ -860,7 +861,7 @@ mod tests {
         );
         let status = listed_within(&first, WITNESS_SEED, Duration::ZERO)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test())
+            .or_fail_the_test()
             .status;
         assert_eq!(status, Status::Unreachable);
         drop(scratch);
@@ -907,7 +908,7 @@ mod tests {
 
             let listed = listed_within(&first, WITNESS_SEED, Duration::ZERO)
                 .await
-                .unwrap_or_else(|missed| missed.fail_the_test());
+                .or_fail_the_test();
 
             assert_eq!(listed.public, None, "{}", String::from_utf8_lossy(public));
             assert!(listed.attached, "{}", String::from_utf8_lossy(public));
@@ -929,7 +930,7 @@ mod tests {
             first_member_listing_a_scripted_peer(&scratch, PeerPhase::Stopping).await;
         let before = listed_within(&first, WITNESS_SEED, Duration::ZERO)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test())
+            .or_fail_the_test()
             .status;
 
         let refused = first.node.send(WITNESS_HANDLE, BODY).await;
@@ -938,7 +939,7 @@ mod tests {
         assert_eq!(refused.map_err(ErrorCode::from), Err(ErrorCode::Refused));
         let after = listed_within(&first, WITNESS_SEED, Duration::ZERO)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test())
+            .or_fail_the_test()
             .status;
         assert_eq!(after, Status::Online);
         drop(scratch);
@@ -952,10 +953,10 @@ mod tests {
         let third = start_third_through_second(&scratch, &second, THIRD_HANDLE).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         listed_within(&first, THIRD_SEED, SPEC_OBSERVER_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
         let handles = [
             THIRD_HANDLE.to_owned(),
             NO_ONE.to_owned(),

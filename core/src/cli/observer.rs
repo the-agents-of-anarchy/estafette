@@ -1032,6 +1032,7 @@ pub mod tests {
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
     use crate::stream_items::StreamExt;
+    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         KeptEvent, RecordedEvent, answered_within, events_kept, found_within,
         gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
@@ -3734,7 +3735,7 @@ pub mod tests {
             ) => taken,
             outcome = &mut command => return outcome,
         };
-        taken.unwrap_or_else(|missed| missed.fail_the_test());
+        taken.or_fail_the_test();
         answered_within(
             OBSERVER_ENDS_AFTER_ITS_TOPIC_FAILURE_WITHIN,
             &format!("end of {command_name} after it took its topic's failure"),
@@ -3806,7 +3807,7 @@ pub mod tests {
             },
         )
         .await
-        .unwrap_or_else(|missed| missed.fail_the_test());
+        .or_fail_the_test();
         presence_flood_below(wall_clock_ms(), async |seq| {
             neighbor
                 .topic

@@ -34,6 +34,7 @@ use crate::node::direct_requests::DirectContact;
 use crate::payload::{
     ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response, sealed_by_any_key,
 };
+use crate::test_waits::OrFailTheTest;
 use crate::test_waits::{
     RecordedEvent, found_within, next_recorded, next_recorded_among, next_recorded_meeting,
     next_recorded_within, recorded_events, recorded_until, secret_key, wall_clock_ms,
@@ -859,7 +860,7 @@ async fn observability_decision_9_a_member_records_its_own_handle_requested_and_
         SPEC_OBSERVER_WAIT,
     )
     .await
-    .unwrap_or_else(|missed| missed.fail_the_test());
+    .or_fail_the_test();
 
     let _third = start_members_reaching(
         &scratch,
@@ -1331,7 +1332,7 @@ async fn flood_taken_by_the_first_witness(second_witness: &Witness, first_witnes
             (taken.1.len() >= sent.load(std::sync::atomic::Ordering::SeqCst)).then_some(())
         })
         .await
-        .unwrap_or_else(|missed| missed.fail_the_test());
+        .or_fail_the_test();
     };
     presence_flood_below(FROZEN_CLOCK_MS, async |seq| {
         second_witness
