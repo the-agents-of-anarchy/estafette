@@ -1671,7 +1671,7 @@ mod tests {
             stop_ms,
         } = stop_taken_during_a_rebind(&scratch, true, ten_seconds_after).await;
 
-        let Some(Payload::Departure(departure)) = witness
+        let Ok(Payload::Departure(departure)) = witness
             .payload_where(CONNECTION_WAIT, departure_of_the_first)
             .await
         else {
@@ -1704,7 +1704,7 @@ mod tests {
             stop_ms,
         } = stop_taken_during_a_rebind(&scratch, true, ten_seconds_before).await;
 
-        let Some(Payload::Departure(departure)) = witness
+        let Ok(Payload::Departure(departure)) = witness
             .payload_where(CONNECTION_WAIT, departure_of_the_first)
             .await
         else {
@@ -1860,7 +1860,7 @@ mod tests {
         );
 
         let mut witness = Witness::joined_through(WITNESS_SEED, None, &stopped.endpoint).await;
-        let Some(Payload::Departure(departure)) = witness
+        let Ok(Payload::Departure(departure)) = witness
             .payload_where(CONNECTION_WAIT, departure_of_the_first)
             .await
         else {

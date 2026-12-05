@@ -864,12 +864,22 @@ mod tests {
         wanted: impl Fn(&EndpointAddr) -> bool + Send + Sync,
         within: Duration,
     ) -> Result<EndpointAddr, WaitMissed> {
-        found_within(within, awaited, async || {
+        let found = found_within(within, awaited, async || {
             lookup_entry(&member.node.client.endpoint(), seed)
                 .await
                 .filter(|entry| wanted(entry))
         })
-        .await
+        .await;
+        match found {
+            Ok(entry) => Ok(entry),
+            Err(_missed) => Err(WaitMissed::new(
+                &format!(
+                    "{awaited}, the entry held being {:?},",
+                    lookup_entry(&member.node.client.endpoint(), seed).await
+                ),
+                within,
+            )),
+        }
     }
 
     fn answering_only(live: &'static str) -> RelayProbe {
@@ -1853,8 +1863,8 @@ mod tests {
         drop(scratch);
     }
 
-    fn request_seq(payload: Option<Payload>) -> u64 {
-        let Some(Payload::PresenceRequest(request)) = payload else {
+    fn request_seq(payload: Result<Payload, WaitMissed>) -> u64 {
+        let Payload::PresenceRequest(request) = payload.or_fail_the_test() else {
             panic!("a presence request was expected");
         };
         request.seq

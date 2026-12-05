@@ -1039,12 +1039,12 @@ pub(crate) mod tests {
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
     use crate::stream_items::StreamExt;
-    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         KeptEvent, PROBE_NONCE, RecordedEvent, answered_within, events_kept, found_within,
         gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
         secret_key, short_id_field, wall_clock_ms,
     };
+    use crate::test_waits::{OrFailTheTest, WaitMissed};
     use crate::wire::{Addr, Nonce, Payload};
 
     const NETWORK_NAME: &str = "lab";
@@ -2198,11 +2198,10 @@ pub(crate) mod tests {
         drop(lab);
     }
 
-    #[must_use]
     async fn next_presence_request(
         topic: &mut NetworkTopic,
         within: Duration,
-    ) -> Option<wire::PresenceRequest> {
+    ) -> Result<wire::PresenceRequest, WaitMissed> {
         tokio::time::timeout(within, async {
             loop {
                 if let Some(Ok(GossipEvent::Payload(payload))) = topic.next_event().await
@@ -2213,16 +2212,14 @@ pub(crate) mod tests {
             }
         })
         .await
-        .ok()
+        .map_err(|_elapsed| WaitMissed::new("presence request on the neighbor's topic", within))
     }
 
     /// The observer's presence request taken from the topic, failing by name when none comes within the payload wait.
     async fn observers_presence_request(topic: &mut NetworkTopic) -> wire::PresenceRequest {
         next_presence_request(topic, PAYLOAD_WAIT)
             .await
-            .unwrap_or_else(|| {
-                panic!("the observer sent no presence request within {PAYLOAD_WAIT:?}")
-            })
+            .or_fail_the_test()
     }
 
     /// The `kind` and `peer` fields of an event's fields.
@@ -2296,8 +2293,8 @@ pub(crate) mod tests {
         let recorded_through_the_end = crate::net::direct::tests::recorded_so_far(&mut recorded);
         let presence_request = Some(serde_json::Value::from(PRESENCE_REQUEST_EVENT_KIND));
         assert_eq!(
-            sent.map(|request| request.requester),
-            Some(wire::PublicKey::from(secret_key(OBSERVER_SEED).public()))
+            sent.or_fail_the_test().requester,
+            wire::PublicKey::from(secret_key(OBSERVER_SEED).public())
         );
         assert!(
             kinds_and_peers_recorded_as(&recorded_through_the_end, PAYLOAD_ACCEPTED)
