@@ -25,7 +25,7 @@ mod observability {
     const FORMAT_VERSION_THE_LINES_PIN: u64 = 2;
 
     #[test]
-    fn trace_format_version_rises_to_two_pins_the_version_every_written_line_carries() {
+    fn observability_decision_11_every_written_line_carries_the_format_version_2() {
         let scratch = scratch_run(
             "format-version",
             &TraceEffects::of_the_operating_system(frozen_clocks()),

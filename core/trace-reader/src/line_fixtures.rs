@@ -1,5 +1,6 @@
 use crate::SPEC_TRACE_FILE_SIZED_AHEAD_BYTES;
 
+/// A whole line of a member's events file, ended by its newline.
 pub const MEMBER_LINE: &str = "{\"v\":2,\"run\":\"6c935f82c118f7b3\",\"n\":4,\"mono_ms\":17,\"wall_ms\":1794524353720,\"node\":\"8f43abc249\",\"event\":\"process.command_failed\",\"code\":\"unreachable\",\"handle\":\"bob\"}\n";
 
 /// The run of every line `MEMBER_LINE` is built on.
