@@ -1301,16 +1301,16 @@ mod tests {
         let directory = scratch_directory("missing");
         let path = directory.join("net.toml");
 
-        let written = network(vec![learned(
+        let configuration = network(vec![learned(
             host_key(b'a'),
             "https://a/",
             None,
             NOW_MILLIS,
-        )])
-        .rewrite(&path, NOW_SECONDS)
-        .unwrap();
+        )]);
 
-        assert_eq!(NetworkConfig::load(&path).unwrap(), written);
+        configuration.rewrite(&path, NOW_SECONDS).unwrap();
+
+        assert_eq!(NetworkConfig::load(&path).unwrap(), configuration);
     }
 
     /// Spec 3.3: a refusal to read and a refusal to write each carry the file system's own error as their source.
