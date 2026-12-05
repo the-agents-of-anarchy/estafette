@@ -1103,6 +1103,10 @@ mod this_process_directory;
 mod scratch_removal;
 
 #[cfg(test)]
+#[path = "secret_leak_forms.rs"]
+mod secret_leak_forms;
+
+#[cfg(test)]
 #[path = "seeded_draws.rs"]
 mod seeded_draws;
 
@@ -1117,12 +1121,12 @@ mod tests {
 
     use clap::CommandFactory;
     use clap::error::ErrorKind;
-    #[cfg(feature = "relay")]
     use estafette::crypto::KEY_LEN;
     use estafette::dirs::{TraceFileKind, trace_file_of};
     use estafette::trace::{CreateTraceFile, SpawnThread, TraceFile};
 
     use super::*;
+    use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
 
     const SECONDS_AFTER_EPOCH: u64 = 1_700_000_000;
@@ -1448,12 +1452,8 @@ mod tests {
     fn spec_3_13_standard_error_stays_writable_by_another_thread_while_a_command_runs() {
         const OTHER_THREAD_WRITES_WITHIN: Duration = Duration::from_millis(2000);
         const SCRATCH_PREFIX: &str = "estafette-stderr-writable";
-        let root = crate::this_process_directory::fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            SCRATCH_PREFIX,
-        )
-        .unwrap();
-        let _scratch_removed_when_the_test_ends = ScratchRoot(root.clone());
+        let (_scratch_removed_when_the_test_ends, scratch_variables) =
+            scratch_environment(SCRATCH_PREFIX);
         let (written, other_thread_wrote) = std::sync::mpsc::channel();
         let first_lookup = AtomicBool::new(true);
         let wrote_in_time = AtomicBool::new(false);
@@ -1471,12 +1471,7 @@ mod tests {
                     Ordering::SeqCst,
                 );
             }
-            match name {
-                CONFIG_HOME_VARIABLE => Some(root.join("c").into_os_string()),
-                DATA_HOME_VARIABLE => Some(root.join("d").into_os_string()),
-                RUNTIME_DIRECTORY_VARIABLE => Some(root.join("r").into_os_string()),
-                _ => None,
-            }
+            scratch_variables(name)
         };
         let Command::Observer(observer) =
             EstafetteArguments::try_parse_from(["estafette", "show-peers", "lab"])
@@ -1499,7 +1494,10 @@ mod tests {
         );
 
         assert_eq!(status, ExitStatus::Failure);
-        assert!(wrote_in_time.load(Ordering::SeqCst));
+        assert!(
+            wrote_in_time.load(Ordering::SeqCst),
+            "another thread did not write to standard error within {OTHER_THREAD_WRITES_WITHIN:?} while the command ran"
+        );
     }
 
     #[tokio::test]
@@ -2594,7 +2592,9 @@ mod tests {
         );
     }
 
-    const SECRET_DEBUG_CASES: u64 = 40;
+    const JOINED_NETWORK_NAME: &str = "lab";
+    const JOINED_OWNER_KEY_BYTE: u8 = 1;
+    const JOINED_HOST_KEY_BYTE: u8 = 2;
     const JOINED_HOST_RELAY: &str = "https://relay-one.example/";
 
     /// Spec 3.3: the `Debug` text of a parsed `network join` command line never carries the invitation's secret, in hexadecimal of either case or as a list of byte values.
@@ -2602,15 +2602,15 @@ mod tests {
     fn the_debug_text_of_a_parsed_network_join_command_line_never_carries_the_secret_spec_3_3() {
         for case in 0..SECRET_DEBUG_CASES {
             let mut draws = Draws::seeded(case);
-            let secret_bytes: [u8; 32] = std::array::from_fn(|_| draws.byte());
+            let secret_bytes: [u8; KEY_LEN] = std::array::from_fn(|_| draws.byte());
             let invitation = estafette::wire::Invitation {
                 v: estafette::wire::Version::CURRENT,
-                network: "lab".to_owned(),
+                network: JOINED_NETWORK_NAME.to_owned(),
                 secret: estafette::crypto::NetworkSecret::from_bytes(secret_bytes),
-                owner: estafette::wire::PublicKey::from_bytes([1; 32]),
+                owner: estafette::wire::PublicKey::from_bytes([JOINED_OWNER_KEY_BYTE; KEY_LEN]),
                 hosts: vec![estafette::wire::HostAddr {
                     v: estafette::wire::Version::CURRENT,
-                    id: estafette::wire::PublicKey::from_bytes([2; 32]),
+                    id: estafette::wire::PublicKey::from_bytes([JOINED_HOST_KEY_BYTE; KEY_LEN]),
                     relay: estafette::wire::RelayUrl::try_from(JOINED_HOST_RELAY.to_owned())
                         .unwrap(),
                 }],
@@ -2626,12 +2626,7 @@ mod tests {
             .unwrap();
             let debug_text = format!("{parsed:?}");
 
-            let secret_hex = data_encoding::HEXLOWER.encode(&secret_bytes);
-            for form in [
-                secret_hex.clone(),
-                secret_hex.to_uppercase(),
-                format!("{secret_bytes:?}"),
-            ] {
+            for form in text_forms_of(&secret_bytes) {
                 assert!(!debug_text.contains(&form), "case {case}: {debug_text}");
             }
         }
