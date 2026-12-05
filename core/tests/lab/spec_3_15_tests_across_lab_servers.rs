@@ -34,9 +34,10 @@ use crate::relay_placement::placement_held;
 use crate::scratch_machine::{Card, ScratchMachine};
 use crate::server_member::ServerMember;
 use crate::tail::{
-    ATTACHED_KEY, INFRASTRUCTURE_KIND, PRESENCE_ADDR_COLUMN, PRESENCE_CARD_COLUMN, PRESENCE_KIND,
-    PRESENCE_SEQ_COLUMN, RECORD_HOST_COLUMN, RECORD_TS_COLUMN, Tail, announced_relays,
-    columns_of_kind, columns_of_presence_of, online_peer_line_of, peer_lines_fault,
+    ATTACHED_KEY, INFRASTRUCTURE_KIND, PRESENCE_ADDR_COLUMN, PRESENCE_CARD_COLUMN,
+    PRESENCE_LINE_KIND, PRESENCE_SEQ_COLUMN, RECORD_HOST_COLUMN, RECORD_TS_COLUMN, Tail,
+    announced_relays, columns_of_kind, columns_of_presence_of, online_peer_line_of,
+    peer_lines_fault,
 };
 use crate::time_passing::{wait_for_time_to_pass, wall_after};
 use crate::timed_step::timed;
@@ -77,7 +78,7 @@ const SPEC_MOST_REBINDS_AFTER_THE_KILL: usize = 1;
 /// How soon after its own first Presence a new member must list every present member, in milliseconds (spec 3.15 test 25, the observer wait of spec 3.14).
 const SPEC_OBSERVER_WAIT_MS: u64 = 3000;
 
-/// Spec 3.15 test 15: `show-peers` on this machine, which runs no session, lists online the members on the two lab servers, idle since they met, exits with status 0 and prints their two lines whole on standard output and no other line.
+/// Spec 3.15 test 15: `show-peers` on this machine, which runs no session, lists online the members on the two lab servers, exits with status 0 and prints their two lines whole on standard output and no other line.
 #[test]
 fn spec_3_15_test_15_show_peers_on_a_machine_with_no_session_lists_the_members_of_the_other_machines()
  {
@@ -511,7 +512,7 @@ fn spec_3_15_test_22_a_host_added_while_members_run_is_in_every_members_configur
         || {
             members
                 .iter()
-                .map(|member| {
+                .filter_map(|member| {
                     relay_added_within(
                         member.server.events(),
                         &added_short_id,
@@ -519,13 +520,15 @@ fn spec_3_15_test_22_a_host_added_while_members_run_is_in_every_members_configur
                         first_record_wall,
                         SPEC_HOST_ADDED_WITHIN,
                     )
+                    .err()
+                    .map(|refusal| (member.handle.clone(), refusal))
                 })
                 .collect::<Vec<_>>()
         },
     );
 
     assert_eq!(named_before, [false, false]);
-    assert_eq!(relay_added, [Ok(()), Ok(())]);
+    assert_eq!(relay_added, Vec::new());
     for (member, read) in members.iter().zip(&first_read) {
         let Some((host, read_at)) = read else {
             panic!(
@@ -557,7 +560,7 @@ fn spec_3_15_test_22_a_host_added_while_members_run_is_in_every_members_configur
 
 /// The card and the announced relays of a `tail` line when it is a presence.
 fn presence_of(line: &str) -> Option<(String, Vec<String>)> {
-    let columns = columns_of_kind(line, PRESENCE_KIND)?;
+    let columns = columns_of_kind(line, PRESENCE_LINE_KIND)?;
     let relays = announced_relays(columns.get(PRESENCE_ADDR_COLUMN)?)?;
     Some(((*columns.get(PRESENCE_CARD_COLUMN)?).to_owned(), relays))
 }

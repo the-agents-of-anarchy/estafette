@@ -5,7 +5,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::mcp_server::{HANDLE_KEY, ONLINE};
@@ -19,7 +19,7 @@ pub const ATTACHED_KEY: &str = "attached";
 /// The key of a peers entry holding the peer's public mapping (spec 3.10).
 const PUBLIC_KEY: &str = "public";
 /// The kind word that opens a presence line of `tail` (spec 3.13).
-pub const PRESENCE_KIND: &str = "presence";
+pub const PRESENCE_LINE_KIND: &str = "presence";
 /// The column of a presence line holding its card, after the kind and `v` (spec 3.7 order).
 pub const PRESENCE_CARD_COLUMN: usize = 2;
 /// The column of a presence line holding its `addr` as JSON (spec 3.7 order).
@@ -77,12 +77,12 @@ pub fn columns_of_kind<'line>(line: &'line str, kind: &str) -> Option<Vec<&'line
 
 /// The columns of a `tail` line when it is a presence of the card, none for any other line.
 pub fn columns_of_presence_of<'line>(line: &'line str, card: &str) -> Option<Vec<&'line str>> {
-    columns_of_kind(line, PRESENCE_KIND)
+    columns_of_kind(line, PRESENCE_LINE_KIND)
         .filter(|columns| columns.get(PRESENCE_CARD_COLUMN) == Some(&card))
 }
 
 /// The `addr` of a Presence as a presence line of `tail` prints it (spec 3.7).
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PrintedAddr {
     pub relays: Vec<String>,
     pub direct: Vec<SocketAddr>,
@@ -99,10 +99,27 @@ pub struct PrintedPresence {
     pub seq: u64,
 }
 
+/// The line `tail` prints for the presence, the mac and the signature given, one column to each field in the order of spec 3.7.
+pub fn presence_line_of(presence: &PrintedPresence, mac: &str, signature: &str) -> String {
+    [
+        PRESENCE_LINE_KIND,
+        WIRE_VERSION_TEXT,
+        &presence.card,
+        &presence.handle,
+        &presence.public,
+        &presence.attached.to_string(),
+        &serde_json::to_string(&presence.addr).unwrap(),
+        &presence.seq.to_string(),
+        mac,
+        signature,
+    ]
+    .join(&COLUMN_SEPARATOR.to_string())
+}
+
 /// The presence a `tail` line prints, refused with the column at fault unless the line has exactly the ten columns of spec 3.13 and each holds what its name says.
 pub fn printed_presence(line: &str) -> Result<PrintedPresence, String> {
-    let columns = columns_of_kind(line, PRESENCE_KIND)
-        .ok_or_else(|| format!("the kind column is not {PRESENCE_KIND}: {line}"))?;
+    let columns = columns_of_kind(line, PRESENCE_LINE_KIND)
+        .ok_or_else(|| format!("the kind column is not {PRESENCE_LINE_KIND}: {line}"))?;
     let [
         _kind,
         version,
@@ -316,9 +333,9 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::{
-        INFRASTRUCTURE_KIND, PRESENCE_KIND, PrintedAddr, PrintedPresence, announced_relays,
-        columns_of_kind, columns_of_presence_of, online_peer_line_of, peer_lines_fault,
-        printed_presence,
+        COLUMN_SEPARATOR, INFRASTRUCTURE_KIND, PRESENCE_LINE_KIND, PrintedAddr, PrintedPresence,
+        announced_relays, columns_of_kind, columns_of_presence_of, online_peer_line_of,
+        peer_lines_fault, presence_line_of, printed_presence,
     };
 
     const AMY_LINE: &str = "amy\tonline\tfalse\t{}";
@@ -332,26 +349,34 @@ mod tests {
     const MAC: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
     const SIGNATURE: &str = "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\
                              fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe";
-    const ADDR: &str = r#"{"relays":["https://relay.example/"],"direct":["192.0.2.7:4000"]}"#;
+    const RELAY: &str = "https://relay.example/";
+    const DIRECT_ADDRESS: &str = "192.0.2.7:4000";
+    const PUBLIC: &str = r#"{"description":"a"}"#;
+    const HANDLE: &str = "amy";
+    const SEQ: u64 = 7;
     const NAMES: [&str; 10] = [
         "kind", "v", "card", "handle", "public", "attached", "addr", "seq", "mac", "sig",
     ];
 
+    fn sample_presence() -> PrintedPresence {
+        PrintedPresence {
+            card: CARD.to_owned(),
+            handle: HANDLE.to_owned(),
+            public: PUBLIC.to_owned(),
+            attached: true,
+            addr: PrintedAddr {
+                relays: vec![RELAY.to_owned()],
+                direct: vec![DIRECT_ADDRESS.parse().unwrap()],
+            },
+            seq: SEQ,
+        }
+    }
+
     fn presence_columns() -> Vec<String> {
-        [
-            PRESENCE_KIND,
-            "1",
-            CARD,
-            "amy",
-            r#"{"description":"a"}"#,
-            "true",
-            ADDR,
-            "7",
-            MAC,
-            SIGNATURE,
-        ]
-        .map(str::to_owned)
-        .to_vec()
+        presence_line_of(&sample_presence(), MAC, SIGNATURE)
+            .split(COLUMN_SEPARATOR)
+            .map(str::to_owned)
+            .collect()
     }
 
     fn presence_line_with(column: usize, text: &str) -> String {
@@ -368,20 +393,7 @@ mod tests {
     fn spec_3_13_a_presence_line_with_all_ten_columns_yields_what_each_holds() {
         let line = presence_columns().join("\t");
 
-        assert_eq!(
-            printed_presence(&line),
-            Ok(PrintedPresence {
-                card: CARD.to_owned(),
-                handle: "amy".to_owned(),
-                public: r#"{"description":"a"}"#.to_owned(),
-                attached: true,
-                addr: PrintedAddr {
-                    relays: vec!["https://relay.example/".to_owned()],
-                    direct: vec!["192.0.2.7:4000".parse().unwrap()],
-                },
-                seq: 7,
-            })
-        );
+        assert_eq!(printed_presence(&line), Ok(sample_presence()));
     }
 
     #[test]
@@ -495,11 +507,11 @@ mod tests {
 
     #[test]
     fn spec_3_13_a_line_opening_with_the_kind_word_yields_its_columns_in_order() {
-        let line = format!("{PRESENCE_KIND}\t1\tcard\thandle");
+        let line = format!("{PRESENCE_LINE_KIND}\t1\tcard\thandle");
 
         assert_eq!(
-            columns_of_kind(&line, PRESENCE_KIND),
-            Some(vec![PRESENCE_KIND, "1", "card", "handle"])
+            columns_of_kind(&line, PRESENCE_LINE_KIND),
+            Some(vec![PRESENCE_LINE_KIND, "1", "card", "handle"])
         );
     }
 
@@ -507,22 +519,80 @@ mod tests {
     fn spec_3_13_a_line_opening_with_another_kind_word_yields_no_columns() {
         let line = format!("{INFRASTRUCTURE_KIND}\t1\thost");
 
-        assert_eq!(columns_of_kind(&line, PRESENCE_KIND), None);
+        assert_eq!(columns_of_kind(&line, PRESENCE_LINE_KIND), None);
     }
 
     #[test]
     fn spec_3_13_a_presence_line_of_the_card_yields_its_columns_and_that_of_another_card_none() {
-        let line = format!("{PRESENCE_KIND}\t1\tcard\thandle");
+        let line = format!("{PRESENCE_LINE_KIND}\t1\tcard\thandle");
 
         assert_eq!(
             columns_of_presence_of(&line, "card"),
-            Some(vec![PRESENCE_KIND, "1", "card", "handle"])
+            Some(vec![PRESENCE_LINE_KIND, "1", "card", "handle"])
         );
         assert_eq!(columns_of_presence_of(&line, "other"), None);
         assert_eq!(
             columns_of_presence_of(&format!("{INFRASTRUCTURE_KIND}\t1\tcard"), "card"),
             None
         );
+    }
+
+    /// How many seeded cases each property below runs, case numbers from zero.
+    const GENERATED_CASES: usize = 200;
+    /// The exclusive bound of the columns after the kind and of the relays a generated line holds.
+    const MOST_GENERATED_PARTS: usize = 7;
+
+    #[test]
+    fn spec_3_13_every_line_opening_with_the_kind_word_yields_each_column_in_order_and_no_other_line_does()
+     {
+        for case in 0..GENERATED_CASES {
+            let later_columns: Vec<String> = (0..case % MOST_GENERATED_PARTS)
+                .map(|place| format!("column-{case}-{place}"))
+                .collect();
+            let joined = |first: &str| {
+                std::iter::once(first.to_owned())
+                    .chain(later_columns.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(&COLUMN_SEPARATOR.to_string())
+            };
+            let mut expected = vec![PRESENCE_LINE_KIND];
+            expected.extend(later_columns.iter().map(String::as_str));
+
+            assert_eq!(
+                columns_of_kind(&joined(PRESENCE_LINE_KIND), PRESENCE_LINE_KIND),
+                Some(expected),
+                "case {case}"
+            );
+            assert_eq!(
+                columns_of_kind(&joined(INFRASTRUCTURE_KIND), PRESENCE_LINE_KIND),
+                None,
+                "case {case}"
+            );
+            assert_eq!(
+                columns_of_kind(
+                    &joined(&format!("{PRESENCE_LINE_KIND}-more")),
+                    PRESENCE_LINE_KIND
+                ),
+                None,
+                "case {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_3_7_every_printed_addr_yields_its_relays_in_order() {
+        for case in 0..GENERATED_CASES {
+            let relays: Vec<String> = (0..case % MOST_GENERATED_PARTS)
+                .map(|place| format!("https://relay-{case}-{place}.example/"))
+                .collect();
+            let addr = serde_json::to_string(&PrintedAddr {
+                relays: relays.clone(),
+                direct: Vec::new(),
+            })
+            .unwrap();
+
+            assert_eq!(announced_relays(&addr), Some(relays), "case {case}");
+        }
     }
 
     #[test]
