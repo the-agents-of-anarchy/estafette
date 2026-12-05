@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::closing_tag::{ENVELOPE_TAG, escape_closing_tags};
 use crate::dropped_frames::DroppedFrames;
-use crate::inbox_client::{InboxConnector, InboxFrame};
+use crate::inbox_client::{InboxFrame, UnixStreamConnector};
 use crate::permission_class::PermissionClass;
 use crate::ratelimit::{Admission, SenderRateLimit};
 
@@ -142,7 +142,7 @@ pub enum NoticeOutcome {
     DroppedSenderNameRefused(RefusedSenderName),
 }
 
-pub struct SessionNotifier<C: InboxConnector> {
+pub struct SessionNotifier<C: UnixStreamConnector> {
     connector: C,
     session_token: String,
     class: PermissionClass,
@@ -151,7 +151,7 @@ pub struct SessionNotifier<C: InboxConnector> {
     unwritten_notices: u64,
 }
 
-impl<C: InboxConnector> SessionNotifier<C> {
+impl<C: UnixStreamConnector> SessionNotifier<C> {
     /// Names the messaging socket connector, the session token every line authenticates with and the class attested until the session's live class is read.
     pub fn new(connector: C, session_token: String, class: PermissionClass) -> Self {
         Self {
@@ -268,7 +268,7 @@ mod tests {
 
     struct RecordingConnector(RecordedConnections);
 
-    impl InboxConnector for RecordingConnector {
+    impl UnixStreamConnector for RecordingConnector {
         type Stream = RecordingStream;
 
         fn connect(&mut self) -> io::Result<RecordingStream> {
@@ -695,7 +695,7 @@ mod tests {
         }
     }
 
-    impl InboxConnector for BrokenConnector {
+    impl UnixStreamConnector for BrokenConnector {
         type Stream = BrokenStream;
 
         fn connect(&mut self) -> io::Result<BrokenStream> {

@@ -119,7 +119,8 @@ impl std::error::Error for InboxClientError {
     }
 }
 
-pub trait InboxConnector {
+/// Opens connections to one unix socket, an inbox socket or the harness's messaging socket.
+pub trait UnixStreamConnector {
     type Stream: Read + Write;
 
     /// Opens one connection to an inbox socket.
@@ -140,7 +141,7 @@ impl UnixSocketConnector {
     }
 }
 
-impl InboxConnector for UnixSocketConnector {
+impl UnixStreamConnector for UnixSocketConnector {
     type Stream = UnixStream;
 
     fn connect(&mut self) -> io::Result<UnixStream> {
@@ -151,7 +152,7 @@ impl InboxConnector for UnixSocketConnector {
 /// Delivers each inbox frame above `since` once, in order, reconnecting with the last seq seen whenever the socket closes, and reports each connection opened and closed.
 /// # Errors
 /// Returns the `InboxClientError` that ended the following; a closed socket alone never ends it.
-pub fn follow_inbox<C: InboxConnector>(
+pub fn follow_inbox<C: UnixStreamConnector>(
     connector: &mut C,
     since: u64,
     wait_before_reconnect: &mut impl FnMut(Duration),
@@ -170,6 +171,7 @@ pub fn follow_inbox<C: InboxConnector>(
     }
 }
 
+/// Sends the resume request and delivers each frame newer than `since` until the stream closes, giving the last seq seen.
 fn deliver_until_close(
     mut stream: impl Read + Write,
     since: u64,
@@ -188,6 +190,7 @@ fn deliver_until_close(
     Ok(last_seq)
 }
 
+/// Writes the request to resume after the frame `since` as one terminated line.
 fn send_resume_request(stream: &mut impl Write, since: u64) -> io::Result<()> {
     let mut request = serde_json::to_string(&ResumeRequest { since })?;
     request.push(char::from(FRAME_LINE_TERMINATOR_BYTE));
@@ -195,6 +198,7 @@ fn send_resume_request(stream: &mut impl Write, since: u64) -> io::Result<()> {
     stream.flush()
 }
 
+/// Reads one terminated line within the frame line cap, giving none at the end of the stream.
 fn read_complete_line(reader: &mut impl BufRead) -> Result<Option<String>, InboxClientError> {
     let mut bytes = Vec::new();
     reader
@@ -215,6 +219,7 @@ fn read_complete_line(reader: &mut impl BufRead) -> Result<Option<String>, Inbox
     })
 }
 
+/// Parses one line into an inbox frame, refusing it without echoing any of its text.
 fn parse_frame(line: &str) -> Result<InboxFrame, InboxClientError> {
     serde_json::from_str(line)
         .map_err(|error| InboxClientError::MalformedFrame(MalformedFrameFault::of(&error)))
@@ -260,7 +265,7 @@ mod tests {
         requests: Rc<RefCell<Vec<String>>>,
     }
 
-    impl InboxConnector for ScriptedConnector {
+    impl UnixStreamConnector for ScriptedConnector {
         type Stream = ScriptedStream;
 
         fn connect(&mut self) -> io::Result<ScriptedStream> {
@@ -320,12 +325,13 @@ mod tests {
         }
     }
 
-    struct OneShotConnector(Option<BrokenStream>);
+    /// Connects once with the stream it holds and refuses every later connection.
+    struct OneShotConnector<Stream>(Option<Stream>);
 
-    impl InboxConnector for OneShotConnector {
-        type Stream = BrokenStream;
+    impl<Stream: Read + Write> UnixStreamConnector for OneShotConnector<Stream> {
+        type Stream = Stream;
 
-        fn connect(&mut self) -> io::Result<BrokenStream> {
+        fn connect(&mut self) -> io::Result<Stream> {
             self.0
                 .take()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::ConnectionRefused))
@@ -333,7 +339,7 @@ mod tests {
     }
 
     fn follow_until_it_ends(
-        connector: &mut impl InboxConnector,
+        connector: &mut impl UnixStreamConnector,
     ) -> (Vec<InboxFrame>, Vec<Duration>, InboxClientError) {
         let mut delivered = Vec::new();
         let mut pauses = Vec::new();
@@ -546,24 +552,12 @@ mod tests {
         }
     }
 
-    struct EndlessLineConnector(Option<EndlessLineStream>);
-
-    impl InboxConnector for EndlessLineConnector {
-        type Stream = EndlessLineStream;
-
-        fn connect(&mut self) -> io::Result<EndlessLineStream> {
-            self.0
-                .take()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::ConnectionRefused))
-        }
-    }
-
     const READ_AHEAD_SLACK_BYTES: u64 = 65_536;
 
     #[test]
     fn spec_3_11_a_line_without_a_newline_is_read_no_further_than_the_frame_line_cap() {
         let consumed_bytes = Rc::new(Cell::new(0));
-        let mut connector = EndlessLineConnector(Some(EndlessLineStream {
+        let mut connector = OneShotConnector(Some(EndlessLineStream {
             unread_bytes: MAX_FRAME_LINE_BYTES.saturating_mul(2),
             consumed_bytes: Rc::clone(&consumed_bytes),
         }));
@@ -579,8 +573,7 @@ mod tests {
     const CORE_MESSAGE_BODY_LIMIT_BYTES: usize = 1_048_576;
 
     #[test]
-    fn spec_3_11_a_frame_whose_body_is_core_s_message_body_limit_of_bytes_each_escaped_to_six_is_delivered()
-     {
+    fn spec_3_11_a_frame_of_the_largest_message_body_with_every_byte_escaped_to_six_is_delivered() {
         let escaped_control_byte = '\u{1}';
         let largest_text_bytes = CORE_MESSAGE_BODY_LIMIT_BYTES;
         let body: String = std::iter::repeat_n(escaped_control_byte, largest_text_bytes).collect();

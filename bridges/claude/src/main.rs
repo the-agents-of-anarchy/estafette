@@ -19,7 +19,7 @@ use estafette_bridge_claude::doctor::{
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
-    InboxConnection, InboxConnector, InboxFrame, UnixSocketConnector, follow_inbox,
+    InboxConnection, InboxFrame, UnixSocketConnector, UnixStreamConnector, follow_inbox,
 };
 use estafette_bridge_claude::inject::SessionNotifier;
 use estafette_bridge_claude::owned_entry::{
@@ -454,7 +454,7 @@ impl fmt::Display for LiveClassError {
     }
 }
 
-struct BridgeSession<S: InboxConnector, F: Files> {
+struct BridgeSession<S: UnixStreamConnector, F: Files> {
     notifier: Mutex<SessionNotifier<S>>,
     followed_sockets: Mutex<BTreeSet<PathBuf>>,
     handled_seqs: Mutex<BTreeMap<PathBuf, u64>>,
@@ -471,7 +471,7 @@ struct BridgeSession<S: InboxConnector, F: Files> {
     wait: Pause,
 }
 
-impl<S: InboxConnector, F: Files> BridgeSession<S, F> {
+impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
     /// Finds the transcript file of the served session through its registry entry.
     fn resolve_transcript_file(&self) -> Result<PathBuf, LiveClassError> {
         let registry_text = self
@@ -712,7 +712,7 @@ fn bridge_effects<F: Files>(
 }
 
 /// A session beside the way it reaches the binary inbox sockets it follows.
-struct ServingBridge<S: InboxConnector, C, F: Files> {
+struct ServingBridge<S: UnixStreamConnector, C, F: Files> {
     session: Arc<BridgeSession<S, F>>,
     runtime_inputs: RuntimeDirectoryInputs,
     connect_binary_socket: C,
@@ -720,8 +720,8 @@ struct ServingBridge<S: InboxConnector, C, F: Files> {
 
 impl<S, B, C, F> ServingBridge<S, C, F>
 where
-    S: InboxConnector + Send + 'static,
-    B: InboxConnector + Send + 'static,
+    S: UnixStreamConnector + Send + 'static,
+    B: UnixStreamConnector + Send + 'static,
     C: Fn(PathBuf) -> B,
     F: Files + Send + Sync + 'static,
 {
@@ -1032,8 +1032,8 @@ fn run_command<S, B, C, F>(
     processes: &impl ProcessTable,
 ) -> ExitCode
 where
-    S: InboxConnector + Send + 'static,
-    B: InboxConnector + Send + 'static,
+    S: UnixStreamConnector + Send + 'static,
+    B: UnixStreamConnector + Send + 'static,
     C: Fn(PathBuf) -> B,
     F: Files + Send + Sync + 'static,
 {
@@ -1283,7 +1283,7 @@ mod tests {
 
     struct DownConnector;
 
-    impl InboxConnector for DownConnector {
+    impl UnixStreamConnector for DownConnector {
         type Stream = UnixStream;
 
         fn connect(&mut self) -> io::Result<UnixStream> {
@@ -1796,7 +1796,7 @@ mod tests {
         before_frame: BeforeFrame,
     }
 
-    impl InboxConnector for ScriptedInboxSocket {
+    impl UnixStreamConnector for ScriptedInboxSocket {
         type Stream = ScriptedInboxStream;
 
         fn connect(&mut self) -> io::Result<ScriptedInboxStream> {
@@ -1825,7 +1825,7 @@ mod tests {
 
     struct CountingDownConnector(Arc<Mutex<usize>>);
 
-    impl InboxConnector for CountingDownConnector {
+    impl UnixStreamConnector for CountingDownConnector {
         type Stream = UnixStream;
 
         fn connect(&mut self) -> io::Result<UnixStream> {
@@ -1893,7 +1893,7 @@ mod tests {
         }
     }
 
-    fn run_scripted_bridge<S: InboxConnector + Send + 'static>(
+    fn run_scripted_bridge<S: UnixStreamConnector + Send + 'static>(
         bridge: ScriptedBridge<S>,
     ) -> ScriptedRun {
         let wiring = wiring();
@@ -2311,7 +2311,7 @@ mod tests {
 
     struct RecordedSessionConnection(Arc<Mutex<Vec<u8>>>);
 
-    impl InboxConnector for RecordedSessionSocket {
+    impl UnixStreamConnector for RecordedSessionSocket {
         type Stream = RecordedSessionConnection;
 
         fn connect(&mut self) -> io::Result<RecordedSessionConnection> {
@@ -2908,8 +2908,8 @@ mod tests {
             processes: &impl ProcessTable,
         ) -> (ExitCode, String)
         where
-            S: InboxConnector + Send + 'static,
-            B: InboxConnector + Send + 'static,
+            S: UnixStreamConnector + Send + 'static,
+            B: UnixStreamConnector + Send + 'static,
             C: Fn(PathBuf) -> B,
         {
             let data_home = self.data_home.clone();
@@ -3363,8 +3363,8 @@ mod tests {
         processes: &impl ProcessTable,
     ) -> (ExitCode, String)
     where
-        S: InboxConnector + Send + 'static,
-        B: InboxConnector + Send + 'static,
+        S: UnixStreamConnector + Send + 'static,
+        B: UnixStreamConnector + Send + 'static,
         C: Fn(PathBuf) -> B,
     {
         let monotonic_clock = Arc::clone(clock);
@@ -3534,7 +3534,7 @@ mod tests {
 
     struct WritableSessionSocket;
 
-    impl InboxConnector for WritableSessionSocket {
+    impl UnixStreamConnector for WritableSessionSocket {
         type Stream = io::Cursor<Vec<u8>>;
 
         fn connect(&mut self) -> io::Result<io::Cursor<Vec<u8>>> {
@@ -3565,7 +3565,7 @@ mod tests {
         }]
     }
 
-    fn run_scripted_session<S: InboxConnector + Send + 'static>(
+    fn run_scripted_session<S: UnixStreamConnector + Send + 'static>(
         probe: &TraceProbe,
         session: ScriptedSession<S>,
     ) -> (ExitCode, String, Vec<TraceLine>) {
@@ -3723,7 +3723,7 @@ mod tests {
         connection_attempts: Arc<Mutex<usize>>,
     }
 
-    impl InboxConnector for FailingSessionSocket {
+    impl UnixStreamConnector for FailingSessionSocket {
         type Stream = ClosedAfterTheAuthLine;
 
         fn connect(&mut self) -> io::Result<ClosedAfterTheAuthLine> {
@@ -3925,7 +3925,7 @@ mod tests {
 
     struct CapturingSessionSocket(Arc<Mutex<Vec<u8>>>);
 
-    impl InboxConnector for CapturingSessionSocket {
+    impl UnixStreamConnector for CapturingSessionSocket {
         type Stream = CapturedSessionStream;
 
         fn connect(&mut self) -> io::Result<CapturedSessionStream> {
