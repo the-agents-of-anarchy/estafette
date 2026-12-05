@@ -631,8 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_12_a_line_shorter_than_the_span_a_test_zeroes_is_refused_not_left_whole()
-     {
+    fn the_fixture_helper_refuses_a_line_shorter_than_the_span_it_zeroes() {
         const SHORT_LINE: &str = "short\n";
 
         let refusal = line_still_zero_at_its_start(SHORT_LINE);
