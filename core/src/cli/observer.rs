@@ -4220,7 +4220,8 @@ pub mod tests {
     }
 
     #[test]
-    fn spec_3_13_no_field_of_a_presence_or_peer_line_breaks_its_columns_or_its_line() {
+    fn spec_3_13_no_field_of_a_presence_line_and_no_public_value_of_a_peer_line_breaks_its_columns_or_its_line()
+     {
         for index in 0..PROPERTY_CASES {
             let hostile = hostile_text(index);
             let handle = String::from_utf8_lossy(&hostile).into_owned();
