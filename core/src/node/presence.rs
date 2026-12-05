@@ -1139,8 +1139,9 @@ pub(super) mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        PROBE_NONCE, RecordedEvent, WaitMissed, found_within, next_recorded_meeting,
-        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
+        PROBE_NONCE, RecordedEvent, WaitMissed, found_within, next_recorded_described,
+        next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
+        wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
 
@@ -2738,15 +2739,25 @@ pub(super) mod tests {
             && fields.contains(&(SEQ, serde_json::Value::from(seq)))
     }
 
-    /// Waits until the member drops the payload of the kind, signed by the card of the seed and stamped with the seq, by the rule, failing by name when it records no such drop within the wait for a payload.
+    /// How a failed wait names the payload it awaited: its kind, its signer's seed and its seq.
+    fn payload_awaited(kind: &str, signer_seed: u8, seq: u64) -> String {
+        format!("payload of kind {kind} signed by the card of seed {signer_seed} with seq {seq}")
+    }
+
+    /// Waits until the member drops the payload of the kind, signed by the card of the seed and stamped with the seq, by the rule, failing naming that payload and the rule when it records no such drop within the wait for a payload.
     async fn recorded_payload_dropped_by(
         recorded: &mut UnboundedReceiver<RecordedEvent>,
         rule: &str,
         (kind, signer_seed, seq): (&str, u8, u64),
     ) {
-        next_recorded_meeting(
+        let awaited = format!(
+            "{PAYLOAD_DROPPED} of the {} by rule {rule}",
+            payload_awaited(kind, signer_seed, seq)
+        );
+        next_recorded_described(
             recorded,
             PAYLOAD_DROPPED,
+            &awaited,
             |fields| {
                 names_payload(fields, kind, signer_seed, seq)
                     && fields.contains(&(RULE, serde_json::Value::from(rule)))
@@ -2756,14 +2767,19 @@ pub(super) mod tests {
         .await;
     }
 
-    /// Waits until the member takes the payload of the kind, signed by the card of the seed and stamped with the seq, failing by name when it records no such taking within the wait for a payload.
+    /// Waits until the member takes the payload of the kind, signed by the card of the seed and stamped with the seq, failing naming that payload when it records no such taking within the wait for a payload.
     async fn recorded_payload_taken(
         recorded: &mut UnboundedReceiver<RecordedEvent>,
         (kind, signer_seed, seq): (&str, u8, u64),
     ) {
-        next_recorded_meeting(
+        let awaited = format!(
+            "{PAYLOAD_ACCEPTED} of the {}",
+            payload_awaited(kind, signer_seed, seq)
+        );
+        next_recorded_described(
             recorded,
             PAYLOAD_ACCEPTED,
+            &awaited,
             |fields| names_payload(fields, kind, signer_seed, seq),
             PAYLOAD_WAIT,
         )
