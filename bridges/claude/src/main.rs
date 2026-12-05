@@ -43,6 +43,9 @@ use estafette_trace::{
 use crate::debug_trace::{DebugTrace, TraceInputs};
 use crate::event::{BridgeEvent, FrameIds};
 
+#[cfg(test)]
+#[path = "../tests/common/alive_event.rs"]
+mod alive_event;
 mod debug_trace;
 mod event;
 #[cfg(test)]
@@ -1160,6 +1163,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alive_event::BRIDGE_ALIVE_EVENT;
     use estafette_bridge_claude::discover::{ExecutablePath, ProcessEntry};
     use estafette_private_entry::EntryKind;
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
@@ -1207,7 +1211,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_doctor_takes_no_arguments() {
+    fn spec_3_12_the_word_doctor_selects_the_doctor_command() {
         assert_eq!(
             parse_command(&arguments(&["doctor"])),
             Some(Command::Doctor)
@@ -1570,12 +1574,7 @@ mod tests {
 
     #[test]
     fn spec_3_12_the_bridge_follows_each_binary_socket_once_however_many_polls_see_it() {
-        let harness = ProcessEntry {
-            pid: HARNESS_PID,
-            parent_pid: Pid(1),
-            executable: ExecutablePath::from_non_empty("/usr/bin/claude".to_owned()),
-            arguments: Vec::new(),
-        };
+        let harness = harness_entry();
         let with_two_binaries = vec![harness, mcp_binary(101), mcp_binary(102)];
         let polls = SnapshotSequence(RefCell::new(vec![
             with_two_binaries.clone(),
@@ -1600,13 +1599,8 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_a_binary_socket_that_cannot_be_reached_is_reported_and_followed_again_later() {
-        let harness = ProcessEntry {
-            pid: HARNESS_PID,
-            parent_pid: Pid(1),
-            executable: ExecutablePath::from_non_empty("/usr/bin/claude".to_owned()),
-            arguments: Vec::new(),
-        };
+    fn spec_3_12_a_binary_socket_that_cannot_be_reached_is_reported() {
+        let harness = harness_entry();
         let running = vec![harness, mcp_binary(101)];
         let polls = SnapshotSequence(RefCell::new(vec![running.clone(), running, Vec::new()]));
         let wiring = wiring();
@@ -1852,7 +1846,7 @@ mod tests {
 
     struct ScriptedRun {
         since_lines: Vec<String>,
-        injection_attempts: usize,
+        injection_attempts: Option<usize>,
         errors: Vec<String>,
         writes: Arc<Mutex<Vec<(PathBuf, String)>>>,
         reads: Arc<Mutex<Vec<PathBuf>>>,
@@ -1862,7 +1856,7 @@ mod tests {
 
     struct ScriptedBridge<S> {
         session_connector: S,
-        injection_attempts: Arc<Mutex<usize>>,
+        injection_attempts: Option<Arc<Mutex<usize>>>,
         files: StandInFiles,
         connections: Vec<ScriptedInboxConnection>,
         polls: Vec<Vec<ProcessEntry>>,
@@ -1879,7 +1873,7 @@ mod tests {
         ) -> Self {
             Self {
                 session_connector,
-                injection_attempts: Arc::default(),
+                injection_attempts: None,
                 files,
                 connections,
                 polls,
@@ -1896,7 +1890,7 @@ mod tests {
     ) -> ScriptedBridge<CountingDownConnector> {
         let injection_attempts = Arc::new(Mutex::new(0));
         ScriptedBridge {
-            injection_attempts: Arc::clone(&injection_attempts),
+            injection_attempts: Some(Arc::clone(&injection_attempts)),
             ..ScriptedBridge::over(
                 CountingDownConnector(injection_attempts),
                 files,
@@ -1947,7 +1941,10 @@ mod tests {
         .expect("bridge runs");
         ScriptedRun {
             since_lines: lock(&since_lines).clone(),
-            injection_attempts: *lock(&bridge.injection_attempts),
+            injection_attempts: bridge
+                .injection_attempts
+                .as_ref()
+                .map(|attempts| *lock(attempts)),
             errors: lock(&wiring.errors).clone(),
             writes,
             reads,
@@ -1968,15 +1965,7 @@ mod tests {
     }
 
     fn harness_with_one_binary() -> Vec<ProcessEntry> {
-        vec![
-            ProcessEntry {
-                pid: HARNESS_PID,
-                parent_pid: Pid(1),
-                executable: ExecutablePath::from_non_empty("/usr/bin/claude".to_owned()),
-                arguments: Vec::new(),
-            },
-            mcp_binary(101),
-        ]
+        vec![harness_entry(), mcp_binary(101)]
     }
 
     #[test]
@@ -2001,7 +1990,7 @@ mod tests {
             ],
         );
         assert_eq!(run.since_lines, ["{\"since\":0}\n", "{\"since\":4}\n"]);
-        assert_eq!(run.injection_attempts, 3);
+        assert_eq!(run.injection_attempts, Some(3));
     }
 
     fn harness_without_binaries() -> Vec<ProcessEntry> {
@@ -2031,7 +2020,7 @@ mod tests {
             ],
         );
         assert_eq!(run.since_lines, ["{\"since\":0}\n", "{\"since\":0}\n"]);
-        assert_eq!(run.injection_attempts, 2);
+        assert_eq!(run.injection_attempts, Some(2));
     }
 
     const CLAUDE_CONFIG_DIRECTORY: &str = "/home/ana/.claude";
@@ -2171,7 +2160,10 @@ mod tests {
                 Vec::new(),
             ],
         ));
-        assert_eq!(run.injection_attempts, SPEC_FRAMES_INJECTED_BEFORE_A_DROP);
+        assert_eq!(
+            run.injection_attempts,
+            Some(SPEC_FRAMES_INJECTED_BEFORE_A_DROP)
+        );
         assert_eq!(
             written_counts(&run.writes).last().map(String::as_str),
             Some("2 0 10")
@@ -2856,9 +2848,11 @@ mod tests {
             fs::read_dir(&directory)
                 .expect("list")
                 .map(|entry| entry.expect("entry").file_name())
-                .filter(|name| name.to_string_lossy().starts_with("count"))
-                .collect::<Vec<_>>(),
-            [OsString::from("count")]
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                OsString::from("count"),
+                OsString::from(MANAGED_DROP_IN_DIRECTORY)
+            ])
         );
         crate::remove_scratch::remove_scratch(&directory).expect("cleanup");
     }
@@ -3325,7 +3319,6 @@ mod tests {
 
     const HARNESS_EXITS_AT: Duration = Duration::from_secs(125);
     const SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS: u64 = 60_000;
-    const SPEC_ALIVE_EVENT: &str = "process.alive";
 
     struct HarnessRunsUntil {
         clock: Arc<Mutex<Duration>>,
@@ -3428,14 +3421,20 @@ mod tests {
             [
                 ("process.started", 0),
                 ("permission_class.unreadable", 0),
-                (SPEC_ALIVE_EVENT, SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS),
                 (
-                    SPEC_ALIVE_EVENT,
+                    BRIDGE_ALIVE_EVENT,
+                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS
+                ),
+                (
+                    BRIDGE_ALIVE_EVENT,
                     SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS.saturating_mul(2)
                 ),
             ]
         );
-        for alive in events.iter().filter(|line| line.event == SPEC_ALIVE_EVENT) {
+        for alive in events
+            .iter()
+            .filter(|line| line.event == BRIDGE_ALIVE_EVENT)
+        {
             assert_eq!(
                 alive.keys().collect::<BTreeSet<&str>>(),
                 BTreeSet::from(["v", "run", "n", "mono_ms", "wall_ms", "event"]),
@@ -3527,7 +3526,7 @@ mod tests {
         let deliveries_and_alive_lines: Vec<(&str, u64)> = events
             .iter()
             .filter(|line| {
-                line.event == SPEC_ALIVE_EVENT || line.event == SPEC_NOTICE_WRITTEN_EVENT
+                line.event == BRIDGE_ALIVE_EVENT || line.event == SPEC_NOTICE_WRITTEN_EVENT
             })
             .map(|line| (line.event.as_str(), line.mono_ms.0))
             .collect();
@@ -3535,10 +3534,13 @@ mod tests {
         assert_eq!(
             deliveries_and_alive_lines,
             [
-                (SPEC_ALIVE_EVENT, SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS),
+                (
+                    BRIDGE_ALIVE_EVENT,
+                    SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS
+                ),
                 (SPEC_NOTICE_WRITTEN_EVENT, FRAME_DELIVERED_AT_MS),
                 (
-                    SPEC_ALIVE_EVENT,
+                    BRIDGE_ALIVE_EVENT,
                     SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS.saturating_mul(2)
                 ),
             ]
