@@ -55,7 +55,7 @@ impl FromStr for Pid {
 pub struct ProcessEntry {
     pub pid: Pid,
     pub parent_pid: Pid,
-    pub executable: Option<String>,
+    pub executable: Option<ExecutablePath>,
     pub arguments: Vec<String>,
 }
 
@@ -88,20 +88,26 @@ impl fmt::Display for ProcessTableError {
 
 impl std::error::Error for ProcessTableError {}
 
-/// The path of a process's executable, which is never empty.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ExecutablePath(String);
+mod executable_path {
+    /// The path of a process's executable, which is never empty.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct ExecutablePath(String);
 
-impl ExecutablePath {
-    /// Wraps the path a link read or the process listing gave, and gives none for an empty one.
-    fn from_non_empty(path: String) -> Option<Self> {
-        (!path.is_empty()).then_some(Self(path))
-    }
+    impl ExecutablePath {
+        /// Wraps the path a link read or the process listing gave, and gives none for an empty one.
+        #[must_use]
+        pub fn from_non_empty(path: String) -> Option<Self> {
+            (!path.is_empty()).then_some(Self(path))
+        }
 
-    fn as_str(&self) -> &str {
-        &self.0
+        #[must_use]
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
     }
 }
+
+pub use executable_path::ExecutablePath;
 
 struct ProcessImage {
     executable: ExecutablePath,
@@ -133,7 +139,15 @@ fn run_ps(columns: &str) -> Result<String, ProcessTableError> {
 
 #[cfg(target_os = "macos")]
 fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
-    run_ps(PS_EXECUTABLE_PATH_COLUMNS)?
+    images_from_executable_listing(&run_ps(PS_EXECUTABLE_PATH_COLUMNS)?)
+}
+
+/// Reads the `pid path` lines of a process listing into images, leaving out a process whose path is empty.
+#[cfg(any(target_os = "macos", test))]
+fn images_from_executable_listing(
+    listing: &str,
+) -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
+    listing
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
@@ -260,10 +274,15 @@ fn entries_from_command_lines(
             .ok()
             .ok_or(ProcessTableError::MalformedListingLine)?;
         let image = images.get(&pid);
-        let executable = image.map(|image| image.executable.as_str().to_owned());
+        let executable = image.map(|image| image.executable.clone());
         let arguments = image
             .and_then(|image| image.arguments.clone())
-            .unwrap_or_else(|| arguments_after_executable(command_line, executable.as_deref()));
+            .unwrap_or_else(|| {
+                arguments_after_executable(
+                    command_line,
+                    executable.as_ref().map(ExecutablePath::as_str),
+                )
+            });
         entries.push(ProcessEntry {
             pid,
             parent_pid,
@@ -404,7 +423,11 @@ fn descendant_pids(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> 
 }
 
 fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
-    entry.executable.as_deref().is_some_and(is_binary_path)
+    entry
+        .executable
+        .as_ref()
+        .map(ExecutablePath::as_str)
+        .is_some_and(is_binary_path)
         && entry.arguments.first().map(String::as_str) == Some(MCP_MODE_ARGUMENT)
 }
 
@@ -500,7 +523,7 @@ mod tests {
             .find(|entry| entry.pid == Pid(std::process::id()))
             .expect("the running test process is listed");
         assert_eq!(
-            own_entry.executable.as_deref(),
+            own_entry.executable.as_ref().map(ExecutablePath::as_str),
             std::env::current_exe().unwrap().to_str()
         );
     }
@@ -574,7 +597,7 @@ mod tests {
         ProcessEntry {
             pid: Pid(pid),
             parent_pid: Pid(parent_pid),
-            executable: Some(executable.to_owned()),
+            executable: ExecutablePath::from_non_empty(executable.to_owned()),
             arguments: arguments
                 .iter()
                 .map(|argument| (*argument).to_owned())
@@ -832,7 +855,7 @@ mod tests {
         .expect("parsed");
         let entry = only_entry(&entries);
         assert_eq!(
-            entry.executable.as_deref(),
+            entry.executable.as_ref().map(ExecutablePath::as_str),
             Some("/Users/First Last/bin/estafette")
         );
         assert_eq!(entry.arguments, ["mcp", "--x"]);
@@ -847,7 +870,10 @@ mod tests {
         )
         .expect("parsed");
         let entry = only_entry(&entries);
-        assert_eq!(entry.executable.as_deref(), Some("/usr/bin/python3"));
+        assert_eq!(
+            entry.executable.as_ref().map(ExecutablePath::as_str),
+            Some("/usr/bin/python3")
+        );
         assert!(!runs_binary_in_mcp_mode(entry));
     }
 
@@ -861,6 +887,27 @@ mod tests {
         let entry = only_entry(&entries);
         assert_eq!(entry.arguments, ["mcp"]);
         assert!(runs_binary_in_mcp_mode(entry));
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_listing_line_with_an_empty_executable_path_is_skipped() {
+        let images =
+            images_from_executable_listing("  41 /usr/bin/claude\n  42 \n  43 /opt/x y/bin\n")
+                .unwrap();
+        let paths: Vec<(u32, &str)> = images
+            .iter()
+            .map(|(pid, image)| (pid.0, image.executable.as_str()))
+            .collect();
+        assert_eq!(paths, [(41, "/usr/bin/claude"), (43, "/opt/x y/bin")]);
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_listing_line_with_no_pid_is_refused() {
+        let outcome = images_from_executable_listing("abc /usr/bin/claude\n");
+        assert!(matches!(
+            outcome,
+            Err(ProcessTableError::MalformedListingLine)
+        ));
     }
 
     #[test]
@@ -977,7 +1024,11 @@ mod tests {
                 .expect("a rendered line parses");
             let entry = only_entry(&entries);
             assert_eq!(
-                (entry.pid, entry.parent_pid, entry.executable.as_deref()),
+                (
+                    entry.pid,
+                    entry.parent_pid,
+                    entry.executable.as_ref().map(ExecutablePath::as_str)
+                ),
                 (Pid(pid), Pid(parent_pid), Some(executable.as_str())),
                 "seed {seed}: {line}"
             );
