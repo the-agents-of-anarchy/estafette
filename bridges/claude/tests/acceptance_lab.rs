@@ -167,7 +167,6 @@ fn wait_until(
     mut holds: impl FnMut(&mut GrowthWatch) -> io::Result<bool>,
 ) -> io::Result<()> {
     let mut watch = GrowthWatch::of_path(watched).map_err(io::Error::other)?;
-    let mut failure = None;
     let held = first_found_as_files_grow(
         &mut watch,
         bound,
@@ -175,22 +174,18 @@ fn wait_until(
         || {},
         |watch| match holds(watch) {
             Ok(false) => None,
-            Ok(true) => Some(()),
-            Err(error) => {
-                failure = Some(error);
-                Some(())
-            }
+            Ok(true) => Some(Ok(())),
+            Err(error) => Some(Err(error)),
         },
     );
-    match (held, failure) {
-        (_, Some(error)) => Err(error),
-        (Ok(()), None) => Ok(()),
-        (Err(WaitEnded::RanOut), None) => Err(io::Error::new(
+    match held {
+        Ok(outcome) => outcome,
+        Err(WaitEnded::RanOut) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             format!("not within {bound:?}: {condition}"),
         )),
-        (Err(WaitEnded::WatcherFailed(error)), None) => Err(io::Error::other(error)),
-        (Err(WaitEnded::WatcherEnded), None) => Err(io::Error::other("the file watcher ended")),
+        Err(WaitEnded::WatcherFailed(error)) => Err(io::Error::other(error)),
+        Err(WaitEnded::WatcherEnded) => Err(io::Error::other("the file watcher ended")),
     }
 }
 

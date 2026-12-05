@@ -23,6 +23,7 @@ mod file_growth;
 #[path = "../src/seeded.rs"]
 mod seeded;
 
+const KILL_PROGRAM: &str = "kill";
 const NETWORK: &str = "lab";
 const CARD: &str = "ana-card";
 const HANDLE: &str = "ana";
@@ -334,13 +335,23 @@ const GENERATED_WINDOW_CASES: usize = 200;
 const LINES_PER_GENERATED_FILE: usize = 6;
 const LONGEST_STAMP_OFFSET_MS: u64 = 2;
 const MINIMUM_SEEDS_OF_EACH_OUTCOME: usize = 20;
-const EVENTS_AROUND_THE_WINDOW: [&str; 3] =
-    ["process.started", BRIDGE_ALIVE_EVENT, "notice.written"];
+const BRIDGE_STARTED_EVENT: &str = "process.started";
+const NOTICE_WRITTEN_EVENT: &str = "notice.written";
+const SIDES_OF_THE_WINDOW_END: u64 = 2;
+const EVENTS_AROUND_THE_WINDOW: [&str; 3] = [
+    BRIDGE_STARTED_EVENT,
+    BRIDGE_ALIVE_EVENT,
+    NOTICE_WRITTEN_EVENT,
+];
 
 fn generated_lines_around_the_window_end(seed: usize) -> Vec<(&'static str, u64)> {
     let mut state = u64::try_from(seed).unwrap_or(0);
-    let offset_choices =
-        usize::try_from(LONGEST_STAMP_OFFSET_MS.saturating_mul(2).saturating_add(1)).unwrap_or(1);
+    let offset_choices = usize::try_from(
+        LONGEST_STAMP_OFFSET_MS
+            .saturating_mul(SIDES_OF_THE_WINDOW_END)
+            .saturating_add(1),
+    )
+    .unwrap_or(1);
     (0..LINES_PER_GENERATED_FILE)
         .map(|_| {
             let event = EVENTS_AROUND_THE_WINDOW
@@ -452,21 +463,36 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
 }
 
 /// The exit status of a bridge serving a harness that has ended, which it must reach within the deadline.
+fn bridge_waiter_panicked(panic: &(dyn std::any::Any + Send)) -> io::Error {
+    io::Error::other(format!("the bridge waiter panicked: {panic:?}"))
+}
+
 fn exit_status_of_a_bridge_that_must_end_by_itself(bridge: &mut Child) -> io::Result<ExitStatus> {
-    let started_waiting = Instant::now();
-    loop {
-        if let Some(status) = bridge.try_wait()? {
-            return Ok(status);
-        }
-        if started_waiting.elapsed() >= BRIDGE_EXIT_DEADLINE {
-            bridge.kill()?;
-            bridge.wait()?;
+    let bridge_pid = bridge.id();
+    let (exit_seen, bridge_exited) = mpsc::channel();
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let status = bridge.wait();
+            if exit_seen.send(()).is_err() {
+                eprintln!("the bridge exited after its wait ended");
+            }
+            status
+        });
+        if bridge_exited.recv_timeout(BRIDGE_EXIT_DEADLINE).is_err() {
+            Command::new(KILL_PROGRAM)
+                .arg(bridge_pid.to_string())
+                .status()?;
+            waiter
+                .join()
+                .map_err(|panic| bridge_waiter_panicked(&*panic))??;
             return Err(io::Error::other(format!(
                 "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after it started"
             )));
         }
-        thread::yield_now();
-    }
+        waiter
+            .join()
+            .map_err(|panic| bridge_waiter_panicked(&*panic))?
+    })
 }
 
 #[test]
@@ -732,6 +758,8 @@ const PRODUCT_DIRECTORY: &str = "estafette";
 const STRIPS_OWNER_WRITE_AND_ALL_OTHER_ACCESS_UMASK: &str = "0277";
 const STRIPS_OWNER_READ_AND_ALL_OTHER_ACCESS_UMASK: &str = "0477";
 const STRIPS_OWNER_SEARCH_AND_ALL_OTHER_ACCESS_UMASK: &str = "0177";
+const STRIPS_OWNER_READ_AND_SEARCH_AND_ALL_OTHER_ACCESS_UMASK: &str = "0577";
+const STRIPS_EVERY_ACCESS_UMASK: &str = "0777";
 const LOOSE_DIRECTORY_REFUSAL: &str = "mode 0755, which grants access to group or other";
 const SYMBOLIC_LINK_REFUSAL: &str = "a symbolic link";
 const REFUSAL_CONSEQUENCE: &str =
@@ -972,6 +1000,26 @@ fn spec_3_3_the_bridge_creates_its_directories_private_under_a_umask_that_strips
 }
 
 #[test]
+fn spec_3_3_the_bridge_creates_its_directories_private_under_a_umask_that_strips_the_owners_read_and_search_bits_bridge_directories_are_private_or_refused()
+ {
+    let start =
+        start_bridge_under_umask(STRIPS_OWNER_READ_AND_SEARCH_AND_ALL_OTHER_ACCESS_UMASK).unwrap();
+
+    assert_started_with_private_directories(
+        &start,
+        STRIPS_OWNER_READ_AND_SEARCH_AND_ALL_OTHER_ACCESS_UMASK,
+    );
+}
+
+#[test]
+fn spec_3_3_the_bridge_creates_its_directories_private_under_a_umask_that_strips_every_access_bridge_directories_are_private_or_refused()
+ {
+    let start = start_bridge_under_umask(STRIPS_EVERY_ACCESS_UMASK).unwrap();
+
+    assert_started_with_private_directories(&start, STRIPS_EVERY_ACCESS_UMASK);
+}
+
+#[test]
 fn spec_3_3_the_bridge_refuses_a_missing_ancestor_under_a_umask_that_strips_the_owners_search_bit()
 {
     let fixture = Fixture::new().unwrap();
@@ -982,12 +1030,12 @@ fn spec_3_3_the_bridge_refuses_a_missing_ancestor_under_a_umask_that_strips_the_
         .unwrap();
 
     assert_eq!(output.status.code(), Some(START_REFUSED_EXIT_CODE));
-    let data_base = fixture.traces_directory().unwrap();
+    let traces_directory = fixture.traces_directory().unwrap();
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
             "cannot create the trace directory {}: Permission denied (os error 13); run with --no-debug to write no trace\n",
-            data_base.parent().unwrap().display()
+            traces_directory.parent().unwrap().display()
         )
     );
 }
@@ -998,7 +1046,7 @@ const CONFIG_BASE_UNDER_HOME: &str = ".config";
 #[test]
 fn spec_3_3_the_bridge_creates_the_config_directory_under_the_home_when_no_config_base_is_set() {
     let fixture = Fixture::new().unwrap();
-    let home = fixture.root.join("home");
+    let home = fixture.root.join(common::HOME_DIRECTORY);
 
     let output = fixture
         .bridge()
@@ -1009,7 +1057,7 @@ fn spec_3_3_the_bridge_creates_the_config_directory_under_the_home_when_no_confi
 
     let errors = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{errors}");
-    let config_directory = home.join(CONFIG_BASE_UNDER_HOME).join("estafette");
+    let config_directory = home.join(CONFIG_BASE_UNDER_HOME).join(PRODUCT_DIRECTORY);
     assert_eq!(
         mode_of(&config_directory).unwrap(),
         PRIVATE_DIRECTORY_MODE,
