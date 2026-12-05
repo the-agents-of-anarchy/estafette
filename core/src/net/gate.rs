@@ -26,6 +26,7 @@ pub type GateNonce = [u8; GATE_NONCE_BYTES];
 pub type FillGateNonce = Arc<dyn Fn(&mut GateNonce) + Send + Sync>;
 /// The sink each gossip connection the gate closed is handed to, with why.
 pub type ReportGateClosing = Arc<dyn Fn(GateFailure) + Send + Sync>;
+/// The 32-byte proof of the network secret a side answers the other's nonce with (spec 3.6).
 type Proof = [u8; PROOF_BYTES];
 
 /// The after-handshake hook that closes every gossip connection whose peer does not prove the network secret and holds every connection it lets through in the register.
