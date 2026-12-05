@@ -315,7 +315,7 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 
 /// What the direct server and the presence loop share: the public half of the identity, the peer table, this node's address and the inbox.
 pub(super) struct NodeState {
-    own_card: wire::PublicKey,
+    own_card: wire::WirePublicKey,
     public: Vec<u8>,
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
@@ -350,7 +350,7 @@ impl NodeState {
         to_loop: mpsc::UnboundedSender<LoopEvent>,
         held_connections: HeldConnections,
     ) -> Self {
-        let own_card = wire::PublicKey::from(identity.card_key.public());
+        let own_card = wire::WirePublicKey::from(identity.card_key.public());
         Self {
             own_card,
             public: identity.public.clone(),
@@ -371,7 +371,7 @@ impl NodeState {
     }
 
     /// Sets the peer Unreachable after a send to it failed, and hands the announcement of that to the presence loop.
-    pub(super) fn contact_failed(&self, card: wire::PublicKey) {
+    pub(super) fn contact_failed(&self, card: wire::WirePublicKey) {
         let now_ms = self.now_ms();
         let effects = self
             .rows
@@ -380,7 +380,7 @@ impl NodeState {
     }
 
     /// Sets the peer Online after a send to it was acknowledged, and wakes the presence loop, since an Online peer lets this member rebind.
-    pub(super) fn contact_succeeded(&self, card: wire::PublicKey) {
+    pub(super) fn contact_succeeded(&self, card: wire::WirePublicKey) {
         let now_ms = self.now_ms();
         self.rows
             .change(|table| table.direct_contact_succeeded(card, now_ms, ContactSucceeded::Send));
@@ -422,7 +422,7 @@ impl NodeState {
     /// Applies a validated Message to the table and returns the handle this node names its sender by, or none when its announced handle does not match.
     fn take_message(
         &self,
-        sender: wire::PublicKey,
+        sender: wire::WirePublicKey,
         message: &Message,
         now_ms: u64,
     ) -> Option<LocalHandle> {
@@ -445,7 +445,7 @@ impl DirectHost for Arc<NodeState> {
         self.stop.get().is_some()
     }
 
-    fn own_card(&self) -> Option<wire::PublicKey> {
+    fn own_card(&self) -> Option<wire::WirePublicKey> {
         Some(self.own_card)
     }
 
@@ -453,7 +453,7 @@ impl DirectHost for Arc<NodeState> {
         self.attached.is_attached()
     }
 
-    fn receive_message(&self, sender: wire::PublicKey, message: Message) -> bool {
+    fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool {
         let now_ms = self.now_ms();
         let Some(from) = self.take_message(sender, &message, now_ms) else {
             return self.is_attached();
@@ -467,7 +467,7 @@ impl DirectHost for Arc<NodeState> {
         })
     }
 
-    fn receive_introduce(&self, sender: wire::PublicKey, introduce: Introduce) -> IntroduceAck {
+    fn receive_introduce(&self, sender: wire::WirePublicKey, introduce: Introduce) -> IntroduceAck {
         let now_ms = self.now_ms();
         let effects = self
             .rows
@@ -797,7 +797,7 @@ impl PresenceLoop {
     }
 
     /// Introduces this node to the cards in their order, in one task.
-    fn introduce_to(&self, cards: Vec<wire::PublicKey>) {
+    fn introduce_to(&self, cards: Vec<wire::WirePublicKey>) {
         self.send_requests(
             cards
                 .into_iter()
@@ -877,7 +877,7 @@ impl PresenceLoop {
     }
 
     /// Records what the lookup entry of `card` now holds, naming the card by the handle the table holds for it: how many direct addresses and whether a relay, never where.
-    fn record_lookup_of(&self, card: &wire::PublicKey) {
+    fn record_lookup_of(&self, card: &wire::WirePublicKey) {
         let now_ms = self.state.now_ms();
         let handle = self.state.rows.read(|table| table.handle_of(*card, now_ms));
         if let Some(event) = lookup_replaced_event(&self.endpoint, card, handle) {
@@ -1018,7 +1018,7 @@ impl PresenceLoop {
     }
 
     /// Broadcasts that the card is unreachable, as observed now by this node.
-    async fn broadcast_unreachable(&self, card: wire::PublicKey) {
+    async fn broadcast_unreachable(&self, card: wire::WirePublicKey) {
         let report = Payload::Unreachable(Unreachable {
             v: Version::CURRENT,
             card,
@@ -1076,7 +1076,7 @@ impl PresenceLoop {
 }
 
 /// A request from the requester's card that every member announce itself at once, carrying the seq; the broadcast signs and macs it.
-pub const fn presence_request(requester: wire::PublicKey, seq: u64) -> Payload {
+pub const fn presence_request(requester: wire::WirePublicKey, seq: u64) -> Payload {
     Payload::PresenceRequest(PresenceRequest {
         v: Version::CURRENT,
         requester,
@@ -1291,8 +1291,8 @@ pub(super) mod tests {
         NetworkKeys::derive(&network_secret())
     }
 
-    pub(in crate::node) fn card(seed: u8) -> crate::wire::PublicKey {
-        crate::wire::PublicKey::from(secret_key(seed).public())
+    pub(in crate::node) fn card(seed: u8) -> crate::wire::WirePublicKey {
+        crate::wire::WirePublicKey::from(secret_key(seed).public())
     }
 
     struct EveryProcessRuns;
@@ -1437,7 +1437,7 @@ pub(super) mod tests {
 
     fn configured_host(seed: u8, relay: &str) -> Host {
         Host {
-            id: crate::wire::PublicKey::from(secret_key(seed).public()),
+            id: crate::wire::WirePublicKey::from(secret_key(seed).public()),
             relay: relay.to_owned(),
             ts: None,
             origin: HostOrigin::Configured,
@@ -1860,14 +1860,15 @@ pub(super) mod tests {
     }
 
     struct WitnessHost {
-        own_card: crate::wire::PublicKey,
+        own_card: crate::wire::WirePublicKey,
         handle: Option<&'static str>,
         addr: Addr,
         probes_answered: Arc<std::sync::atomic::AtomicUsize>,
         introductions: Introductions,
     }
 
-    type Introductions = Arc<tokio::sync::watch::Sender<Vec<(crate::wire::PublicKey, Introduce)>>>;
+    type Introductions =
+        Arc<tokio::sync::watch::Sender<Vec<(crate::wire::WirePublicKey, Introduce)>>>;
 
     #[derive(Debug)]
     struct CountingConnections {
@@ -1893,7 +1894,7 @@ pub(super) mod tests {
             false
         }
 
-        fn own_card(&self) -> Option<crate::wire::PublicKey> {
+        fn own_card(&self) -> Option<crate::wire::WirePublicKey> {
             Some(self.own_card)
         }
 
@@ -1903,13 +1904,13 @@ pub(super) mod tests {
             false
         }
 
-        fn receive_message(&self, _sender: crate::wire::PublicKey, _message: Message) -> bool {
+        fn receive_message(&self, _sender: crate::wire::WirePublicKey, _message: Message) -> bool {
             false
         }
 
         fn receive_introduce(
             &self,
-            sender: crate::wire::PublicKey,
+            sender: crate::wire::WirePublicKey,
             introduce: Introduce,
         ) -> IntroduceAck {
             self.introductions
@@ -2009,8 +2010,9 @@ pub(super) mod tests {
                     within,
                 )
             };
-            let from_the_card =
-                |(sender, _introduce): &(crate::wire::PublicKey, Introduce)| *sender == card(seed);
+            let from_the_card = |(sender, _introduce): &(crate::wire::WirePublicKey, Introduce)| {
+                *sender == card(seed)
+            };
             let mut taken = self.introductions.subscribe();
             let taken = tokio::time::timeout(
                 within,
@@ -2479,7 +2481,7 @@ pub(super) mod tests {
         Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
             host: card(host_seed),
-            relay: crate::wire::RelayUrl::try_from(relay.to_owned()).unwrap(),
+            relay: crate::wire::WireRelayUrl::try_from(relay.to_owned()).unwrap(),
             addr: Addr::from_endpoint_report([relay.to_owned()], []),
             ts,
             cert: SignatureBytes(
@@ -2502,7 +2504,7 @@ pub(super) mod tests {
         config_path: &std::path::Path,
         host_seed: u8,
     ) -> Option<Host> {
-        let id = crate::wire::PublicKey::from(secret_key(host_seed).public());
+        let id = crate::wire::WirePublicKey::from(secret_key(host_seed).public());
         NetworkConfig::load(config_path)
             .ok()?
             .hosts
@@ -3415,7 +3417,7 @@ pub(super) mod tests {
 
     fn unreachable_report(
         payload: Result<Payload, WaitMissed>,
-    ) -> (crate::wire::PublicKey, crate::wire::PublicKey) {
+    ) -> (crate::wire::WirePublicKey, crate::wire::WirePublicKey) {
         let Payload::Unreachable(report) = payload.or_fail_the_test() else {
             panic!("an unreachable report was expected");
         };
@@ -5630,7 +5632,7 @@ pub(super) mod tests {
             false
         }
 
-        fn own_card(&self) -> Option<crate::wire::PublicKey> {
+        fn own_card(&self) -> Option<crate::wire::WirePublicKey> {
             Some(card(WITNESS_SEED))
         }
 
@@ -5638,7 +5640,7 @@ pub(super) mod tests {
             false
         }
 
-        fn receive_message(&self, sender: crate::wire::PublicKey, message: Message) -> bool {
+        fn receive_message(&self, sender: crate::wire::WirePublicKey, message: Message) -> bool {
             self.queued.lock().unwrap().push(message);
             if !self.closed_once.swap(true, Ordering::SeqCst) {
                 self.register_clock.move_forward(LONGER_THAN_ANY_SILENCE);
@@ -5650,7 +5652,7 @@ pub(super) mod tests {
 
         fn receive_introduce(
             &self,
-            _sender: crate::wire::PublicKey,
+            _sender: crate::wire::WirePublicKey,
             _introduce: Introduce,
         ) -> IntroduceAck {
             self.introductions.fetch_add(1, Ordering::SeqCst);

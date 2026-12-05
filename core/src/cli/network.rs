@@ -572,7 +572,7 @@ fn load_configured_network(
 /// The host a host address line names, as configured by the operator.
 fn configured_host(address: &HostAddr) -> Result<Host, Failure> {
     Ok(Host {
-        id: wire::PublicKey::from(host_public_key(address)?),
+        id: wire::WirePublicKey::from(host_public_key(address)?),
         relay: address.relay.as_str().to_owned(),
         ts: None,
         origin: HostOrigin::Configured,
@@ -585,7 +585,7 @@ fn host_public_key(address: &HostAddr) -> Result<PublicKey, Failure> {
 }
 
 /// The key as an Ed25519 public key, none when its bytes are not one.
-fn public_key_of(key: &wire::PublicKey) -> Option<PublicKey> {
+fn public_key_of(key: &wire::WirePublicKey) -> Option<PublicKey> {
     PublicKey::from_bytes(key.as_bytes()).ok()
 }
 
@@ -612,7 +612,7 @@ fn invitation_of(
         v: Version::CURRENT,
         network: network.as_str().to_owned(),
         secret,
-        owner: wire::PublicKey::from(owner),
+        owner: wire::WirePublicKey::from(owner),
         hosts,
     })
 }
@@ -630,7 +630,7 @@ fn host_address_of(
     let relay = host.wire_relay(index_in_hosts, config_file)?;
     Ok(HostAddr {
         v: Version::CURRENT,
-        id: wire::PublicKey::from(id),
+        id: wire::WirePublicKey::from(id),
         relay,
     })
 }

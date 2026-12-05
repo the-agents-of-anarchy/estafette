@@ -1,7 +1,7 @@
 use estafette::crypto::{Mac, NetworkKeys};
 use estafette::payload::seal_payload;
 use estafette::wire::{
-    self, Addr, Infrastructure, Payload, PresenceRequest, RelayUrl, SignatureBytes, Version,
+    self, Addr, Infrastructure, Payload, PresenceRequest, SignatureBytes, Version, WireRelayUrl,
 };
 use iroh::SecretKey;
 
@@ -24,8 +24,8 @@ pub fn infrastructure_record(
 ) -> Payload {
     Payload::Infrastructure(Infrastructure {
         v: Version::CURRENT,
-        host: wire::PublicKey::from(*host),
-        relay: RelayUrl::try_from(relay.to_owned()).unwrap(),
+        host: wire::WirePublicKey::from(*host),
+        relay: WireRelayUrl::try_from(relay.to_owned()).unwrap(),
         addr: Addr::from_endpoint_report([relay.to_owned()], []),
         ts,
         cert,
@@ -38,7 +38,7 @@ pub fn infrastructure_record(
 pub fn presence_request(requester: &iroh::PublicKey, seq: u64) -> Payload {
     Payload::PresenceRequest(PresenceRequest {
         v: Version::CURRENT,
-        requester: wire::PublicKey::from(*requester),
+        requester: wire::WirePublicKey::from(*requester),
         seq,
         mac: UNSET_MAC,
         sig: UNSIGNED,

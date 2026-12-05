@@ -31,7 +31,7 @@ impl OffTopicSender {
         handle: &str,
     ) -> Self {
         let runtime = DrivenRuntime::start();
-        let card = wire::PublicKey::from(key.public());
+        let card = wire::WirePublicKey::from(key.public());
         let connections = unrecorded_connections();
         let endpoint = bind_gated_endpoint(
             runtime.handle(),
@@ -76,7 +76,7 @@ impl OffTopicSender {
         let message = Message {
             v: Version::CURRENT,
             id,
-            to: wire::PublicKey::from(recipient),
+            to: wire::WirePublicKey::from(recipient),
             handle: self.handle.clone(),
             attached: false,
             sent_at,
@@ -102,13 +102,13 @@ impl Drop for OffTopicSender {
 
 /// The direct side of a card that receives no Message and introduces itself under its handle.
 pub struct IntroducedUnderItsHandle {
-    card: wire::PublicKey,
+    card: wire::WirePublicKey,
     handle: String,
 }
 
 impl IntroducedUnderItsHandle {
     /// The direct side of the card, introducing itself under the handle.
-    pub fn of(card: wire::PublicKey, handle: &str) -> Self {
+    pub fn of(card: wire::WirePublicKey, handle: &str) -> Self {
         Self {
             card,
             handle: handle.to_owned(),
@@ -121,7 +121,7 @@ impl DirectHost for IntroducedUnderItsHandle {
         false
     }
 
-    fn own_card(&self) -> Option<wire::PublicKey> {
+    fn own_card(&self) -> Option<wire::WirePublicKey> {
         Some(self.card)
     }
 
@@ -129,11 +129,15 @@ impl DirectHost for IntroducedUnderItsHandle {
         false
     }
 
-    fn receive_message(&self, _sender: wire::PublicKey, _message: Message) -> bool {
+    fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
         false
     }
 
-    fn receive_introduce(&self, _sender: wire::PublicKey, _introduce: Introduce) -> IntroduceAck {
+    fn receive_introduce(
+        &self,
+        _sender: wire::WirePublicKey,
+        _introduce: Introduce,
+    ) -> IntroduceAck {
         IntroduceAck {
             v: Version::CURRENT,
             handle: Some(self.handle.clone()),

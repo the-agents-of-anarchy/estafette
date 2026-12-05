@@ -547,7 +547,7 @@ async fn join_as_observer(
         &effects.monotonic,
     )
     .await?;
-    let own_card = wire::PublicKey::from(secret_key.public());
+    let own_card = wire::WirePublicKey::from(secret_key.public());
     let (to_loop, from_loop) = mpsc::unbounded_channel();
     let host = Arc::new(ObserverHost {
         endpoint: endpoint.endpoint().clone(),
@@ -636,7 +636,7 @@ impl DirectHost for Arc<ObserverHost> {
         false
     }
 
-    fn own_card(&self) -> Option<wire::PublicKey> {
+    fn own_card(&self) -> Option<wire::WirePublicKey> {
         None
     }
 
@@ -644,11 +644,11 @@ impl DirectHost for Arc<ObserverHost> {
         false
     }
 
-    fn receive_message(&self, _sender: wire::PublicKey, _message: Message) -> bool {
+    fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
         false
     }
 
-    fn receive_introduce(&self, sender: wire::PublicKey, introduce: Introduce) -> IntroduceAck {
+    fn receive_introduce(&self, sender: wire::WirePublicKey, introduce: Introduce) -> IntroduceAck {
         let now_ms = self.now_ms();
         let effects = self
             .rows
@@ -907,7 +907,7 @@ async fn request_presence(
     broadcast_recorded(
         topic,
         key,
-        presence_request(wire::PublicKey::from(key.public()), now_ms),
+        presence_request(wire::WirePublicKey::from(key.public()), now_ms),
         report,
     )
     .await
@@ -1182,7 +1182,7 @@ pub(crate) mod tests {
                 hosts: host_seeds
                     .iter()
                     .map(|&seed| Host {
-                        id: crate::wire::PublicKey::from(secret_key(seed).public()),
+                        id: crate::wire::WirePublicKey::from(secret_key(seed).public()),
                         relay: UNREACHABLE_RELAY.to_owned(),
                         ts: None,
                         origin: HostOrigin::Configured,
@@ -1365,7 +1365,7 @@ pub(crate) mod tests {
             .into_iter()
             .filter(|&seed| seed != plan.seed)
             .map(|seed| Host {
-                id: crate::wire::PublicKey::from(secret_key(seed).public()),
+                id: crate::wire::WirePublicKey::from(secret_key(seed).public()),
                 relay: UNREACHABLE_RELAY.to_owned(),
                 ts: None,
                 origin: HostOrigin::Configured,
@@ -1950,7 +1950,7 @@ pub(crate) mod tests {
 
     #[derive(Clone)]
     struct RecordingNeighbor {
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         introduces: Arc<Mutex<Vec<Introduce>>>,
         announced: Arc<Mutex<Addr>>,
     }
@@ -1960,7 +1960,7 @@ pub(crate) mod tests {
             false
         }
 
-        fn own_card(&self) -> Option<wire::PublicKey> {
+        fn own_card(&self) -> Option<wire::WirePublicKey> {
             Some(self.card)
         }
 
@@ -1968,13 +1968,13 @@ pub(crate) mod tests {
             false
         }
 
-        fn receive_message(&self, _sender: wire::PublicKey, _message: Message) -> bool {
+        fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
             false
         }
 
         fn receive_introduce(
             &self,
-            _sender: wire::PublicKey,
+            _sender: wire::WirePublicKey,
             introduce: Introduce,
         ) -> IntroduceAck {
             self.introduces
@@ -2037,7 +2037,7 @@ pub(crate) mod tests {
             Vec::new(),
         )));
         let neighbor = RecordingNeighbor {
-            card: wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public()),
+            card: wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public()),
             introduces: Arc::clone(&introduces),
             announced: Arc::clone(&announced),
         };
@@ -2095,7 +2095,7 @@ pub(crate) mod tests {
 
     /// Waits until the observer lists the neighbor, which it does once it has applied the neighbor's answer to its Introduce, failing with what it holds when the wait ends first.
     async fn neighbor_listed_by(observer: &ObserverHost, within: Duration) {
-        let neighbor = wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public());
+        let neighbor = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
         found_within(
             within,
             "listing of the neighbor by the observer",
@@ -2112,7 +2112,7 @@ pub(crate) mod tests {
         )
         .await
         .unwrap_or_else(|missed| {
-            let held: Vec<wire::PublicKey> = observer
+            let held: Vec<wire::WirePublicKey> = observer
                 .rows
                 .read(|table| table.peers(wall_clock_ms()).map(|peer| peer.card).collect());
             panic!("{missed}; it holds {held:?}")
@@ -2278,7 +2278,9 @@ pub(crate) mod tests {
                         &secret_key(NEIGHBOR_SEED),
                         Payload::PresenceRequest(wire::PresenceRequest {
                             v: Version::CURRENT,
-                            requester: wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public()),
+                            requester: wire::WirePublicKey::from(
+                                secret_key(NEIGHBOR_SEED).public(),
+                            ),
                             seq: wall_clock_ms(),
                             mac: ZERO_MAC,
                             sig: ZERO_SIGNATURE,
@@ -2295,7 +2297,7 @@ pub(crate) mod tests {
         let presence_request = Some(serde_json::Value::from(PRESENCE_REQUEST_EVENT_KIND));
         assert_eq!(
             sent.or_fail_the_test().requester,
-            wire::PublicKey::from(secret_key(OBSERVER_SEED).public())
+            wire::WirePublicKey::from(secret_key(OBSERVER_SEED).public())
         );
         assert!(
             kinds_and_peers_recorded_as(&recorded_through_the_end, PAYLOAD_ACCEPTED)
@@ -2323,7 +2325,7 @@ pub(crate) mod tests {
     /// The seq of the neighbor's presence request.
     const NEIGHBOR_REQUEST_SEQ: u64 = 1_000_005;
     /// The card the neighbor reports unreachable.
-    const REPORTED_CARD: wire::PublicKey = wire::PublicKey::from_bytes([8; 32]);
+    const REPORTED_CARD: wire::WirePublicKey = wire::WirePublicKey::from_bytes([8; 32]);
 
     /// The address the neighbor's presence announces: one relay and one direct address.
     fn neighbor_address() -> Addr {
@@ -2335,7 +2337,7 @@ pub(crate) mod tests {
 
     /// One payload of each kind the neighbor signs, every field set to a value no other field holds.
     fn neighbor_payloads() -> [Payload; 5] {
-        let card = wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public());
+        let card = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
         let certificate = crate::crypto::sign_host_certificate(
             &secret_key(OWNER_SEED),
             &secret_key(NEIGHBOR_SEED).public(),
@@ -2370,7 +2372,7 @@ pub(crate) mod tests {
             Payload::Infrastructure(wire::Infrastructure {
                 v: Version::CURRENT,
                 host: card,
-                relay: wire::RelayUrl::try_from(UNREACHABLE_RELAY.to_owned()).unwrap(),
+                relay: wire::WireRelayUrl::try_from(UNREACHABLE_RELAY.to_owned()).unwrap(),
                 addr: Addr::from_endpoint_report([UNREACHABLE_RELAY.to_owned()], []),
                 ts: NEIGHBOR_RECORD_TS,
                 cert: wire::SignatureBytes(certificate.to_bytes()),
@@ -2525,7 +2527,7 @@ pub(crate) mod tests {
     /// The neighbor's payloads the observer judges by its clock: a fresh Presence, a Departure past the announcement max age, its host record and a presence request.
     fn payloads_judged_at_the_observer_clock() -> [Payload; 4] {
         let [_, _, _, record, request] = neighbor_payloads();
-        let card = wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public());
+        let card = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
         [
             Payload::Presence(wire::Presence {
                 v: Version::CURRENT,
@@ -3045,7 +3047,7 @@ pub(crate) mod tests {
     fn neighbor_presence_announcing_at(addr: Addr, seq: u64) -> Payload {
         Payload::Presence(wire::Presence {
             v: Version::CURRENT,
-            card: wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public()),
+            card: wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public()),
             handle: NEIGHBOR_HANDLE.to_owned(),
             public: NEIGHBOR_PUBLIC.to_vec(),
             attached: true,
@@ -3058,7 +3060,7 @@ pub(crate) mod tests {
 
     /// An Unreachable report the neighbor signs about itself, stamped now.
     fn neighbor_reporting_itself_unreachable() -> Payload {
-        let neighbor = wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public());
+        let neighbor = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
         Payload::Unreachable(wire::Unreachable {
             v: Version::CURRENT,
             card: neighbor,
@@ -3073,7 +3075,7 @@ pub(crate) mod tests {
     fn neighbor_departing() -> Payload {
         Payload::Departure(wire::Departure {
             v: Version::CURRENT,
-            card: wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public()),
+            card: wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public()),
             seq: wall_clock_ms(),
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
@@ -3216,8 +3218,8 @@ pub(crate) mod tests {
     }
 
     /// The card of the silent neighbor, the public key of its seed.
-    fn neighbors_card() -> wire::PublicKey {
-        wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public())
+    fn neighbors_card() -> wire::WirePublicKey {
+        wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public())
     }
 
     /// The identifiers of the connections the register holds to or from the neighbor's card, in the order held.
@@ -3551,7 +3553,7 @@ pub(crate) mod tests {
         recorded: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         seq: u64,
     ) -> Vec<RecordedEvent> {
-        let requester = wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public());
+        let requester = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
         neighbor
             .topic
             .broadcast(&secret_key(NEIGHBOR_SEED), presence_request(requester, seq))
@@ -3585,7 +3587,7 @@ pub(crate) mod tests {
         let neighbor = secret_key(NEIGHBOR_SEED).public();
         let entry = peers
             .iter()
-            .find(|peer| peer.card == wire::PublicKey::from(neighbor));
+            .find(|peer| peer.card == wire::WirePublicKey::from(neighbor));
         let lookup = match endpoint.address_lookup() {
             Ok(lookup) => match lookup.resolve(neighbor).next().await {
                 Some(Ok(Ok(item))) => Some(item.into_endpoint_addr()),
@@ -3630,17 +3632,17 @@ pub(crate) mod tests {
     async fn introduced_to_member_and_joined_observer(member: &Member, observer: &ObserverHost) {
         const AWAITED_INTRODUCTION: &str =
             "neighbor introduced to the member and the joined observer";
-        let neighbor = wire::PublicKey::from(secret_key(NEIGHBOR_SEED).public());
+        let neighbor = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
         let mut last_held = None;
         found_within(SAME_ROWS_WAIT, AWAITED_INTRODUCTION, async || {
             let member_holds_neighbor =
                 member.node.peers().iter().any(|peer| peer.card == neighbor);
-            let held_by_observer: Vec<wire::PublicKey> = observer
+            let held_by_observer: Vec<wire::WirePublicKey> = observer
                 .rows
                 .read(|table| table.peers(wall_clock_ms()).map(|peer| peer.card).collect());
             let observer_holds_neighbor = held_by_observer.contains(&neighbor);
             let observer_holds_member =
-                held_by_observer.contains(&wire::PublicKey::from(member.address.id));
+                held_by_observer.contains(&wire::WirePublicKey::from(member.address.id));
             let held = (
                 member_holds_neighbor,
                 observer_holds_neighbor,
@@ -4129,8 +4131,8 @@ pub(crate) mod tests {
     const PRESENCE_FIELD_COUNT: usize = 10;
     const PEER_FIELD_COUNT: usize = 4;
 
-    fn card_of(seed: u8) -> wire::PublicKey {
-        wire::PublicKey::from_bytes([seed; 32])
+    fn card_of(seed: u8) -> wire::WirePublicKey {
+        wire::WirePublicKey::from_bytes([seed; 32])
     }
 
     fn message_from(handle: &str, attached: bool) -> Message {

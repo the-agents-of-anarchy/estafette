@@ -143,7 +143,7 @@ impl PeerTableEvent {
     /// The event of a replaced lookup entry, naming the card, the handle the table holds for it, and what the entry now holds.
     #[must_use]
     pub fn lookup_replaced(
-        card: &wire::PublicKey,
+        card: &wire::WirePublicKey,
         handle: Option<LocalHandle>,
         direct_addresses: usize,
         relay: bool,
@@ -158,7 +158,7 @@ impl PeerTableEvent {
 }
 
 /// The entry of `card` named by `handle`.
-fn named(card: &wire::PublicKey, handle: LocalHandle) -> NamedEntry {
+fn named(card: &wire::WirePublicKey, handle: LocalHandle) -> NamedEntry {
     NamedEntry {
         card: ShortId::from(card),
         handle,
@@ -274,7 +274,7 @@ mod tests {
     use super::*;
     use crate::event::{Event, EventName, write_run_record};
 
-    const PEER_ID: wire::PublicKey = wire::PublicKey::from_bytes([
+    const PEER_ID: wire::WirePublicKey = wire::WirePublicKey::from_bytes([
         0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
         0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
         0xab, 0xab,

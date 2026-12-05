@@ -12,11 +12,11 @@ use crate::wire::{self, Introduce, IntroduceAck, Nonce};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectExchange {
     Made {
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         kind: DirectContact,
     },
     Answered {
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         kind: DirectContact,
         outcome: DirectOutcome,
     },
@@ -51,9 +51,9 @@ impl DirectOutcome {
 
 /// A direct request a loop hands to a task, so no dial holds the loop.
 pub enum DirectRequest {
-    DropHeldConnection(wire::PublicKey),
-    SendIntroduce(wire::PublicKey),
-    SendProbe(wire::PublicKey, Nonce),
+    DropHeldConnection(wire::WirePublicKey),
+    SendIntroduce(wire::WirePublicKey),
+    SendProbe(wire::WirePublicKey, Nonce),
 }
 
 #[cfg(test)]
@@ -77,11 +77,11 @@ impl DirectRequest {
 /// The answer to a direct request a node sent, for the loop that sent it to apply.
 pub enum DirectAnswer {
     Introduce {
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         answer: Result<IntroduceAck, DirectError>,
     },
     Probe {
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         answer: Result<(), DirectError>,
     },
 }

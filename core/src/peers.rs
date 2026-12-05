@@ -4,7 +4,7 @@ use crate::card::is_card_public;
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::payload::PayloadDropRule;
 use crate::wire::{
-    Addr, Departure, Introduce, IntroduceAck, Message, Presence, PublicKey, Unreachable,
+    Addr, Departure, Introduce, IntroduceAck, Message, Presence, Unreachable, WirePublicKey,
 };
 
 pub const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
@@ -16,7 +16,7 @@ const GONE_STATUS_WORD: &str = "gone";
 mod kept {
     use std::collections::BTreeMap;
 
-    use crate::wire::PublicKey;
+    use crate::wire::WirePublicKey;
 
     /// A value kept until a clock reading and forgotten from then on.
     pub trait Expiring {
@@ -26,7 +26,7 @@ mod kept {
 
     /// Values keyed by card, reached only at a clock reading, so no access meets a value whose time ran out.
     #[derive(Debug)]
-    pub struct Kept<T>(BTreeMap<PublicKey, T>);
+    pub struct Kept<T>(BTreeMap<WirePublicKey, T>);
 
     impl<T: Expiring> Kept<T> {
         /// No values.
@@ -35,7 +35,7 @@ mod kept {
         }
 
         /// The value for `card` still kept at `now_ms`.
-        pub fn get(&self, card: &PublicKey, now_ms: u64) -> Option<&T> {
+        pub fn get(&self, card: &WirePublicKey, now_ms: u64) -> Option<&T> {
             self.0.get(card).filter(|value| value.is_kept_at(now_ms))
         }
 
@@ -47,13 +47,13 @@ mod kept {
         }
 
         /// The value for `card` to change at `now_ms`, once every value whose time ran out is forgotten.
-        pub fn get_mut(&mut self, card: &PublicKey, now_ms: u64) -> Option<&mut T> {
+        pub fn get_mut(&mut self, card: &WirePublicKey, now_ms: u64) -> Option<&mut T> {
             drop(self.forget_expired(now_ms));
             self.0.get_mut(card)
         }
 
         /// Puts `value` under `card` at `now_ms`, once every value whose time ran out is forgotten.
-        pub fn insert(&mut self, card: PublicKey, value: T, now_ms: u64) {
+        pub fn insert(&mut self, card: WirePublicKey, value: T, now_ms: u64) {
             drop(self.forget_expired(now_ms));
             self.0.insert(card, value);
         }
@@ -96,7 +96,7 @@ impl Status {
 /// One member as this node knows it, keyed by its card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
-    pub card: PublicKey,
+    pub card: WirePublicKey,
     pub effective_handle: LocalHandle,
     /// The `public` mapping as JSON bytes, `None` until a Presence, Introduce or `IntroduceAck` carries it.
     pub public: Option<Vec<u8>>,
@@ -114,15 +114,15 @@ pub struct Peer {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Send Introduce directly to the card.
-    SendIntroduce(PublicKey),
+    SendIntroduce(WirePublicKey),
     /// Replace the card's entry in the address lookup with `addr`, never merging the two.
-    ReplaceLookupEntry { card: PublicKey, addr: Addr },
+    ReplaceLookupEntry { card: WirePublicKey, addr: Addr },
     /// Drop the held connection to the card, sparing the connection the event arrived on.
-    DropHeldConnection(PublicKey),
+    DropHeldConnection(WirePublicKey),
     /// Send Probe to the node.
-    SendProbe(PublicKey),
+    SendProbe(WirePublicKey),
     /// Broadcast an Unreachable report about the card, observed now.
-    BroadcastUnreachable(PublicKey),
+    BroadcastUnreachable(WirePublicKey),
 }
 
 /// The seq of an accepted Departure, and when this node recorded it.
@@ -219,7 +219,7 @@ impl MovesTheTable for ContactSucceeded {
 pub enum TableChange {
     /// An entry was created by the input named, under the handle assigned for the handle its card requested.
     Created {
-        card: PublicKey,
+        card: WirePublicKey,
         requested: AnnouncedHandle,
         handle: LocalHandle,
         status: Status,
@@ -227,7 +227,7 @@ pub enum TableChange {
     },
     /// An entry's status moved from one word to another by the input named.
     Moved {
-        card: PublicKey,
+        card: WirePublicKey,
         handle: LocalHandle,
         from: Status,
         to: Status,
@@ -235,7 +235,7 @@ pub enum TableChange {
     },
     /// An entry was removed once its time ran out.
     Removed {
-        card: PublicKey,
+        card: WirePublicKey,
         handle: LocalHandle,
         status: Status,
     },
@@ -257,7 +257,7 @@ pub struct Operated<Given> {
 /// Every other member this node knows, with the effects each event on them calls for.
 #[derive(Debug)]
 pub struct PeerTable {
-    own_card: PublicKey,
+    own_card: WirePublicKey,
     own_handle: Option<LocalHandle>,
     peers: Kept<Peer>,
     tombstones: Kept<Tombstone>,
@@ -266,7 +266,7 @@ pub struct PeerTable {
 impl PeerTable {
     /// An empty table for the node that holds `own_card`.
     #[must_use]
-    pub const fn new(own_card: PublicKey) -> Self {
+    pub const fn new(own_card: WirePublicKey) -> Self {
         Self {
             own_card,
             own_handle: None,
@@ -323,7 +323,7 @@ impl PeerTable {
     }
 
     /// The effective handle this node names `card` by, when the table holds the card.
-    pub(crate) fn handle_of(&self, card: PublicKey, now_ms: u64) -> Option<LocalHandle> {
+    pub(crate) fn handle_of(&self, card: WirePublicKey, now_ms: u64) -> Option<LocalHandle> {
         self.peers
             .get(&card, now_ms)
             .map(|peer| peer.effective_handle.clone())
@@ -376,7 +376,7 @@ impl PeerTable {
 
     /// Takes a gossip report of `node` as a new neighbor, asking to introduce this node to it unless it is an Online entry.
     #[must_use]
-    pub fn neighbor_up(&self, node: PublicKey, now_ms: u64) -> Vec<Effect> {
+    pub fn neighbor_up(&self, node: WirePublicKey, now_ms: u64) -> Vec<Effect> {
         if self
             .peers
             .get(&node, now_ms)
@@ -388,7 +388,7 @@ impl PeerTable {
     }
 
     /// Takes a gossip report that `node` is no longer a neighbor, asking to probe it when it is in the table and not Gone.
-    pub fn neighbor_down(&mut self, node: PublicKey, now_ms: u64) -> Operated<Vec<Effect>> {
+    pub fn neighbor_down(&mut self, node: WirePublicKey, now_ms: u64) -> Operated<Vec<Effect>> {
         self.operate_after_forgetting_expired(now_ms, |table, _changes| {
             if table.present_entry(node, now_ms).is_none() {
                 return Vec::new();
@@ -400,7 +400,7 @@ impl PeerTable {
     /// Takes a request to `card` that failed at connect or at ack, setting it Unreachable and asking to announce that, unless it is Gone.
     pub fn direct_contact_failed(
         &mut self,
-        card: PublicKey,
+        card: WirePublicKey,
         now_ms: u64,
         failed: FailedContactKind,
     ) -> Operated<Vec<Effect>> {
@@ -416,7 +416,7 @@ impl PeerTable {
     /// Takes a direct contact with `card` that succeeded, setting it Online unless it is Gone.
     pub fn direct_contact_succeeded(
         &mut self,
-        card: PublicKey,
+        card: WirePublicKey,
         now_ms: u64,
         succeeded: ContactSucceeded,
     ) -> Operated<()> {
@@ -430,7 +430,7 @@ impl PeerTable {
     /// Takes an Introduce that arrived on a connection from `card`, as an accepted Presence without the seq check, or as a lookup refresh alone while the card stands departed.
     pub fn receive_introduce(
         &mut self,
-        card: PublicKey,
+        card: WirePublicKey,
         introduce: &Introduce,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
@@ -440,7 +440,7 @@ impl PeerTable {
     /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, or as a lookup refresh alone while the card stands departed.
     pub fn receive_introduce_ack(
         &mut self,
-        card: PublicKey,
+        card: WirePublicKey,
         ack: &IntroduceAck,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
@@ -450,7 +450,7 @@ impl PeerTable {
     /// Takes a validated Message from `card`, inserting an unseen sender Online and asking to introduce this node to it, unless a Departure held for the card was sent at or after the Message.
     pub fn receive_message(
         &mut self,
-        card: PublicKey,
+        card: WirePublicKey,
         message: &Message,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
@@ -485,7 +485,7 @@ impl PeerTable {
     /// Takes what an Introduce or `IntroduceAck` from `card` carries, refreshing the lookup alone while the card stands departed.
     fn receive_introduction(
         &mut self,
-        card: PublicKey,
+        card: WirePublicKey,
         request: &impl Introduces,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
@@ -537,7 +537,7 @@ impl PeerTable {
     fn change_entry<Changed>(
         &mut self,
         changes: &mut Vec<TableChange>,
-        card: PublicKey,
+        card: WirePublicKey,
         now_ms: u64,
         input: &impl MovesTheTable,
         change: impl FnOnce(&mut Peer) -> Changed,
@@ -561,7 +561,7 @@ impl PeerTable {
     fn change_present_entry<Changed>(
         &mut self,
         changes: &mut Vec<TableChange>,
-        card: PublicKey,
+        card: WirePublicKey,
         now_ms: u64,
         input: &impl MovesTheTable,
         change: impl FnOnce(&mut Peer) -> Changed,
@@ -573,7 +573,7 @@ impl PeerTable {
     }
 
     /// The entry of `card` unless it is Gone, since a Gone entry leaves Gone only through an accepted Presence, Introduce, `IntroduceAck` or Message.
-    fn present_entry(&mut self, card: PublicKey, now_ms: u64) -> Option<&mut Peer> {
+    fn present_entry(&mut self, card: WirePublicKey, now_ms: u64) -> Option<&mut Peer> {
         self.peers
             .get_mut(&card, now_ms)
             .filter(|peer| !peer.is_gone())
@@ -582,7 +582,7 @@ impl PeerTable {
     /// Accepts a Presence or Departure for `card` carrying `seq` at `now_ms`, or names the rule that drops it.
     fn admit_announcement(
         &self,
-        card: PublicKey,
+        card: WirePublicKey,
         seq: u64,
         now_ms: u64,
     ) -> Result<(), PayloadDropRule> {
@@ -611,13 +611,13 @@ impl PeerTable {
     }
 
     /// Whether this node holds a Departure of `card` and no entry newer than it, so an Introduce or `IntroduceAck`, which carry no seq, cannot show the card back.
-    fn stands_departed(&self, card: PublicKey, now_ms: u64) -> bool {
+    fn stands_departed(&self, card: WirePublicKey, now_ms: u64) -> bool {
         self.tombstones.get(&card, now_ms).is_some()
             && self.peers.get(&card, now_ms).is_none_or(Peer::is_gone)
     }
 
     /// The seq of the Departure held for `card` when it was sent at or after `sent_at`, so what the card sent then came from its departed session.
-    fn departure_sent_since(&self, card: PublicKey, sent_at: u64, now_ms: u64) -> Option<u64> {
+    fn departure_sent_since(&self, card: WirePublicKey, sent_at: u64, now_ms: u64) -> Option<u64> {
         self.tombstones
             .get(&card, now_ms)
             .map(|tombstone| tombstone.seq)
@@ -628,7 +628,7 @@ impl PeerTable {
     fn insert_departed_if_unseen(
         &mut self,
         changes: &mut Vec<TableChange>,
-        card: PublicKey,
+        card: WirePublicKey,
         handle: &AnnouncedHandle,
         message: &Message,
         departure_seq: u64,
@@ -647,7 +647,7 @@ impl PeerTable {
     fn insert_if_unseen(
         &mut self,
         changes: &mut Vec<TableChange>,
-        card: PublicKey,
+        card: WirePublicKey,
         handle: &AnnouncedHandle,
         now_ms: u64,
         input: &impl MovesTheTable,
@@ -784,7 +784,7 @@ impl Expiring for Tombstone {
 }
 
 /// The effects every accepted Presence and every Introduce or `IntroduceAck` calls for: replace the lookup entry, drop the held connection.
-fn lookup_refresh_effects(card: PublicKey, addr: &Addr) -> Vec<Effect> {
+fn lookup_refresh_effects(card: WirePublicKey, addr: &Addr) -> Vec<Effect> {
     vec![
         Effect::ReplaceLookupEntry {
             card,
@@ -796,7 +796,7 @@ fn lookup_refresh_effects(card: PublicKey, addr: &Addr) -> Vec<Effect> {
 
 impl Peer {
     /// A newly seen entry, Online and seen now, before the event that brought it fills in what it carried.
-    const fn first_seen(card: PublicKey, effective_handle: LocalHandle, now_ms: u64) -> Self {
+    const fn first_seen(card: WirePublicKey, effective_handle: LocalHandle, now_ms: u64) -> Self {
         Self {
             card,
             effective_handle,
@@ -885,8 +885,8 @@ mod tests {
     const SPEC_ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
     const SPEC_GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
     const NOW_MS: u64 = 1_700_000_000_000;
-    const OWN_CARD: PublicKey = PublicKey::from_bytes([1; 32]);
-    const PEER_CARD: PublicKey = PublicKey::from_bytes([2; 32]);
+    const OWN_CARD: WirePublicKey = WirePublicKey::from_bytes([1; 32]);
+    const PEER_CARD: WirePublicKey = WirePublicKey::from_bytes([2; 32]);
     const PEER_HANDLE: &str = "bob";
     const FIRST_SEQ: u64 = 1_699_999_999_000;
     const FIRST_PUBLIC: &[u8] = br#"{"role":"reviewer"}"#;
@@ -903,14 +903,14 @@ mod tests {
     const PRESENCE_SEQ_FROM_A_CLOCK_AHEAD: u64 = NOW_MS + 350_000;
     const TOMBSTONE_LAST_KEPT_MS: u64 = NOW_MS + SPEC_ANNOUNCEMENT_MAX_AGE_MS - 1;
     const TOMBSTONE_FORGOTTEN_MS: u64 = NOW_MS + SPEC_ANNOUNCEMENT_MAX_AGE_MS;
-    const FIRST_MEMBER_CARD: PublicKey = PublicKey::from_bytes([4; 32]);
-    const SECOND_MEMBER_CARD: PublicKey = PublicKey::from_bytes([5; 32]);
-    const THIRD_NODE_CARD: PublicKey = PublicKey::from_bytes([6; 32]);
+    const FIRST_MEMBER_CARD: WirePublicKey = WirePublicKey::from_bytes([4; 32]);
+    const SECOND_MEMBER_CARD: WirePublicKey = WirePublicKey::from_bytes([5; 32]);
+    const THIRD_NODE_CARD: WirePublicKey = WirePublicKey::from_bytes([6; 32]);
     const REQUESTED_HANDLE: &str = "hal";
     const NOT_AN_ANNOUNCED_HANDLE: &str = "Hal";
     const SECOND_MEMBER_EFFECTIVE_HANDLE: &str = "hal-2";
     const RESTART_SEQ: u64 = 1_700_000_050_000;
-    const REPORTER_CARD: PublicKey = PublicKey::from_bytes([7; 32]);
+    const REPORTER_CARD: WirePublicKey = WirePublicKey::from_bytes([7; 32]);
     const OBSERVED_TS: u64 = 1_700_000_001_000;
     const SEQ_BEFORE_OBSERVATION: u64 = 1_700_000_000_500;
     const REPORT_RECEIVED_MS: u64 = NOW_MS + 1_000;
@@ -942,7 +942,7 @@ mod tests {
         Addr::from_endpoint_report([SECOND_RELAY.to_owned()], [SECOND_DIRECT.parse().unwrap()])
     }
 
-    fn second_session_presence(card: PublicKey) -> Presence {
+    fn second_session_presence(card: WirePublicKey) -> Presence {
         Presence {
             handle: SECOND_HANDLE.to_owned(),
             public: SECOND_PUBLIC.to_vec(),
@@ -952,7 +952,7 @@ mod tests {
         }
     }
 
-    fn departure(card: PublicKey, seq: u64) -> Departure {
+    fn departure(card: WirePublicKey, seq: u64) -> Departure {
         Departure {
             v: Version::CURRENT,
             card,
@@ -984,7 +984,7 @@ mod tests {
         }
     }
 
-    fn introduction_effects(card: PublicKey) -> Vec<Effect> {
+    fn introduction_effects(card: WirePublicKey) -> Vec<Effect> {
         vec![
             Effect::ReplaceLookupEntry {
                 card,
@@ -995,7 +995,7 @@ mod tests {
         ]
     }
 
-    fn lookup_only(card: PublicKey) -> Vec<Effect> {
+    fn lookup_only(card: WirePublicKey) -> Vec<Effect> {
         vec![
             Effect::ReplaceLookupEntry {
                 card,
@@ -1005,7 +1005,7 @@ mod tests {
         ]
     }
 
-    fn unreachable_report(card: PublicKey, ts: u64) -> Unreachable {
+    fn unreachable_report(card: WirePublicKey, ts: u64) -> Unreachable {
         Unreachable {
             v: Version::CURRENT,
             card,
@@ -1020,7 +1020,7 @@ mod tests {
         table.peers(now_ms).cloned().collect()
     }
 
-    fn presence(card: PublicKey, handle: &str, seq: u64) -> Presence {
+    fn presence(card: WirePublicKey, handle: &str, seq: u64) -> Presence {
         Presence {
             v: Version::CURRENT,
             card,
@@ -1084,7 +1084,7 @@ mod tests {
         }
     }
 
-    fn listed(table: &PeerTable, now_ms: u64) -> Vec<(PublicKey, Carried<'_>)> {
+    fn listed(table: &PeerTable, now_ms: u64) -> Vec<(WirePublicKey, Carried<'_>)> {
         table
             .peers(now_ms)
             .map(|peer| (peer.card, carried(peer)))
@@ -1354,7 +1354,7 @@ mod tests {
         text.parse().unwrap()
     }
 
-    fn handles_at(table: &PeerTable, now_ms: u64) -> Vec<(PublicKey, String)> {
+    fn handles_at(table: &PeerTable, now_ms: u64) -> Vec<(WirePublicKey, String)> {
         table
             .peers(now_ms)
             .map(|peer| (peer.card, peer.effective_handle.as_str().to_owned()))
@@ -2371,12 +2371,13 @@ mod tests {
     const OPERATION_CASES: u64 = 300;
     const OPERATIONS_PER_CASE: u64 = 16;
     const OPERATION_KINDS: NonZeroU64 = NonZeroU64::new(9).unwrap();
-    const CARDS_OPERATED_ON: [PublicKey; 3] = [PEER_CARD, FIRST_MEMBER_CARD, SECOND_MEMBER_CARD];
+    const CARDS_OPERATED_ON: [WirePublicKey; 3] =
+        [PEER_CARD, FIRST_MEMBER_CARD, SECOND_MEMBER_CARD];
     const HANDLES_REQUESTED: [&str; 2] = [PEER_HANDLE, SECOND_HANDLE];
     const GONE_RETENTION_STEP_ODDS_AGAINST: NonZeroU64 = NonZeroU64::new(6).unwrap();
 
     type EntryWords =
-        std::collections::HashMap<PublicKey, (LocalHandle, std::mem::Discriminant<Status>)>;
+        std::collections::HashMap<WirePublicKey, (LocalHandle, std::mem::Discriminant<Status>)>;
 
     fn replayed_onto(entries: &mut EntryWords, changes: Vec<TableChange>) {
         for change in changes {

@@ -10,8 +10,8 @@ const PEER_FIELD: &str = "peer";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShortId([u8; SHORT_ID_BYTES]);
 
-impl From<&wire::PublicKey> for ShortId {
-    fn from(id: &wire::PublicKey) -> Self {
+impl From<&wire::WirePublicKey> for ShortId {
+    fn from(id: &wire::WirePublicKey) -> Self {
         let [first, second, third, fourth, fifth, ..] = *id.as_bytes();
         Self([first, second, third, fourth, fifth])
     }
@@ -19,7 +19,7 @@ impl From<&wire::PublicKey> for ShortId {
 
 impl From<EndpointId> for ShortId {
     fn from(id: EndpointId) -> Self {
-        Self::from(&wire::PublicKey::from(id))
+        Self::from(&wire::WirePublicKey::from(id))
     }
 }
 

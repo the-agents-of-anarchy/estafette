@@ -30,9 +30,9 @@ pub(crate) fn message_id_text(id: MessageId) -> String {
 
 /// The bytes of a card, host or owner key as they cross the wire, not yet judged a point of the curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct PublicKey([u8; PUBLIC_KEY_BYTES]);
+pub struct WirePublicKey([u8; PUBLIC_KEY_BYTES]);
 
-impl PublicKey {
+impl WirePublicKey {
     /// The key made of exactly these bytes.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; PUBLIC_KEY_BYTES]) -> Self {
@@ -46,7 +46,7 @@ impl PublicKey {
     }
 }
 
-impl From<iroh::PublicKey> for PublicKey {
+impl From<iroh::PublicKey> for WirePublicKey {
     fn from(key: iroh::PublicKey) -> Self {
         Self(*key.as_bytes())
     }
@@ -166,7 +166,7 @@ checked_as_decoded!(
     Vec<u8>,
     Mac,
     NetworkSecret,
-    PublicKey,
+    WirePublicKey,
     Nonce
 );
 
@@ -243,9 +243,9 @@ checked_as_decoded!(SignatureBytes);
 
 /// A relay URL within the relay URL length cap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RelayUrl(String);
+pub struct WireRelayUrl(String);
 
-impl RelayUrl {
+impl WireRelayUrl {
     /// The URL text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -253,7 +253,7 @@ impl RelayUrl {
     }
 }
 
-impl TryFrom<String> for RelayUrl {
+impl TryFrom<String> for WireRelayUrl {
     type Error = CodecError;
 
     fn try_from(url: String) -> Result<Self, CodecError> {
@@ -264,7 +264,7 @@ impl TryFrom<String> for RelayUrl {
     }
 }
 
-impl Checked for RelayUrl {
+impl Checked for WireRelayUrl {
     type Raw = String;
 
     fn check(raw: String) -> Result<Self, CodecError> {
@@ -275,7 +275,7 @@ impl Checked for RelayUrl {
 /// The relay URLs and direct socket addresses of an endpoint, within the caps of spec 3.6.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Addr {
-    relays: Vec<RelayUrl>,
+    relays: Vec<WireRelayUrl>,
     direct: Vec<SocketAddr>,
 }
 
@@ -307,7 +307,7 @@ impl Checked for Addr {
             relays: raw
                 .relays
                 .into_iter()
-                .map(RelayUrl::try_from)
+                .map(WireRelayUrl::try_from)
                 .collect::<Result<_, _>>()?,
             direct: raw.direct,
         })
@@ -331,7 +331,7 @@ impl Addr {
         Self {
             relays: relays
                 .into_iter()
-                .filter_map(|url| RelayUrl::try_from(url).ok())
+                .filter_map(|url| WireRelayUrl::try_from(url).ok())
                 .take(MAX_RELAY_URLS_PER_ADDR)
                 .collect(),
             direct: direct
@@ -344,7 +344,7 @@ impl Addr {
 
     /// The relay URLs, within the relay URL count cap.
     #[must_use]
-    pub fn relays(&self) -> &[RelayUrl] {
+    pub fn relays(&self) -> &[WireRelayUrl] {
         &self.relays
     }
 
@@ -431,7 +431,7 @@ wire_struct! {
     pub struct Message {
         pub v: Version,
         pub id: MessageId,
-        pub to: PublicKey,
+        pub to: WirePublicKey,
         pub handle: String,
         pub attached: bool,
         pub sent_at: u64,
@@ -529,7 +529,7 @@ wire_struct! {
     /// A signed gossip announcement that a card is present at an address.
     pub struct Presence {
         pub v: Version,
-        pub card: PublicKey,
+        pub card: WirePublicKey,
         pub handle: String,
         pub public: Vec<u8>,
         pub attached: bool,
@@ -544,7 +544,7 @@ wire_struct! {
     /// A signed gossip announcement that a card is leaving.
     pub struct Departure {
         pub v: Version,
-        pub card: PublicKey,
+        pub card: WirePublicKey,
         pub seq: u64,
         pub mac: Mac,
         pub sig: SignatureBytes,
@@ -555,8 +555,8 @@ wire_struct! {
     /// A signed gossip report that a reporter cannot reach a card.
     pub struct Unreachable {
         pub v: Version,
-        pub card: PublicKey,
-        pub reporter: PublicKey,
+        pub card: WirePublicKey,
+        pub reporter: WirePublicKey,
         pub ts: u64,
         pub mac: Mac,
         pub sig: SignatureBytes,
@@ -567,8 +567,8 @@ wire_struct! {
     /// A signed gossip record of a host the owner certified and of its relay.
     pub struct Infrastructure {
         pub v: Version,
-        pub host: PublicKey,
-        pub relay: RelayUrl,
+        pub host: WirePublicKey,
+        pub relay: WireRelayUrl,
         pub addr: Addr,
         pub ts: u64,
         pub cert: SignatureBytes,
@@ -581,7 +581,7 @@ wire_struct! {
     /// A signed gossip request that a card announce its presence.
     pub struct PresenceRequest {
         pub v: Version,
-        pub requester: PublicKey,
+        pub requester: WirePublicKey,
         pub seq: u64,
         pub mac: Mac,
         pub sig: SignatureBytes,
@@ -592,8 +592,8 @@ wire_struct! {
     /// A host's key and relay as an invitation names them.
     pub struct HostAddr {
         pub v: Version,
-        pub id: PublicKey,
-        pub relay: RelayUrl,
+        pub id: WirePublicKey,
+        pub relay: WireRelayUrl,
     }
 }
 
@@ -604,7 +604,7 @@ wire_struct_deriving! {
         pub v: Version,
         pub network: String,
         pub secret: NetworkSecret,
-        pub owner: PublicKey,
+        pub owner: WirePublicKey,
         pub hosts: Vec<HostAddr>,
     }
 }
@@ -814,7 +814,7 @@ mod tests {
 
         let addr = Addr::from_endpoint_report(reported.clone(), []);
 
-        let kept: Vec<&str> = addr.relays().iter().map(RelayUrl::as_str).collect();
+        let kept: Vec<&str> = addr.relays().iter().map(WireRelayUrl::as_str).collect();
         assert_eq!(
             kept,
             [
@@ -851,7 +851,7 @@ mod tests {
     fn spec_3_6_receiver_drops_a_structure_whose_addr_has_five_relay_urls() {
         let over_cap = Addr {
             relays: (0..=MAX_RELAY_URLS_PER_ADDR)
-                .map(|_| RelayUrl(relay_of_bytes(SHORT_RELAY_BYTES)))
+                .map(|_| WireRelayUrl(relay_of_bytes(SHORT_RELAY_BYTES)))
                 .collect(),
             direct: Vec::new(),
         };
@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn spec_3_6_receiver_drops_a_structure_with_a_relay_url_of_129_bytes() {
         let over_cap = Addr {
-            relays: vec![RelayUrl(relay_of_bytes(MAX_RELAY_URL_BYTES + 1))],
+            relays: vec![WireRelayUrl(relay_of_bytes(MAX_RELAY_URL_BYTES + 1))],
             direct: Vec::new(),
         };
 
@@ -898,7 +898,7 @@ mod tests {
         let oversized = HostAddr {
             v: Version::CURRENT,
             id: key_of(1),
-            relay: RelayUrl(relay_of_bytes(MAX_RELAY_URL_BYTES + 1)),
+            relay: WireRelayUrl(relay_of_bytes(MAX_RELAY_URL_BYTES + 1)),
         };
 
         assert_eq!(
@@ -919,7 +919,7 @@ mod tests {
             hosts: vec![HostAddr {
                 v: Version(UNSUPPORTED_VERSION),
                 id: key_of(3),
-                relay: RelayUrl(relay_of_bytes(SHORT_RELAY_BYTES)),
+                relay: WireRelayUrl(relay_of_bytes(SHORT_RELAY_BYTES)),
             }],
         };
 
@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn spec_3_6_no_deserialize_path_yields_a_version_relay_url_or_addr_outside_the_caps() {
         <Version as NotDeserialize<_>>::confirm();
-        <RelayUrl as NotDeserialize<_>>::confirm();
+        <WireRelayUrl as NotDeserialize<_>>::confirm();
         <Addr as NotDeserialize<_>>::confirm();
     }
 
@@ -1159,8 +1159,8 @@ mod tests {
         Mac::from_bytes([byte; MAC_LEN])
     }
 
-    fn key_of(byte: u8) -> PublicKey {
-        PublicKey::from_bytes([byte; PUBLIC_KEY_BYTES])
+    fn key_of(byte: u8) -> WirePublicKey {
+        WirePublicKey::from_bytes([byte; PUBLIC_KEY_BYTES])
     }
 
     fn secret_of(byte: u8) -> NetworkSecret {
@@ -1404,7 +1404,7 @@ mod tests {
         let infrastructure = Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
             host: key_of(PINNED_KEY_BYTE),
-            relay: RelayUrl("r".to_owned()),
+            relay: WireRelayUrl("r".to_owned()),
             addr: Addr::from_endpoint_report([], []),
             ts: u64::from(PINNED_SEQ),
             cert: SignatureBytes([PINNED_CERTIFICATE_BYTE; SIGNATURE_BYTES]),
@@ -1447,7 +1447,7 @@ mod tests {
         let host = HostAddr {
             v: Version::CURRENT,
             id: key_of(PINNED_KEY_BYTE),
-            relay: RelayUrl("r".to_owned()),
+            relay: WireRelayUrl("r".to_owned()),
         };
         let invitation = Invitation {
             v: Version::CURRENT,
@@ -1501,8 +1501,8 @@ mod tests {
             Mac::from_bytes(self.array())
         }
 
-        fn public_key(&mut self) -> PublicKey {
-            PublicKey::from_bytes(self.array())
+        fn public_key(&mut self) -> WirePublicKey {
+            WirePublicKey::from_bytes(self.array())
         }
 
         fn secret(&mut self) -> NetworkSecret {
@@ -1532,8 +1532,8 @@ mod tests {
             (0..length).map(|_| self.array::<1>()[0]).collect()
         }
 
-        fn relay(&mut self) -> RelayUrl {
-            RelayUrl(relay_of_bytes(
+        fn relay(&mut self) -> WireRelayUrl {
+            WireRelayUrl(relay_of_bytes(
                 self.below(NonZeroUsize::MIN.saturating_add(MAX_RELAY_URL_BYTES)),
             ))
         }

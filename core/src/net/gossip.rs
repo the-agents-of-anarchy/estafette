@@ -197,7 +197,8 @@ pub(crate) mod tests {
         unexpectedly_found_within,
     };
     use crate::wire::{
-        self, Addr, Departure, Infrastructure, Presence, RelayUrl, SignatureBytes, Version, encode,
+        self, Addr, Departure, Infrastructure, Presence, SignatureBytes, Version, WireRelayUrl,
+        encode,
     };
     use iroh::Signature;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
@@ -357,7 +358,7 @@ pub(crate) mod tests {
     fn presence_of(seed: u8, handle: &str, seq: u64) -> Payload {
         Payload::Presence(Presence {
             v: Version::CURRENT,
-            card: wire::PublicKey::from(secret_key(seed).public()),
+            card: wire::WirePublicKey::from(secret_key(seed).public()),
             handle: handle.to_owned(),
             public: b"{}".to_vec(),
             attached: true,
@@ -378,7 +379,7 @@ pub(crate) mod tests {
     fn forged_departure(signature: SignatureBytes, mac_of: impl Fn(&[u8]) -> Mac) -> Vec<u8> {
         let unsealed = Departure {
             v: Version::CURRENT,
-            card: wire::PublicKey::from(secret_key(FIRST_SEED).public()),
+            card: wire::WirePublicKey::from(secret_key(FIRST_SEED).public()),
             seq: FORGED_DEPARTURE_SEQ,
             mac: ZERO_MAC,
             sig: signature,
@@ -390,8 +391,8 @@ pub(crate) mod tests {
     fn uncertified_infrastructure() -> Payload {
         Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
-            host: wire::PublicKey::from(secret_key(HOST_SEED).public()),
-            relay: RelayUrl::try_from(HOST_RELAY.to_owned()).unwrap(),
+            host: wire::WirePublicKey::from(secret_key(HOST_SEED).public()),
+            relay: WireRelayUrl::try_from(HOST_RELAY.to_owned()).unwrap(),
             addr: Addr::from_endpoint_report([HOST_RELAY.to_owned()], std::iter::empty()),
             ts: UNCERTIFIED_RECORD_TS,
             cert: SignatureBytes(
@@ -461,7 +462,7 @@ pub(crate) mod tests {
         PayloadRefusal {
             facts: Some(PayloadFacts {
                 kind: SignedPayloadKind::Departure,
-                signer: wire::PublicKey::from(secret_key(FIRST_SEED).public()),
+                signer: wire::WirePublicKey::from(secret_key(FIRST_SEED).public()),
                 stamp: PayloadStamp::Seq(FORGED_DEPARTURE_SEQ),
             }),
             rule,
@@ -514,7 +515,7 @@ pub(crate) mod tests {
         });
         assert_eq!(
             presence_in(arrived.remove(0)).card,
-            wire::PublicKey::from(secret_key(SECOND_SEED).public())
+            wire::WirePublicKey::from(secret_key(SECOND_SEED).public())
         );
     }
 
@@ -538,7 +539,7 @@ pub(crate) mod tests {
             &secret_key(FIRST_SEED),
             Payload::Departure(Departure {
                 v: Version::CURRENT,
-                card: wire::PublicKey::from(secret_key(FIRST_SEED).public()),
+                card: wire::WirePublicKey::from(secret_key(FIRST_SEED).public()),
                 seq: FORGED_DEPARTURE_SEQ,
                 mac: ZERO_MAC,
                 sig: SignatureBytes([0; 64]),
@@ -569,7 +570,7 @@ pub(crate) mod tests {
             PayloadRefusal {
                 facts: Some(PayloadFacts {
                     kind: SignedPayloadKind::Infrastructure,
-                    signer: wire::PublicKey::from(secret_key(HOST_SEED).public()),
+                    signer: wire::WirePublicKey::from(secret_key(HOST_SEED).public()),
                     stamp: PayloadStamp::Ts(UNCERTIFIED_RECORD_TS),
                 }),
                 rule: PayloadDropRule::HostNotCertified,
@@ -804,7 +805,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             presence.card,
-            wire::PublicKey::from(secret_key(SECOND_SEED).public())
+            wire::WirePublicKey::from(secret_key(SECOND_SEED).public())
         );
         assert_eq!(presence.handle, "bob");
         assert_eq!(presence.seq, 7);

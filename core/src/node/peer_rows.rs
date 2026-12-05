@@ -75,7 +75,7 @@ impl AdmittedByTheTable for Unreachable {
 impl PeerRows {
     /// An empty table for the node of `own_card`, closing connections through the register of the endpoint it runs on and recording each row's decision to `report`.
     pub(crate) fn new(
-        own_card: wire::PublicKey,
+        own_card: wire::WirePublicKey,
         held_connections: HeldConnections,
         report: RunRecord,
     ) -> Self {
@@ -196,13 +196,13 @@ impl PeerRows {
     #[must_use]
     pub(crate) fn take_neighbor_up(&self, node: EndpointId, now_ms: u64) -> Vec<Effect> {
         self.table()
-            .neighbor_up(wire::PublicKey::from(node), now_ms)
+            .neighbor_up(wire::WirePublicKey::from(node), now_ms)
     }
 
     /// Applies a gossip report of a lost neighbor, returning the Probe it calls for (spec 3.8).
     #[must_use]
     pub(crate) fn take_neighbor_down(&self, node: EndpointId, now_ms: u64) -> Vec<Effect> {
-        self.change(|table| table.neighbor_down(wire::PublicKey::from(node), now_ms))
+        self.change(|table| table.neighbor_down(wire::WirePublicKey::from(node), now_ms))
     }
 
     /// Applies the answer to a direct request this node sent: an `IntroduceAck` as an introduction that spares the connection it came on, a failure as a failed contact, an acknowledged Probe as a contact that succeeded (spec 3.8).

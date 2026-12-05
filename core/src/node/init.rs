@@ -39,7 +39,7 @@ pub(super) enum Init {
 /// What init holds until it assigns the handle: where the handle goes, and each card this node would have introduced itself to meanwhile, once, in the order first asked.
 pub(super) struct PendingHandle {
     assigned: oneshot::Sender<LocalHandle>,
-    held_introduces: Vec<wire::PublicKey>,
+    held_introduces: Vec<wire::WirePublicKey>,
 }
 
 impl PendingHandle {
@@ -52,7 +52,7 @@ impl PendingHandle {
     }
 
     /// The sender of the handle and the cards to introduce this node to, once, in the order first asked.
-    pub(super) fn into_parts(self) -> (oneshot::Sender<LocalHandle>, Vec<wire::PublicKey>) {
+    pub(super) fn into_parts(self) -> (oneshot::Sender<LocalHandle>, Vec<wire::WirePublicKey>) {
         (self.assigned, self.held_introduces)
     }
 }
@@ -104,8 +104,8 @@ impl Init {
     /// Holds an Introduce to the card while the handle is unassigned, a card already held not held again, returning the card to introduce this node to now once it is assigned.
     pub(super) fn introduce_now_or_hold(
         &mut self,
-        card: wire::PublicKey,
-    ) -> Option<wire::PublicKey> {
+        card: wire::WirePublicKey,
+    ) -> Option<wire::WirePublicKey> {
         match self {
             Self::AwaitingJoin(pending) | Self::ObserverWait { pending, .. } => {
                 if !pending.held_introduces.contains(&card) {

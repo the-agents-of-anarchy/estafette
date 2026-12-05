@@ -732,8 +732,10 @@ mod tests {
         record(GossipEvent::TopicJoined.into());
         record(ProcessEvent::ClockBeforeUnixEpoch.into());
         record(
-            GossipEvent::NeighborUp(ShortId::from(&crate::wire::PublicKey::from_bytes([1; 32])))
-                .into(),
+            GossipEvent::NeighborUp(ShortId::from(&crate::wire::WirePublicKey::from_bytes(
+                [1; 32],
+            )))
+            .into(),
         );
         record(GossipEvent::TopicJoined.into());
 

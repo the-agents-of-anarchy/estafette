@@ -123,7 +123,7 @@ impl RequestSeqs {
 /// The highest seq heard from each node that asked for Presence within the announcement max age.
 #[derive(Default)]
 pub(super) struct HeardPresenceRequests {
-    highest_seq: BTreeMap<wire::PublicKey, u64>,
+    highest_seq: BTreeMap<wire::WirePublicKey, u64>,
 }
 
 impl HeardPresenceRequests {
