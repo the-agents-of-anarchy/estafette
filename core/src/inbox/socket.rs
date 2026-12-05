@@ -440,13 +440,15 @@ mod tests {
     use super::*;
     use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
-    use crate::event::{Event, EventFields};
+    use crate::event::Event;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
+    use crate::test_waits::RecordedEvent;
     use serde_json::Value;
     use std::ffi::OsString;
     use tokio::sync::mpsc;
 
     const OWN_PROCESS_ID: u32 = 4_242;
+    const DEAD_PROCESS_ID: u32 = 7_001;
     const READ_DEADLINE: Duration = Duration::from_secs(5);
 
     struct RunningProcesses(Vec<u32>);
@@ -725,12 +727,11 @@ mod tests {
 
     #[tokio::test]
     async fn spec_3_3_start_removes_sockets_of_dead_processes_and_keeps_live_ones() {
-        const DEAD: u32 = 7_001;
         const LIVE: u32 = 7_002;
         let directories = scratch_directories("stale");
         let own = directories.inbox_socket_file(OWN_PROCESS_ID);
         let runtime = own.parent().unwrap().to_path_buf();
-        let dead = directories.inbox_socket_file(DEAD);
+        let dead = directories.inbox_socket_file(DEAD_PROCESS_ID);
         let live = directories.inbox_socket_file(LIVE);
         let unrelated = [
             runtime.join("notes.txt"),
@@ -769,9 +770,8 @@ mod tests {
     #[tokio::test]
     async fn spec_3_3_start_goes_on_and_binds_when_another_start_already_removed_the_stale_socket()
     {
-        const DEAD: u32 = 7_001;
         let directories = scratch_directories("stale-gone");
-        let dead = directories.inbox_socket_file(DEAD);
+        let dead = directories.inbox_socket_file(DEAD_PROCESS_ID);
         fs::write(&dead, b"").unwrap();
         let table = TableWhoseQueryLetsAnotherStartRemoveTheSocket {
             socket_removed_by_the_other_start: dead.clone(),
@@ -792,10 +792,9 @@ mod tests {
 
     #[tokio::test]
     async fn spec_3_3_start_refuses_with_the_clear_failure_when_a_stale_socket_cannot_be_removed() {
-        const DEAD: u32 = 7_001;
         let directories = scratch_directories("stale-dir");
         let runtime = directories.runtime_directory().to_path_buf();
-        let unremovable = directories.inbox_socket_file(DEAD);
+        let unremovable = directories.inbox_socket_file(DEAD_PROCESS_ID);
         fs::create_dir(&unremovable).unwrap();
         let refusal = InboxSocket::start(
             &directories,
@@ -835,6 +834,12 @@ mod tests {
         let directories = scratch_directories("accept-failure");
         let socket_path = directories.inbox_socket_file(OWN_PROCESS_ID);
         let (recorded, mut received) = mpsc::unbounded_channel();
+        let (deadlines_asked_for, _deadlines) = mpsc::unbounded_channel();
+        let clock = ClockHeldByTheTest {
+            reading: tokio::time::Instant::now(),
+            deadlines_asked_for,
+            reached: Arc::new(tokio::sync::Semaphore::new(FAILURES_SEEN - 1)),
+        };
         let _socket = InboxSocket::serving(
             socket_path,
             FailingAcceptor(io::ErrorKind::OutOfMemory),
@@ -843,7 +848,7 @@ mod tests {
                     recorded.send(failure.kind()).unwrap_or_default();
                 }
             }),
-            Arc::new(RuntimeClock),
+            Arc::new(clock),
         );
 
         let kinds = tokio::time::timeout(READ_DEADLINE, async {
@@ -937,8 +942,6 @@ mod tests {
         );
     }
 
-    type RecordedEvent = (&'static str, EventFields);
-
     /// A sink handing each inbox event's name and fields to the receiver, and that receiver.
     fn recording_events() -> (
         impl Fn(InboxEvent) + Send + Sync + 'static,
@@ -954,10 +957,7 @@ mod tests {
 
     /// The next inbox event recorded, failing when none is recorded within the read deadline.
     async fn next_recorded(received: &mut mpsc::UnboundedReceiver<RecordedEvent>) -> RecordedEvent {
-        tokio::time::timeout(READ_DEADLINE, received.recv())
-            .await
-            .unwrap_or_else(|_elapsed| panic!("no inbox event within {READ_DEADLINE:?}"))
-            .unwrap()
+        next_within_deadline(received, "an inbox event").await
     }
 
     const FIRST_MESSAGE_ID: &str = "0193a5d2-7c41-7e0a-9b3f-4d5e6f708192";
