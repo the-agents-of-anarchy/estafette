@@ -880,11 +880,14 @@ mod tests {
         Addr::from_endpoint_report([], [ADDRESS_ONLY_THE_REFUSED_ACK_CARRIES])
     }
 
-    /// The direct addresses the member's lookup holds for the seed's card, none for a missing entry.
+    /// The direct addresses the member's lookup holds for the seed's card, failing the test when the lookup holds no entry for it.
     async fn direct_addresses_the_lookup_holds(member: &Member, seed: u8) -> Vec<SocketAddr> {
         lookup_entry(&member.endpoint, seed)
             .await
-            .map_or_else(Vec::new, |entry| entry.ip_addrs().copied().collect())
+            .unwrap_or_else(|| panic!("the lookup holds no entry for the card of seed {seed}"))
+            .ip_addrs()
+            .copied()
+            .collect()
     }
 
     #[tokio::test]
