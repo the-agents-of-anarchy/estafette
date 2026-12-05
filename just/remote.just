@@ -339,9 +339,12 @@ merge-events directory:
     #!/usr/bin/env -S python3 -I
     import json
     import pathlib
+    import re
     import sys
 
-    KNOWN_FORMAT_VERSION = 2
+    FORMAT_VERSION_DECLARATION = re.compile(r"pub const FORMAT_VERSION: u64 = (\d+);")
+    TRACE_PACKAGE_SOURCE = pathlib.Path("{{ justfile_directory() }}/core/trace/src/lib.rs")
+    KNOWN_FORMAT_VERSION = int(FORMAT_VERSION_DECLARATION.search(TRACE_PACKAGE_SOURCE.read_text()).group(1))
     EVENTS_FILE_ENDINGS = (".events.jsonl", ".events.jsonl.1")
 
     def whole_lines(events_file):
