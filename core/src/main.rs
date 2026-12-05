@@ -1114,6 +1114,7 @@ mod seeded_draws;
 mod tests {
     use std::collections::BTreeSet;
     use std::ffi::OsStr;
+    use std::num::NonZeroU64;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -1369,10 +1370,10 @@ mod tests {
     }
 
     const PROPERTY_CASES: u64 = 200;
-    const MAXIMUM_STEPS: u64 = 20;
-    const MAXIMUM_HELD_BYTES: u64 = 40;
-    const MILLISECONDS_RANGE: u64 = 4_000_000_000_000;
-    const SIDES_OF_THE_EPOCH: u64 = 2;
+    const MAXIMUM_STEPS: NonZeroU64 = NonZeroU64::new(20).unwrap();
+    const MAXIMUM_HELD_BYTES: NonZeroU64 = NonZeroU64::new(40).unwrap();
+    const MILLISECONDS_RANGE: NonZeroU64 = NonZeroU64::new(4_000_000_000_000).unwrap();
+    const SIDES_OF_THE_EPOCH: NonZeroU64 = NonZeroU64::new(2).unwrap();
 
     fn held_bytes(draws: &mut Draws) -> Vec<u8> {
         (0..draws.below(MAXIMUM_HELD_BYTES))

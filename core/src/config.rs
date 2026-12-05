@@ -627,6 +627,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs;
     use std::fs::Permissions;
+    use std::num::NonZeroU64;
     use std::os::unix::fs::PermissionsExt;
 
     const NOW_SECONDS: u64 = 1_800_000_000;
@@ -714,7 +715,7 @@ mod tests {
     }
 
     const RELAY_OF_LARGER_TS_CASES: u64 = 60;
-    const DRAWN_TS_VALUES: u64 = 4;
+    const DRAWN_TS_VALUES: NonZeroU64 = NonZeroU64::new(4).unwrap();
     const FILE_RELAY: &str = "https://file/";
     const HELD_RELAY: &str = "https://held/";
 

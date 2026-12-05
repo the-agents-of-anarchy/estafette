@@ -1132,6 +1132,7 @@ mod events_tests;
 pub(super) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsString;
+    use std::num::NonZeroU64;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -2852,11 +2853,13 @@ pub(super) mod tests {
         FROM_OWN_CARD_RULE,
     ];
     const KINDS: [&str; 2] = [PRESENCE_KIND, DEPARTURE_KIND];
+    const SIGNER_SEED_VALUES: NonZeroU64 = NonZeroU64::new(256).unwrap();
+    const SEQ_VALUES: NonZeroU64 = NonZeroU64::new(1 << 32).unwrap();
 
     /// A signer seed and a seq that differ, both drawn from the case's draws.
     fn drawn_signer_seed_and_seq(draws: &mut Draws) -> (u8, u64) {
-        let signer_seed = u8::try_from(draws.below(256)).unwrap();
-        let seq = draws.below(1 << 32).saturating_add(256);
+        let signer_seed = u8::try_from(draws.below(SIGNER_SEED_VALUES)).unwrap();
+        let seq = draws.below(SEQ_VALUES).saturating_add(256);
         (signer_seed, seq)
     }
 
@@ -2865,8 +2868,8 @@ pub(super) mod tests {
         for case in 0..PINNED_TEXT_CASES {
             let mut draws = Draws::seeded(case);
             let (signer_seed, seq) = drawn_signer_seed_and_seq(&mut draws);
-            let kind = KINDS[usize::try_from(draws.below(2)).unwrap()];
-            let rule = RULES[usize::try_from(draws.below(3)).unwrap()];
+            let kind = draws.pick(&KINDS);
+            let rule = draws.pick(&RULES);
             let (record, mut recorded) = recorded_events();
             drop(record);
 
@@ -2890,7 +2893,7 @@ pub(super) mod tests {
         for case in 0..PINNED_TEXT_CASES {
             let mut draws = Draws::seeded(case);
             let (signer_seed, seq) = drawn_signer_seed_and_seq(&mut draws);
-            let kind = KINDS[usize::try_from(draws.below(2)).unwrap()];
+            let kind = draws.pick(&KINDS);
             let (record, mut recorded) = recorded_events();
             drop(record);
 
@@ -3969,11 +3972,12 @@ pub(super) mod tests {
         "https://relay-c.estafette.invalid/",
     ];
     const DIRECT_POOL: [&str; 2] = ["192.0.2.1:4433", "198.51.100.2:4433"];
-    pub(in crate::node) const LARGEST_STEP_MS: u64 = 700;
+    pub(in crate::node) const LARGEST_STEP_MS: NonZeroU64 = NonZeroU64::new(700).unwrap();
+    const STEPS_UNTIL_NOW: NonZeroU64 = NonZeroU64::new(3 * LARGEST_STEP_MS.get() + 1).unwrap();
 
     fn drawn_addr(draws: &mut Draws) -> Addr {
-        let relay = RELAY_POOL[usize::try_from(draws.below(3)).unwrap()];
-        let direct = DIRECT_POOL[usize::try_from(draws.below(2)).unwrap()];
+        let relay = draws.pick(&RELAY_POOL);
+        let direct = draws.pick(&DIRECT_POOL);
         Addr::from_endpoint_report([relay.to_owned()], [direct.parse().unwrap()])
     }
 
@@ -3993,7 +3997,7 @@ pub(super) mod tests {
             let announced_at = origin + Duration::from_millis(draws.below(LARGEST_STEP_MS));
             announcer.record(1, last_announced_addr.clone(), announced_at);
             let current = drawn_addr(&mut draws);
-            let now = announced_at + Duration::from_millis(draws.below(3 * LARGEST_STEP_MS + 1));
+            let now = announced_at + Duration::from_millis(draws.below(STEPS_UNTIL_NOW));
             let interval_over = announced_at + SPEC_REANNOUNCE_INTERVAL;
 
             let step = announcer.reannounce_step(&current, now);
@@ -4627,7 +4631,7 @@ pub(super) mod tests {
         for case in 0..RELAY_REMOVAL_CASES {
             let mut draws = crate::seeded_draws::Draws::seeded(case);
             let host_count = 2 + draws.below(RELAY_REMOVAL_EXTRA_HOSTS);
-            let first_removed = draws.below(host_count);
+            let first_removed = draws.below(NonZeroU64::new(host_count).unwrap());
             let owned: Vec<(u8, String)> = (0..host_count)
                 .map(|index| {
                     (
@@ -4699,7 +4703,7 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     const RELAY_REMOVAL_CASES: u64 = 8;
     #[cfg(feature = "relay")]
-    const RELAY_REMOVAL_EXTRA_HOSTS: u64 = 3;
+    const RELAY_REMOVAL_EXTRA_HOSTS: NonZeroU64 = NonZeroU64::new(3).unwrap();
     #[cfg(feature = "relay")]
     const RELAY_REMOVAL_FIRST_HOST_SEED: u8 = 100;
     #[cfg(feature = "relay")]

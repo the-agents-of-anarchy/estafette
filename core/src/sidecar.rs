@@ -336,6 +336,7 @@ mod tests {
     use data_encoding::HEXLOWER;
     use std::cell::RefCell;
     use std::future::Future;
+    use std::num::NonZeroU64;
     use std::path::PathBuf;
 
     const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
@@ -884,7 +885,7 @@ mod tests {
     const CARD_WRITE_FAILURE_TEST_PATH: &str = "sidecar::tests::a_card_write_that_fails_part_way_leaves_nothing_at_its_final_name_for_any_oversized_text_spec_3_5";
     const SIZE_LIMITED_CHILD_SCRIPT: &str = "ulimit -f 1; trap '' XFSZ; exec \"$0\" --exact \"$1\"";
     const SMALLEST_OVERSIZED_HANDLE_BYTES: u64 = 4096;
-    const OVERSIZED_HANDLE_BYTES_SPREAD: u64 = 1_000_000;
+    const OVERSIZED_HANDLE_BYTES_SPREAD: NonZeroU64 = NonZeroU64::new(1_000_000).unwrap();
     const OVERSIZED_HANDLE_CASES: u64 = 8;
     const CHILD_RAN_FILE: &str = "child-ran";
 
@@ -955,8 +956,8 @@ mod tests {
         io::ErrorKind::TimedOut,
         io::ErrorKind::Other,
     ];
-    const ALPHABET_LETTERS: u64 = 26;
-    const LONGEST_HANDLE_LETTERS: u64 = 32;
+    const ALPHABET_LETTERS: NonZeroU64 = NonZeroU64::new(26).unwrap();
+    const LONGEST_HANDLE_LETTERS: NonZeroU64 = NonZeroU64::new(32).unwrap();
 
     fn handle_drawn_by(draws: &mut Draws) -> Handle {
         let letters = draws.below(LONGEST_HANDLE_LETTERS).saturating_add(1);
@@ -977,10 +978,7 @@ mod tests {
         for case in 0..LEFTOVER_REMOVAL_CASES {
             let mut draws = Draws::seeded(case);
             let handle = handle_drawn_by(&mut draws);
-            let failure_kind = LEFTOVER_REMOVAL_FAILURE_KINDS[usize::try_from(
-                draws.below(u64::try_from(LEFTOVER_REMOVAL_FAILURE_KINDS.len()).unwrap()),
-            )
-            .unwrap()];
+            let failure_kind = draws.pick(&LEFTOVER_REMOVAL_FAILURE_KINDS);
             let removal_reason = format!("removal refused in case {case}");
             let directory = fresh_directory(&format!("create_card_leftover_{case}"));
             let card = directory.join("s.yaml");
@@ -1034,10 +1032,7 @@ mod tests {
         for case in 0..LEFTOVER_REMOVAL_CASES {
             let mut draws = Draws::seeded(case);
             let handle = handle_drawn_by(&mut draws);
-            let failure_kind = LEFTOVER_REMOVAL_FAILURE_KINDS[usize::try_from(
-                draws.below(u64::try_from(LEFTOVER_REMOVAL_FAILURE_KINDS.len()).unwrap()),
-            )
-            .unwrap()];
+            let failure_kind = draws.pick(&LEFTOVER_REMOVAL_FAILURE_KINDS);
             let removal_reason = format!("sidecar removal refused in case {case}");
             let directory = fresh_directory(&format!("create_card_orphaned_sidecar_{case}"));
             let card = directory.join("no-such-directory").join("t.yaml");

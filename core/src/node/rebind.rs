@@ -458,6 +458,7 @@ fn without_relays(address: EndpointAddr, down: &BTreeSet<RelayUrl>) -> EndpointA
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::num::NonZeroU64;
     use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
@@ -516,12 +517,12 @@ mod tests {
     const SPEC_MEMBER_JOIN_INTERVAL: Duration = Duration::from_millis(3000);
     const SPEC_MEMBER_JOIN_TRIES: u32 = 10;
     const SPEC_TEST_24_RUN: Duration = Duration::from_secs(180);
-    const LONGEST_PAYLOAD_GAP_MS: u64 = 5000;
-    const LONGEST_DRAWN_MS: u64 = 60_000;
-    const LONGEST_ASK_LATENESS_MS: u64 = 700;
+    const LONGEST_PAYLOAD_GAP_MS: NonZeroU64 = NonZeroU64::new(5000).unwrap();
+    const LONGEST_DRAWN_MS: NonZeroU64 = NonZeroU64::new(60_000).unwrap();
+    const LONGEST_ASK_LATENESS_MS: NonZeroU64 = NonZeroU64::new(700).unwrap();
     const PROPERTY_CASES: u64 = 500;
     const STEPS_PER_CASE: u64 = 40;
-    const SCHEDULE_EVENT_KINDS: u64 = 3;
+    const SCHEDULE_EVENT_KINDS: NonZeroU64 = NonZeroU64::new(3).unwrap();
     const FROZEN_CLOCK_MS: u64 = 1_800_000_000_000;
     const LIVE_HOST_SEED: u8 = 93;
     const DEAD_HOST_SEED: u8 = 94;

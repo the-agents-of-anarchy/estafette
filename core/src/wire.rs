@@ -655,6 +655,7 @@ const fn is_past_wire_limit(bytes: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv6Addr};
+    use std::num::{NonZeroU64, NonZeroUsize};
 
     use super::*;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
@@ -690,10 +691,10 @@ mod tests {
         + ZERO_VARINT_BYTES
         + MAC_LEN
         + SIGNATURE_BYTES;
-    const FLAG_VALUES: usize = 2;
+    const FLAG_VALUES: NonZeroUsize = NonZeroUsize::new(2).unwrap();
     const ROUND_TRIP_BODY_CAP_CHARACTERS: usize = 200;
     const ROUND_TRIP_PUBLIC_CAP_BYTES: usize = 300;
-    const ROUND_TRIP_HOSTS_CAP: usize = 4;
+    const ROUND_TRIP_HOSTS_CAP: NonZeroUsize = NonZeroUsize::new(4).unwrap();
     const ROUND_TRIP_NETWORK_NAME_CAP_CHARACTERS: usize = 40;
     const LINK_LOCAL_FIRST_SEGMENT: u16 = 0xfe80;
     const LINK_LOCAL_LAST_SEGMENT: u16 = 0xfebf;
@@ -1485,11 +1486,11 @@ mod tests {
         }
 
         fn next_word(&mut self) -> u64 {
-            self.0.below(u64::MAX)
+            self.0.below(NonZeroU64::MAX)
         }
 
-        fn below(&mut self, bound: usize) -> usize {
-            usize::try_from(self.0.below(u64::try_from(bound).unwrap())).unwrap()
+        fn below(&mut self, bound: NonZeroUsize) -> usize {
+            self.0.usize_below(bound)
         }
 
         fn flag(&mut self) -> bool {
@@ -1518,10 +1519,8 @@ mod tests {
 
         fn text(&mut self, longest: usize) -> String {
             const GLYPHS: [char; 5] = ['a', 'Z', 'é', '語', '🦀'];
-            let length = self.below(longest.saturating_add(1));
-            (0..length)
-                .map(|_| GLYPHS[self.below(GLYPHS.len())])
-                .collect()
+            let length = self.below(NonZeroUsize::MIN.saturating_add(longest));
+            (0..length).map(|_| self.0.pick(&GLYPHS)).collect()
         }
 
         fn maybe_text(&mut self) -> Option<String> {
@@ -1529,12 +1528,14 @@ mod tests {
         }
 
         fn blob(&mut self, longest: usize) -> Vec<u8> {
-            let length = self.below(longest.saturating_add(1));
+            let length = self.below(NonZeroUsize::MIN.saturating_add(longest));
             (0..length).map(|_| self.array::<1>()[0]).collect()
         }
 
         fn relay(&mut self) -> RelayUrl {
-            RelayUrl(relay_of_bytes(self.below(MAX_RELAY_URL_BYTES + 1)))
+            RelayUrl(relay_of_bytes(
+                self.below(NonZeroUsize::MIN.saturating_add(MAX_RELAY_URL_BYTES)),
+            ))
         }
 
         fn socket_addr(&mut self) -> SocketAddr {
@@ -1547,8 +1548,9 @@ mod tests {
         }
 
         fn addr(&mut self) -> Addr {
-            let relay_count = self.below(MAX_RELAY_URLS_PER_ADDR + 1);
-            let direct_count = self.below(MAX_DIRECT_ADDRS_PER_ADDR + 1);
+            let relay_count = self.below(NonZeroUsize::MIN.saturating_add(MAX_RELAY_URLS_PER_ADDR));
+            let direct_count =
+                self.below(NonZeroUsize::MIN.saturating_add(MAX_DIRECT_ADDRS_PER_ADDR));
             Addr {
                 relays: (0..relay_count).map(|_| self.relay()).collect(),
                 direct: (0..direct_count).map(|_| self.socket_addr()).collect(),

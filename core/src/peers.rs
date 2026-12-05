@@ -880,6 +880,7 @@ mod tests {
         Departure, Introduce, IntroduceAck, Message, MessageId, Presence, SignatureBytes,
         Unreachable, Version,
     };
+    use std::num::NonZeroU64;
 
     const SPEC_ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
     const SPEC_GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
@@ -2171,11 +2172,11 @@ mod tests {
 
     const PROPERTY_CASES: u64 = 2000;
     const EVENTS_PER_CASE: u64 = 24;
-    const LARGEST_CLOCK_STEP_MS: u64 = 8_000;
-    const SEQ_SPREAD_BELOW_NOW_MS: u64 = 400_000;
-    const SEQ_SPREAD_MS: u64 = 500_000;
-    const DEPARTURE_ODDS_AGAINST: u64 = 4;
-    const REPLAY_OF_HIGHEST_ODDS_AGAINST: u64 = 5;
+    const LARGEST_CLOCK_STEP_MS: NonZeroU64 = NonZeroU64::new(8_000).unwrap();
+    const SEQ_SPREAD_BELOW_NOW_MS: NonZeroU64 = NonZeroU64::new(400_000).unwrap();
+    const SEQ_SPREAD_MS: NonZeroU64 = NonZeroU64::new(500_000).unwrap();
+    const DEPARTURE_ODDS_AGAINST: NonZeroU64 = NonZeroU64::new(4).unwrap();
+    const REPLAY_OF_HIGHEST_ODDS_AGAINST: NonZeroU64 = NonZeroU64::new(5).unwrap();
 
     #[test]
     fn a_presence_is_accepted_exactly_when_its_seq_tops_every_accepted_seq_and_the_max_age_spec_3_8()
@@ -2189,7 +2190,7 @@ mod tests {
             for _ in 0..EVENTS_PER_CASE {
                 now_ms = now_ms.saturating_add(draws.below(LARGEST_CLOCK_STEP_MS));
                 let fresh_seq = now_ms
-                    .saturating_sub(SEQ_SPREAD_BELOW_NOW_MS)
+                    .saturating_sub(SEQ_SPREAD_BELOW_NOW_MS.get())
                     .saturating_add(draws.below(SEQ_SPREAD_MS));
                 let seq = highest_accepted
                     .filter(|_| draws.below(REPLAY_OF_HIGHEST_ODDS_AGAINST) == 0)
@@ -2369,10 +2370,10 @@ mod tests {
 
     const OPERATION_CASES: u64 = 300;
     const OPERATIONS_PER_CASE: u64 = 16;
-    const OPERATION_KINDS: u64 = 9;
+    const OPERATION_KINDS: NonZeroU64 = NonZeroU64::new(9).unwrap();
     const CARDS_OPERATED_ON: [PublicKey; 3] = [PEER_CARD, FIRST_MEMBER_CARD, SECOND_MEMBER_CARD];
     const HANDLES_REQUESTED: [&str; 2] = [PEER_HANDLE, SECOND_HANDLE];
-    const GONE_RETENTION_STEP_ODDS_AGAINST: u64 = 6;
+    const GONE_RETENTION_STEP_ODDS_AGAINST: NonZeroU64 = NonZeroU64::new(6).unwrap();
 
     type EntryWords =
         std::collections::HashMap<PublicKey, (LocalHandle, std::mem::Discriminant<Status>)>;
@@ -2416,10 +2417,6 @@ mod tests {
             .collect()
     }
 
-    fn drawn_from<T: Copy>(pool: &[T], draws: &mut Draws) -> T {
-        pool[usize::try_from(draws.below(u64::try_from(pool.len()).unwrap())).unwrap()]
-    }
-
     #[test]
     fn observability_decision_9_the_changes_of_every_operation_replay_into_the_table_it_leaves() {
         for case in 0..OPERATION_CASES {
@@ -2434,8 +2431,8 @@ mod tests {
                     draws.below(LARGEST_CLOCK_STEP_MS)
                 };
                 now_ms = now_ms.saturating_add(clock_step);
-                let card = drawn_from(&CARDS_OPERATED_ON, &mut draws);
-                let handle = drawn_from(&HANDLES_REQUESTED, &mut draws);
+                let card = draws.pick(&CARDS_OPERATED_ON);
+                let handle = draws.pick(&HANDLES_REQUESTED);
                 let stamp = now_ms.saturating_sub(draws.below(SEQ_SPREAD_BELOW_NOW_MS));
                 let changes = match draws.below(OPERATION_KINDS) {
                     0 => {

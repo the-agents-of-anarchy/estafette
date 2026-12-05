@@ -713,6 +713,7 @@ impl CounterSnapshot {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::num::{NonZeroU32, NonZeroU64};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::time::{Duration, Instant};
@@ -1055,8 +1056,9 @@ pub(crate) mod tests {
     async fn spec_3_8_a_wait_gives_its_output_when_it_ends_before_the_shutdown_bound_and_is_given_up_at_the_bound_otherwise()
      {
         let bound_millis = u64::try_from(SHUTDOWN_BOUND.as_millis()).unwrap();
+        let drawn_millis = NonZeroU64::new(2 * bound_millis).unwrap();
         for case in 0..BOUND_CASES {
-            let ends_after = Duration::from_millis(Draws::seeded(case).below(2 * bound_millis));
+            let ends_after = Duration::from_millis(Draws::seeded(case).below(drawn_millis));
             let ending = async {
                 drop(timeout(ends_after, std::future::pending::<()>()).await);
                 case
@@ -1932,7 +1934,8 @@ pub(crate) mod tests {
     const SPEC_SUPERSEDED_CLOSE_CODE: u32 = 410;
     const PEER_TRANSPORT_CLOSE_CODE: u32 = 0x0a;
     const CLOSES_APART: usize = 6;
-    const LONGEST_DRAWN_CUSTOM_DATA: u64 = 32;
+    const LONGEST_DRAWN_CUSTOM_DATA: NonZeroU64 = NonZeroU64::new(32).unwrap();
+    const TRANSPORT_ID_BITS: NonZeroU32 = NonZeroU32::new(u64::BITS).unwrap();
 
     #[test]
     fn observability_decision_9_each_protocol_is_read_from_the_alpn_it_negotiated() {
@@ -2129,6 +2132,9 @@ pub(crate) mod tests {
 
     /// The lowest port a drawn relay takes, past the relay default, which a relay address leaves unwritten.
     const LOWEST_DRAWN_RELAY_PORT: u64 = 1024;
+    const PORT_VALUES: NonZeroU64 = NonZeroU64::new(1 << u16::BITS).unwrap();
+    const RELAY_PORT_VALUES: NonZeroU64 =
+        NonZeroU64::new(PORT_VALUES.get() - LOWEST_DRAWN_RELAY_PORT).unwrap();
 
     #[test]
     fn observability_decision_6_every_ip_address_is_located_as_direct_with_its_port_by_the_salted_hash_of_its_text()
@@ -2142,7 +2148,7 @@ pub(crate) mod tests {
                 u8::drawn(&mut draws),
                 u8::drawn(&mut draws),
             );
-            let port = u16::try_from(draws.below(u64::from(u16::MAX) + 1)).unwrap();
+            let port = u16::try_from(draws.below(PORT_VALUES)).unwrap();
             let address = std::net::SocketAddr::from((host, port));
 
             assert_eq!(
@@ -2163,11 +2169,8 @@ pub(crate) mod tests {
         let salt = location_salt_of(LOCATION_SALT_BYTE);
         for case in 0..CATCH_ALL_CASES {
             let mut draws = Draws::seeded(case);
-            let port = u16::try_from(
-                LOWEST_DRAWN_RELAY_PORT
-                    + draws.below(u64::from(u16::MAX) + 1 - LOWEST_DRAWN_RELAY_PORT),
-            )
-            .unwrap();
+            let port =
+                u16::try_from(LOWEST_DRAWN_RELAY_PORT + draws.below(RELAY_PORT_VALUES)).unwrap();
             let text = format!("https://relay.example:{port}/");
 
             assert_eq!(
@@ -2184,8 +2187,10 @@ pub(crate) mod tests {
 
     /// A custom transport address whose id has a drawn number of its high bits cleared and whose data is drawn.
     fn drawn_custom_address(draws: &mut Draws) -> TransportAddr {
-        let cleared_high_bits = u32::try_from(draws.below(u64::from(u64::BITS))).unwrap();
-        let transport = draws.below(u64::MAX.checked_shr(cleared_high_bits).unwrap());
+        let cleared_high_bits =
+            u32::try_from(draws.below(NonZeroU64::from(TRANSPORT_ID_BITS))).unwrap();
+        let transport =
+            draws.below(NonZeroU64::new(u64::MAX.checked_shr(cleared_high_bits).unwrap()).unwrap());
         let data: Vec<u8> = (0..draws.below(LONGEST_DRAWN_CUSTOM_DATA))
             .map(|_| u8::drawn(draws))
             .collect();
