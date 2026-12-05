@@ -1147,7 +1147,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use estafette_bridge_claude::discover::ProcessEntry;
+    use estafette_bridge_claude::discover::{ExecutablePath, ProcessEntry};
     use estafette_private_entry::EntryKind;
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use std::cell::{Cell, RefCell};
@@ -1274,7 +1274,9 @@ mod tests {
         ProcessEntry {
             pid: Pid(pid),
             parent_pid: Pid(1),
-            executable: Some("/opt/bin/estafette-bridge-claude".to_owned()),
+            executable: ExecutablePath::from_non_empty(
+                "/opt/bin/estafette-bridge-claude".to_owned(),
+            ),
             arguments: vec!["run".to_owned(), harness_pid.to_owned()],
         }
     }
@@ -1548,7 +1550,7 @@ mod tests {
         ProcessEntry {
             pid: Pid(pid),
             parent_pid: HARNESS_PID,
-            executable: Some("/usr/bin/estafette".to_owned()),
+            executable: ExecutablePath::from_non_empty("/usr/bin/estafette".to_owned()),
             arguments: vec!["mcp".to_owned()],
         }
     }
@@ -1558,7 +1560,7 @@ mod tests {
         let harness = ProcessEntry {
             pid: HARNESS_PID,
             parent_pid: Pid(1),
-            executable: Some("/usr/bin/claude".to_owned()),
+            executable: ExecutablePath::from_non_empty("/usr/bin/claude".to_owned()),
             arguments: Vec::new(),
         };
         let with_two_binaries = vec![harness, mcp_binary(101), mcp_binary(102)];
@@ -1589,7 +1591,7 @@ mod tests {
         let harness = ProcessEntry {
             pid: HARNESS_PID,
             parent_pid: Pid(1),
-            executable: Some("/usr/bin/claude".to_owned()),
+            executable: ExecutablePath::from_non_empty("/usr/bin/claude".to_owned()),
             arguments: Vec::new(),
         };
         let running = vec![harness, mcp_binary(101)];
@@ -1625,7 +1627,7 @@ mod tests {
         ProcessEntry {
             pid: HARNESS_PID,
             parent_pid: Pid(1),
-            executable: Some("/usr/bin/claude".to_owned()),
+            executable: ExecutablePath::from_non_empty("/usr/bin/claude".to_owned()),
             arguments: Vec::new(),
         }
     }
@@ -1957,7 +1959,7 @@ mod tests {
             ProcessEntry {
                 pid: HARNESS_PID,
                 parent_pid: Pid(1),
-                executable: Some("/usr/bin/claude".to_owned()),
+                executable: ExecutablePath::from_non_empty("/usr/bin/claude".to_owned()),
                 arguments: Vec::new(),
             },
             mcp_binary(101),
@@ -3815,7 +3817,9 @@ mod tests {
                 ProcessEntry {
                     pid: environment.own_pid,
                     parent_pid: HARNESS_PID,
-                    executable: Some("/opt/bin/estafette-bridge-claude".to_owned()),
+                    executable: ExecutablePath::from_non_empty(
+                        "/opt/bin/estafette-bridge-claude".to_owned(),
+                    ),
                     arguments: vec!["doctor".to_owned()],
                 },
                 bridge_process(700, &HARNESS_PID.to_string()),
