@@ -4397,45 +4397,85 @@ pub(super) mod tests {
 
     #[cfg(feature = "relay")]
     #[tokio::test]
-    async fn spec_3_8_a_relay_a_known_host_owns_is_removed_recording_that_host_as_its_short_id() {
-        let scratch = Scratch::new("loss-names-host").await;
-        let host_relay = relay_url(HOST_RELAY);
-        let (record, mut events) = recorded_events();
-        let endpoint = endpoint_recording_to(vec![host_relay.clone()], &record).await;
-        let mut presence_loop = idle_presence_loop_on(
-            &scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
-            endpoint,
-        )
-        .await;
-        presence_loop.known_hosts = Arc::new(KnownHosts::new(
-            config_with_hosts(vec![configured_host(HOST_SEED, HOST_RELAY)]),
-            PathBuf::new(),
-        ));
-
-        presence_loop
-            .remove_relay_naming_its_host(&host_relay)
+    async fn spec_3_8_a_relay_is_removed_naming_the_known_host_that_owns_it_and_no_host_when_none_does()
+     {
+        for case in 0..RELAY_REMOVAL_CASES {
+            let mut draws = crate::seeded_draws::Draws::seeded(case);
+            let host_count = 2 + draws.below(RELAY_REMOVAL_EXTRA_HOSTS);
+            let first_removed = draws.below(host_count);
+            let owned: Vec<(u8, String)> = (0..host_count)
+                .map(|index| {
+                    (
+                        RELAY_REMOVAL_FIRST_HOST_SEED + u8::try_from(index).unwrap(),
+                        format!("https://relay-{case}-{index}.estafette.invalid/"),
+                    )
+                })
+                .collect();
+            let unowned = format!("https://relay-{case}-unowned.estafette.invalid/");
+            let relays: Vec<RelayUrl> = owned
+                .iter()
+                .map(|(_seed, relay)| relay.as_str())
+                .chain([unowned.as_str()])
+                .map(relay_url)
+                .collect();
+            let scratch = Scratch::new(&format!("loss-names-host-{case}")).await;
+            let (record, mut events) = recorded_events();
+            let endpoint = endpoint_recording_to(relays, &record).await;
+            let mut presence_loop = idle_presence_loop_on(
+                &scratch,
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
+                endpoint,
+            )
             .await;
-        let removal = next_recorded_meeting(
-            &mut events,
-            RELAY_MAP_EDITED,
-            |fields| fields.contains(&("edit", serde_json::Value::from("removed"))),
-            PAYLOAD_WAIT,
-        )
-        .await;
+            presence_loop.known_hosts = Arc::new(KnownHosts::new(
+                config_with_hosts(
+                    owned
+                        .iter()
+                        .map(|(seed, relay)| configured_host(*seed, relay))
+                        .collect(),
+                ),
+                PathBuf::new(),
+            ));
 
-        assert!(
-            removal.contains(&(
-                "host",
-                serde_json::Value::from(
-                    crate::event::ShortId::from(secret_key(HOST_SEED).public()).text()
+            let removals_in_order = (0..owned.len())
+                .map(|step| {
+                    let (seed, relay) =
+                        &owned[(usize::try_from(first_removed).unwrap() + step) % owned.len()];
+                    (relay.clone(), Some(*seed))
+                })
+                .chain([(unowned, None)]);
+            for (relay, owner_seed) in removals_in_order {
+                presence_loop
+                    .remove_relay_naming_its_host(&relay_url(&relay))
+                    .await;
+                let removal = next_recorded_meeting(
+                    &mut events,
+                    RELAY_MAP_EDITED,
+                    |fields| fields.contains(&("edit", serde_json::Value::from("removed"))),
+                    PAYLOAD_WAIT,
                 )
-            )),
-            "{removal:?}"
-        );
-        drop(scratch);
+                .await;
+                let named_host = removal
+                    .iter()
+                    .find(|(key, _value)| *key == "host")
+                    .map(|(_key, value)| value.clone());
+                let expected_host = owner_seed.map(|seed| {
+                    serde_json::Value::from(
+                        crate::event::ShortId::from(secret_key(seed).public()).text(),
+                    )
+                });
+                assert_eq!(named_host, expected_host, "case {case}, relay {relay}");
+            }
+            drop(scratch);
+        }
     }
 
+    #[cfg(feature = "relay")]
+    const RELAY_REMOVAL_CASES: u64 = 8;
+    #[cfg(feature = "relay")]
+    const RELAY_REMOVAL_EXTRA_HOSTS: u64 = 3;
+    #[cfg(feature = "relay")]
+    const RELAY_REMOVAL_FIRST_HOST_SEED: u8 = 100;
     #[cfg(feature = "relay")]
     const HOME_RELAY: &str = "transport.home_relay";
     #[cfg(feature = "relay")]
