@@ -335,10 +335,12 @@ mod tests {
         FifoWithNoWriter, ended_on_a_thread_within, kept_apart_from_child_spawns,
     };
     use data_encoding::HEXLOWER;
+    use std::cell::RefCell;
     use std::future::Future;
     use std::path::PathBuf;
 
     const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
+    const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
 
     fn unmoved_clock() -> StandingClock {
         StandingClock::standing_now()
@@ -425,11 +427,9 @@ mod tests {
             .unwrap()
     }
 
-    async fn clock_moved_by_one_pause_once_the_claim_waits_on_it(clock: &StandingClock) {
+    async fn wait_for_the_claims_pause_then_move_the_clock_by_it(clock: &StandingClock) {
         let pause_ends_at = later_by(clock.now(), BUILT_LOCK_RETRY_INTERVAL);
-        clock
-            .asked_to_wake("the claim's pause between lock tries", pause_ends_at)
-            .await;
+        clock.asked_to_wake(CLAIM_PAUSE_WAITER, pause_ends_at).await;
         clock.move_forward(BUILT_LOCK_RETRY_INTERVAL);
     }
 
@@ -445,9 +445,7 @@ mod tests {
             let holder = claim(&sidecar, &public_key, &clock).await.unwrap();
             let pause_ends_at = later_by(clock.now(), BUILT_LOCK_RETRY_INTERVAL);
             let second = claim_on_its_own_task(&sidecar, public_key, &clock);
-            clock
-                .asked_to_wake("the claim's pause between lock tries", pause_ends_at)
-                .await;
+            clock.asked_to_wake(CLAIM_PAUSE_WAITER, pause_ends_at).await;
             drop(holder);
 
             assert!(
@@ -474,7 +472,7 @@ mod tests {
         let second = claim_on_its_own_task(&sidecar, public_key, &clock);
 
         for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
-            clock_moved_by_one_pause_once_the_claim_waits_on_it(&clock).await;
+            wait_for_the_claims_pause_then_move_the_clock_by_it(&clock).await;
         }
 
         let outcome = settled(second, "the refusal after the last pause").await;
@@ -823,7 +821,7 @@ mod tests {
         let directory = fresh_directory("create_syncs");
         let card = directory.join("s.yaml");
         let sidecar = directory.join("s.key");
-        let synced: std::cell::RefCell<Vec<Option<u64>>> = std::cell::RefCell::default();
+        let synced: RefCell<Vec<Option<u64>>> = RefCell::default();
         let record_sync = |file: &File| {
             let facts = file.metadata()?;
             synced
