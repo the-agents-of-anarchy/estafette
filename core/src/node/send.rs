@@ -222,7 +222,7 @@ mod tests {
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::tests::{
         DUPLICATE_KEY_PUBLIC, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, INTEGER_PAST_64_BITS_PUBLIC,
-        INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, Member, MemberPlan, PAYLOAD_WAIT, PEER,
+        INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, Member, MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER,
         SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
         THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, direct_answer_after,
         inbox_frames, keys, listed_within, lookup_entry, message_to, settled_direct_answers,
@@ -416,11 +416,11 @@ mod tests {
             crate::net::direct::tests::unrecorded_register(),
         );
         let introduction = message_to(FIRST_SEED, WITNESS_HANDLE);
-        let introduce_answers_before = match introduce_applied {
+        let settled_answers_to_awaited_introduce = match introduce_applied {
             IntroduceApplied::ChangedNothing => {
-                settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await
+                Some(settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await)
             }
-            IntroduceApplied::LookupRefreshed | IntroduceApplied::PeerSetUnreachable => 0,
+            IntroduceApplied::LookupRefreshed | IntroduceApplied::PeerSetUnreachable => None,
         };
         assert!(
             introducing
@@ -461,11 +461,16 @@ mod tests {
                     &member,
                     WITNESS_SEED,
                     DirectContact::Introduce,
-                    introduce_answers_before,
+                    settled_answers_to_awaited_introduce.unwrap(),
                     DirectOutcome::Acknowledged,
                     INTRODUCE_ROUND_TRIP,
                 )
                 .await;
+                assert!(
+                    std::iter::from_fn(|| recorded.try_recv().ok())
+                        .all(|(name, _fields)| name != NEIGHBOR_UP),
+                    "the member recorded a gossip neighbor before the answer waited for"
+                );
             }
         }
         (member, peer)
