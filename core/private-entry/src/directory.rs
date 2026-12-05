@@ -57,6 +57,7 @@ pub struct ExistingDirectoryRefused {
 }
 
 impl ExistingDirectoryRefused {
+    /// Names the refused directory and what was found there.
     fn of(path: &Path, found: DirectoryFinding) -> Self {
         Self {
             path: path.to_path_buf(),
@@ -113,11 +114,18 @@ pub fn create_private_directory(user_id: u32, path: &Path) -> io::Result<()> {
         .create(path)
     {
         Ok(()) => make_directory_private_opened_by(user_id, path, |path: &Path| File::open(path)),
-        Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => Ok(
-            require_private_directory(user_id, path, EntryFacts::at(path)?)?,
-        ),
+        Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {
+            inspect_private_directory_by_name(user_id, path).map(drop)
+        }
         Err(failure) => Err(failure),
     }
+}
+
+/// Reads the entry at the path without following a link and refuses it unless it is a private directory of the user, returning what was read.
+fn inspect_private_directory_by_name(user_id: u32, path: &Path) -> io::Result<fs::Metadata> {
+    let named = fs::symlink_metadata(path)?;
+    require_private_directory(user_id, path, EntryFacts::of(&named))?;
+    Ok(named)
 }
 
 /// Sets the directory private through the descriptor the open gave, refusing an entry that is not the user's private directory or was swapped after the open.
@@ -134,8 +142,7 @@ fn make_directory_private_opened_by(
         Err(failure) => return Err(failure),
     };
     let opened = directory.metadata()?;
-    let named = fs::symlink_metadata(path)?;
-    require_private_directory(user_id, path, EntryFacts::of(&named))?;
+    let named = inspect_private_directory_by_name(user_id, path)?;
     if !same_entry(&opened, &named) {
         return Err(ExistingDirectoryRefused::of(
             path,
@@ -148,8 +155,7 @@ fn make_directory_private_opened_by(
 
 /// Sets the directory private by its name when the open was denied, refusing an entry that is not a private directory of the user.
 fn make_unreadable_directory_private_by_name(user_id: u32, path: &Path) -> io::Result<()> {
-    let named = fs::symlink_metadata(path)?;
-    require_private_directory(user_id, path, EntryFacts::of(&named))?;
+    inspect_private_directory_by_name(user_id, path)?;
     fs::set_permissions(path, Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE))
 }
 
