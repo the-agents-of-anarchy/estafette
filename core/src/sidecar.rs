@@ -184,6 +184,7 @@ fn failed_card_write(
     }
 }
 
+/// Refuses a card path that already holds an entry.
 fn refuse_existing_card(card_path: &Path) -> Result<(), SidecarError> {
     if card_path.try_exists()? {
         Err(SidecarError::AlreadyExists)
@@ -192,6 +193,7 @@ fn refuse_existing_card(card_path: &Path) -> Result<(), SidecarError> {
     }
 }
 
+/// Returns the directory that holds the path, refusing a path that names none.
 fn require_directory_of(path: &Path) -> Result<&Path, SidecarError> {
     path.parent()
         .filter(|directory| !directory.as_os_str().is_empty())
@@ -203,6 +205,7 @@ fn require_directory_of(path: &Path) -> Result<&Path, SidecarError> {
         })
 }
 
+/// Creates the owner-only sidecar with the secret key and syncs the file and its directory.
 fn write_sidecar_durably(
     sidecar_path: &Path,
     sidecar_directory: &Path,
@@ -221,6 +224,7 @@ fn sync_to_disk(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Writes the card of the handle and public key atomically, never over an existing file.
 fn write_card(
     card_path: &Path,
     handle: &str,
@@ -234,6 +238,7 @@ fn write_card(
     write_new_file_atomically(card_path, &contents, CARD_FILE_MODE, remove_temporary)
 }
 
+/// Reads an already-existing entry as `AlreadyExists` and any other failure as input-output.
 fn creation_failure(error: io::Error) -> SidecarError {
     match error.kind() {
         io::ErrorKind::AlreadyExists => SidecarError::AlreadyExists,
@@ -253,6 +258,7 @@ fn open_regular_sidecar(sidecar_path: &Path) -> Result<File, SidecarError> {
     File::open(sidecar_path).map_err(sidecar_io_error)
 }
 
+/// Reads a missing sidecar as an invalid one and any other failure as input-output.
 fn sidecar_io_error(error: io::Error) -> SidecarError {
     match error.kind() {
         io::ErrorKind::NotFound => SidecarError::Invalid(InvalidSidecar::Missing),
@@ -260,6 +266,7 @@ fn sidecar_io_error(error: io::Error) -> SidecarError {
     }
 }
 
+/// Refuses a sidecar whose mode is not owner read and write alone.
 fn require_owner_read_write_only(file: &File) -> Result<(), SidecarError> {
     let mode = file.metadata()?.permissions().mode() & PERMISSION_BITS_MASK;
     if mode == OWNER_ONLY_FILE_MODE {
@@ -271,6 +278,7 @@ fn require_owner_read_write_only(file: &File) -> Result<(), SidecarError> {
     }
 }
 
+/// Reads the secret key from at most the sidecar's read limit of its text.
 fn read_secret_key(source: impl Read) -> Result<SecretKey, SidecarError> {
     let mut contents = Vec::new();
     source
@@ -281,6 +289,7 @@ fn read_secret_key(source: impl Read) -> Result<SecretKey, SidecarError> {
     parse_secret_key(text).map_err(|_refused| not_a_seed())
 }
 
+/// Refuses a secret key whose public key is not the card's.
 fn require_public_key_matches(
     secret_key: &SecretKey,
     card_public_key: &[u8; PUBLIC_KEY_BYTES],
@@ -294,6 +303,7 @@ fn require_public_key_matches(
     }
 }
 
+/// Locks the file, pausing between tries on the clock until the retry window ends.
 async fn acquire_exclusive_lock(
     file: &File,
     clock: &dyn MonotonicTime,
