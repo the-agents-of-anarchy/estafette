@@ -37,6 +37,7 @@ const SHOW_INVITATION_ABOUT: &str = "Print the invitation of a configured networ
 const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 
+/// The long help of the create command.
 fn create_long_about() -> String {
     format!(
         "Create a network on this machine.\n\nReads: whether a configuration file of that name exists.\nProduces: the network configuration file and the owner key file, both readable by you alone; the run record on stderr. The configuration names no host yet, so no invitation exists until a host is added with add-host.\nRefuses: a network name that breaks this rule: {}; a network that already has a configuration file or an owner key file here.",
@@ -44,12 +45,14 @@ fn create_long_about() -> String {
     )
 }
 
+/// The long help of the join command.
 fn join_long_about() -> String {
     format!(
         "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
     )
 }
 
+/// The long help of the add-host command.
 fn add_host_long_about() -> String {
     format!(
         "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
@@ -59,6 +62,7 @@ fn add_host_long_about() -> String {
 
 const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a network configured here.\n\nReads: the network configuration file.\nProduces: one invitation string on stdout.\nRefuses: a network with no configuration file here; a network whose configuration names no host.";
 
+/// The long help of the certify command.
 fn certify_long_about() -> String {
     format!(
         "Sign a host's node id with the owner key of a network.\n\nReads: the owner key file of the network and the host address line argument.\nProduces: the host certificate, {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters, on stdout.\nRefuses: a network with no owner key file on this machine; a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key."
@@ -104,7 +108,7 @@ pub trait NetworkFilesystem: DirectoryFilesystem + FileTextReader {
     ///
     /// # Errors
     ///
-    /// Fails with `AlreadyExists` when the path exists, with the operating system's error when the file cannot be written or linked, and with `<path> was written` or `<failure>; <temporary> was left behind: <cleanup failure>` when the temporary file cannot be removed.
+    /// Fails with `AlreadyExists` when the path exists, with the operating system's error when the file cannot be written or linked, and with a `LeftBehind` error naming the temporary file when its removal fails too.
     fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()>;
 
     /// Writes the contents whole to a file readable by its owner alone, through a temporary file renamed over the path.
@@ -123,20 +127,24 @@ pub trait NetworkFilesystem: DirectoryFilesystem + FileTextReader {
 }
 
 impl NetworkFilesystem for OperatingSystemFilesystem {
+    /// Asks the operating system whether the path exists.
     fn path_exists(&self, path: &Path) -> io::Result<bool> {
         path.try_exists()
     }
 
+    /// Writes the new file atomically with the owner-only mode, removing the temporary file with `fs::remove_file`.
     fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
         write_new_file_atomically(path, contents, OWNER_ONLY_FILE_MODE, |temporary| {
             fs::remove_file(temporary)
         })
     }
 
+    /// Replaces the file atomically through a temporary file beside it.
     fn replace_file(&self, path: &Path, contents: &str) -> io::Result<()> {
         write_atomically(path, contents)
     }
 
+    /// Removes the file with `fs::remove_file`.
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
@@ -169,6 +177,7 @@ fn rewrite_network_config(
     )
 }
 
+/// Why a network command failed, printed as its message alone.
 #[derive(Debug)]
 enum Failure {
     Config(ConfigError),
@@ -205,7 +214,7 @@ enum Failure {
     OwnerKeyLeftBehind {
         path: PathBuf,
         source: io::Error,
-        config: String,
+        config_failure: String,
     },
 }
 
@@ -224,7 +233,7 @@ impl fmt::Display for Failure {
                     "network {} already has a configuration file or an owner key file here: choose another name, or remove both files if the network is abandoned",
                     network.as_str()
                 )?;
-                left_behind.iter().try_for_each(|left| {
+                left_behind.as_ref().map_or(Ok(()), |left| {
                     write!(
                         formatter,
                         "{REFUSAL_AND_LEFT_BEHIND_JOINER}{}",
@@ -277,10 +286,10 @@ impl fmt::Display for Failure {
             Self::OwnerKeyLeftBehind {
                 path,
                 source,
-                config,
+                config_failure,
             } => write!(
                 formatter,
-                "{config}; {} was left behind and blocks the next create: {source}",
+                "{config_failure}; {} was left behind and blocks the next create: {source}",
                 path.display()
             ),
         }
@@ -331,6 +340,7 @@ pub fn run(
     .map_err(NetworkCommandError)
 }
 
+/// Runs one network command, writing its result to `result` and its run record to `record`.
 fn run_command(
     command: &NetworkCommand,
     directories: &Directories,
@@ -366,6 +376,7 @@ fn run_command(
     }
 }
 
+/// Creates the owner key and the configuration of a new network, removing the owner key when the configuration cannot be written.
 fn create_network(
     network: &Handle,
     directories: &Directories,
@@ -403,6 +414,7 @@ fn create_network(
     .map_err(Failure::Output)
 }
 
+/// The failure of a configuration write, naming the owner key file when it cannot be removed afterwards.
 fn remove_owner_key_after(
     filesystem: &impl NetworkFilesystem,
     owner_key_file: &Path,
@@ -413,11 +425,12 @@ fn remove_owner_key_after(
         Err(source) => Failure::OwnerKeyLeftBehind {
             path: owner_key_file.to_owned(),
             source,
-            config: config.to_string(),
+            config_failure: config.to_string(),
         },
     }
 }
 
+/// Refuses a path that exists, as a network that already exists.
 fn refuse_existing_file(
     filesystem: &impl NetworkFilesystem,
     network: &Handle,
@@ -434,6 +447,7 @@ fn refuse_existing_file(
     }
 }
 
+/// Creates the private directory that holds the file, none for a file with no parent.
 fn create_parent_directory(
     filesystem: &impl NetworkFilesystem,
     file: &Path,
@@ -445,6 +459,7 @@ fn create_parent_directory(
     })
 }
 
+/// Writes a new owner-only file, an existing path being a network that already exists.
 fn write_new_owner_only_file(
     filesystem: &impl NetworkFilesystem,
     network: &Handle,
@@ -474,6 +489,7 @@ fn left_behind_of(source: io::Error) -> Option<LeftBehind> {
         .map(|left_behind| *left_behind)
 }
 
+/// Turns an I/O error into the failure naming the path.
 fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
     |source| Failure::Io {
         path: path.to_owned(),
@@ -481,6 +497,7 @@ fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
     }
 }
 
+/// Writes the configuration of the invitation's network, refusing a network that already exists.
 fn join_network(
     invitation: &Invitation,
     directories: &Directories,
@@ -492,7 +509,7 @@ fn join_network(
         .map_err(Failure::InvitationNetworkName)?;
     let config_file = directories.network_config_file(&network);
     refuse_existing_file(filesystem, &network, &config_file)?;
-    let owner = public_key_or(&invitation.owner, || Failure::InvitationOwnerNotAKey)?;
+    let owner = public_key_of(&invitation.owner).ok_or(Failure::InvitationOwnerNotAKey)?;
     let hosts = invitation
         .hosts
         .iter()
@@ -508,6 +525,7 @@ fn join_network(
     write_new_owner_only_file(filesystem, &network, &config_file, &text)
 }
 
+/// Adds the host as configured to the network's configuration and rewrites it.
 fn add_host(
     network: &Handle,
     host_line: &HostAddr,
@@ -521,6 +539,7 @@ fn add_host(
     Ok(())
 }
 
+/// Writes the invitation of the configured network to `result`.
 fn show_invitation(
     network: &Handle,
     directories: &Directories,
@@ -533,6 +552,7 @@ fn show_invitation(
     writeln!(result, "{text}").map_err(Failure::Output)
 }
 
+/// Reads the network's configuration, a missing file being a network not configured.
 fn load_configured_network(
     network: &Handle,
     directories: &Directories,
@@ -550,6 +570,7 @@ fn load_configured_network(
     }
 }
 
+/// The host a host address line names, as configured by the operator.
 fn configured_host(address: &HostAddr) -> Result<Host, Failure> {
     Ok(Host {
         id: wire::PublicKey::from(host_public_key(address)?),
@@ -559,14 +580,17 @@ fn configured_host(address: &HostAddr) -> Result<Host, Failure> {
     })
 }
 
+/// The public key of the host a host address line names.
 fn host_public_key(address: &HostAddr) -> Result<PublicKey, Failure> {
-    public_key_or(&address.id, || Failure::HostNodeIdNotAKey)
+    public_key_of(&address.id).ok_or(Failure::HostNodeIdNotAKey)
 }
 
-fn public_key_or(key: &wire::PublicKey, refusal: fn() -> Failure) -> Result<PublicKey, Failure> {
-    PublicKey::from_bytes(key.as_bytes()).map_err(|_not_a_key| refusal())
+/// The key as an Ed25519 public key, none when its bytes are not one.
+fn public_key_of(key: &wire::PublicKey) -> Option<PublicKey> {
+    PublicKey::from_bytes(key.as_bytes()).ok()
 }
 
+/// The invitation of a configuration that names at least one host.
 fn invitation_of(
     network: &Handle,
     config: &NetworkConfig,
@@ -594,12 +618,13 @@ fn invitation_of(
     })
 }
 
+/// The host address line of a configured host, refusing a stored key or relay that is unusable.
 fn host_address_of(
     host: &Host,
     index_in_hosts: usize,
     config_file: &Path,
 ) -> Result<HostAddr, Failure> {
-    let id = public_key_or(&host.id, || Failure::StoredKey {
+    let id = public_key_of(&host.id).ok_or(Failure::StoredKey {
         field: HOST_ID_FIELD,
         source: KeyError::NotAnEd25519PublicKey,
     })?;
@@ -611,10 +636,12 @@ fn host_address_of(
     })
 }
 
+/// Turns a key error into the failure naming the configuration field.
 fn stored_key(field: &'static str) -> impl FnOnce(KeyError) -> Failure {
     move |source| Failure::StoredKey { field, source }
 }
 
+/// Writes the certificate the owner key makes for the host to `result`.
 fn certify_host(
     network: &Handle,
     host_line: &HostAddr,
