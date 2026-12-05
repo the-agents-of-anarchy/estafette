@@ -113,6 +113,12 @@ pub fn create_new_owner_only_file(path: &Path) -> io::Result<File> {
     create_new_file_with_mode(path, OWNER_ONLY_FILE_MODE)
 }
 
+/// The temporary name beside the path that carries the attempt's number.
+#[must_use]
+pub fn numbered_temporary_path(path: &Path, attempt: u32) -> PathBuf {
+    path.with_added_extension(format!("{attempt}.{TEMPORARY_FILE_SUFFIX}"))
+}
+
 /// Creates a new file of the given mode at the first free numbered temporary name beside the path.
 ///
 /// # Errors
@@ -120,8 +126,7 @@ pub fn create_new_owner_only_file(path: &Path) -> io::Result<File> {
 /// Fails with the operating system's error when a file cannot be created, `AlreadyExists` when every numbered name is taken.
 pub fn create_unique_temporary_file(path: &Path, mode: u32) -> io::Result<(File, PathBuf)> {
     for attempt in 0..=u32::MAX {
-        let temporary_path =
-            path.with_added_extension(format!("{attempt}.{TEMPORARY_FILE_SUFFIX}"));
+        let temporary_path = numbered_temporary_path(path, attempt);
         match create_new_file_with_mode(&temporary_path, mode) {
             Ok(file) => return Ok((file, temporary_path)),
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
@@ -311,6 +316,23 @@ mod tests {
         assert_eq!(failure.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&path).unwrap(), "old\n");
         assert_eq!(names_in(&directory), ["card.yaml"]);
+        crate::remove_scratch::remove_scratch(&directory).unwrap();
+    }
+
+    /// Spec 3.3: the temporary files beside a path are numbered from 0 and the next free number is taken.
+    #[test]
+    fn temporary_files_beside_a_path_take_the_numbered_names_in_order() {
+        let directory = scratch_directory("numbered-names");
+        let path = directory.join("count");
+
+        let (_first_file, first_path) =
+            create_unique_temporary_file(&path, GROUP_READABLE_FILE_MODE).unwrap();
+        let (_second_file, second_path) =
+            create_unique_temporary_file(&path, GROUP_READABLE_FILE_MODE).unwrap();
+
+        assert_eq!(first_path, numbered_temporary_path(&path, 0));
+        assert_eq!(second_path, numbered_temporary_path(&path, 1));
+        assert_eq!(names_in(&directory), ["count.0.tmp", "count.1.tmp"]);
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 }

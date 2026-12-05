@@ -185,7 +185,9 @@ fn require_replaceable(user_id: u32, path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use estafette_private_entry::{DirectoryFinding, PERMISSION_BITS_MASK, process_user_id};
+    use estafette_private_entry::{
+        DirectoryFinding, PERMISSION_BITS_MASK, numbered_temporary_path, process_user_id,
+    };
     use std::collections::BTreeSet;
     use std::fs::Permissions;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -201,9 +203,13 @@ mod tests {
     ];
     const VICTIM_TEXT: &str = "the file a planted link points at";
     const STATE_TEXT: &str = "3";
-    const FIRST_STAGING_NAME_OF_COUNT: &str = "count.0.tmp";
     const LOOSE_FILE_MODE: u32 = 0o644;
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
+
+    /// The first temporary name a write of the count beside it tries.
+    fn first_staging_path_of_count(directory: &Path) -> PathBuf {
+        numbered_temporary_path(&directory.join("count"), 0)
+    }
 
     fn every_entry_around_the_user() -> impl Iterator<Item = EntryFacts> {
         ENTRY_KINDS.into_iter().flat_map(|kind| {
@@ -302,7 +308,7 @@ mod tests {
      {
         let directory = scratch_directory("staging-link");
         let victim = directory.join("victim");
-        let staging = directory.join(FIRST_STAGING_NAME_OF_COUNT);
+        let staging = first_staging_path_of_count(&directory);
         fs::write(&victim, VICTIM_TEXT).unwrap();
         symlink(&victim, &staging).unwrap();
 
@@ -326,7 +332,7 @@ mod tests {
     fn spec_3_12_a_write_never_writes_through_a_regular_file_planted_at_the_staging_name_runtime_directory_is_private_or_refused()
      {
         let directory = scratch_directory("staging-file");
-        let planted = directory.join(FIRST_STAGING_NAME_OF_COUNT);
+        let planted = first_staging_path_of_count(&directory);
         fs::write(&planted, VICTIM_TEXT).unwrap();
 
         write_state_file(this_user(), &directory.join("count"), STATE_TEXT).unwrap();
