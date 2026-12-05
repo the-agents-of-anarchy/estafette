@@ -179,7 +179,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::new_presence_window::{
         NewPresenceAccepted, assert_acknowledged_promptly_after, new_presence_accepted,
     };
-    use crate::payload_placeholders::{UNSET_MAC, UNSIGNED, wall_clock_ms};
+    use crate::payload_placeholders::{UNSET_MAC, UNSIGNED, wall_clock_ms, wall_clock_reading};
     use crate::payloads::presence_signed_by;
     use crate::scratch_machine::{Card, KeptFilesPolicy};
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
@@ -632,7 +632,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         });
 
         bob.server_mut().kill();
-        let killed_ms = WallMs(wall_clock_ms());
+        let killed_ms = wall_clock_reading();
         restarted_bob_is_delivered_to_within_1_s_of_its_new_presence(
             &network,
             &mut amy,
@@ -676,7 +676,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         timed("the first bob is killed with its connections open", || {
             first_session.vanish();
         });
-        let killed_ms = WallMs(wall_clock_ms());
+        let killed_ms = wall_clock_reading();
         restarted_bob_is_delivered_to_within_1_s_of_its_new_presence(
             &network,
             &mut amy,
@@ -721,7 +721,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             first_session.vanish();
         });
         let killed = Instant::now();
-        let killed_ms = WallMs(wall_clock_ms());
+        let killed_ms = wall_clock_reading();
         let restarted = network.scripted_member(&bob_key, BOB_HANDLE);
         timed("the restarted bob connects to amy over gossip", || {
             restarted.admit(loopback_address(amy_card.id, &amy.bound_udp_ports()));
@@ -1247,10 +1247,9 @@ mod spec_3_15_test_1_on_one_machine {
     use crate::inbox_client::{FRAME_WAIT, InboxClient, NO_FURTHER_FRAME_WINDOW};
     use crate::local_network::{AMY_HANDLE, BOB_HANDLE, LocalNetwork, MetPair};
     use crate::message_body::BODY;
-    use crate::payload_placeholders::wall_clock_ms;
+    use crate::payload_placeholders::wall_clock_reading;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::send;
-    use crate::trace_reader::WallMs;
 
     /// The event a member records when a client connects to its inbox socket (spec/observability.md decision 9).
     const CLIENT_CONNECTED_EVENT: &str = "inbox.client_connected";
@@ -1279,7 +1278,7 @@ mod spec_3_15_test_1_on_one_machine {
             json!({ "id": id, "delivered": true, "attached": true })
         );
         let frame = inbox.next_frame(FRAME_WAIT);
-        bob.wait_for_time_to_pass(WallMs(wall_clock_ms()), NO_FURTHER_FRAME_WINDOW);
+        bob.wait_for_time_to_pass(wall_clock_reading(), NO_FURTHER_FRAME_WINDOW);
         assert_eq!(frame["seq"], json!(1));
         assert_eq!(frame["id"], json!(id));
         assert_eq!(frame["from"], json!(AMY_HANDLE));
@@ -2065,12 +2064,11 @@ mod spec_3_16_absences_on_one_machine {
     use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, gone, online};
     use crate::member::{loopback_address, loopback_address_of};
     use crate::message_body::BODY;
-    use crate::payload_placeholders::wall_clock_ms;
+    use crate::payload_placeholders::{wall_clock_ms, wall_clock_reading};
     use crate::payloads::presence_signed_by;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
     use crate::send;
-    use crate::trace_reader::WallMs;
 
     /// Longer than every interval spec 3.14 names below the announcement max age: the 2000 ms re-announce interval, the 15 s deaf timeout and the 20 s rebind interval.
     const PRESENCE_QUIET_WINDOW: Duration = Duration::from_secs(30);
@@ -2217,7 +2215,7 @@ mod spec_3_16_absences_on_one_machine {
             .peer_within(BOB_HANDLE, PRESENCE_WAIT, |bob| {
                 online(bob) && bob["last_seen"].as_u64().unwrap() > stopped_ms
             });
-        restarted.wait_for_time_to_pass(WallMs(wall_clock_ms()), REDELIVERY_WATCH);
+        restarted.wait_for_time_to_pass(wall_clock_reading(), REDELIVERY_WATCH);
 
         assert_eq!(
             refused["error"]["code"],
@@ -2274,10 +2272,10 @@ mod spec_3_16_absences_on_one_machine {
         host.wait_for_events("presence from amy", PRESENCE_WAIT, |events| {
             presences_of(events, wire::PublicKey::from(card.id)) > 0
         });
-        amy.wait_for_time_to_pass(WallMs(wall_clock_ms()), ADDRESS_SETTLE);
+        amy.wait_for_time_to_pass(wall_clock_reading(), ADDRESS_SETTLE);
 
         let settled = presences_received_from(&host, wire::PublicKey::from(card.id));
-        amy.wait_for_time_to_pass(WallMs(wall_clock_ms()), PRESENCE_QUIET_WINDOW);
+        amy.wait_for_time_to_pass(wall_clock_reading(), PRESENCE_QUIET_WINDOW);
         let after_window = presences_received_from(&host, wire::PublicKey::from(card.id));
 
         assert_eq!(after_window, settled);
@@ -2313,7 +2311,7 @@ mod spec_3_16_absences_on_one_machine {
         let sent_at = Instant::now();
         let sent = send(&mut amy, CAROL_HANDLE);
         let answered_after = sent_at.elapsed();
-        amy.wait_for_time_to_pass(WallMs(wall_clock_ms()), RETRY_WATCH);
+        amy.wait_for_time_to_pass(wall_clock_reading(), RETRY_WATCH);
 
         assert_eq!(messages_read.load(Ordering::SeqCst), 1);
         assert_eq!(sent["ok"], json!(false), "{sent}");

@@ -39,4 +39,7 @@ mod test_waits;
 #[path = "../tests/common/this_process_directory.rs"]
 mod this_process_directory;
 pub mod trace;
+#[cfg(test)]
+#[path = "../tests/common/wall_clock.rs"]
+mod wall_clock;
 pub mod wire;
