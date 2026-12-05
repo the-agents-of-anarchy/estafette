@@ -4,8 +4,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// The first line an inbox client writes to read every frame from the first (spec 3.11).
-pub const SPEC_SINCE_EVERY_FRAME: &str = "{\"since\": 0}\n";
 /// How long an inbox socket may take to emit the frame of a delivered message.
 pub const FRAME_WAIT: Duration = Duration::from_secs(10);
 /// How long after a frame an inbox socket is watched for one that must not come, ended by the member's own counters snapshot past it.

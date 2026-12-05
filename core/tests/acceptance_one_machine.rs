@@ -2553,10 +2553,9 @@ mod observability_decision_6_on_one_machine {
     use estafette::wire::{self, Payload};
     use iroh_gossip::api::Event;
 
-    use crate::inbox_client::SPEC_SINCE_EVERY_FRAME;
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, online};
-    use crate::member::LOOPBACK;
+    use crate::member::{LOOPBACK, SPEC_SINCE_EVERY_FRAME};
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::scripted_node::ScriptedNode;
 
@@ -3179,10 +3178,9 @@ mod observability_decision_9_on_one_machine {
 
     use serde_json::{Value, json};
 
-    use crate::inbox_client::SPEC_SINCE_EVERY_FRAME;
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork};
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
-    use crate::member::Member;
+    use crate::member::{Member, SPEC_SINCE_EVERY_FRAME};
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::trace_reader::{TraceLine, events_lines_in};
 
