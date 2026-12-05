@@ -2445,7 +2445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_22_logic_a_member_in_process_receives_the_hosts_record_and_learns_its_relay_and_address()
+    async fn spec_3_14_a_member_in_process_receives_the_hosts_record_and_learns_its_relay_and_address()
      {
         let scratch = Scratch::new("node");
         scratch.configure_network();
