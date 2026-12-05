@@ -93,7 +93,7 @@ impl HeldSidecar {
 /// Validates the sidecar against the card's public key, then locks it within the retry window, pausing between tries on the clock.
 ///
 /// # Errors
-/// `Invalid` for a missing, loosely permitted, malformed, or mismatched sidecar; `CardHeld` when another holder keeps the lock past the window.
+/// `Invalid` for a missing, loosely permitted, malformed, or mismatched sidecar; `CardHeld` when another holder keeps the lock past the window; `Io` when the sidecar is no regular file or cannot be read.
 pub async fn claim(
     sidecar_path: &Path,
     card_public_key: &[u8; PUBLIC_KEY_BYTES],
