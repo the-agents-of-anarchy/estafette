@@ -9,6 +9,7 @@ use estafette_trace::{
 use crate::frozen_run::{
     DATA_HOME_VARIABLE, FROZEN_MONOTONIC_MS, NOW_MS, RUN_BYTES, frozen_clocks_at,
 };
+use crate::run_hex::run_hex;
 use crate::this_process_directory::fresh_directory_of_this_process_in;
 
 /// The one event these tests record.
@@ -17,15 +18,6 @@ pub const ONE_EVENT: &str = "process.clock_before_unix_epoch";
 /// Clocks that always read the same two values.
 pub fn frozen_clocks() -> TraceClocks {
     frozen_clocks_at(NOW_MS)
-}
-
-/// The run's id as the file names and lines spell it: `RUN_BYTES` in lowercase hex.
-fn run_hex() -> String {
-    RUN_BYTES
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<Vec<_>>()
-        .concat()
 }
 
 /// The line a run on the frozen clocks writes for `ONE_EVENT` as its line `n`.
