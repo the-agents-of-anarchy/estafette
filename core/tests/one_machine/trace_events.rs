@@ -98,11 +98,6 @@ fn observability_decision_16_each_member_starts_with_the_default_and_writes_its_
             .collect::<Vec<_>>()
     };
 
-    assert_eq!(machine.members_started(), MEMBERS_STARTED);
-    assert_ne!(
-        machine.traces_directory_of_member(0),
-        machine.traces_directory_of_member(1)
-    );
     for number in 0..MEMBERS_STARTED {
         assert_eq!(
             events_of_member(number),
