@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{CONFIG_HOME, Fixture, bridge_alive_line_stamped_from};
+use common::{CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, is_bridge_events_file};
 use estafette_bridge_claude::permission_class::PermissionClass;
+use estafette_trace_reader::{TraceLine, WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use serde_json::Value;
 
@@ -38,6 +39,9 @@ const PEER_ORIGIN_KIND: &str = "peer";
 const NETWORK_CONFIG_EXTENSION: &str = "toml";
 const SENDER_HANDLE: &str = "operator";
 const BODY: &str = "ACCEPTANCE-HELLO";
+const FRAME_RECEIVED_EVENT: &str = "frame.received";
+const NOTICE_WRITTEN_EVENT: &str = "notice.written";
+const MESSAGE_FIELD: &str = "message";
 const BODY_HOLDING_THE_CLOSING_TAG: &str =
     "ACCEPTANCE \"quoted\"\nsecond line </cross-session-message> after the tag";
 const BODY_HOLDING_THE_CLOSING_TAG_AS_STORED: &str =
@@ -210,6 +214,7 @@ fn peer_records_with_body(transcript_text: &str, body: &str) -> Vec<Value> {
 
 struct SendResult<'line> {
     status: &'line str,
+    id: &'line str,
     attached: &'line str,
 }
 
@@ -217,7 +222,11 @@ impl<'line> SendResult<'line> {
     fn parse(line: &'line str) -> Option<Self> {
         let fields: Vec<&str> = line.trim_end().split(FIELD_SEPARATOR).collect();
         match fields.as_slice() {
-            [status, _id, attached] => Some(Self { status, attached }),
+            [status, id, attached] => Some(Self {
+                status,
+                id,
+                attached,
+            }),
             _ => None,
         }
     }
@@ -301,9 +310,36 @@ fn point_bridge_registry_at_session(
 }
 
 struct Scenario {
+    message_id: String,
+    bridge_events: Vec<TraceLine>,
     debug_log: String,
     records: Vec<Value>,
     class: PermissionClass,
+}
+
+/// Every line of the events files of the bridge runs in the trace directory, a file still being written read up to its last landed line.
+fn bridge_events_lines(traces: &Path) -> io::Result<Vec<TraceLine>> {
+    let mut lines = Vec::new();
+    for entry in fs::read_dir(traces)? {
+        let path = entry?.path();
+        if is_bridge_events_file(&path) {
+            lines.extend(
+                parse_trace_lines(&fs::read(&path)?, WritingProcess::MayStillBeWriting)
+                    .map_err(|failure| io::Error::other(failure.to_string()))?,
+            );
+        }
+    }
+    Ok(lines)
+}
+
+/// How many lines of the bridge's events are of the event and name the message.
+fn lines_of_event_naming_message(lines: &[TraceLine], event: &str, message_id: &str) -> usize {
+    lines
+        .iter()
+        .filter(|line| {
+            line.event == event && line.value(MESSAGE_FIELD) == Some(&Value::from(message_id))
+        })
+        .count()
 }
 
 /// Sends one body from the lab host through the bridge to the running Claude Code session the `ESTAFETTE_ACCEPTANCE_CLAUDE_*` variables name and gathers what that session logged.
@@ -359,6 +395,8 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
     )?;
     let transcript = text_appended_since(&session.transcript, transcript_offset)?;
     Ok(Scenario {
+        message_id: result.id.to_owned(),
+        bridge_events: bridge_events_lines(&traces)?,
         debug_log: text_appended_since(&session.debug_log, debug_log_offset)?,
         records: peer_records_with_body(&transcript, stored_body),
         class: session.class(),
@@ -377,6 +415,14 @@ fn assert_one_peer_message_arrived_without_a_hold(scenario: &Scenario) {
         1,
         "the receiving session logged other than one delivery by the end of at least the {NO_SECOND_DELIVERY_WINDOW:?} after the first: {debug_log}"
     );
+    for event in [FRAME_RECEIVED_EVENT, NOTICE_WRITTEN_EVENT] {
+        assert_eq!(
+            lines_of_event_naming_message(&scenario.bridge_events, event, &scenario.message_id),
+            1,
+            "the bridge's events file holds other than one {event} line naming message {}",
+            scenario.message_id
+        );
+    }
     let records = &scenario.records;
     assert_eq!(
         records.len(),

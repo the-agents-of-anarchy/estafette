@@ -217,7 +217,7 @@ pub fn bridge_alive_line_stamped_from(traces: &Path, window_ends: SystemTime) ->
 }
 
 /// Whether the path names the events file of a bridge run, or the file it rolled over into.
-fn is_bridge_events_file(path: &Path) -> bool {
+pub fn is_bridge_events_file(path: &Path) -> bool {
     path.file_name()
         .and_then(OsStr::to_str)
         .and_then(trace_file_of)
