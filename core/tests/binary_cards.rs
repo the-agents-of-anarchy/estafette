@@ -476,6 +476,17 @@ const HOST_KEY_BIND_ADDRESS: &str = "127.0.0.1";
 /// The exit code of a host run that ends at its missing certificate, after it wrote its key (spec 3.14).
 #[cfg(feature = "relay")]
 const MISSING_CERTIFICATE_EXIT_CODE: i32 = 1;
+/// The arguments of a host run that ends at its missing certificate, after it wrote its key (spec 3.14).
+#[cfg(feature = "relay")]
+const RUN_INFRASTRUCTURE_ARGUMENTS: [&str; 4] = [
+    "run-infrastructure",
+    NETWORK,
+    HOST_KEY_BIND_ADDRESS,
+    HOST_KEY_RELAY_DOMAIN,
+];
+/// The length of a secret key's file: the key in lowercase hexadecimal and a newline.
+#[cfg(feature = "relay")]
+const SECRET_KEY_HEX_FILE_LENGTH: usize = 65;
 
 #[cfg(feature = "relay")]
 #[test]
@@ -487,17 +498,7 @@ fn binary_host_key_is_owner_read_write_under_any_umask_of_spec_3_3() {
             run_binary_under_umask(&root, umask, &["network", "create", NETWORK]).unwrap();
         require_success(&network).unwrap();
 
-        let started = run_binary_under_umask(
-            &root,
-            umask,
-            &[
-                "run-infrastructure",
-                NETWORK,
-                HOST_KEY_BIND_ADDRESS,
-                HOST_KEY_RELAY_DOMAIN,
-            ],
-        )
-        .unwrap();
+        let started = run_binary_under_umask(&root, umask, &RUN_INFRASTRUCTURE_ARGUMENTS).unwrap();
 
         assert_eq!(
             started.status.code(),
@@ -506,7 +507,7 @@ fn binary_host_key_is_owner_read_write_under_any_umask_of_spec_3_3() {
             stderr_text(&started)
         );
         assert_eq!(
-            mode_of(&root.join(format!("data/estafette/infra/{NETWORK}.key"))).unwrap(),
+            mode_of(&host_key_file_of(&root)).unwrap(),
             KEY_FILE_MODE,
             "host key, umask {umask}"
         );
@@ -519,16 +520,13 @@ fn infrastructure_directory_of(root: &Path) -> PathBuf {
 }
 
 #[cfg(feature = "relay")]
+fn host_key_file_of(root: &Path) -> PathBuf {
+    infrastructure_directory_of(root).join(format!("{NETWORK}.key"))
+}
+
+#[cfg(feature = "relay")]
 fn run_infrastructure_of(root: &Path) -> io::Result<Output> {
-    run_binary(
-        root,
-        &[
-            "run-infrastructure",
-            NETWORK,
-            HOST_KEY_BIND_ADDRESS,
-            HOST_KEY_RELAY_DOMAIN,
-        ],
-    )
+    run_binary(root, &RUN_INFRASTRUCTURE_ARGUMENTS)
 }
 
 #[cfg(feature = "relay")]
@@ -556,10 +554,10 @@ fn binary_first_run_leaves_the_whole_host_key_owner_only_and_no_temporary_name_o
         stderr_text(&started)
     );
     let infrastructure = infrastructure_directory_of(&root);
-    let key_file = infrastructure.join(format!("{NETWORK}.key"));
+    let key_file = host_key_file_of(&root);
     assert_eq!(
         std::fs::read_to_string(&key_file).unwrap().len(),
-        PUBLIC_KEY_HEX_LINE_LENGTH
+        SECRET_KEY_HEX_FILE_LENGTH
     );
     assert_eq!(mode_of(&key_file).unwrap(), KEY_FILE_MODE);
     assert_eq!(
@@ -581,7 +579,7 @@ fn binary_host_key_whose_link_is_refused_ends_the_start_with_the_system_error_an
         Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
     )
     .unwrap();
-    let key_file = infrastructure.join(format!("{NETWORK}.key"));
+    let key_file = host_key_file_of(&root);
     let taken_name_pointing_nowhere = root.join("nowhere");
     std::os::unix::fs::symlink(&taken_name_pointing_nowhere, &key_file).unwrap();
 
@@ -838,6 +836,12 @@ const MCP_ANSWERS_WITHIN: Duration = Duration::from_secs(20);
 const MCP_INITIALIZE_ID: u64 = 1;
 const MCP_INIT_TOOL_CALL_ID: u64 = 2;
 const MCP_INIT_TOOL: &str = "init";
+const JSON_RPC_VERSION: &str = "2.0";
+const MCP_INITIALIZE_METHOD: &str = "initialize";
+const MCP_INITIALIZED_NOTIFICATION: &str = "notifications/initialized";
+const MCP_TOOL_CALL_METHOD: &str = "tools/call";
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+const MCP_STANDARD_ERROR_FILE: &str = "mcp-standard-error";
 const CARD_INVALID_CODE: &str = "card_invalid";
 
 /// A directory removed when this value drops, whether the test passed or failed, a removal that fails failing the test unless it is already failing.
@@ -866,13 +870,14 @@ impl Drop for KilledOnDrop {
 
 /// The answer of the MCP server of the network to the init tool call naming the card, its inbox socket in the short runtime directory, read within `MCP_ANSWERS_WITHIN`, failing with the condition's name when the server ends or stays silent first.
 fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::Result<Value> {
+    let standard_error_file = root.join(MCP_STANDARD_ERROR_FILE);
     let mut server = KilledOnDrop(
         command_in_scratch_environment(BINARY, root)
             .env("XDG_RUNTIME_DIR", short_runtime)
             .args([MCP_COMMAND, NETWORK])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&standard_error_file)?)
             .spawn()?,
     );
     let mut requests = server
@@ -896,9 +901,9 @@ fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::R
         }
     });
     for request in [
-        json!({"jsonrpc": "2.0", "id": MCP_INITIALIZE_ID, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}}}),
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": MCP_INIT_TOOL_CALL_ID, "method": "tools/call", "params": {"name": MCP_INIT_TOOL, "arguments": {"card": card}}}),
+        json!({"jsonrpc": JSON_RPC_VERSION, "id": MCP_INITIALIZE_ID, "method": MCP_INITIALIZE_METHOD, "params": {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}}}),
+        json!({"jsonrpc": JSON_RPC_VERSION, "method": MCP_INITIALIZED_NOTIFICATION}),
+        json!({"jsonrpc": JSON_RPC_VERSION, "id": MCP_INIT_TOOL_CALL_ID, "method": MCP_TOOL_CALL_METHOD, "params": {"name": MCP_INIT_TOOL, "arguments": {"card": card}}}),
     ] {
         writeln!(requests, "{request}")?;
     }
@@ -907,7 +912,8 @@ fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::R
             .recv_timeout(MCP_ANSWERS_WITHIN)
             .map_err(|failure| {
                 io::Error::other(format!(
-                    "an answer to the init call within {MCP_ANSWERS_WITHIN:?}, the server ending or staying silent first: {failure}"
+                    "an answer to the init call within {MCP_ANSWERS_WITHIN:?}, the server ending or staying silent first: {failure}; its standard error: {}",
+                    std::fs::read_to_string(&standard_error_file).unwrap_or_default()
                 ))
             })??;
         let answer: Value = serde_json::from_str(&line).map_err(io::Error::other)?;
