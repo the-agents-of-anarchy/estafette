@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
+use estafette::cli::ExitStatus;
 use estafette::cli::cards::{self, CardCommand, CardCommandError, RegistryArgs};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
@@ -30,7 +31,6 @@ use estafette::dirs::{
     CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem,
     OperatingSystemFilesystem, ProcessUserUnknown, TraceDirectory,
 };
-use estafette::errors::ExitStatus;
 use estafette::event::{
     CLOCK_BEFORE_UNIX_EPOCH, Event, InboxEvent, PanicLocation, ProcessEvent, RunRecord,
     TransportEvent, write_run_record,

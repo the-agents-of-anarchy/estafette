@@ -11,13 +11,13 @@ use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
+use crate::cli::ExitStatus;
 use crate::cli::cards::{CardRegistryReader, RegistryArgs, card_files_in, card_name_of};
 use crate::cli::lines::tab_separated_line;
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
-use crate::errors::ExitStatus;
 use crate::handle::{Handle, HandleError};
 use crate::node::{NodeError, RelayProbe, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
