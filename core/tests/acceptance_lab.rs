@@ -766,7 +766,6 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
 
 #[cfg(test)]
 mod spec_3_15_two_members_through_the_live_host {
-    use crate::trace_reader::WallMs;
     use std::cell::RefCell;
     use std::fs;
     use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
@@ -815,7 +814,7 @@ mod spec_3_15_two_members_through_the_live_host {
     };
     use crate::time_passing::wait_for_time_to_pass;
     use crate::timed_step::timed;
-    use crate::trace_reader::TraceLine;
+    use crate::trace_reader::{TraceLine, WallMs};
 
     /// A relay a test's presence line prints that is no relay URL.
     const NOT_A_RELAY_URL: &str = "not a relay url";

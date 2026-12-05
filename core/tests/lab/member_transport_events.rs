@@ -279,7 +279,6 @@ fn rebinding_lines_in(lines: &[TraceLine]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::trace_reader::WallMs;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -290,7 +289,7 @@ mod tests {
     };
     use crate::member_events::MemberEvents;
     use crate::this_process_directory::fresh_directory_of_this_process_in;
-    use crate::trace_reader::{TraceLine, WritingProcess, parse_trace_lines};
+    use crate::trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
 
     const ADDED_HOST: &str = "a1b2c3d4e5";
     const OTHER_HOST: &str = "f6e5d4c3b2";
