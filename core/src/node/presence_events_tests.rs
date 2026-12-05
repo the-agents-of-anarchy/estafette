@@ -35,8 +35,9 @@ use crate::payload::tests::sealed_by_any_key;
 use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response};
 use crate::test_waits::OrFailTheTest;
 use crate::test_waits::{
-    RecordedEvent, found_within, next_recorded, next_recorded_among, next_recorded_meeting,
-    next_recorded_within, recorded_events, recorded_until, secret_key, wall_clock_ms,
+    RecordedEvent, TOPIC_FAILED, TOPIC_JOINED, found_within, next_recorded, next_recorded_among,
+    next_recorded_meeting, next_recorded_within, recorded_events, recorded_until, secret_key,
+    wall_clock_ms,
 };
 use crate::wire::{
     Addr, Departure, Introduce, IntroduceAck, Payload, Presence, PresenceRequest, ProbeAck,
@@ -1233,8 +1234,6 @@ async fn observability_decision_9_an_introduce_to_a_card_that_cannot_be_reached_
     drop(scratch);
 }
 
-const TOPIC_FAILED: &str = "gossip.topic_failed";
-const TOPIC_JOINED: &str = "gossip.topic_joined";
 const REBINDING: &str = "transport.rebinding";
 const AFTER_THE_LAG_HANDLE: &str = "after-lag";
 const FAILURE_RECORDED_WITHIN: Duration = Duration::from_secs(60);

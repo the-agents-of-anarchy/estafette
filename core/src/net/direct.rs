@@ -1356,7 +1356,7 @@ pub(crate) mod tests {
     use crate::net::endpoint::{NodeEndpoint, StartedRouter};
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
-    use crate::test_waits::{answered_within, found_within};
+    use crate::test_waits::{PROBE_NONCE, answered_within, found_within};
 
     const NETWORK_SECRET: [u8; KEY_LEN] = [7; KEY_LEN];
     const SERVER_SEED: u8 = 1;
@@ -1937,10 +1937,6 @@ pub(crate) mod tests {
         ));
     }
 
-    const PROBE_NONCE: Nonce = [
-        0x51, 0x62, 0x73, 0x84, 0x95, 0xA6, 0xB7, 0xC8, 0xD9, 0xEA, 0xFB, 0x0C, 0x1D, 0x2E, 0x3F,
-        0x40,
-    ];
     const PROBE_NONCE_REVERSED: Nonce = reversed(PROBE_NONCE);
 
     /// The bytes in the opposite order.

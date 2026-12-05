@@ -1041,7 +1041,7 @@ pub mod tests {
     use crate::stream_items::StreamExt;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        KeptEvent, RecordedEvent, answered_within, events_kept, found_within,
+        KeptEvent, PROBE_NONCE, RecordedEvent, answered_within, events_kept, found_within,
         gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
         secret_key, short_id_field, wall_clock_ms,
     };
@@ -1081,7 +1081,6 @@ pub mod tests {
     const THIRD_PUBLIC: &[u8] = br#"{"role":"third"}"#;
     const PRESENCE_REQUEST_LINE_START: &str = "presence-request\t1\t";
     const UNREACHABLE_RELAY: &str = "https://relay.estafette.invalid/";
-    const PROBE_NONCE: Nonce = [7; 16];
     const OPERATOR_CARD: &str = "operator";
     const OPERATOR_BODY: &str = "a test message from the operator";
     const FRAME_WAIT: Duration = Duration::from_secs(2);
