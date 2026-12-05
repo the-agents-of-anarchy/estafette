@@ -756,7 +756,7 @@ mod tests {
         let scratch = Scratch::new("send-unreachable").await;
         let (first, peer) =
             first_member_listing_a_scripted_peer(&scratch, PeerPhase::Serving).await;
-        peer.endpoint.close().await;
+        closed_within_the_documented_latency(peer.endpoint.close()).await;
 
         let failed = first.node.send(WITNESS_HANDLE, BODY).await;
 
