@@ -1038,9 +1038,7 @@ mod tests {
             (DirectError::Timeout, ErrorCode::Timeout),
             (DirectError::Refused, ErrorCode::Refused),
             (
-                DirectError::UnsealableRequest(EncodeError::PastWireLimit {
-                    bytes: WIRE_LIMIT_BYTES.saturating_add(1),
-                }),
+                DirectError::UnsealableRequest(EncodeError::ONE_BYTE_PAST_THE_WIRE_LIMIT),
                 ErrorCode::Refused,
             ),
             (

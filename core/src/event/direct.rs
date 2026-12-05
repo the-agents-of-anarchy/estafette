@@ -222,7 +222,7 @@ mod tests {
     use crate::each_arm::assert_each_arm;
     use crate::event::{Event, ShortId, write_run_record};
     use crate::payload::OpenError;
-    use crate::wire::{EncodeError, WIRE_LIMIT_BYTES};
+    use crate::wire::EncodeError;
 
     const PEER_KEY_BYTE: u8 = 7;
 
@@ -247,9 +247,7 @@ mod tests {
             (DirectError::Timeout, "timeout"),
             (DirectError::Refused, "refused"),
             (
-                DirectError::UnsealableRequest(EncodeError::PastWireLimit {
-                    bytes: WIRE_LIMIT_BYTES.saturating_add(1),
-                }),
+                DirectError::UnsealableRequest(EncodeError::ONE_BYTE_PAST_THE_WIRE_LIMIT),
                 "unsealable_request",
             ),
             (
@@ -275,9 +273,7 @@ mod tests {
             (DirectError::Timeout, "timeout"),
             (DirectError::Refused, "refused"),
             (
-                DirectError::UnsealableRequest(EncodeError::PastWireLimit {
-                    bytes: WIRE_LIMIT_BYTES.saturating_add(1),
-                }),
+                DirectError::UnsealableRequest(EncodeError::ONE_BYTE_PAST_THE_WIRE_LIMIT),
                 "unsealable_request",
             ),
             (

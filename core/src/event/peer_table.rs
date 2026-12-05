@@ -249,8 +249,12 @@ mod tests {
     use super::*;
     use crate::event::{Event, EventName, write_run_record};
 
-    const PEER_ID: wire::PublicKey = wire::PublicKey::from_bytes([0xab; 32]);
-    const PEER_ID_TEXT: &str = "ababababab";
+    const PEER_ID: wire::PublicKey = wire::PublicKey::from_bytes([
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
+        0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab, 0xab,
+        0xab, 0xab,
+    ]);
+    const PEER_ID_TEXT: &str = "0123456789";
     const HANDLE: &str = "bob";
     const HANDLE_ASSIGNED_AFTER_A_CLASH: &str = "bob-2";
 

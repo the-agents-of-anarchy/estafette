@@ -327,6 +327,26 @@ const fn protocol_text(protocol: Protocol) -> &'static str {
     }
 }
 
+/// The side that closed a connection as the events file writes it.
+const fn close_side_text(close: Close) -> &'static str {
+    match close {
+        Close::ThisSide => "this_side",
+        Close::Peer { .. } => "peer",
+        Close::PeerReset => "peer_reset",
+        Close::IdleTimeout => "idle_timeout",
+        Close::TransportFailure => "transport_failure",
+    }
+}
+
+/// The kind of a network location as the events file writes it.
+const fn location_kind_text(kind: LocationKind) -> &'static str {
+    match kind {
+        LocationKind::Direct => "direct",
+        LocationKind::Relay => "relay",
+        LocationKind::Other => "other",
+    }
+}
+
 /// The one field of a router shutdown left at its bound: the bound in whole milliseconds.
 fn bound_fields(bound: Duration) -> EventFields {
     vec![(
@@ -346,14 +366,7 @@ fn reason_fields(reason: CloseReason) -> EventFields {
 
 /// How a connection closed as fields: the side, and the code and reason when the peer closed it.
 fn close_fields(close: Close) -> EventFields {
-    let side = match close {
-        Close::ThisSide => "this_side",
-        Close::Peer { .. } => "peer",
-        Close::PeerReset => "peer_reset",
-        Close::IdleTimeout => "idle_timeout",
-        Close::TransportFailure => "transport_failure",
-    };
-    let mut fields = vec![(SIDE_FIELD, Value::from(side))];
+    let mut fields = vec![(SIDE_FIELD, Value::from(close_side_text(close)))];
     if let Close::Peer { code, reason } = close {
         fields.push((CODE_FIELD, Value::from(code)));
         fields.extend(reason_fields(reason));
@@ -363,12 +376,7 @@ fn close_fields(close: Close) -> EventFields {
 
 /// A network location as fields: its kind, its port when it has one, and its salted hash.
 fn location_fields(location: Location) -> EventFields {
-    let kind = match location.kind {
-        LocationKind::Direct => "direct",
-        LocationKind::Relay => "relay",
-        LocationKind::Other => "other",
-    };
-    let mut fields = vec![(KIND_FIELD, Value::from(kind))];
+    let mut fields = vec![(KIND_FIELD, Value::from(location_kind_text(location.kind)))];
     fields.extend(location.port.map(|port| (PORT_FIELD, Value::from(port))));
     fields.push((LOCATION_FIELD, Value::from(location.hash.hex())));
     fields
