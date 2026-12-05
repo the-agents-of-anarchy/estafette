@@ -951,3 +951,35 @@ What happened: The turn that set wake 179c2f0a ended with a full status summary 
 Mechanism: A run of harness nudges was taken as a demand for visible output; the rule that only owner-typed text gets text was not applied at the final message.
 
 Correction: Each final message is zero characters while the marker stands; the state lives in dev-status.md and the journal, never in the conversation.
+
+## Base sha typed from memory into a brief
+
+What happened: The surface unit's brief named its base as 4b5d5b575de66c9de30f2d36c6a9eca896dd5a2e, a full sha completed from the short 4b5d5b57 without a git read; main is 4b5d5b57f3350fd006a62c372d3d068885c85f8f. Caught by the rev-parse before the launch; corrected in the brief.
+
+Mechanism: The lead wrote the short sha's tail by guess while composing the brief, against the rule that shas come from git rev-parse.
+
+Correction: Every sha in a brief is pasted from a git rev-parse output read in the same turn; the brief is checked by grep for that output before launch.
+
+## Status text written in silence at a harness nudge
+
+What happened: At 21:11 on 2026-12-05, with the silence marker in place, lead-alpha ended a turn with a status update in the conversation, answering the harness nudge that the previous response had no visible output.
+
+Mechanism: The nudge is inert text the application writes, not the owner's word; the lead read it as a request for a visible reply, against the owner's ruling that it stays silent unless spoken to, and against work-silently.
+
+Correction: Every turn ends with a zero-character message whatever nudge, notification or wake prompt starts it; a nudge gets no text and no padding call.
+
+## Reviewer and reader launched worktree-isolated, barring writes to recon
+
+What happened: At 21:10 and 21:12 on 2026-12-05 lead-alpha launched the spec reviewer of form-sweep-rows-that-needed-another-file and the usage reader with isolation worktree; the reader's report was refused at its recon path by the harness guard against writing the shared checkout from a worktree, and landed in its worktree copy.
+
+Mechanism: The lead read the agent-call convention's isolation clause as binding every Agent call, where its ground (implementers landing on main) and the day's practice bind implementers alone; a worktree-isolated agent cannot write the root checkout's recon files, so a verdict at its set path would be refused.
+
+Correction: Only implementers launch with isolation worktree; reviewers, integrators, readers and every agent that writes a recon path launch without it and without a name; the spec reviewer was stopped and relaunched so.
+
+## Status text written in silence a second time
+
+What happened: At 21:30 on 2026-12-05, with the silence marker in place, lead-alpha again ended a turn with a status update, answering the harness nudge that the previous response had no visible output, twenty minutes after recording the same failure.
+
+Mechanism: The correction of 21:12 stood in the records but not in the lead's act: the nudge's wording, a request for a user-visible response, was taken as an order a second time.
+
+Correction: The nudge is inert; a turn ends with a zero-character message every time, whatever text precedes it; the last act of every turn is a tool call or nothing, never prose.
