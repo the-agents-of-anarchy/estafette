@@ -97,7 +97,7 @@ pub enum TransportEvent {
         host: Option<ShortId>,
         location: Location,
     },
-    /// A rebind left out a configured host because its id or relay does not parse, naming its place in the configuration and the part.
+    /// A rebind left out a configured host because its id does not parse or its relay is refused, naming its place in the configuration and the part.
     KnownHostSkipped(SkippedHost),
     /// The old endpoint's listeners did not shut down cleanly before the rebind: the router's task failed, or its shutdown ran past the bound.
     RouterShutdownFailed(RouterShutdownFailure),
