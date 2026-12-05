@@ -53,7 +53,7 @@ mod observability {
         }
     }
 
-    const LINES_THE_FILE_REFUSES: NonZeroU64 = NonZeroU64::MIN.saturating_add(2);
+    const LINES_THE_FILE_REFUSES: NonZeroU64 = NonZeroU64::new(3).unwrap();
     const SHORT_DRAIN: Duration = Duration::from_millis(20);
 
     /// A trace file that refuses every write and refuses to be cut back below the length it was sized to.

@@ -311,11 +311,7 @@ pub fn parse_landed_lines(landed: &[u8]) -> Result<Vec<TraceLine>, TraceLineErro
         .collect()
 }
 
-/// The bytes of the trace file.
-///
-/// # Errors
-///
-/// Fails with `TraceReadError::Unreadable` when the file cannot be read.
+/// The bytes of the trace file, or `TraceReadError::Unreadable` when it cannot be read.
 fn bytes_of(path: &Path) -> Result<Vec<u8>, TraceReadError> {
     fs::read(path).map_err(|failure| TraceReadError::Unreadable {
         path: path.to_path_buf(),
@@ -323,11 +319,7 @@ fn bytes_of(path: &Path) -> Result<Vec<u8>, TraceReadError> {
     })
 }
 
-/// Every whole line of the bytes of the trace file, read as the caller states its writing process.
-///
-/// # Errors
-///
-/// Fails with `TraceReadError::UnreadableLine` as `parse_trace_lines` fails, naming the file.
+/// Every whole line of the bytes of the trace file, read as the caller states its writing process, a failure naming the file.
 fn lines_of_bytes(
     path: &Path,
     bytes: &[u8],
@@ -339,11 +331,7 @@ fn lines_of_bytes(
     })
 }
 
-/// Every whole line of the trace file, read as the caller states its writing process: running or ended.
-///
-/// # Errors
-///
-/// Fails when the file cannot be read, and as `parse_trace_lines` does, naming the file.
+/// Every whole line of the trace file, read as the caller states its writing process, running or ended.
 fn read_trace_file(path: &Path, writing: WritingProcess) -> Result<Vec<TraceLine>, TraceReadError> {
     lines_of_bytes(path, &bytes_of(path)?, writing)
 }
@@ -352,7 +340,7 @@ fn read_trace_file(path: &Path, writing: WritingProcess) -> Result<Vec<TraceLine
 ///
 /// # Errors
 ///
-/// Fails as `read_trace_file` does, and with `TraceReadError::BytesAfterLastLine` when any byte follows the last newline.
+/// Fails with `TraceReadError::Unreadable` when the file cannot be read, as `parse_trace_lines` does naming the file, and with `TraceReadError::BytesAfterLastLine` when any byte follows the last newline.
 pub fn stopped_trace_lines_of(path: &Path) -> Result<Vec<TraceLine>, TraceReadError> {
     let bytes = bytes_of(path)?;
     let unended = bytes
@@ -432,7 +420,7 @@ fn reading_order(trace_file: &Path) -> (String, bool) {
 ///
 /// # Errors
 ///
-/// Fails as `events_files_in` does, and as `read_trace_file` does for the first file it cannot read.
+/// Fails as `events_files_in` does, and with `TraceReadError::Unreadable` or as `parse_trace_lines` does, naming the file, for the first file it cannot read.
 pub fn events_lines_in(traces_directory: &Path) -> Result<Vec<TraceLine>, TraceReadError> {
     events_lines_read_as(traces_directory, WritingProcess::Ended)
 }
@@ -453,7 +441,7 @@ fn events_lines_read_as(
 ///
 /// # Errors
 ///
-/// Fails as `read_trace_file` does for the first listed file it cannot read for any reason but its absence.
+/// Fails with `TraceReadError::Unreadable` or as `parse_trace_lines` does, naming the file, for the first listed file it cannot read for any reason but its absence.
 pub fn lines_of_files_still_present(files: &[PathBuf]) -> Result<Vec<TraceLine>, TraceReadError> {
     let mut lines = Vec::new();
     for file in files {
@@ -504,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_11_a_line_reads_into_its_header_its_event_name_and_its_fields_in_written_order()
+    fn observability_decision_5_a_line_reads_into_its_header_its_event_name_and_its_fields_in_written_order()
      {
         let lines = parse_trace_lines(MEMBER_LINE.as_bytes(), WritingProcess::Ended).unwrap();
 
@@ -536,7 +524,11 @@ mod tests {
     #[test]
     fn observability_decision_11_a_line_of_a_format_version_the_reader_does_not_know_is_refused_naming_both_versions()
      {
-        let future_line = MEMBER_LINE.replace("{\"v\":2", "{\"v\":3");
+        let unknown_version = KNOWN_FORMAT_VERSION + 1;
+        let future_line = MEMBER_LINE.replace(
+            &format!("{{\"v\":{KNOWN_FORMAT_VERSION}"),
+            &format!("{{\"v\":{unknown_version}"),
+        );
         let bytes = format!("{MEMBER_LINE}{future_line}");
 
         let refusal = parse_trace_lines(bytes.as_bytes(), WritingProcess::Ended).unwrap_err();
@@ -545,18 +537,20 @@ mod tests {
             refusal,
             TraceLineError::UnknownFormatVersion {
                 line: 2,
-                found: 3,
-                known: 2
+                found: unknown_version,
+                known: KNOWN_FORMAT_VERSION
             }
         );
         assert_eq!(
             refusal.to_string(),
-            "line 2 has format version 3; this reader knows version 2"
+            format!(
+                "line 2 has format version {unknown_version}; this reader knows version {KNOWN_FORMAT_VERSION}"
+            )
         );
     }
 
     #[test]
-    fn observability_decision_11_a_line_lacking_a_header_is_refused_naming_its_file_its_line_and_the_header()
+    fn observability_decision_5_a_line_lacking_a_header_is_refused_naming_its_file_its_line_and_the_header()
      {
         let directory = fresh_scratch_directory("headerless");
         let headerless = MEMBER_LINE.replace("\"n\":4,", "");

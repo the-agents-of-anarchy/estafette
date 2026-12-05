@@ -49,6 +49,8 @@ pub const TRACE_QUEUE_LINES: usize = 4096;
 pub const TRACE_DRAIN_LIMIT: Duration = Duration::from_millis(1000);
 /// The bytes of a run id drawn from the secure random source, written as sixteen hex characters.
 pub const RUN_ID_BYTES: usize = 8;
+/// The hex characters of a run id: two for each byte.
+const RUN_ID_HEX_WIDTH: usize = RUN_ID_BYTES * 2;
 
 /// A clock reading whole milliseconds.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -152,7 +154,11 @@ impl RunId {
 
     /// The run id as sixteen lowercase hex characters.
     fn hex(self) -> String {
-        format!("{:016x}", u64::from_be_bytes(self.0))
+        format!(
+            "{:0width$x}",
+            u64::from_be_bytes(self.0),
+            width = RUN_ID_HEX_WIDTH
+        )
     }
 }
 
