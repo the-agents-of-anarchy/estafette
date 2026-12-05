@@ -4,8 +4,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::errors::ErrorCode;
-use crate::net::direct::message_id_text;
-use crate::wire::MessageId;
+use crate::wire::{MessageId, message_id_text};
 
 const CODE_FIELD: &str = "code";
 const HANDLE_FIELD: &str = "handle";

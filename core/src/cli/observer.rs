@@ -30,7 +30,7 @@ use crate::errors::ErrorCode;
 use crate::event::{Event, RunRecord, TransportEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
-use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, message_id_text};
+use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost};
 use crate::net::endpoint::{
     BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
     StartedRouter,
@@ -47,7 +47,7 @@ use crate::node::{
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer};
 use crate::sidecar::{HeldSidecar, SEED_BYTES, SidecarError, claim};
-use crate::wire::{self, Introduce, IntroduceAck, Message, Version};
+use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
 
 /// The name the command line parses the show-peers command by and its trace writes.
 pub const SHOW_PEERS_COMMAND: &str = "show-peers";

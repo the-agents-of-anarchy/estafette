@@ -23,6 +23,11 @@ const PUBLIC_KEY_BYTES: usize = 32;
 pub type Nonce = [u8; PROBE_NONCE_BYTES];
 pub type MessageId = [u8; MESSAGE_ID_BYTES];
 
+/// The text a message id takes in the inbox, in a send result and in the events file.
+pub(crate) fn message_id_text(id: MessageId) -> String {
+    uuid::Uuid::from_bytes(id).to_string()
+}
+
 /// The bytes of a card, host or owner key as they cross the wire, not yet judged a point of the curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PublicKey([u8; PUBLIC_KEY_BYTES]);
