@@ -174,7 +174,7 @@ impl NodeEndpoint {
     }
 }
 
-/// A bound iroh endpoint as every caller outside the relay guard sees it: it dials, accepts, names itself and carries gossip and routers, and offers no relay edit of its own.
+/// A bound iroh endpoint as every caller outside the relay guard sees it: it dials, names itself and carries gossip and routers, and offers no relay edit of its own.
 #[derive(Clone)]
 pub struct BoundEndpoint {
     iroh: Endpoint,
@@ -840,11 +840,18 @@ pub(crate) mod tests {
         QUIC_IDLE_TIMEOUT.saturating_mul(UNANSWERED_DIAL_IDLE_TIMEOUTS);
     const PEER_STOP_CODE: VarInt = VarInt::from_u32(59);
 
-    /// A direct-protocol handler that accepts every connection and never finishes shutting down.
-    #[derive(Debug)]
-    pub struct ShutdownNeverEnds;
+    /// How a handler's shutdown fails.
+    #[derive(Debug, Clone, Copy)]
+    enum FailedShutdown {
+        NeverEnds,
+        Panics,
+    }
 
-    impl ProtocolHandler for ShutdownNeverEnds {
+    /// A direct-protocol handler that accepts every connection and fails its shutdown.
+    #[derive(Debug)]
+    struct HandlerWhoseShutdownFails(FailedShutdown);
+
+    impl ProtocolHandler for HandlerWhoseShutdownFails {
         fn accept(
             &self,
             _connection: Connection,
@@ -853,7 +860,10 @@ pub(crate) mod tests {
         }
 
         async fn shutdown(&self) {
-            std::future::pending::<()>().await;
+            match self.0 {
+                FailedShutdown::NeverEnds => std::future::pending::<()>().await,
+                FailedShutdown::Panics => panic!("the handler's shutdown failed"),
+            }
         }
     }
 
@@ -861,12 +871,18 @@ pub(crate) mod tests {
     pub const ROUTER_SHUTDOWN_FAILED_EVENT: &str = "transport.router_shutdown_failed";
 
     /// The standard error line of a router shutdown still running at its bound, which a rebind or a host's stop records.
-    pub const ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE: &str = "the old endpoint's listeners did not shut down cleanly before the rebind: the shutdown was still running at its bound of 5000 ms";
+    pub static ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| {
+            format!(
+                "the old endpoint's listeners did not shut down cleanly before the rebind: the shutdown was still running at its bound of {} ms",
+                SHUTDOWN_BOUND.as_millis()
+            )
+        });
 
     /// How far past a deadline set on the paused clock tokio's timer may fire, which rounds a deadline up to its next millisecond.
     const TIMER_TICK: Duration = Duration::from_millis(1);
 
-    /// Fails unless the paused clock read the shutdown bound between a wait's start and its end, to the timer's tick.
+    /// Fails unless the paused clock read the shutdown bound, or within one millisecond after it, between a wait's start and its end.
     #[track_caller]
     pub fn assert_ended_at_the_shutdown_bound(elapsed: Duration) {
         assert!(
@@ -877,29 +893,22 @@ pub(crate) mod tests {
 
     /// A router on the endpoint whose shutdown never ends.
     pub fn router_whose_shutdown_never_ends(endpoint: &BoundEndpoint) -> StartedRouter {
-        endpoint.start_router(|protocols| protocols.accept(DIRECT_ALPN, ShutdownNeverEnds))
-    }
-
-    /// A direct-protocol handler that accepts every connection and panics when it shuts down.
-    #[derive(Debug)]
-    pub struct ShutdownPanics;
-
-    impl ProtocolHandler for ShutdownPanics {
-        fn accept(
-            &self,
-            _connection: Connection,
-        ) -> impl Future<Output = Result<(), AcceptError>> + Send {
-            std::future::ready(Ok(()))
-        }
-
-        async fn shutdown(&self) {
-            panic!("the handler's shutdown failed");
-        }
+        endpoint.start_router(|protocols| {
+            protocols.accept(
+                DIRECT_ALPN,
+                HandlerWhoseShutdownFails(FailedShutdown::NeverEnds),
+            )
+        })
     }
 
     /// A router on the endpoint whose shutdown ends in its task's panic.
     pub fn router_whose_shutdown_panics(endpoint: &BoundEndpoint) -> StartedRouter {
-        endpoint.start_router(|protocols| protocols.accept(DIRECT_ALPN, ShutdownPanics))
+        endpoint.start_router(|protocols| {
+            protocols.accept(
+                DIRECT_ALPN,
+                HandlerWhoseShutdownFails(FailedShutdown::Panics),
+            )
+        })
     }
 
     /// The nonce a node's source fills at its `draw`-th gate challenge: no two bytes alike, and no two draws alike.
@@ -1001,13 +1010,18 @@ pub(crate) mod tests {
         let member = bind_node_with_relays(MEMBER_SEED, MEMBER_SECRET, host_relays.clone()).await;
 
         for relay in &host_relays {
-            assert!(member.endpoint.iroh.remove_relay(relay).await.is_some());
+            assert!(
+                member
+                    .endpoint
+                    .remove_relay_past_the_guard(relay)
+                    .await
+                    .is_some()
+            );
         }
         assert!(
             member
                 .endpoint
-                .iroh
-                .remove_relay(&relay_url(UNKNOWN_HOST_RELAY))
+                .remove_relay_past_the_guard(&relay_url(UNKNOWN_HOST_RELAY))
                 .await
                 .is_none()
         );
@@ -1086,8 +1100,8 @@ pub(crate) mod tests {
             let (dialed, accepted) =
                 dial(&dialer.endpoint.iroh, &acceptor.endpoint.iroh, GOSSIP_ALPN).await;
             let (dialed, accepted) = (dialed.unwrap(), accepted.unwrap());
-            assert_eq!(dialed.remote_id(), acceptor.endpoint.iroh.id());
-            assert_eq!(accepted.remote_id(), dialer.endpoint.iroh.id());
+            assert_eq!(dialed.remote_id(), acceptor.endpoint.id());
+            assert_eq!(accepted.remote_id(), dialer.endpoint.id());
 
             let (mut send, _unused_recv) = dialed.open_bi().await.unwrap();
             send.write_all(FIRST_STREAM_BYTES).await.unwrap();
@@ -1172,12 +1186,12 @@ pub(crate) mod tests {
      {
         let member = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
         let peer = bind_plain_endpoint(SPEC_PEER_SEED).await;
-        let (member_id, peer_id) = (member.endpoint.iroh.id(), peer.id());
+        let (member_id, peer_id) = (member.endpoint.id(), peer.id());
 
         for draw in 0..CONNECTIONS_EACH_DRAWING_A_NONCE {
             let speak_the_spec_gate = async {
                 let connection = peer
-                    .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                    .connect(member.endpoint.addr(), GOSSIP_ALPN)
                     .await
                     .unwrap();
                 let (mut challenge_send, mut proof_recv) = connection.open_bi().await.unwrap();
@@ -1213,7 +1227,7 @@ pub(crate) mod tests {
 
         let started = Instant::now();
         let (dialed, _held_by_silent) = tokio::join!(
-            member.endpoint.iroh.connect(silent.addr(), GOSSIP_ALPN),
+            member.endpoint.connect(silent.addr(), GOSSIP_ALPN),
             accept_next(&silent)
         );
         assert!(is_the_gate_timeout(started.elapsed()));
@@ -1223,7 +1237,7 @@ pub(crate) mod tests {
         let (closed_by_member, accepted) = tokio::join!(
             async {
                 let connection = silent
-                    .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                    .connect(member.endpoint.addr(), GOSSIP_ALPN)
                     .await
                     .unwrap();
                 connection.closed().await
@@ -1244,7 +1258,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_14_gate_timeout_ends_once_the_handed_clock_reads_3_s_past_the_gate_start() {
+    async fn spec_3_14_gate_timeout_ends_once_the_handed_clock_reads_the_timeout_past_the_gate_start()
+     {
         let clock = StandingClock::standing_an_hour_ahead();
         let member = bind_node_holding(
             MEMBER_SEED,
@@ -1260,7 +1275,7 @@ pub(crate) mod tests {
 
         let dial_to_the_silent_peer = async {
             let (dialed, _held_by_silent) = tokio::join!(
-                member.endpoint.iroh.connect(silent.addr(), GOSSIP_ALPN),
+                member.endpoint.connect(silent.addr(), GOSSIP_ALPN),
                 accept_next(&silent)
             );
             gate_closed.store(true, Ordering::SeqCst);
@@ -1275,7 +1290,7 @@ pub(crate) mod tests {
             .await;
             assert!(
                 closed_early.is_none(),
-                "the gate closed 1 ms before the handed clock read its timeout"
+                "the gate closed {JUST_UNDER:?} before the handed clock read its timeout"
             );
             clock.move_forward(JUST_UNDER);
             found_within(
@@ -1323,7 +1338,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_14_quic_idle_timeout_closes_a_connection_whose_peer_vanished() {
         let member = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
-        let member_addr = member.endpoint.iroh.addr();
+        let member_addr = member.endpoint.addr();
         let (vanish, vanish_order) = tokio::sync::oneshot::channel::<()>();
         let vanishing_peer = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1374,10 +1389,7 @@ pub(crate) mod tests {
         let (dial_outcome, accept_outcome) = tokio::join!(
             timeout(
                 LOCAL_DIAL_WAIT,
-                dialer
-                    .endpoint
-                    .iroh
-                    .connect(acceptor.endpoint.iroh.id(), DIRECT_ALPN)
+                dialer.endpoint.connect(acceptor.endpoint.id(), DIRECT_ALPN)
             ),
             timeout(LOCAL_DIAL_WAIT, accept_next(&acceptor.endpoint.iroh))
         );
@@ -1389,13 +1401,13 @@ pub(crate) mod tests {
         let member = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
         let peer = bind_node(SECOND_MEMBER_SEED, MEMBER_SECRET).await;
 
-        member.replace_address(peer.endpoint.iroh.addr());
+        member.replace_address(peer.endpoint.addr());
 
         let (dialed, accepted) = dial_by_card_id(&member, &peer).await.expect(
             "the member dialed the peer by its card id and the peer accepted within LOCAL_DIAL_WAIT",
         );
-        assert_eq!(dialed.remote_id(), peer.endpoint.iroh.id());
-        assert_eq!(accepted.remote_id(), member.endpoint.iroh.id());
+        assert_eq!(dialed.remote_id(), peer.endpoint.id());
+        assert_eq!(accepted.remote_id(), member.endpoint.id());
     }
 
     #[tokio::test]
@@ -1405,8 +1417,7 @@ pub(crate) mod tests {
 
         let dialed = member
             .endpoint
-            .iroh
-            .connect(unfed.endpoint.iroh.id(), DIRECT_ALPN)
+            .connect(unfed.endpoint.id(), DIRECT_ALPN)
             .await;
 
         assert!(matches!(
@@ -1416,7 +1427,7 @@ pub(crate) mod tests {
                 ..
             })
         ));
-        assert_eq!(member.endpoint.iroh.address_lookup().unwrap().len(), 1);
+        assert_eq!(member.endpoint.address_lookup().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -1425,11 +1436,11 @@ pub(crate) mod tests {
         let peer = bind_node(SECOND_MEMBER_SEED, MEMBER_SECRET).await;
         let black_hole = std::net::UdpSocket::bind(LOOPBACK_ANY_PORT).unwrap();
         let unanswered_address = EndpointAddr::from_parts(
-            peer.endpoint.iroh.id(),
+            peer.endpoint.id(),
             [TransportAddr::Ip(black_hole.local_addr().unwrap())],
         );
 
-        member.replace_address(peer.endpoint.iroh.addr());
+        member.replace_address(peer.endpoint.addr());
         member.replace_address(unanswered_address);
         let accepting = tokio::spawn({
             let peer = peer.endpoint.iroh.clone();
@@ -1437,10 +1448,7 @@ pub(crate) mod tests {
         });
         let dialed_through_the_unanswered_address = timeout(
             UNANSWERED_DIAL_ENDS_WITHIN,
-            member
-                .endpoint
-                .iroh
-                .connect(peer.endpoint.iroh.id(), DIRECT_ALPN),
+            member.endpoint.connect(peer.endpoint.id(), DIRECT_ALPN),
         )
         .await
         .unwrap_or_else(|_elapsed| {
@@ -1452,7 +1460,7 @@ pub(crate) mod tests {
             "a dial by card id reached the peer though its only address is unanswered: {dialed_through_the_unanswered_address:?}"
         );
 
-        member.replace_address(peer.endpoint.iroh.addr());
+        member.replace_address(peer.endpoint.addr());
         assert!(dial_by_card_id(&member, &peer).await.is_some());
     }
 
@@ -1467,8 +1475,7 @@ pub(crate) mod tests {
         assert!(
             member
                 .endpoint
-                .iroh
-                .remove_relay(&first_relay)
+                .remove_relay_past_the_guard(&first_relay)
                 .await
                 .is_none()
         );
@@ -1479,8 +1486,7 @@ pub(crate) mod tests {
         assert!(
             member
                 .endpoint
-                .iroh
-                .remove_relay(&first_relay)
+                .remove_relay_past_the_guard(&first_relay)
                 .await
                 .is_some()
         );
@@ -1491,8 +1497,7 @@ pub(crate) mod tests {
         assert!(
             member
                 .endpoint
-                .iroh
-                .remove_relay(&second_relay)
+                .remove_relay_past_the_guard(&second_relay)
                 .await
                 .is_some()
         );
@@ -1546,8 +1551,7 @@ pub(crate) mod tests {
         let entry_without_address_discovery = Arc::new(RelayConfig::new(first_relay.clone(), None));
         member
             .endpoint
-            .iroh
-            .insert_relay(first_relay.clone(), entry_without_address_discovery)
+            .insert_relay_past_the_guard(first_relay.clone(), entry_without_address_discovery)
             .await;
 
         member
@@ -1556,8 +1560,7 @@ pub(crate) mod tests {
 
         let entry = member
             .endpoint
-            .iroh
-            .remove_relay(&first_relay)
+            .remove_relay_past_the_guard(&first_relay)
             .await
             .unwrap();
         assert_eq!(entry.quic, None);
@@ -1571,32 +1574,31 @@ pub(crate) mod tests {
             bind_node_recording_gate_closings(MEMBER_SEED, MEMBER_SECRET).await;
         let peer = bind_node(SECOND_MEMBER_SEED, MEMBER_SECRET).await;
         let outsider = bind_plain_endpoint(OUTSIDER_SEED).await;
-        member.replace_address(peer.endpoint.iroh.addr());
+        member.replace_address(peer.endpoint.addr());
         member
             .add_relay(added_relay.clone(), ShortId::from(tested_peer()))
             .await;
-        let before = member.endpoint.iroh.clone();
+        let before = member.endpoint.clone();
 
         member.rebind().await.unwrap();
 
         assert!(before.is_closed());
-        assert!(!member.endpoint.iroh.is_closed());
-        assert_eq!(member.endpoint.iroh.id(), before.id());
+        assert!(!member.endpoint.is_closed());
+        assert_eq!(member.endpoint.id(), before.id());
         assert!(
             member
                 .endpoint
-                .iroh
-                .remove_relay(&added_relay)
+                .remove_relay_past_the_guard(&added_relay)
                 .await
                 .is_some()
         );
         let (dialed, accepted) = dial_by_card_id(&member, &peer).await.expect(
             "the member dialed the peer by its card id and the peer accepted within LOCAL_DIAL_WAIT",
         );
-        assert_eq!(dialed.remote_id(), peer.endpoint.iroh.id());
-        assert_eq!(accepted.remote_id(), member.endpoint.iroh.id());
+        assert_eq!(dialed.remote_id(), peer.endpoint.id());
+        assert_eq!(accepted.remote_id(), member.endpoint.id());
         let (dialed, _held_by_outsider) = tokio::join!(
-            member.endpoint.iroh.connect(outsider.addr(), GOSSIP_ALPN),
+            member.endpoint.connect(outsider.addr(), GOSSIP_ALPN),
             accept_next(&outsider)
         );
         assert!(dial_is_locally_rejected(&dialed));
@@ -1634,11 +1636,11 @@ pub(crate) mod tests {
         let (member, recorded) =
             bind_node_recording_gate_closings(MEMBER_SEED, MEMBER_SECRET).await;
         let outsider = bind_plain_endpoint(OUTSIDER_SEED).await;
-        let (member_id, outsider_id) = (member.endpoint.iroh.id(), outsider.id());
+        let (member_id, outsider_id) = (member.endpoint.id(), outsider.id());
 
         let answer_under_another_secret = async {
             let connection = outsider
-                .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                .connect(member.endpoint.addr(), GOSSIP_ALPN)
                 .await
                 .unwrap();
             let (mut answer_send, mut nonce_recv) = connection.accept_bi().await.unwrap();
@@ -1668,7 +1670,7 @@ pub(crate) mod tests {
 
         let challenge_with_a_nonce_cut_short = async {
             let connection = peer
-                .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                .connect(member.endpoint.addr(), GOSSIP_ALPN)
                 .await
                 .unwrap();
             let (mut challenge_send, _proof_recv) = connection.open_bi().await.unwrap();
@@ -1699,7 +1701,7 @@ pub(crate) mod tests {
 
         let challenge_then_stop_reading_the_proof = async {
             let connection = peer
-                .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                .connect(member.endpoint.addr(), GOSSIP_ALPN)
                 .await
                 .unwrap();
             let (mut challenge_send, mut proof_recv) = connection.open_bi().await.unwrap();
@@ -1729,7 +1731,7 @@ pub(crate) mod tests {
         let silent = bind_plain_endpoint(SILENT_PEER_SEED).await;
 
         let (dialed, _held_by_silent) = tokio::join!(
-            member.endpoint.iroh.connect(silent.addr(), GOSSIP_ALPN),
+            member.endpoint.connect(silent.addr(), GOSSIP_ALPN),
             accept_next(&silent)
         );
 
@@ -1748,7 +1750,7 @@ pub(crate) mod tests {
 
         let close_before_the_challenge = async {
             let connection = peer
-                .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                .connect(member.endpoint.addr(), GOSSIP_ALPN)
                 .await
                 .unwrap();
             connection.close(PEER_CLOSE_CODE, PEER_CLOSE_REASON);
@@ -1844,7 +1846,7 @@ pub(crate) mod tests {
         for peer in [&first_peer, &second_peer] {
             let close_before_the_challenge = async {
                 let connection = peer
-                    .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                    .connect(member.endpoint.addr(), GOSSIP_ALPN)
                     .await
                     .unwrap();
                 connection.close(PEER_CLOSE_CODE, PEER_CLOSE_REASON);
@@ -1871,7 +1873,7 @@ pub(crate) mod tests {
     const CONTROL_CHARACTERS: [char; 4] = ['\x1b', '\r', '\n', '\x07'];
 
     #[tokio::test]
-    async fn spec_3_6_a_peer_that_closes_the_gate_with_a_hostile_reason_reaches_neither_standard_error_nor_the_events_line()
+    async fn spec_3_6_a_peer_that_closes_the_gate_with_a_hostile_reason_reaches_neither_standard_error_nor_the_events_fields()
      {
         let (member, recorded) =
             bind_node_recording_gate_closings(MEMBER_SEED, MEMBER_SECRET).await;
@@ -1879,7 +1881,7 @@ pub(crate) mod tests {
 
         let close_with_a_hostile_reason = async {
             let connection = peer
-                .connect(member.endpoint.iroh.addr(), GOSSIP_ALPN)
+                .connect(member.endpoint.addr(), GOSSIP_ALPN)
                 .await
                 .unwrap();
             connection.close(PEER_CLOSE_CODE, HOSTILE_CLOSE_REASON);
@@ -1894,8 +1896,8 @@ pub(crate) mod tests {
         let closing = recorded.lock().unwrap().pop().unwrap();
         let event: crate::event::Event = TransportEvent::GateClosed(closing).into();
         let standard_error_line = event.run_record_line().unwrap();
-        let events_line = format!("{:?}", event.fields());
-        for written in [&standard_error_line, &events_line] {
+        let events_fields = format!("{:?}", event.fields());
+        for written in [&standard_error_line, &events_fields] {
             assert!(!written.contains(HOSTILE_HEX_RUN), "{written}");
             assert!(!written.contains(HOSTILE_PHRASE), "{written}");
         }
@@ -2023,6 +2025,7 @@ pub(crate) mod tests {
     const TESTED_DIRECT_PORT: u16 = 7842;
     const CUSTOM_TRANSPORT_ID: u64 = 7;
     const CUSTOM_TRANSPORT_DATA: &[u8] = b"custom transport data";
+    const OTHER_CUSTOM_TRANSPORT_DATA: &[u8] = b"other custom transport data";
     const TESTED_CONNECTION: usize = 7;
     const PEER_KEY_BYTE: u8 = 9;
     const MISSED_PATH_EVENTS: u64 = 5;
@@ -2107,6 +2110,61 @@ pub(crate) mod tests {
         }
     }
 
+    /// The lowest port a drawn relay takes, past the relay default, which a relay address leaves unwritten.
+    const LOWEST_DRAWN_RELAY_PORT: u64 = 1024;
+
+    #[test]
+    fn observability_decision_6_every_ip_address_is_located_as_direct_with_its_port_by_the_salted_hash_of_its_text()
+     {
+        let salt = location_salt_of(LOCATION_SALT_BYTE);
+        for case in 0..CATCH_ALL_CASES {
+            let mut draws = Draws::seeded(case);
+            let host = std::net::Ipv4Addr::new(
+                u8::drawn(&mut draws),
+                u8::drawn(&mut draws),
+                u8::drawn(&mut draws),
+                u8::drawn(&mut draws),
+            );
+            let port = u16::try_from(draws.below(u64::from(u16::MAX) + 1)).unwrap();
+            let address = std::net::SocketAddr::from((host, port));
+
+            assert_eq!(
+                Location::of(&TransportAddr::Ip(address), &salt),
+                Location {
+                    kind: LocationKind::Direct,
+                    port: Some(port),
+                    hash: spec_location_hash(LOCATION_SALT_BYTE, &format!("{host}:{port}")),
+                },
+                "address {address}"
+            );
+        }
+    }
+
+    #[test]
+    fn observability_decision_6_every_relay_is_located_as_relay_with_its_port_by_the_salted_hash_of_its_text()
+     {
+        let salt = location_salt_of(LOCATION_SALT_BYTE);
+        for case in 0..CATCH_ALL_CASES {
+            let mut draws = Draws::seeded(case);
+            let port = u16::try_from(
+                LOWEST_DRAWN_RELAY_PORT
+                    + draws.below(u64::from(u16::MAX) + 1 - LOWEST_DRAWN_RELAY_PORT),
+            )
+            .unwrap();
+            let text = format!("https://relay.example:{port}/");
+
+            assert_eq!(
+                Location::of(&TransportAddr::Relay(text.parse().unwrap()), &salt),
+                Location {
+                    kind: LocationKind::Relay,
+                    port: Some(port),
+                    hash: spec_location_hash(LOCATION_SALT_BYTE, &text),
+                },
+                "relay {text}"
+            );
+        }
+    }
+
     /// A custom transport address whose id has a drawn number of its high bits cleared and whose data is drawn.
     fn drawn_custom_address(draws: &mut Draws) -> TransportAddr {
         let cleared_high_bits = u32::try_from(draws.below(u64::from(u64::BITS))).unwrap();
@@ -2136,23 +2194,41 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn observability_decision_6_two_addresses_of_another_kind_are_located_by_different_hashes_and_one_address_by_the_same_hash_each_time()
-     {
+    fn observability_decision_6_one_address_of_another_kind_is_located_by_the_same_hash_each_time()
+    {
         let salt = location_salt_of(LOCATION_SALT_BYTE);
+        for case in 0..CATCH_ALL_CASES {
+            let address = drawn_custom_address(&mut Draws::seeded(case));
+            let hash = Location::of(&address, &salt).hash;
+            assert_eq!(
+                hash,
+                spec_location_hash(LOCATION_SALT_BYTE, &format!("{address:?}")),
+                "address {address:?}"
+            );
+            assert_eq!(
+                hash,
+                Location::of(&address, &salt).hash,
+                "address {address:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn observability_decision_6_two_addresses_of_another_kind_are_located_by_different_hashes() {
+        let salt = location_salt_of(LOCATION_SALT_BYTE);
+        let same_transport_other_data = [
+            TransportAddr::Custom((CUSTOM_TRANSPORT_ID, CUSTOM_TRANSPORT_DATA).into()),
+            TransportAddr::Custom((CUSTOM_TRANSPORT_ID, OTHER_CUSTOM_TRANSPORT_DATA).into()),
+        ];
+        assert_ne!(
+            Location::of(&same_transport_other_data[0], &salt).hash,
+            Location::of(&same_transport_other_data[1], &salt).hash,
+            "addresses {same_transport_other_data:?}"
+        );
         for case in 0..CATCH_ALL_CASES {
             let mut draws = Draws::seeded(case);
             let first = drawn_custom_address(&mut draws);
             let second = drawn_custom_address(&mut draws);
-            assert_eq!(
-                Location::of(&first, &salt).hash,
-                spec_location_hash(LOCATION_SALT_BYTE, &format!("{first:?}")),
-                "address {first:?}"
-            );
-            assert_eq!(
-                Location::of(&first, &salt).hash,
-                Location::of(&first, &salt).hash,
-                "address {first:?}"
-            );
             if first != second {
                 assert_ne!(
                     Location::of(&first, &salt).hash,
@@ -2174,6 +2250,52 @@ pub(crate) mod tests {
             .unwrap_err()
     }
 
+    /// The transport events of a home relay, a relay probe, a relay map edit, a skipped known host and a router shutdown left at its bound, each with its name.
+    fn relay_and_host_event_cases(location: Location) -> Vec<(crate::event::Event, &'static str)> {
+        vec![
+            (
+                TransportEvent::HomeRelay {
+                    location,
+                    connected: true,
+                }
+                .into(),
+                "transport.home_relay",
+            ),
+            (
+                TransportEvent::RelayProbed {
+                    location,
+                    answered: false,
+                }
+                .into(),
+                "transport.relay_probed",
+            ),
+            (
+                TransportEvent::RelayMapEdited {
+                    edit: RelayMapEdit::Added,
+                    host: None,
+                    location,
+                }
+                .into(),
+                "transport.relay_map_edited",
+            ),
+            (
+                TransportEvent::KnownHostSkipped(crate::node::SkippedHost {
+                    index: 0,
+                    reason: crate::node::HostUnparsed::Id,
+                })
+                .into(),
+                "transport.known_host_skipped",
+            ),
+            (
+                TransportEvent::RouterShutdownLeftAtItsBound {
+                    bound: SHUTDOWN_BOUND,
+                }
+                .into(),
+                "transport.router_shutdown_left_at_its_bound",
+            ),
+        ]
+    }
+
     #[tokio::test]
     async fn observability_decision_11_each_transport_event_is_written_under_its_own_name() {
         let salt = crate::net::direct::tests::test_salt();
@@ -2192,7 +2314,7 @@ pub(crate) mod tests {
         cancelled.abort();
         let shutdown_failure = RouterShutdownFailure::TaskFailed(cancelled.await.unwrap_err());
         let bind_failure = bind_failure_on_a_taken_socket().await;
-        let cases: Vec<(crate::event::Event, &str)> = vec![
+        let mut cases: Vec<(crate::event::Event, &str)> = vec![
             (
                 TransportEvent::Rebinding(RebindCause::Deaf).into(),
                 "transport.rebinding",
@@ -2246,22 +2368,6 @@ pub(crate) mod tests {
                 "transport.path_events_missed",
             ),
             (
-                TransportEvent::HomeRelay {
-                    location,
-                    connected: true,
-                }
-                .into(),
-                "transport.home_relay",
-            ),
-            (
-                TransportEvent::RelayProbed {
-                    location,
-                    answered: false,
-                }
-                .into(),
-                "transport.relay_probed",
-            ),
-            (
                 TransportEvent::RouterShutdownFailed(shutdown_failure).into(),
                 "transport.router_shutdown_failed",
             ),
@@ -2275,6 +2381,8 @@ pub(crate) mod tests {
                 "transport.gate_closed",
             ),
         ];
+
+        cases.extend(relay_and_host_event_cases(location));
 
         assert_each_arm(&cases, |event| event.name(), cases.len());
     }
