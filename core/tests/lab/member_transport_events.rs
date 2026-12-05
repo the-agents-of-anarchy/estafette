@@ -7,7 +7,6 @@ use crate::events_lines::{
     ACKNOWLEDGED_OUTCOME, KIND_FIELD, MESSAGE_FIELD, MESSAGE_KIND, REQUEST_SENT_EVENT,
     is_acknowledged_request_of_kind,
 };
-use crate::home_relays::is_dropped_report;
 use crate::member_events::MemberEvents;
 use crate::trace_reader::{TraceLine, WallMs};
 
@@ -337,7 +336,11 @@ fn relay_added_verdict(
     let (position, added) = first_relay_added_position_for(lines, host)?;
     let host = host.to_owned();
     let added = added.wall_ms;
-    let verdict = if lines.iter().take(position).any(is_dropped_report) {
+    let verdict = if lines
+        .iter()
+        .take(position)
+        .any(TraceLine::is_dropped_report)
+    {
         Err(RelayAddedRefusal::TraceLostLinesBeforeIt { host })
     } else if added < host_started {
         Err(RelayAddedRefusal::AddedBeforeTheHostStarted {
@@ -385,7 +388,7 @@ fn relay_paths_before(
             candidate.event == event && candidate.value(CONNECTION_FIELD) == connection
         })
     };
-    if before.iter().any(is_dropped_report) {
+    if before.iter().any(TraceLine::is_dropped_report) {
         return Err(RelayPathRefusal::TraceLostLinesBeforeIt { line: line.clone() });
     }
     if of_the_connection(PATH_EVENTS_MISSED_EVENT).next().is_some() {
@@ -425,7 +428,7 @@ fn relay_paths_before(
 fn rebind_finding_of(member: &str, lines: &[TraceLine]) -> Option<MemberRebindFinding> {
     let member = member.to_owned();
     let rebinds = rebinding_lines_in(lines);
-    if lines.iter().any(is_dropped_report) {
+    if lines.iter().any(TraceLine::is_dropped_report) {
         Some(MemberRebindFinding::TraceLostLines {
             member,
             rebinds_known: rebinds,

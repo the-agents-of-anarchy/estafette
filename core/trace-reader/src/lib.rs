@@ -2,7 +2,9 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use estafette_trace::{TraceFileKind, events_trace_file_name, raw_trace_file_name, trace_file_of};
+use estafette_trace::{
+    DROPPED_LINE_NAME, TraceFileKind, events_trace_file_name, raw_trace_file_name, trace_file_of,
+};
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
 
@@ -186,6 +188,12 @@ impl fmt::Display for TraceLine {
 }
 
 impl TraceLine {
+    /// Whether the line is the report a trace writes of the lines it lost.
+    #[must_use]
+    pub fn is_dropped_report(&self) -> bool {
+        self.event == DROPPED_LINE_NAME
+    }
+
     /// The keys of the line in the order it wrote them.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.members.iter().map(|(key, _)| key.as_str())
@@ -902,5 +910,17 @@ mod tests {
             assert_eq!(later.milliseconds_after(earlier), gap, "case {case}");
             assert_eq!(earlier.milliseconds_after(later), 0, "case {case}");
         }
+    }
+
+    #[test]
+    fn observability_decision_11_a_line_named_dropped_is_the_report_of_lines_lost_and_no_other_line_is()
+     {
+        let report = MEMBER_LINE.replace("process.command_failed", DROPPED_LINE_NAME);
+
+        let reports = parse_trace_lines(report.as_bytes(), WritingProcess::Ended).unwrap();
+        let members = parse_trace_lines(MEMBER_LINE.as_bytes(), WritingProcess::Ended).unwrap();
+
+        assert!(reports.iter().all(TraceLine::is_dropped_report));
+        assert!(members.iter().all(|line| !line.is_dropped_report()));
     }
 }
