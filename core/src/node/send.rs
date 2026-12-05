@@ -220,11 +220,12 @@ mod tests {
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::tests::{
         DUPLICATE_KEY_PUBLIC, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, INTEGER_PAST_64_BITS_PUBLIC,
-        INTRODUCE_ROUND_TRIP, Member, MemberPlan, PAYLOAD_WAIT, PEER, SECOND_HANDLE, SECOND_PUBLIC,
-        SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_SEED, WITNESS_HANDLE,
-        WITNESS_SEED, Witness, bind, card, direct_answer_after, inbox_frames, keys, listed_within,
-        message_to, settled_direct_answers, short_peer_id, start_members, start_members_reaching,
-        start_pair, start_third_through_second, status_within,
+        INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, Member, MemberPlan, PAYLOAD_WAIT, PEER,
+        SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
+        THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, direct_answer_after,
+        inbox_frames, keys, listed_within, message_to, settled_direct_answers, short_peer_id,
+        start_members, start_members_reaching, start_pair, start_third_through_second,
+        status_within,
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
@@ -376,8 +377,6 @@ mod tests {
         )
         .await
     }
-
-    const LOOKUP_REPLACED: &str = "peers.lookup_replaced";
 
     /// The first member, listing the peer after the peer's Message, once it shows what the applied answer to the Introduce that Message called for leaves.
     async fn first_member_listing_a_peer_served_by<H: ProtocolHandler>(

@@ -1,4 +1,4 @@
-//! No dial holds the loop: direct requests run in one task in their order, a stopping node sends no Introduce or Probe, and each answer goes back through the requester.
+//! No dial holds the loop: direct requests run in one task in their order, a stopping node sends no Introduce or Probe, and each answer goes back through the requester; under test the file also names the exchanges a test of the node reads.
 
 use std::sync::Arc;
 

@@ -1026,7 +1026,7 @@ impl PresenceLoop {
 
     /// Takes the re-announce wake to `due`, recording the put-off once, when it moves the wake.
     fn put_off_announcement_until(&mut self, due: Instant, now: Instant) {
-        if self.announcer.put_off(due) {
+        if self.announcer.put_off_instant_moved_to(due) {
             (self.report)(
                 crate::event::GossipEvent::PresenceDeferred {
                     deferred_ms: milliseconds_between(now, due),
@@ -1139,6 +1139,7 @@ pub(super) mod tests {
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
+    use crate::test_waits::TOPIC_JOINED;
     use crate::test_waits::{
         PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
         next_recorded_described, next_recorded_meeting, recorded_events, recorded_until,
@@ -1216,7 +1217,7 @@ pub(super) mod tests {
         .saturating_add(PAYLOAD_WAIT);
     const PROBE_ANSWERED_WAIT: Duration = Duration::from_secs(5);
     const AFTER_PROBE_ACK: Duration = Duration::from_millis(300);
-    const LOOKUP_REPLACED: &str = "peers.lookup_replaced";
+    pub(in crate::node) const LOOKUP_REPLACED: &str = "peers.lookup_replaced";
     /// The records of its peer's lookup a member writes once it has taken the peer's Introduce and applied the ack to its own: one for each.
     const LOOKUP_RECORDS_OF_A_PEER_INTRODUCING_BOTH_WAYS: usize = 2;
     pub(in crate::node) const KIND: &str = "kind";
@@ -1231,16 +1232,19 @@ pub(super) mod tests {
     const DEPARTURE_KIND: &str = "departure";
     const OLDER_THAN_MAX_AGE_RULE: &str = "older_than_max_age";
     const AHEAD_OF_MAX_AGE_RULE: &str = "ahead_of_max_age";
-    const PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
+    pub(in crate::node) const PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
     /// The span after a request or report that a test waits out to show that no answer comes.
     const ANSWER_WINDOW: Duration = Duration::from_millis(1000);
-    const TOPIC_JOINED: &str = "gossip.topic_joined";
     const UNREACHABLE_KIND: &str = "unreachable";
     pub(in crate::node) const PEER: &str = "peer";
     pub(in crate::node) const SEQ: &str = "seq";
     pub(in crate::node) const TS: &str = "ts";
-    const NEIGHBOR_UP: &str = "gossip.neighbor_up";
-    const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
+    /// The event a member records when a peer becomes a gossip neighbor.
+    pub(in crate::node) const NEIGHBOR_UP: &str = "gossip.neighbor_up";
+    /// The event a member records when a gossip neighbor is gone.
+    pub(in crate::node) const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
+    pub(in crate::node) const ENTRY_CREATED: &str = "peers.entry_created";
+    pub(in crate::node) const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
     /// The longest the member takes to record a peer a gossip neighbor once the peer joined the topic through it.
     const NEIGHBOR_UP_RECORDED_WITHIN: Duration = Duration::from_secs(5);
 
@@ -3974,9 +3978,9 @@ pub(super) mod tests {
         let due = origin + SPEC_REANNOUNCE_INTERVAL;
         let mut announcer = Announcer::default();
 
-        assert!(announcer.put_off(due));
-        assert!(!announcer.put_off(due));
-        assert!(announcer.put_off(due + SPEC_REANNOUNCE_INTERVAL));
+        assert!(announcer.put_off_instant_moved_to(due));
+        assert!(!announcer.put_off_instant_moved_to(due));
+        assert!(announcer.put_off_instant_moved_to(due + SPEC_REANNOUNCE_INTERVAL));
         assert_eq!(
             announcer.put_off_until(),
             Some(due + SPEC_REANNOUNCE_INTERVAL)
@@ -4650,8 +4654,6 @@ pub(super) mod tests {
     const RELAY_REMOVAL_FIRST_HOST_SEED: u8 = 100;
     #[cfg(feature = "relay")]
     const HOME_RELAY: &str = "transport.home_relay";
-    #[cfg(feature = "relay")]
-    const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
     #[cfg(feature = "relay")]
     const PRESENCE_DEFERRED: &str = "gossip.presence_deferred";
     /// The longest a member takes to announce once its handed clock reads the end of the reannounce interval.

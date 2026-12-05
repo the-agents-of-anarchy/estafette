@@ -1,4 +1,4 @@
-//! The peer table and the register of held connections change together under one lock, each change recorded once the lock is released, and an admission is recorded from the locked table that made it.
+//! The peer table changes under one lock, each change recorded once the lock is released, an admission is recorded from the locked table that made it, and a taken Presence closes the held connections of its card after the lock is released.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

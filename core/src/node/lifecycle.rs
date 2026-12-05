@@ -304,17 +304,18 @@ mod tests {
     use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock};
     use crate::config::{Host, HostOrigin};
     use crate::event::{Event, RunRecord};
-    use crate::net::direct::tests::StandingClock;
+    use crate::net::direct::tests::{SPEC_DEAF_TIMEOUT, StandingClock};
     use crate::net::direct::{ClientTimeouts, DirectClient};
     use crate::net::endpoint::BoundEndpoint;
     use crate::node::RelayProbe;
     use crate::node::addresses::wire_addr;
     use crate::node::presence::tests::{
-        FIRST_SEED, HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member, MemberPlan,
-        PAYLOAD_WAIT, SECOND_HANDLE, SECOND_MARKER_SEED, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
-        WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, entry_held_now, host_saved_within,
-        infrastructure_of, joined_and_asked_for_presence, keys, listed_within, saved_host,
-        settable_clock, short_peer_id, start_members, start_pair, start_witnessed, status_within,
+        ENTRY_CREATED, FIRST_SEED, HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member,
+        MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT, SECOND_HANDLE,
+        SECOND_MARKER_SEED, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED,
+        Witness, bind, card, entry_held_now, host_saved_within, infrastructure_of,
+        joined_and_asked_for_presence, keys, listed_within, saved_host, settable_clock,
+        short_peer_id, start_members, start_pair, start_witnessed, status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
@@ -618,6 +619,11 @@ mod tests {
         drop(scratch);
     }
 
+    /// Whether a peer's status is gone.
+    const fn is_gone(status: Status) -> bool {
+        matches!(status, Status::Gone { .. })
+    }
+
     async fn second_gone_at_first_within(
         first: &Member,
         within: Duration,
@@ -626,7 +632,7 @@ mod tests {
             first,
             SECOND_SEED,
             "second member listed as gone by the first",
-            |status| matches!(status, Status::Gone { .. }),
+            is_gone,
             within,
         )
         .await
@@ -1164,14 +1170,14 @@ mod tests {
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
-        let first_rewrite_outcome = next_recorded_meeting(
+        let first_rewrite_fields = next_recorded_meeting(
             &mut node_events,
             CONFIGURATION_REWRITE_DECIDED,
             |_fields| true,
             CONFIG_SAVED_WITHIN,
         )
         .await;
-        let first_rewrite = (CONFIGURATION_REWRITE_DECIDED, first_rewrite_outcome);
+        let first_rewrite = (CONFIGURATION_REWRITE_DECIDED, first_rewrite_fields);
         pass_the_departure_wait(&session_clock, TEST_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
         set_mode(&config_directory, WRITABLE_DIRECTORY_MODE);
@@ -1231,7 +1237,6 @@ mod tests {
     }
 
     const REBINDING: &str = "transport.rebinding";
-    const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
 
     /// A relay probe that notes each relay it is asked about and answers yes only once the release is notified.
     fn relay_probe_held_until(
@@ -1300,7 +1305,7 @@ mod tests {
         probe_asked: &mut mpsc::UnboundedReceiver<()>,
         recorded: &mut mpsc::UnboundedReceiver<RecordedEvent>,
     ) {
-        clock.move_forward(DEAF_TIMEOUT);
+        clock.move_forward(SPEC_DEAF_TIMEOUT);
         recorded_until(recorded, REBINDING, |_fields| true, CONNECTION_WAIT).await;
         tokio::time::timeout(CONNECTION_WAIT, probe_asked.recv())
             .await
@@ -1324,10 +1329,17 @@ mod tests {
         })
     }
 
+    /// Whether the node loop of a stopped member runs free or is held in a rebind.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum NodeLoop {
+        Free,
+        HeldInARebind,
+    }
+
     /// The lock, rewrite and drop events a stop records in order, and the host the network file held when the drop was recorded, for a node that heard a newer host record, its loop held in a rebind or not.
     async fn lock_rewrite_and_drop_events_with_the_file_at_the_drop(
         tag: &str,
-        loop_held: bool,
+        node_loop: NodeLoop,
     ) -> (Vec<&'static str>, Option<Host>) {
         let scratch = Scratch::new(tag).await;
         let (record, mut recorded) = recorded_events();
@@ -1362,7 +1374,7 @@ mod tests {
             PAYLOAD_WAIT,
         )
         .await;
-        if loop_held {
+        if node_loop == NodeLoop::HeldInARebind {
             hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked, &mut recorded).await;
         }
 
@@ -1390,6 +1402,14 @@ mod tests {
         (names, host_at_drop)
     }
 
+    /// Asserts the network file held the host with the relay of the newer record when the drop was recorded.
+    fn assert_holds_the_moved_host_relay(host_at_drop: Option<Host>) {
+        assert_eq!(
+            host_at_drop.map(|host| host.relay),
+            Some(MOVED_HOST_RELAY.to_owned())
+        );
+    }
+
     const LOCK_REWRITE_AND_DROP_IN_ORDER: [&str; 3] = [
         LOCK_RELEASED,
         CONFIGURATION_REWRITE_DECIDED,
@@ -1398,22 +1418,27 @@ mod tests {
 
     #[tokio::test]
     async fn spec_3_8_a_stop_rewrites_the_configuration_before_it_drops_the_held_connections() {
-        let (names, host_at_drop) =
-            lock_rewrite_and_drop_events_with_the_file_at_the_drop("rewrite-before-drop", false)
-                .await;
+        let (names, host_at_drop) = lock_rewrite_and_drop_events_with_the_file_at_the_drop(
+            "rewrite-before-drop",
+            NodeLoop::Free,
+        )
+        .await;
 
         assert_eq!(names, LOCK_REWRITE_AND_DROP_IN_ORDER);
-        assert!(host_at_drop.is_some());
+        assert_holds_the_moved_host_relay(host_at_drop);
     }
 
     #[tokio::test]
     async fn spec_3_8_a_stop_rewrites_the_configuration_before_the_drop_while_the_node_loop_is_held_in_a_rebind()
      {
-        let (names, host_at_drop) =
-            lock_rewrite_and_drop_events_with_the_file_at_the_drop("rewrite-loop-held", true).await;
+        let (names, host_at_drop) = lock_rewrite_and_drop_events_with_the_file_at_the_drop(
+            "rewrite-loop-held",
+            NodeLoop::HeldInARebind,
+        )
+        .await;
 
         assert_eq!(names, LOCK_REWRITE_AND_DROP_IN_ORDER);
-        assert!(host_at_drop.is_some());
+        assert_holds_the_moved_host_relay(host_at_drop);
     }
 
     async fn stopping_closes_the_connection_held_to_a_witness(
@@ -1526,14 +1551,11 @@ mod tests {
         drop(scratch);
     }
 
-    const PEERS_ENTRY_CREATED: &str = "peers.entry_created";
-    const GOSSIP_PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
     const STATE_COUNTERS: &str = "state.counters";
     const MOMENT_FIELD: &str = "moment";
     const KIND_FIELD: &str = "kind";
     const STOP_MOMENT: &str = "stop";
     const DEPARTURE_KIND: &str = "departure";
-    const GOSSIP_NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
     const STOP_AFTER_START_MS: u64 = 10_000;
     const LATE_NEIGHBOR_AFTER_STOP_MS: u64 = 20_000;
 
@@ -1563,7 +1585,7 @@ mod tests {
                 .await;
             next_recorded_meeting(
                 &mut recorded,
-                PEERS_ENTRY_CREATED,
+                ENTRY_CREATED,
                 |fields| fields.contains(&(PEER_FIELD, short_peer_id(WITNESS_SEED))),
                 CONNECTION_WAIT,
             )
@@ -1607,7 +1629,7 @@ mod tests {
         events
             .iter()
             .filter(|(name, fields)| {
-                *name == GOSSIP_PAYLOAD_BROADCAST
+                *name == PAYLOAD_BROADCAST
                     && fields.contains(&(KIND_FIELD, serde_json::Value::from(DEPARTURE_KIND)))
             })
             .count()
@@ -1972,7 +1994,7 @@ mod tests {
         let _witness_answering_directly = witness.leave_topic();
         next_recorded_meeting(
             &mut recorded,
-            GOSSIP_NEIGHBOR_DOWN,
+            NEIGHBOR_DOWN,
             |_fields| true,
             CONNECTION_WAIT,
         )
@@ -2015,7 +2037,7 @@ mod tests {
         let _witness_answering_directly = held.witness.leave_topic();
         next_recorded_meeting(
             &mut recorded,
-            GOSSIP_NEIGHBOR_DOWN,
+            NEIGHBOR_DOWN,
             |_fields| true,
             CONNECTION_WAIT,
         )
@@ -2035,7 +2057,7 @@ mod tests {
         )
         .await;
 
-        held.clock.move_forward(DEAF_TIMEOUT);
+        held.clock.move_forward(SPEC_DEAF_TIMEOUT);
         let rebinding = unexpectedly_found_within(NOTHING_MORE_WITHIN, async || {
             recorded_so_far(&mut recorded)
                 .into_iter()
@@ -2143,8 +2165,7 @@ mod tests {
             "the departure wait left less than {NOTHING_MORE_WITHIN:?} for a presence after the attach"
         );
         assert!(
-            entry_held_now(&second.first, SECOND_SEED)
-                .is_some_and(|peer| matches!(peer.status, Status::Gone { .. })),
+            entry_held_now(&second.first, SECOND_SEED).is_some_and(|peer| is_gone(peer.status)),
             "the first lists the departed second as other than gone after the departure wait"
         );
         drop(scratch);
