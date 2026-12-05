@@ -298,7 +298,7 @@ mod tests {
     const STAND_IN_LABEL: &str = "stand-in";
 
     #[test]
-    fn observability_decision_16_a_server_whose_handshake_fails_before_it_starts_is_ended_before_the_failure_reaches_its_machine()
+    fn harness_a_server_whose_handshake_fails_before_it_starts_is_ended_before_the_failure_reaches_its_machine()
      {
         let (only_the_stand_in_writes, stand_in_end) = io::pipe().unwrap();
         let process = OwnedProcess::spawned(

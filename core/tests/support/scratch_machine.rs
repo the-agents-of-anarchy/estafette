@@ -1639,7 +1639,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_process_whose_first_line_never_comes_is_ended_before_the_failure_reaches_its_machine()
+    fn harness_a_process_whose_first_line_never_comes_is_ended_before_the_failure_reaches_its_machine()
      {
         let machine = ScratchMachine::fresh(
             "first-line",
@@ -2290,7 +2290,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_process_whose_kill_or_wait_failed_on_a_test_already_failing_is_printed_by_its_machines_drop()
+    fn harness_a_process_whose_kill_or_wait_failed_on_a_test_already_failing_is_printed_by_its_machines_drop()
      {
         let scratch = fresh_scratch_directory_in_temp("estafette-printing-while-unwinding-test");
         let standard_error = scratch.join(FIXTURE_STANDARD_ERROR);
@@ -2311,7 +2311,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_machine_dropped_on_a_failing_test_whose_standard_error_is_closed_ends_in_that_failure_and_never_aborts()
+    fn harness_a_machine_dropped_on_a_failing_test_whose_standard_error_is_closed_ends_in_that_failure_and_never_aborts()
      {
         let (closed_by_its_reader, standard_error) = io::pipe().unwrap();
         drop(closed_by_its_reader);

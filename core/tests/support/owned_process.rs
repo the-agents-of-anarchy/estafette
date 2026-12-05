@@ -317,15 +317,14 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_process_that_exits_is_waited_for_with_its_status() {
+    fn harness_a_process_that_exits_is_waited_for_with_its_status() {
         let mut exiting = waited_for(EXIT_WITH_THREE, Stdio::null());
 
         assert_eq!(exiting.exit_within(EXIT_BOUND).code(), Some(THREE));
     }
 
     #[test]
-    fn observability_decision_16_a_process_that_outlives_the_bound_fails_the_test_naming_it_and_the_bound()
-     {
+    fn harness_a_process_that_outlives_the_bound_fails_the_test_naming_it_and_the_bound() {
         let (child_input, only_the_test_writes) = io::pipe().unwrap();
         let mut outliving = waited_for(CLOSE_OUTPUT_THEN_READ_INPUT, Stdio::from(child_input));
 
@@ -342,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_16_a_child_that_closes_its_standard_output_and_does_not_exit_fails_the_test_within_the_bound_and_is_ended()
+    fn harness_a_child_that_closes_its_standard_output_and_does_not_exit_fails_the_test_within_the_bound_and_is_ended()
      {
         let (child_input, only_the_test_writes) = io::pipe().unwrap();
         let mut outliving = Command::new(SHELL);
