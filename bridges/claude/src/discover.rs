@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use std::io::ErrorKind;
 use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
@@ -21,12 +21,14 @@ const PS_OUTPUT_FORMAT_FLAG: &str = "-o";
 const PS_COMMAND_LINE_COLUMNS: &str = "pid=,ppid=,args=";
 #[cfg(target_os = "macos")]
 const PS_EXECUTABLE_PATH_COLUMNS: &str = "pid=,comm=";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 const PROC_DIRECTORY: &str = "/proc";
 #[cfg(target_os = "linux")]
 const EXECUTABLE_LINK_NAME: &str = "exe";
 #[cfg(target_os = "linux")]
 const COMMAND_LINE_FILE_NAME: &str = "cmdline";
+#[cfg(any(target_os = "linux", test))]
+const NO_SUCH_PROCESS_ERROR_NUMBER: i32 = 3;
 #[cfg(any(target_os = "linux", test))]
 const ARGUMENT_TERMINATOR: u8 = 0;
 
@@ -60,7 +62,7 @@ pub struct ProcessEntry {
 #[derive(Debug)]
 pub enum ProcessTableError {
     ListingFailed(std::io::Error),
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     ProcDirectoryUnreadable(std::io::Error),
     ListingExitedUnsuccessfully(ExitStatus),
     MalformedListingLine,
@@ -70,7 +72,7 @@ impl fmt::Display for ProcessTableError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ListingFailed(source) => write!(formatter, "cannot run {PS_PROGRAM}: {source}"),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", test))]
             Self::ProcDirectoryUnreadable(source) => {
                 write!(formatter, "cannot read {PROC_DIRECTORY}: {source}")
             }
@@ -163,15 +165,25 @@ fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
                     },
                 );
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::NotFound | ErrorKind::PermissionDenied
-                ) => {}
-            Err(error) => return Err(ProcessTableError::ProcDirectoryUnreadable(error)),
+            Err(error) => skip_process_unless_proc_unreadable(error)?,
         }
     }
     Ok(paths)
+}
+
+/// Lets a process whose `/proc` entry ended or is withheld be skipped, and ends the poll for any other error.
+#[cfg(any(target_os = "linux", test))]
+fn skip_process_unless_proc_unreadable(error: std::io::Error) -> Result<(), ProcessTableError> {
+    let process_is_gone_or_withheld = matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied
+    ) || error.raw_os_error()
+        == Some(NO_SUCH_PROCESS_ERROR_NUMBER);
+    if process_is_gone_or_withheld {
+        Ok(())
+    } else {
+        Err(ProcessTableError::ProcDirectoryUnreadable(error))
+    }
 }
 
 /// Reads the arguments after the program name from the kernel's command line of a process, each kept whole.
@@ -399,6 +411,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn spec_3_12_step_2_a_process_that_ended_while_its_proc_entry_was_read_is_skipped() {
+        let ended_while_read = std::io::Error::from_raw_os_error(ESRCH_ERROR_NUMBER);
+        skip_process_unless_proc_unreadable(ended_while_read).unwrap();
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_process_that_vanished_or_is_withheld_from_the_reader_is_skipped() {
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            skip_process_unless_proc_unreadable(std::io::Error::from(kind)).unwrap();
+        }
+    }
+
+    #[test]
+    fn spec_3_12_step_2_an_error_that_says_proc_cannot_be_read_ends_the_poll_with_its_text() {
+        let proc_unreadable = std::io::Error::from_raw_os_error(IO_ERROR_NUMBER);
+        let ended = skip_process_unless_proc_unreadable(proc_unreadable)
+            .expect_err("an unreadable /proc ends the poll");
+        assert!(matches!(
+            ended,
+            ProcessTableError::ProcDirectoryUnreadable(_)
+        ));
+        assert!(ended.to_string().starts_with("cannot read /proc: "));
+    }
+
+    const ESRCH_ERROR_NUMBER: i32 = 3;
+    const IO_ERROR_NUMBER: i32 = 5;
     const GENERATED_CASES: u64 = 300;
     const NON_PID_TOKENS: [&str; 6] = ["abc", "-5", "1.5", "4294967296", "0x10", "12a"];
     const TOKEN_SUFFIXES: [&str; 3] = ["", "z", "9"];
