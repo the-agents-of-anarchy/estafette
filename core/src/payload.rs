@@ -477,20 +477,6 @@ pub fn seal_payload(
     sign_then_mac(keys, kind, signer, payload)
 }
 
-/// Signs, macs and encodes a gossip payload with any key, so a test can forge a payload its named signer never signed.
-///
-/// # Errors
-/// `SealError` for an encoding past the gossip frame limit.
-#[cfg(test)]
-pub(crate) fn sealed_by_any_key(
-    keys: &NetworkKeys,
-    signer: &SecretKey,
-    payload: Payload,
-) -> Result<Vec<u8>, SealError> {
-    let (kind, _named_signer) = signer_of(&payload);
-    sign_then_mac(keys, kind, signer, payload)
-}
-
 /// Signs the payload, macs it and encodes it, refusing an encoding past the gossip frame.
 fn sign_then_mac(
     keys: &NetworkKeys,
@@ -672,7 +658,7 @@ pub fn open_response(keys: &NetworkKeys, bytes: &[u8]) -> Result<Response, OpenE
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::crypto::{KEY_LEN, NetworkSecret, sign_host_certificate};
@@ -685,6 +671,19 @@ mod tests {
 
     const NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([7; KEY_LEN]);
     const OTHER_NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([8; KEY_LEN]);
+
+    /// Signs, macs and encodes a gossip payload with any key, so a test can forge a payload its named signer never signed.
+    ///
+    /// # Errors
+    /// `SealError` for an encoding past the gossip frame limit.
+    pub fn sealed_by_any_key(
+        keys: &NetworkKeys,
+        signer: &SecretKey,
+        payload: Payload,
+    ) -> Result<Vec<u8>, SealError> {
+        let (kind, _named_signer) = signer_of(&payload);
+        sign_then_mac(keys, kind, signer, payload)
+    }
 
     impl From<OpenedPayload> for Payload {
         /// The wire structure an opened payload carries.

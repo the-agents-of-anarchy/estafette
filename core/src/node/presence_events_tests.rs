@@ -31,9 +31,8 @@ use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
 use crate::net::gossip::{GossipEvent, NetworkTopic};
 use crate::node::addresses::wire_addr;
 use crate::node::direct_requests::DirectContact;
-use crate::payload::{
-    ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response, sealed_by_any_key,
-};
+use crate::payload::tests::sealed_by_any_key;
+use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response};
 use crate::test_waits::OrFailTheTest;
 use crate::test_waits::{
     RecordedEvent, found_within, next_recorded, next_recorded_among, next_recorded_meeting,
