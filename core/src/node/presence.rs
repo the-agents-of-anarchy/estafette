@@ -2786,31 +2786,79 @@ pub(super) mod tests {
         .await;
     }
 
-    #[tokio::test]
-    #[should_panic(
-        expected = "the run record closed before any gossip.payload_dropped of the payload of kind presence signed by the card of seed 63 with seq 4242 by rule not_newer_than_departure; seen []"
-    )]
-    async fn a_missed_wait_for_a_dropped_payload_names_its_kind_signer_seq_and_rule() {
-        let (record, mut recorded) = recorded_events();
-        drop(record);
+    /// The whole message a task panicked with, failing the test when the task did not panic with formatted text.
+    async fn panic_message_of(task: impl Future<Output = ()> + Send + 'static) -> String {
+        let panic = tokio::spawn(task)
+            .await
+            .expect_err("the wait did not panic");
+        *panic
+            .into_panic()
+            .downcast::<String>()
+            .expect("the wait panicked without formatted text")
+    }
 
-        recorded_payload_dropped_by(
-            &mut recorded,
-            NOT_NEWER_THAN_DEPARTURE_RULE,
-            (PRESENCE_KIND, THIRD_SEED, 4242),
-        )
-        .await;
+    const PINNED_TEXT_CASES: u64 = 64;
+    const RULES: [&str; 3] = [
+        NOT_NEWER_THAN_HELD_RULE,
+        NOT_NEWER_THAN_DEPARTURE_RULE,
+        FROM_OWN_CARD_RULE,
+    ];
+    const KINDS: [&str; 2] = [PRESENCE_KIND, DEPARTURE_KIND];
+
+    /// A signer seed and a seq that differ, both drawn from the case's draws.
+    fn drawn_signer_seed_and_seq(draws: &mut Draws) -> (u8, u64) {
+        let signer_seed = u8::try_from(draws.below(256)).unwrap();
+        let seq = draws.below(1 << 32).saturating_add(256);
+        (signer_seed, seq)
     }
 
     #[tokio::test]
-    #[should_panic(
-        expected = "the run record closed before any gossip.payload_accepted of the payload of kind departure signed by the card of seed 63 with seq 4242; seen []"
-    )]
-    async fn a_missed_wait_for_a_taken_payload_names_its_kind_signer_and_seq() {
-        let (record, mut recorded) = recorded_events();
-        drop(record);
+    async fn a_missed_wait_for_a_dropped_payload_names_its_kind_signer_seq_and_rule() {
+        for case in 0..PINNED_TEXT_CASES {
+            let mut draws = Draws::seeded(case);
+            let (signer_seed, seq) = drawn_signer_seed_and_seq(&mut draws);
+            let kind = KINDS[usize::try_from(draws.below(2)).unwrap()];
+            let rule = RULES[usize::try_from(draws.below(3)).unwrap()];
+            let (record, mut recorded) = recorded_events();
+            drop(record);
 
-        recorded_payload_taken(&mut recorded, (DEPARTURE_KIND, THIRD_SEED, 4242)).await;
+            let message = panic_message_of(async move {
+                recorded_payload_dropped_by(&mut recorded, rule, (kind, signer_seed, seq)).await;
+            })
+            .await;
+
+            assert_eq!(
+                message,
+                format!(
+                    "the run record closed before any gossip.payload_dropped of the payload of kind {kind} signed by the card of seed {signer_seed} with seq {seq} by rule {rule}; seen []"
+                ),
+                "case {case}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missed_wait_for_a_taken_payload_names_its_kind_signer_and_seq() {
+        for case in 0..PINNED_TEXT_CASES {
+            let mut draws = Draws::seeded(case);
+            let (signer_seed, seq) = drawn_signer_seed_and_seq(&mut draws);
+            let kind = KINDS[usize::try_from(draws.below(2)).unwrap()];
+            let (record, mut recorded) = recorded_events();
+            drop(record);
+
+            let message = panic_message_of(async move {
+                recorded_payload_taken(&mut recorded, (kind, signer_seed, seq)).await;
+            })
+            .await;
+
+            assert_eq!(
+                message,
+                format!(
+                    "the run record closed before any gossip.payload_accepted of the payload of kind {kind} signed by the card of seed {signer_seed} with seq {seq}; seen []"
+                ),
+                "case {case}"
+            );
+        }
     }
 
     /// Every event the member recorded before its broadcast of the Presence carrying the seq, failing when it records none within the wait for a payload.
