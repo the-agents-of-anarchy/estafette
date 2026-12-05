@@ -695,6 +695,7 @@ mod tests {
     use super::*;
     use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::crypto::{KEY_LEN, NetworkSecret, sign_host_certificate};
+    use crate::seeded_draws::Draws;
     use crate::test_waits::secret_key;
     use crate::wire::{
         Addr, Departure, Infrastructure, Introduce, IntroduceAck, Message, MessageAck, Presence,
@@ -1161,18 +1162,22 @@ mod tests {
     const MESSAGE_ID: [u8; 16] = *b"fedcba9876543210";
     const NONCE: [u8; 16] = *b"0123456789abcdef";
 
+    fn unsealed_message_with_body(body: String) -> Request {
+        Request::Message(Message {
+            v: Version::CURRENT,
+            id: MESSAGE_ID,
+            to: public_bytes(REPORTER_SEED),
+            handle: "alice".to_owned(),
+            attached: true,
+            sent_at: 1_700_000_000,
+            body,
+            mac: ZERO_MAC,
+        })
+    }
+
     fn unsealed_requests() -> [Request; 3] {
         [
-            Request::Message(Message {
-                v: Version::CURRENT,
-                id: MESSAGE_ID,
-                to: public_bytes(REPORTER_SEED),
-                handle: "alice".to_owned(),
-                attached: true,
-                sent_at: 1_700_000_000,
-                body: "hello".to_owned(),
-                mac: ZERO_MAC,
-            }),
+            unsealed_message_with_body("hello".to_owned()),
             Request::Probe(Probe {
                 v: Version::CURRENT,
                 nonce: NONCE,
@@ -1294,26 +1299,27 @@ mod tests {
 
     #[test]
     fn spec_3_14_a_request_past_the_wire_limit_is_not_sealed_and_names_its_size() {
-        let past_the_limit = Request::Message(Message {
-            v: Version::CURRENT,
-            id: MESSAGE_ID,
-            to: public_bytes(REPORTER_SEED),
-            handle: "alice".to_owned(),
-            attached: true,
-            sent_at: 1_700_000_000,
-            body: "b".repeat(SPEC_WIRE_LIMIT_BYTES),
-            mac: ZERO_MAC,
-        });
+        let bytes_beside_the_body = encode(&unsealed_message_with_body(String::new()))
+            .unwrap()
+            .len()
+            .saturating_sub(EMPTY_BODY_LENGTH_VARINT_BYTES);
+        let past_the_limit = unsealed_message_with_body("b".repeat(SPEC_WIRE_LIMIT_BYTES));
 
         let refusal = seal_request(&keys(), past_the_limit).unwrap_err();
 
-        assert!(
-            matches!(refusal, EncodeError::PastWireLimit { bytes } if bytes > SPEC_WIRE_LIMIT_BYTES),
-            "{refusal}"
+        assert_eq!(
+            refusal,
+            EncodeError::PastWireLimit {
+                bytes: bytes_beside_the_body
+                    + SPEC_WIRE_LIMIT_BODY_LENGTH_VARINT_BYTES
+                    + SPEC_WIRE_LIMIT_BYTES
+            }
         );
     }
 
     const SPEC_WIRE_LIMIT_BYTES: usize = 1_114_112;
+    const EMPTY_BODY_LENGTH_VARINT_BYTES: usize = 1;
+    const SPEC_WIRE_LIMIT_BODY_LENGTH_VARINT_BYTES: usize = 3;
     const SPEC_RELAY_URLS_PER_ADDR_CAP: u8 = 4;
     const RELAY_URLS_PAST_THE_COUNT_CAP: u8 = 5;
     const SPEC_RELAY_URL_CAP_BYTES: usize = 128;
@@ -1357,21 +1363,16 @@ mod tests {
 
     /// A sealed Presence whose one relay URL is spliced one byte past the cap, its length prefix with it.
     fn presence_with_a_relay_url_past_the_cap() -> Vec<u8> {
-        let mut at_the_cap = PRESENCE_RELAY.as_bytes().to_vec();
-        at_the_cap.resize(SPEC_RELAY_URL_CAP_BYTES, RELAY_PADDING);
-        let url = String::from_utf8(at_the_cap).unwrap();
+        let url = relay_padded_to(PRESENCE_RELAY, SPEC_RELAY_URL_CAP_BYTES);
         let sealed = sealed_presence_with_relays(std::slice::from_ref(&url));
-        let prefixed = [LENGTH_128_VARINT.as_slice(), url.as_bytes()].concat();
-        let (before, from_the_url) = sealed.split_at(position_of(&sealed, &prefixed));
-        let after = from_the_url.strip_prefix(prefixed.as_slice()).unwrap();
-        [
-            before,
-            &LENGTH_129_VARINT,
-            url.as_bytes(),
-            &[RELAY_PADDING],
-            after,
-        ]
-        .concat()
+        with_every_relay_url_one_byte_longer(&sealed, &url)
+    }
+
+    /// The relay with padding appended up to the given length in bytes.
+    fn relay_padded_to(relay: &str, length: usize) -> String {
+        let mut padded = relay.as_bytes().to_vec();
+        padded.resize(length, RELAY_PADDING);
+        String::from_utf8(padded).unwrap()
     }
 
     /// A sealed Presence at the relay URL count cap, spliced to hold one relay URL more, its count with it.
@@ -1489,7 +1490,7 @@ mod tests {
 
     /// Observability decision 9: a re-encoding that fails is named unencodable, a failure no received bytes reach, since every structure that decodes encodes again.
     #[test]
-    fn observability_decision_9_a_failed_re_encoding_is_named_unencodable() {
+    fn observability_decision_9_the_unencodable_opening_failure_drops_under_the_unencodable_rule() {
         assert_eq!(
             OpeningFailure::Encode(EncodeError::Unencodable(
                 postcard::Error::SerializeBufferFull
@@ -1502,21 +1503,23 @@ mod tests {
     /// Observability decision 9: a re-encoding past the wire limit is named past the wire limit.
     #[test]
     fn observability_decision_9_a_re_encoding_past_the_wire_limit_is_named_past_the_wire_limit() {
-        assert_eq!(
-            OpeningFailure::Encode(EncodeError::PastWireLimit {
-                bytes: SPEC_WIRE_LIMIT_BYTES.saturating_add(1)
-            })
-            .drop_rule(),
-            PayloadDropRule::PastWireLimit
-        );
+        for case in 0..DROP_RULE_CASES {
+            let bytes = SPEC_WIRE_LIMIT_BYTES.saturating_add(1).saturating_add(
+                usize::try_from(Draws::seeded(case).below(u64::from(u32::MAX))).unwrap(),
+            );
+            assert_eq!(
+                OpeningFailure::Encode(EncodeError::PastWireLimit { bytes }).drop_rule(),
+                PayloadDropRule::PastWireLimit,
+                "{bytes}"
+            );
+        }
     }
 
+    const DROP_RULE_CASES: u64 = 16;
     const DEFAULT_PORT_HOST_RELAY: &str = "https://relay.example:443";
 
     fn host_relay_of_bytes(length: usize) -> String {
-        let mut relay = format!("{HOST_RELAY}/").into_bytes();
-        relay.resize(length, RELAY_PADDING);
-        String::from_utf8(relay).unwrap()
+        relay_padded_to(&format!("{HOST_RELAY}/"), length)
     }
 
     fn sealed_infrastructure_of(relay: &str) -> Vec<u8> {
@@ -1571,7 +1574,7 @@ mod tests {
         );
     }
 
-    /// Spec 3.7: an Infrastructure addr that spells the host's relay with its default port still lists exactly that relay.
+    /// Spec 3.7: an Infrastructure addr that spells the host's relay with its default port is accepted.
     #[test]
     fn spec_3_7_infrastructure_addr_spelling_the_relay_with_its_default_port_is_accepted() {
         let payload = certified_infrastructure(HOST_RELAY, &[DEFAULT_PORT_HOST_RELAY]);
