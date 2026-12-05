@@ -1005,8 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_10_several_matches_are_ambiguous_handle_naming_each_card_in_order_though_no_send_reaches_the_arm()
-     {
+    fn spec_3_10_several_matches_are_ambiguous_handle_naming_each_card_in_order() {
         for count in 2..=MOST_MATCHES {
             let matches = cards_seeded_by_index(count);
 
