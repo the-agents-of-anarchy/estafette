@@ -470,7 +470,6 @@ mod tests {
     use super::{MemberJoins, RebindSchedule, Rebinding, RelayProbe, relay_answers};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
-    use crate::event::test_fixtures::LOOPBACK_ANY_PORT;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
@@ -505,8 +504,8 @@ mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        KeptEvent, RecordedEvent, WaitMissed, events_kept, found_within, next_recorded,
-        recorded_events, recorded_until, secret_key, wall_clock_ms,
+        KeptEvent, LOOPBACK_ANY_PORT, RecordedEvent, WaitMissed, events_kept, found_within,
+        next_recorded, recorded_events, recorded_until, secret_key, wall_clock_ms,
     };
     use crate::trace::tests::private_directory_creator_of_this_process;
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};

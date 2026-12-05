@@ -1,9 +1,7 @@
 use tokio::task::JoinError;
 
 use super::{Event, write_run_record};
-
-/// The loopback address with a port the system picks.
-pub const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
+use crate::test_waits::LOOPBACK_ANY_PORT;
 
 /// The name of the event a relay map edit records.
 pub const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
