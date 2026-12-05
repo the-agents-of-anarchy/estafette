@@ -552,20 +552,6 @@ impl DescribedPayload for OpenedPayload {
     }
 }
 
-#[cfg(test)]
-impl From<OpenedPayload> for Payload {
-    /// The wire structure an opened payload carries.
-    fn from(opened: OpenedPayload) -> Self {
-        match opened {
-            OpenedPayload::Presence(presence) => Self::Presence(presence),
-            OpenedPayload::Departure(departure) => Self::Departure(departure),
-            OpenedPayload::Unreachable(report) => Self::Unreachable(report),
-            OpenedPayload::Infrastructure(valid) => Self::Infrastructure(valid.record),
-            OpenedPayload::PresenceRequest(request) => Self::PresenceRequest(request),
-        }
-    }
-}
-
 /// Accepts an Infrastructure record only when the owner certified its host, its relay is a host relay, and its address lists exactly that relay.
 fn validated_infrastructure(
     owner: &PublicKey,
@@ -699,6 +685,19 @@ mod tests {
 
     const NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([7; KEY_LEN]);
     const OTHER_NETWORK_SECRET: NetworkSecret = NetworkSecret::from_bytes([8; KEY_LEN]);
+
+    impl From<OpenedPayload> for Payload {
+        /// The wire structure an opened payload carries.
+        fn from(opened: OpenedPayload) -> Self {
+            match opened {
+                OpenedPayload::Presence(presence) => Self::Presence(presence),
+                OpenedPayload::Departure(departure) => Self::Departure(departure),
+                OpenedPayload::Unreachable(report) => Self::Unreachable(report),
+                OpenedPayload::Infrastructure(valid) => Self::Infrastructure(valid.record),
+                OpenedPayload::PresenceRequest(request) => Self::PresenceRequest(request),
+            }
+        }
+    }
 
     fn keys() -> NetworkKeys {
         NetworkKeys::derive(&NETWORK_SECRET)
