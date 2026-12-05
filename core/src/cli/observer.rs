@@ -423,7 +423,7 @@ async fn claim_operator_card(
     network: &Handle,
     fill_seed: &SeedSource,
 ) -> Result<OperatorCard, Failure> {
-    let name = operator_name(&directories.cards_directory(network))?;
+    let name = operator_name(&directories.cards_directory(network).join(OPERATOR_CARD))?;
     let card_file = directories.card_file(network, &name);
     let sidecar_file = directories.card_sidecar_file(network, &name);
     let unreadable = |source: io::Error| Failure::Io {
