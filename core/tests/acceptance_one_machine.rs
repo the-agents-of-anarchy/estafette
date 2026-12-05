@@ -109,7 +109,6 @@ fn built_trace_line(
 
 #[cfg(test)]
 mod spec_3_15_restart_and_departure_on_one_machine {
-    use crate::trace_reader::WallMs;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::time::{Duration, Instant};
 
@@ -146,7 +145,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::scratch_machine::{Card, KeptFilesPolicy};
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
     use crate::timed_step::timed;
-    use crate::trace_reader::TraceLine;
+    use crate::trace_reader::{TraceLine, WallMs};
     use crate::{MESSAGE_ID, send};
 
     /// The body of bob's Message stamped just before his Departure's seq (spec 3.8).
@@ -1173,7 +1172,6 @@ mod spec_3_15_restart_and_departure_on_one_machine {
 
 #[cfg(test)]
 mod spec_3_15_test_1_on_one_machine {
-    use crate::trace_reader::WallMs;
     use std::time::Duration;
 
     use serde_json::json;
@@ -1184,6 +1182,7 @@ mod spec_3_15_test_1_on_one_machine {
     use crate::payload_placeholders::wall_clock_ms;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::send;
+    use crate::trace_reader::WallMs;
 
     /// The event a member records when a client connects to its inbox socket (spec/observability.md decision 9).
     const CLIENT_CONNECTED_EVENT: &str = "inbox.client_connected";
@@ -1983,7 +1982,6 @@ mod spec_3_15_with_one_member {
 
 #[cfg(test)]
 mod spec_3_16_absences_on_one_machine {
-    use crate::trace_reader::WallMs;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -2010,6 +2008,7 @@ mod spec_3_16_absences_on_one_machine {
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
     use crate::send;
+    use crate::trace_reader::WallMs;
 
     /// Longer than every interval spec 3.14 names below the announcement max age: the 2000 ms re-announce interval, the 15 s deaf timeout and the 20 s rebind interval.
     const PRESENCE_QUIET_WINDOW: Duration = Duration::from_secs(30);
@@ -2491,6 +2490,7 @@ mod observability_decision_6_on_one_machine {
     use estafette::wire::{self, Payload};
     use iroh_gossip::api::Event;
 
+    use crate::inbox_client::SPEC_SINCE_EVERY_FRAME;
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, online};
     use crate::member::LOOPBACK;
@@ -2554,8 +2554,6 @@ mod observability_decision_6_on_one_machine {
     const IPV6_LOOPBACK: &str = "::1";
     /// How long bob's inbox may take to return amy's message.
     const DELIVERY_WAIT: Duration = Duration::from_secs(20);
-    /// The first line an inbox client writes to read every frame from the first (spec 3.11).
-    const SPEC_SINCE_EVERY_FRAME: &str = "{\"since\": 0}\n";
     /// How long a member may take to record that the planted inbox client went away.
     const CLIENT_WAIT: Duration = Duration::from_secs(20);
     /// The event names the exchange writes, each quoted as an events line holds it, so the scan is proved to read lines of every area the exchange touches.
@@ -2822,6 +2820,7 @@ mod observability_decision_6_on_one_machine {
         ("transport.path_closed", WrittenByTheExchange::EveryRun),
         ("transport.path_selected", WrittenByTheExchange::EveryRun),
         ("direct.request_served", WrittenByTheExchange::EveryRun),
+        (SENT_REQUEST_EVENT, WrittenByTheExchange::EveryRun),
         (
             "transport.connection_closing",
             WrittenByTheExchange::NeverInACleanRun,
@@ -2834,7 +2833,6 @@ mod observability_decision_6_on_one_machine {
             "transport.gate_closed",
             WrittenByTheExchange::NeverInACleanRun,
         ),
-        (SENT_REQUEST_EVENT, WrittenByTheExchange::EveryRun),
     ];
     /// The event of a request a node sent, which names a connection only when one was in hand, and then also says whether it was held or dialed (decision 9).
     const SENT_REQUEST_EVENT: &str = "direct.request_sent";
@@ -3029,6 +3027,7 @@ mod observability_decision_9_on_one_machine {
 
     use serde_json::{Value, json};
 
+    use crate::inbox_client::SPEC_SINCE_EVERY_FRAME;
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork};
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
     use crate::member::Member;
@@ -3043,8 +3042,6 @@ mod observability_decision_9_on_one_machine {
     const BROADCAST_BODY: &str = "broadcast to bob and to nobody";
     /// A handle no member of the exchange holds, so its send is answered `unknown_handle` (spec 3.10).
     const NO_MEMBER: &str = "nobody";
-    /// The first line an inbox client writes to read every frame from the first (spec 3.11).
-    const SPEC_SINCE_EVERY_FRAME: &str = "{\"since\": 0}\n";
     /// The departure wait at exit of spec 3.14, in milliseconds, as `process.departure_wait_over` writes it.
     const SPEC_DEPARTURE_WAIT_MS: u64 = 5000;
     /// The signal name `process.signal_received` writes for a SIGTERM (spec 3.9).
@@ -3080,7 +3077,7 @@ mod observability_decision_9_on_one_machine {
     ];
     /// The start of the name of every event of the process area (decision 9).
     const PROCESS_AREA: &str = "process.";
-    /// The stopping step the node's presence loop records on its own task, in no order the node guarantees against the session's steps.
+    /// The stopping step the node's presence loop records on its own task, between the lock release and the drop of the held connections.
     const CONFIGURATION_REWRITE_DECIDED: &str = "process.configuration_rewrite_decided";
 
     /// The event's own fields as written, each a pair of key and value, in order.
