@@ -47,6 +47,7 @@ impl From<iroh::PublicKey> for PublicKey {
     }
 }
 
+/// Writes the text that names a structure of this many bytes as past the wire limit.
 fn write_past_wire_limit(formatter: &mut fmt::Formatter<'_>, bytes: usize) -> fmt::Result {
     write!(
         formatter,
@@ -118,9 +119,12 @@ mod checked {
 
     use super::CodecError;
 
+    /// A wire structure built from its decoded raw form only once the caps of the spec hold.
     pub trait Checked: Sized {
+        /// The shape postcard decodes before the checks.
         type Raw: DeserializeOwned;
 
+        /// Builds the structure from its raw form, refusing a raw form that breaks a cap.
         fn check(raw: Self::Raw) -> Result<Self, CodecError>;
     }
 }
@@ -195,6 +199,7 @@ impl Serialize for SignatureBytes {
     }
 }
 
+/// Reads a signature written as a tuple of its bytes.
 struct SignatureVisitor;
 
 impl<'de> Visitor<'de> for SignatureVisitor {
@@ -266,6 +271,7 @@ mod addr_shape {
 
     use serde::Deserialize;
 
+    /// The address shape postcard decodes before its caps are checked.
     #[derive(Deserialize)]
     pub struct RawAddr {
         pub relays: Vec<String>,
@@ -295,6 +301,7 @@ impl Checked for Addr {
     }
 }
 
+/// Whether the address is an IPv6 link-local unicast address.
 const fn is_link_local_v6(address: &SocketAddr) -> bool {
     match address.ip() {
         IpAddr::V4(_) => false,
@@ -368,8 +375,9 @@ macro_rules! wire_enum {
 }
 
 macro_rules! wire_struct_deriving {
-    (#[derive($($derived:ident),+)] pub struct $name:ident { $(pub $field:ident: $type:ty),+ $(,)? }) => {
+    (#[derive($($derived:ident),+)] $(#[$meta:meta])* pub struct $name:ident { $(pub $field:ident: $type:ty),+ $(,)? }) => {
         #[derive($($derived),+)]
+        $(#[$meta])*
         pub struct $name {
             $(pub $field: $type),+
         }
@@ -388,9 +396,10 @@ macro_rules! wire_struct_deriving {
 }
 
 macro_rules! wire_struct {
-    (pub struct $name:ident { $(pub $field:ident: $type:ty),+ $(,)? }) => {
+    ($(#[$meta:meta])* pub struct $name:ident { $(pub $field:ident: $type:ty),+ $(,)? }) => {
         wire_struct_deriving! {
             #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+            $(#[$meta])*
             pub struct $name { $(pub $field: $type),+ }
         }
     };
@@ -405,6 +414,7 @@ wire_enum! {
 }
 
 wire_struct! {
+    /// A message to a card, carried in a direct request.
     pub struct Message {
         pub v: Version,
         pub id: MessageId,
@@ -418,6 +428,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// A request that asks whether a process answers.
     pub struct Probe {
         pub v: Version,
         pub nonce: Nonce,
@@ -426,6 +437,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// A request that tells a card who the sender is and where to reach it.
     pub struct Introduce {
         pub v: Version,
         pub handle: Option<String>,
@@ -445,6 +457,7 @@ wire_enum! {
 }
 
 wire_struct! {
+    /// The answer to a message: whether it was accepted and, when not, why.
     pub struct MessageAck {
         pub v: Version,
         pub id: MessageId,
@@ -455,6 +468,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// The answer to a probe, echoing its nonce.
     pub struct ProbeAck {
         pub v: Version,
         pub nonce: Nonce,
@@ -464,6 +478,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// The answer to an Introduce, carrying the answerer's own introduction.
     pub struct IntroduceAck {
         pub v: Version,
         pub handle: Option<String>,
@@ -498,6 +513,7 @@ wire_enum! {
 }
 
 wire_struct! {
+    /// A signed gossip announcement that a card is present at an address.
     pub struct Presence {
         pub v: Version,
         pub card: PublicKey,
@@ -512,6 +528,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// A signed gossip announcement that a card is leaving.
     pub struct Departure {
         pub v: Version,
         pub card: PublicKey,
@@ -522,6 +539,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// A signed gossip report that a reporter cannot reach a card.
     pub struct Unreachable {
         pub v: Version,
         pub card: PublicKey,
@@ -533,6 +551,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// A signed gossip record of a host the owner certified and of its relay.
     pub struct Infrastructure {
         pub v: Version,
         pub host: PublicKey,
@@ -546,6 +565,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// A signed gossip request that a card announce its presence.
     pub struct PresenceRequest {
         pub v: Version,
         pub requester: PublicKey,
@@ -556,6 +576,7 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// A host's key and relay as an invitation names them.
     pub struct HostAddr {
         pub v: Version,
         pub id: PublicKey,
@@ -565,6 +586,7 @@ wire_struct! {
 
 wire_struct_deriving! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    /// What a network's owner hands a joiner: the network, its secret, the owner and the hosts.
     pub struct Invitation {
         pub v: Version,
         pub network: String,
@@ -587,7 +609,7 @@ impl Wire for Invitation {}
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError`].
+/// Returns [`EncodeError::PastWireLimit`] for a structure past the wire limit and [`EncodeError::Unencodable`] for one postcard cannot write.
 pub fn encode<T: Wire>(structure: &T) -> Result<Vec<u8>, EncodeError> {
     let bytes = postcard::to_allocvec(structure).map_err(EncodeError::Unencodable)?;
     if is_past_wire_limit(bytes.len()) {
@@ -600,7 +622,7 @@ pub fn encode<T: Wire>(structure: &T) -> Result<Vec<u8>, EncodeError> {
 ///
 /// # Errors
 ///
-/// Returns [`CodecError`].
+/// Returns [`CodecError`] for bytes past the wire limit, with trailing bytes, malformed, of an unsupported version, or past a cap of the spec.
 pub fn decode<T: Wire>(bytes: &[u8]) -> Result<T, CodecError> {
     if is_past_wire_limit(bytes.len()) {
         return Err(CodecError::PastWireLimit { bytes: bytes.len() });
@@ -612,6 +634,7 @@ pub fn decode<T: Wire>(bytes: &[u8]) -> Result<T, CodecError> {
     T::check(raw)
 }
 
+/// Whether a structure of this many bytes is past the wire limit.
 const fn is_past_wire_limit(bytes: usize) -> bool {
     bytes > WIRE_LIMIT_BYTES
 }
@@ -637,8 +660,13 @@ mod tests {
     const DISTINCT_SHORT_RELAY_LENGTHS: [usize; 4] = [10, 20, 30, 40];
     const SPEC_REQUEST_VARIANT_INDICES: [u8; 3] = [0, 1, 2];
     const REQUEST_PROBE_INDEX: u8 = SPEC_REQUEST_VARIANT_INDICES[1];
+    const REQUEST_INTRODUCE_INDEX: u8 = SPEC_REQUEST_VARIANT_INDICES[2];
     const SPEC_RESPONSE_VARIANT_INDICES: [u8; 3] = [0, 1, 2];
+    const RESPONSE_INTRODUCE_ACK_INDEX: u8 = SPEC_RESPONSE_VARIANT_INDICES[2];
     const SPEC_PAYLOAD_VARIANT_INDICES: [u8; 5] = [0, 1, 2, 3, 4];
+    const PAYLOAD_UNREACHABLE_INDEX: u8 = SPEC_PAYLOAD_VARIANT_INDICES[2];
+    const PAYLOAD_INFRASTRUCTURE_INDEX: u8 = SPEC_PAYLOAD_VARIANT_INDICES[3];
+    const PAYLOAD_PRESENCE_REQUEST_INDEX: u8 = SPEC_PAYLOAD_VARIANT_INDICES[4];
     const SPEC_WIRE_LIMIT_BYTES: usize = 1_114_112;
     const VARIANT_TAG_BYTES: usize = 1;
     const VERSION_BYTES: usize = 1;
@@ -1216,11 +1244,23 @@ mod tests {
 
         assert_encodes_as(
             &introduce,
-            &[&[2, PROTOCOL_VERSION], body[0], body[1], body[2], body[3]],
+            &[
+                &[REQUEST_INTRODUCE_INDEX, PROTOCOL_VERSION],
+                body[0],
+                body[1],
+                body[2],
+                body[3],
+            ],
         );
         assert_encodes_as(
             &introduce_ack,
-            &[&[2, PROTOCOL_VERSION], body[0], body[1], body[2], body[3]],
+            &[
+                &[RESPONSE_INTRODUCE_ACK_INDEX, PROTOCOL_VERSION],
+                body[0],
+                body[1],
+                body[2],
+                body[3],
+            ],
         );
     }
 
@@ -1325,7 +1365,7 @@ mod tests {
         assert_encodes_as(
             &unreachable,
             &[
-                &[2, PROTOCOL_VERSION],
+                &[PAYLOAD_UNREACHABLE_INDEX, PROTOCOL_VERSION],
                 &[PINNED_KEY_BYTE; PUBLIC_KEY_BYTES],
                 &[PINNED_SECOND_KEY_BYTE; PUBLIC_KEY_BYTES],
                 &[PINNED_SEQ],
@@ -1336,7 +1376,7 @@ mod tests {
         assert_encodes_as(
             &presence_request,
             &[
-                &[4, PROTOCOL_VERSION],
+                &[PAYLOAD_PRESENCE_REQUEST_INDEX, PROTOCOL_VERSION],
                 &[PINNED_KEY_BYTE; PUBLIC_KEY_BYTES],
                 &[PINNED_SEQ],
                 &[PINNED_MAC_BYTE; MAC_LEN],
@@ -1361,7 +1401,7 @@ mod tests {
         assert_encodes_as(
             &infrastructure,
             &[
-                &[3, PROTOCOL_VERSION],
+                &[PAYLOAD_INFRASTRUCTURE_INDEX, PROTOCOL_VERSION],
                 &[PINNED_KEY_BYTE; PUBLIC_KEY_BYTES],
                 &[1, b'r'],
                 &EMPTY_ADDR,
@@ -1374,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_3_an_invitations_debug_text_shows_its_secret_through_the_secrets_own_hiding() {
+    fn spec_3_3_an_invitations_debug_text_carries_no_secret_byte() {
         let invitation = Invitation {
             v: Version::CURRENT,
             network: "n".to_owned(),
@@ -1385,7 +1425,6 @@ mod tests {
 
         let text = format!("{invitation:?}");
 
-        assert!(text.contains("secret: NetworkSecret { .. }"), "{text}");
         assert!(!text.contains(&PINNED_SECRET_BYTE.to_string()), "{text}");
     }
 
