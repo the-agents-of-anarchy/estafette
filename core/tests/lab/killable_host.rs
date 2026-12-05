@@ -265,8 +265,9 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// Proves the failure hygiene of observability decision 16.
     #[test]
-    fn observability_decision_16_a_host_started_again_when_dropped_on_a_failing_test_whose_start_cannot_run_leaves_that_failure_standing()
+    fn lab_support_a_host_started_again_when_dropped_on_a_failing_test_whose_start_cannot_run_leaves_that_failure_standing()
      {
         let killable = host_on(
             server_whose_recipes_cannot_run(),
@@ -284,8 +285,9 @@ mod tests {
         require_ended_in_the_first_failure(ended);
     }
 
+    /// Proves the failure hygiene of observability decision 16.
     #[test]
-    fn observability_decision_16_a_host_not_started_again_fails_a_test_that_was_not_failing_with_the_recipes_standard_error_searched_for_the_live_networks_secrets()
+    fn lab_support_a_host_not_started_again_fails_a_test_that_was_not_failing_with_the_recipes_standard_error_searched_for_the_live_networks_secrets()
      {
         let failure = failure_of_starting_again(KeptSecrets::of_server_member(
             &configuration_naming_the_token(),
@@ -299,8 +301,9 @@ mod tests {
         );
     }
 
+    /// Proves the failure hygiene of observability decision 16.
     #[test]
-    fn observability_decision_16_a_host_not_started_again_while_the_live_networks_secrets_cannot_be_read_fails_the_test_leaving_out_the_recipes_standard_error()
+    fn lab_support_a_host_not_started_again_while_the_live_networks_secrets_cannot_be_read_fails_the_test_leaving_out_the_recipes_standard_error()
      {
         let failure = failure_of_starting_again(KeptSecrets::of_server_member(
             &configuration_naming_the_token(),
