@@ -1002,7 +1002,7 @@ fn public_text(public: &[u8]) -> String {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::fs;
@@ -3801,9 +3801,9 @@ pub mod tests {
 
     /// An observation whose topic lagged, with the router to await its failure on and the lab and neighbor that keep it alive.
     pub struct LaggedObservation {
-        pub(crate) observation: Observation,
-        pub(crate) router: StartedRouter,
-        pub(crate) keepers: ObservationKeepers,
+        pub observation: Observation,
+        pub router: StartedRouter,
+        pub keepers: ObservationKeepers,
     }
 
     /// What keeps an observation alive: the lab and the silent neighbor it runs against, until dropped.
