@@ -994,6 +994,7 @@ mod tests {
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, RecordedEvent,
         answered_within, found_within, recorded_events, wall_clock_ms,
     };
+    use crate::trace::Clock;
 
     const NETWORK: &str = "acme";
     const NETWORK_SECRET_BYTE: u8 = 44;
@@ -1262,6 +1263,7 @@ mod tests {
         report: RunRecord,
         is_card_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
         monotonic: MonotonicClock,
+        clock: Clock,
     }
 
     impl ServerPlan {
@@ -1275,6 +1277,7 @@ mod tests {
                     sidecar::is_held(sidecar_path).is_ok_and(|held| held)
                 }),
                 monotonic: Arc::new(RuntimeClock),
+                clock: Arc::new(wall_clock_ms),
             }
         }
 
@@ -1295,6 +1298,7 @@ mod tests {
                     sidecar::is_held(sidecar_path).is_ok_and(|held| held)
                 }),
                 monotonic: Arc::new(RuntimeClock),
+                clock: Arc::new(wall_clock_ms),
             }
         }
     }
@@ -1360,6 +1364,16 @@ mod tests {
         machine: &Machine,
         amy_record: RunRecord,
     ) -> (Client, Client) {
+        claimed_pair_with_amy_recording_to_on_clock(machine, amy_record, Arc::new(wall_clock_ms))
+            .await
+    }
+
+    /// A claimed pair whose first member reads the given wall clock and records to the given record.
+    async fn claimed_pair_with_amy_recording_to_on_clock(
+        machine: &Machine,
+        amy_record: RunRecord,
+        amy_clock: Clock,
+    ) -> (Client, Client) {
         machine.create_card("amy-card", "amy", AMY_SEED);
         machine.create_card("bob-card", "bob", BOB_SEED);
         let meeting = Meeting::of(2);
@@ -1368,6 +1382,7 @@ mod tests {
             ServerPlan {
                 report: Arc::clone(&amy_record),
                 bind_endpoint: bind_meeting(&meeting, amy_record),
+                clock: amy_clock,
                 ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting)
             },
         );
@@ -1422,7 +1437,7 @@ mod tests {
         };
         let effects = ServerEffects {
             node: NodeEffects {
-                clock: Arc::new(wall_clock_ms),
+                clock: plan.clock,
                 monotonic: plan.monotonic,
                 fill_probe_nonce: Arc::new(move |nonce: &mut crate::wire::Nonce| {
                     let mut draws = random_draws.lock().unwrap();
@@ -2829,6 +2844,30 @@ mod tests {
                 ]
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn spec_3_1_two_sends_minted_in_one_millisecond_carry_different_message_ids() {
+        const FROZEN_MILLISECOND: u64 = 1_700_000_000_000;
+        let _slot = node_slot().await;
+        let machine = Machine::new("one-ms-mints");
+        let (mut amy, _bob) = claimed_pair_with_amy_recording_to_on_clock(
+            &machine,
+            Arc::new(|_event: Event| {}),
+            Arc::new(|| FROZEN_MILLISECOND),
+        )
+        .await;
+
+        let first = amy
+            .envelope("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .await;
+        let second = amy
+            .envelope("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .await;
+
+        assert_eq!(first["ok"], json!(true), "{first}");
+        assert_eq!(second["ok"], json!(true), "{second}");
+        assert_ne!(first["result"]["id"], second["result"]["id"]);
     }
 
     #[tokio::test]
