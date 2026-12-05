@@ -442,7 +442,7 @@ mod tests {
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
-    use crate::test_waits::RecordedEvent;
+    use crate::test_waits::{RecordedEvent, next_recorded_among};
     use serde_json::Value;
     use std::ffi::OsString;
     use tokio::sync::mpsc;
@@ -955,10 +955,17 @@ mod tests {
         (sink, received)
     }
 
-    /// The next inbox event recorded, failing when none is recorded within the read deadline.
+    /// The next inbox event recorded, failing with the names awaited and the events seen when none is recorded within the wait's bound.
     async fn next_recorded(received: &mut mpsc::UnboundedReceiver<RecordedEvent>) -> RecordedEvent {
-        next_within_deadline(received, "an inbox event").await
+        next_recorded_among(received, &INBOX_EVENT_NAMES).await
     }
+
+    const INBOX_EVENT_NAMES: [&str; 4] = [
+        "inbox.accept_failed",
+        "inbox.frame_delivered",
+        "inbox.client_connected",
+        "inbox.client_gone",
+    ];
 
     const FIRST_MESSAGE_ID: &str = "0193a5d2-7c41-7e0a-9b3f-4d5e6f708192";
     const SECOND_MESSAGE_ID: &str = "0193a5d2-7c41-7e0a-8c2d-1e2f3a4b5c6d";
