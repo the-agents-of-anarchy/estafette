@@ -188,9 +188,9 @@ pub(crate) mod tests {
         KEY_LEN, MAC_LEN, Mac, NetworkSecret, SignedPayloadKind, sign_host_certificate,
     };
     use crate::event::{RunRecord, TransportEvent};
-    use crate::net::direct::tests::StandingClock;
     use crate::net::endpoint::{BoundEndpoint, NodeEndpoint};
     use crate::payload::{PayloadDropRule, PayloadFacts, PayloadStamp, ZERO_MAC};
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         WaitMissed, answered_within, found_within, next_recorded, recorded_events, secret_key,

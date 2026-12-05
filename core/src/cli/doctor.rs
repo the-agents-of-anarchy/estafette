@@ -437,10 +437,10 @@ mod tests {
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
-    use crate::net::direct::tests::ShiftedClock;
     use crate::net::endpoint::NodeEndpoint;
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::sidecar::{SEED_BYTES, create_card};
+    use crate::test_clocks::ShiftedClock;
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, PROBE_NONCE,
         answered_within, record_dropping_every_event, secret_key, wall_clock_ms,

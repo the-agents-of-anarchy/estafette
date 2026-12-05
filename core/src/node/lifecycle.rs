@@ -302,7 +302,7 @@ mod tests {
     use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::event::{Event, RunRecord};
-    use crate::net::direct::tests::{SPEC_DEAF_TIMEOUT, StandingClock};
+    use crate::net::direct::tests::SPEC_DEAF_TIMEOUT;
     use crate::net::direct::{ClientTimeouts, DirectClient};
     use crate::net::endpoint::BoundEndpoint;
     use crate::node::RelayProbe;
@@ -317,6 +317,7 @@ mod tests {
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,

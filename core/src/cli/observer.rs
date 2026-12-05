@@ -1022,10 +1022,10 @@ pub(crate) mod tests {
     use crate::inbox::socket::ProcessTable;
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
-        INTERVAL_MOMENT, INTRODUCE_KIND, LeapingClock, PAYLOAD_ACCEPTED, REQUEST_SENT,
-        RESTART_ATTEMPTS, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
-        StandingClock, counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout,
-        field, recorded_until_introduce_sent_to, was_taken_at,
+        INTERVAL_MOMENT, INTRODUCE_KIND, PAYLOAD_ACCEPTED, REQUEST_SENT, RESTART_ATTEMPTS,
+        SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
+        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, field,
+        recorded_until_introduce_sent_to, was_taken_at,
     };
     use crate::net::direct::{DirectServer, HeldConnections};
     use crate::net::endpoint::tests::{
@@ -1037,6 +1037,7 @@ pub(crate) mod tests {
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
     use crate::stream_items::StreamExt;
+    use crate::test_clocks::{LeapingClock, StandingClock};
     use crate::test_waits::{
         KeptEvent, PROBE_NONCE, RecordedEvent, answered_within, events_kept, found_within,
         gossip_events_recorded_until, next_recorded_meeting, record_dropping_every_event,

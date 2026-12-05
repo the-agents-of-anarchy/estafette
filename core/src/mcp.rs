@@ -984,12 +984,13 @@ mod tests {
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
-        INTERVAL_MOMENT, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL, StandingClock,
+        INTERVAL_MOMENT, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
         counters_snapshot_one_interval_on, was_taken_at,
     };
     use crate::node::RuntimeShutdown;
     use crate::seeded_draws::Draws;
     use crate::sidecar;
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, LOOPBACK_ANY_PORT,
         RecordedEvent, answered_within, found_within, record_dropping_every_event, recorded_events,

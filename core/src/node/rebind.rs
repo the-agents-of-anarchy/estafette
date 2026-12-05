@@ -475,9 +475,8 @@ mod tests {
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
         SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
-        ShiftedClock, StandingClock, closed_within_the_documented_latency,
-        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, test_salt,
-        was_taken_at,
+        closed_within_the_documented_latency, counters_snapshot_one_interval_on,
+        deadline_of_the_gossip_join_timeout, test_salt, was_taken_at,
     };
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer};
     use crate::net::endpoint::tests::{
@@ -503,6 +502,7 @@ mod tests {
     use crate::payload::ZERO_MAC;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
+    use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         KeptEvent, LOOPBACK_ANY_PORT, RecordedEvent, WaitMissed, events_kept, found_within,
