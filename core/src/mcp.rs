@@ -92,7 +92,7 @@ pub struct ServedNetwork {
 
 /// The side effects the server runs on, initialized by the composition root.
 pub struct ServerEffects {
-    /// The node's own side effects, handed to the node at init.
+    /// The node's own side effects, handed to the node at init and used by the server to write its own events through `node.report`.
     pub node: NodeEffects,
     /// Binds the node's endpoint at init.
     pub bind_endpoint: BindEndpoint,
@@ -813,6 +813,7 @@ fn present_peers(peers: &[Peer]) -> ToolResult {
     }
 }
 
+/// Declares the tool enum and the list of every tool from one list of tool names.
 macro_rules! declared_tools {
     ($($tool:ident),+ $(,)?) => {
         /// The six tools of spec 3.10 (D28), the same before and after init.
