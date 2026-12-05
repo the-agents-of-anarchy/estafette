@@ -59,6 +59,13 @@ pub struct ProcessEntry {
     pub arguments: Vec<String>,
 }
 
+impl ProcessEntry {
+    /// The executable's path as text, where the system gave one.
+    pub(crate) fn executable_path(&self) -> Option<&str> {
+        self.executable.as_ref().map(ExecutablePath::as_str)
+    }
+}
+
 #[derive(Debug)]
 pub enum ProcessTableError {
     ListingFailed(std::io::Error),
@@ -100,8 +107,9 @@ mod executable_path {
             (!path.is_empty()).then_some(Self(path))
         }
 
+        /// The path as text.
         #[must_use]
-        pub fn as_str(&self) -> &str {
+        pub(super) fn as_str(&self) -> &str {
             &self.0
         }
     }
@@ -280,7 +288,7 @@ fn entries_from_command_lines(
             .unwrap_or_else(|| {
                 arguments_after_executable(
                     command_line,
-                    executable.as_ref().map(ExecutablePath::as_str),
+                    image.map(|image| image.executable.as_str()),
                 )
             });
         entries.push(ProcessEntry {
@@ -423,11 +431,7 @@ fn descendant_pids(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> 
 }
 
 fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
-    entry
-        .executable
-        .as_ref()
-        .map(ExecutablePath::as_str)
-        .is_some_and(is_binary_path)
+    entry.executable_path().is_some_and(is_binary_path)
         && entry.arguments.first().map(String::as_str) == Some(MCP_MODE_ARGUMENT)
 }
 
@@ -523,7 +527,7 @@ mod tests {
             .find(|entry| entry.pid == Pid(std::process::id()))
             .expect("the running test process is listed");
         assert_eq!(
-            own_entry.executable.as_ref().map(ExecutablePath::as_str),
+            own_entry.executable_path(),
             std::env::current_exe().unwrap().to_str()
         );
     }
@@ -855,7 +859,7 @@ mod tests {
         .expect("parsed");
         let entry = only_entry(&entries);
         assert_eq!(
-            entry.executable.as_ref().map(ExecutablePath::as_str),
+            entry.executable_path(),
             Some("/Users/First Last/bin/estafette")
         );
         assert_eq!(entry.arguments, ["mcp", "--x"]);
@@ -870,10 +874,7 @@ mod tests {
         )
         .expect("parsed");
         let entry = only_entry(&entries);
-        assert_eq!(
-            entry.executable.as_ref().map(ExecutablePath::as_str),
-            Some("/usr/bin/python3")
-        );
+        assert_eq!(entry.executable_path(), Some("/usr/bin/python3"));
         assert!(!runs_binary_in_mcp_mode(entry));
     }
 
@@ -1024,11 +1025,7 @@ mod tests {
                 .expect("a rendered line parses");
             let entry = only_entry(&entries);
             assert_eq!(
-                (
-                    entry.pid,
-                    entry.parent_pid,
-                    entry.executable.as_ref().map(ExecutablePath::as_str)
-                ),
+                (entry.pid, entry.parent_pid, entry.executable_path()),
                 (Pid(pid), Pid(parent_pid), Some(executable.as_str())),
                 "seed {seed}: {line}"
             );
