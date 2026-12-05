@@ -286,7 +286,14 @@ mod tests {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    use super::McpServer;
+    use estafette_trace_reader::line_fixtures::MEMBER_LINE;
+    use estafette_trace_reader::{WritingProcess, parse_trace_lines};
+    use serde_json::{Value, json};
+
+    use super::{
+        GONE, HANDLE_KEY, McpServer, OK_KEY, ONLINE, RESULT_KEY, STATUS_KEY, UNREACHABLE_STATUS,
+        call_succeeded, gone, names_the_peer, online, unreachable,
+    };
     use crate::member_events::MemberEvents;
     use crate::scratch_machine::owned_process::{
         EndMarks, OwnedProcess, STAND_IN_ENDED_WITHIN, require_stand_in_ended_within,
@@ -322,5 +329,53 @@ mod tests {
             STAND_IN_ENDED_WITHIN,
             "its handshake failed",
         );
+    }
+
+    /// A judge of whether the peers tool lists a peer in one status.
+    type StatusJudge = fn(&Value) -> bool;
+
+    /// Every status word the peers tool gives a peer.
+    const STATUS_WORDS: [&str; 3] = [ONLINE, GONE, UNREACHABLE_STATUS];
+
+    #[test]
+    fn spec_3_1_a_peer_is_online_gone_or_unreachable_by_its_own_status_word_alone() {
+        let judges: [(&str, StatusJudge); 3] = [
+            (ONLINE, online),
+            (GONE, gone),
+            (UNREACHABLE_STATUS, unreachable),
+        ];
+
+        for (word, judge) in judges {
+            for status in STATUS_WORDS {
+                assert_eq!(
+                    judge(&json!({ (STATUS_KEY): status })),
+                    status == word,
+                    "{word} judged {status}"
+                );
+            }
+            assert!(
+                !judge(&json!({ (HANDLE_KEY): word })),
+                "{word} read from no status"
+            );
+        }
+    }
+
+    #[test]
+    fn spec_3_10_a_tool_call_succeeded_only_when_its_envelope_says_ok_true() {
+        assert!(call_succeeded(&json!({ (OK_KEY): true })));
+        assert!(!call_succeeded(&json!({ (OK_KEY): false })));
+        assert!(!call_succeeded(&json!({ (OK_KEY): "true" })));
+        assert!(!call_succeeded(&json!({ (RESULT_KEY): true })));
+    }
+
+    #[test]
+    fn observability_decision_6_an_events_line_names_the_peer_of_its_own_handle_alone() {
+        let line = parse_trace_lines(MEMBER_LINE.as_bytes(), WritingProcess::Ended)
+            .unwrap()
+            .remove(0);
+
+        assert!(names_the_peer(&line, "bob"));
+        assert!(!names_the_peer(&line, "amy"));
+        assert!(!names_the_peer(&line, "unreachable"));
     }
 }

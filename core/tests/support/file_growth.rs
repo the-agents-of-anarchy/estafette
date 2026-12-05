@@ -118,6 +118,8 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io;
     use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
     use notify::event::{
         AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind,
@@ -125,7 +127,10 @@ mod tests {
     };
     use notify::{Config, Error, ErrorKind, Event, EventKind};
 
-    use super::{forget_files_renamed_or_removed, wakes_the_wait};
+    use super::{
+        GrowthWatch, Notice, first_found_as_files_grow, forget_files_renamed_or_removed,
+        wakes_the_wait,
+    };
 
     /// The kind the exhaustive match places last, whose position plus one is how many kinds the list must hold.
     const LAST_KIND_OF_THE_MATCH: EventKind = EventKind::Remove(RemoveKind::Other);
@@ -255,6 +260,70 @@ mod tests {
             .chain(modifications)
             .chain(removals)
             .collect()
+    }
+
+    /// The bound a wait is given in the tests of its late finds.
+    const WITHIN: Duration = Duration::from_secs(10);
+    /// What the look finds on its second look.
+    const FOUND: u8 = 7;
+    /// The number of the clock reading, counting from zero, that comes after the wait's bound: the reading after a notice woke it.
+    const READING_AFTER_THE_NOTICE: usize = 2;
+    /// The number of the clock reading that comes after the bound once the second look has found.
+    const READING_AFTER_THE_FIND: usize = 3;
+
+    /// What a wait finds whose first look finds nothing, whose one notice wakes it, and whose second look finds, none when it ran out, the clock reading past the bound at the reading numbered and at no other.
+    fn found_with_the_clock_past_the_bound_at(late_reading: usize) -> Option<u8> {
+        let (notifier, notices) = mpsc::channel::<Notice>();
+        notifier.send(Ok(Event::new(EventKind::Any))).ok()?;
+        let mut watch = GrowthWatch {
+            watcher: notify::recommended_watcher(|_notice: Notice| {}).ok()?,
+            notices,
+            watched_files: BTreeSet::new(),
+        };
+        let started = Instant::now();
+        let past_the_bound = started.checked_add(WITHIN.saturating_mul(2))?;
+        let mut readings = std::iter::repeat_n(started, late_reading)
+            .chain(std::iter::once(past_the_bound))
+            .chain(std::iter::repeat(started));
+        let mut looked_before = false;
+
+        first_found_as_files_grow(
+            &mut watch,
+            WITHIN,
+            || readings.next().unwrap_or(started),
+            || {},
+            |_watch| {
+                let found = looked_before.then_some(FOUND);
+                looked_before = true;
+                found
+            },
+        )
+        .ok()
+    }
+
+    #[test]
+    fn observability_decision_14_a_value_found_within_the_bound_after_a_notice_is_the_wait_result()
+    {
+        assert_eq!(
+            found_with_the_clock_past_the_bound_at(usize::MAX),
+            Some(FOUND)
+        );
+    }
+
+    #[test]
+    fn observability_decision_14_a_value_found_after_the_bound_ran_out_is_no_result() {
+        assert_eq!(
+            found_with_the_clock_past_the_bound_at(READING_AFTER_THE_FIND),
+            None
+        );
+    }
+
+    #[test]
+    fn observability_decision_14_a_notice_that_wakes_the_wait_after_the_bound_ran_out_ends_it() {
+        assert_eq!(
+            found_with_the_clock_past_the_bound_at(READING_AFTER_THE_NOTICE),
+            None
+        );
     }
 
     #[test]
