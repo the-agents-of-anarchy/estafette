@@ -224,15 +224,16 @@ impl HeldHosts {
         let record = valid.record();
         refuse_past_future_bound(record.ts, now_ms)?;
         let id = record.host;
+        let heard = UnixMillis(now_ms);
         let verdict = match self.config.hosts.iter_mut().find(|host| host.id == id) {
             None => {
                 self.config
                     .hosts
-                    .push(learned_host(id, record.relay.as_str(), record.ts, now_ms));
+                    .push(learned_host(id, record.relay.as_str(), record.ts, heard));
                 RecordVerdict::FromNewHost
             }
             Some(host) => {
-                move_known_host(host, record.relay.as_str(), record.ts, now_ms)?;
+                move_known_host(host, record.relay.as_str(), record.ts, heard)?;
                 RecordVerdict::FromKnownHost
             }
         };
@@ -260,14 +261,12 @@ const fn refuse_past_future_bound(record_ts: u64, now_ms: u64) -> Result<(), Pay
 }
 
 /// The host a record from a host never known before adds, heard now.
-fn learned_host(id: wire::PublicKey, relay: &str, ts: u64, now_ms: u64) -> Host {
+fn learned_host(id: wire::PublicKey, relay: &str, ts: u64, heard: UnixMillis) -> Host {
     Host {
         id,
         relay: relay.to_owned(),
         ts: Some(ts),
-        origin: HostOrigin::Learned {
-            heard: UnixMillis(now_ms),
-        },
+        origin: HostOrigin::Learned { heard },
     }
 }
 
@@ -276,15 +275,15 @@ fn move_known_host(
     host: &mut Host,
     relay: &str,
     ts: u64,
-    now_ms: u64,
+    heard: UnixMillis,
 ) -> Result<(), PayloadDropRule> {
     if host.ts.is_some_and(|held| ts <= held) {
         return Err(PayloadDropRule::RecordNotNewerThanHeld);
     }
     host.ts = Some(ts);
     relay.clone_into(&mut host.relay);
-    if let HostOrigin::Learned { heard } = &mut host.origin {
-        *heard = UnixMillis(now_ms);
+    if let HostOrigin::Learned { heard: held_heard } = &mut host.origin {
+        *held_heard = heard;
     }
     Ok(())
 }

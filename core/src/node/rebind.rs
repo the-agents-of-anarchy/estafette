@@ -491,13 +491,13 @@ mod tests {
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
-        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, MARKER_SEED, Member, MemberPlan,
-        OWNER_SEED, PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE,
-        SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, bind,
-        card, config_with_hosts, entry_meeting_within, frozen_clock, idle_presence_loop,
-        joined_and_asked_for_presence, keys, presence_from, presence_request_by, relay_url,
-        short_peer_id, spawn_member, start_members, start_members_reaching, status_within,
-        unreachable_about,
+        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED,
+        Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_WAIT, PEER,
+        PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SEQ,
+        SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, bind, card, config_with_hosts,
+        entry_meeting_within, frozen_clock, idle_presence_loop, joined_and_asked_for_presence,
+        keys, presence_from, presence_request_by, relay_url, short_peer_id, spawn_member,
+        start_members, start_members_reaching, status_within, unreachable_about,
     };
     use crate::payload::ZERO_MAC;
     use crate::peers::Status;
@@ -528,7 +528,6 @@ mod tests {
     const PEER_SEED: u8 = 95;
     const KEPT_PEER_SEED: u8 = 96;
     const BARE_PEER_SEED: u8 = 97;
-    const LOOKUP_REPLACED: &str = "peers.lookup_replaced";
     const PEER_HANDLE: &str = "pat";
     const PEER_PUBLIC: &[u8] = br#"{"role":"peer"}"#;
     const SENT_BODY: &str = "a send that reaches the peer";
@@ -2077,11 +2076,9 @@ mod tests {
 
     /// The longest the member takes to ask to join the members once its handed clock reads the member join wait past its rebind's join, which the runtime's timer would never reach on a clock an hour ahead.
     const MEMBER_JOIN_ASKED_ONCE_THE_CLOCK_READS_IT_WITHIN: Duration = Duration::from_secs(5);
-    const NEIGHBOR_UP: &str = "gossip.neighbor_up";
     /// The longest the member takes to record a peer a gossip neighbor once that peer recorded the member one.
     const NEIGHBOR_UP_RECORDED_WITHIN: Duration =
         IROH_DOCUMENTED_CLOSE_LATENCY.saturating_add(REBIND_SLACK);
-    const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
     /// The longest the member takes to record a gossip neighbor gone once that neighbor's endpoint closed.
     const NEIGHBOR_DOWN_RECORDED_WITHIN: Duration =
         IROH_DOCUMENTED_CLOSE_LATENCY.saturating_add(REBIND_SLACK);

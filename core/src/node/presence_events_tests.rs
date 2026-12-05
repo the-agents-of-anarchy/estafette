@@ -9,8 +9,9 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::tests::{
-    FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED, MARKER_HANDLE,
-    MARKER_PUBLIC, MARKER_SEED, MemberPlan, NOT_AN_ANNOUNCED_HANDLE, OWNER_SEED, REPLAYED_PUBLIC,
+    ENTRY_CREATED, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
+    LOOKUP_REPLACED, MARKER_HANDLE, MARKER_PUBLIC, MARKER_SEED, MemberPlan, NEIGHBOR_DOWN,
+    NEIGHBOR_UP, NOT_AN_ANNOUNCED_HANDLE, OWNER_SEED, RELAY_MAP_EDITED, REPLAYED_PUBLIC,
     SECOND_EFFECTIVE_FIRST_HANDLE, SECOND_HANDLE, SECOND_HOST_RELAY, SECOND_HOST_SEED,
     SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_ANNOUNCEMENT_MAX_AGE_MS,
     SPEC_INFRASTRUCTURE_RECORD_FUTURE_BOUND_SECONDS, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
@@ -65,7 +66,7 @@ async fn lookup_replaced_of(
     let peer = ("peer", short_peer_id(seed));
     next_recorded_meeting(
         recorded,
-        "peers.lookup_replaced",
+        LOOKUP_REPLACED,
         |fields| fields.first() == Some(&peer),
         EVENT_WAIT,
     )
@@ -726,7 +727,6 @@ async fn observability_decision_9_a_member_records_each_payload_it_broadcast_wit
     drop(scratch);
 }
 
-const ENTRY_CREATED: &str = "peers.entry_created";
 const ENTRY_CHANGED: &str = "peers.entry_changed";
 const ENTRY_REMOVED: &str = "peers.entry_removed";
 const SPEC_GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
@@ -1309,8 +1309,6 @@ async fn spec_3_8_a_member_whose_topic_lagged_records_the_failure_and_goes_on_ac
 
 const DEPARTURE_AFTER_THE_LAG_WITHIN: Duration = Duration::from_secs(5);
 const SECOND_FLOOD_RECEIVED_WITHIN: Duration = Duration::from_secs(60);
-const NEIGHBOR_UP: &str = "gossip.neighbor_up";
-const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
 
 const PRESENCES_BETWEEN_THE_FIRST_WITNESS_READS: usize = 100;
 
@@ -1403,7 +1401,6 @@ async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_t
 
 const SCRIPTED_WITNESS_JOIN_WAIT: Duration = Duration::from_secs(8);
 const CONTACT_FAILURE_WAIT: Duration = Duration::from_secs(20);
-const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
 const HTTPS_DEFAULT_PORT: u16 = 443;
 
 /// A member whose register hands its transport events to the report, with the salt of the tests.
