@@ -972,6 +972,7 @@ fn object_schema(properties: Vec<(&str, Value)>, required: &[&str]) -> JsonObjec
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::convert::Infallible;
     use std::ffi::OsString;
     use std::fs;
     use std::io;
@@ -989,7 +990,7 @@ mod tests {
 
     use super::*;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
-    use crate::clock::RuntimeClock;
+    use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
@@ -1037,6 +1038,82 @@ mod tests {
     const UNREADABLE_SIDECAR_MODE: u32 = 0o000;
     const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration = Duration::from_millis(8000);
     const NODE_TESTS_AT_ONCE: usize = 1;
+
+    /// The pause the card claim takes between two tries of the card's lock as built, which spec:450 leaves to the implementer.
+    const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+    /// How many pauses the card claim takes in its lock retry window as built.
+    const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
+
+    /// A standing clock that tells its watcher each time a waiter asks it to wake that waiter at a deadline.
+    #[derive(Clone)]
+    struct StandingClockTellingAsks {
+        standing: StandingClock,
+        asks: Arc<tokio::sync::watch::Sender<()>>,
+    }
+
+    impl StandingClockTellingAsks {
+        fn standing_now() -> Self {
+            Self {
+                standing: StandingClock::standing_now(),
+                asks: Arc::new(tokio::sync::watch::Sender::new(())),
+            }
+        }
+
+        fn monotonic(&self) -> MonotonicClock {
+            Arc::new(self.clone())
+        }
+
+        /// Drives the clock through every wait the two inits make on it, never ending: each of the loser's claim pauses by name, then each wait of the winner's init up to its join timeout and observer wait.
+        async fn moved_through_the_waits_of_the_two_inits(&self) -> Infallible {
+            let started_at = self.standing.now();
+            for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
+                let pause_ends_at = later_by(self.standing.now(), BUILT_LOCK_RETRY_INTERVAL);
+                self.standing
+                    .asked_to_wake("a claim's pause between lock tries", pause_ends_at)
+                    .await;
+                self.standing.move_forward(BUILT_LOCK_RETRY_INTERVAL);
+            }
+            let init_waits_end_by = later_by(
+                started_at,
+                SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT.saturating_add(
+                    BUILT_LOCK_RETRY_INTERVAL.saturating_mul(BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW),
+                ),
+            );
+            let mut asks = self.asks.subscribe();
+            loop {
+                let now = self.standing.now();
+                let next_unreached_wait_of_an_init = self
+                    .standing
+                    .asked_deadlines()
+                    .into_iter()
+                    .find(|deadline| *deadline > now && *deadline <= init_waits_end_by);
+                match next_unreached_wait_of_an_init {
+                    Some(deadline) => self
+                        .standing
+                        .move_forward(deadline.saturating_duration_since(now)),
+                    None => asks
+                        .changed()
+                        .await
+                        .expect("the clock holds the sender of its asks"),
+                }
+            }
+        }
+    }
+
+    impl MonotonicTime for StandingClockTellingAsks {
+        fn now(&self) -> tokio::time::Instant {
+            self.standing.now()
+        }
+
+        fn reached(
+            &self,
+            deadline: tokio::time::Instant,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            let waiting = self.standing.reached(deadline);
+            self.asks.send_modify(|()| {});
+            waiting
+        }
+    }
 
     static NODE_TEST_SLOTS: tokio::sync::Semaphore =
         tokio::sync::Semaphore::const_new(NODE_TESTS_AT_ONCE);
@@ -2388,15 +2465,33 @@ mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("test-6");
         machine.create_card("amy-card", "amy", AMY_SEED);
-        let mut first = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        let mut second = start_server(&machine, ServerPlan::alone(SECOND_PROCESS_ID));
+        let clock = StandingClockTellingAsks::standing_now();
+        let mut first = start_server(
+            &machine,
+            ServerPlan {
+                monotonic: clock.monotonic(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        let mut second = start_server(
+            &machine,
+            ServerPlan {
+                monotonic: clock.monotonic(),
+                ..ServerPlan::alone(SECOND_PROCESS_ID)
+            },
+        );
         first.initialize().await;
         second.initialize().await;
 
-        let (first_answer, second_answer) = tokio::join!(
-            first.envelope("init", json!({ "card": "amy-card" })),
-            second.envelope("init", json!({ "card": "amy-card" })),
-        );
+        let (first_answer, second_answer) = tokio::select! {
+            answers = async {
+                tokio::join!(
+                    first.envelope("init", json!({ "card": "amy-card" })),
+                    second.envelope("init", json!({ "card": "amy-card" })),
+                )
+            } => answers,
+            never = clock.moved_through_the_waits_of_the_two_inits() => match never {},
+        };
 
         let mut outcomes = [&first_answer, &second_answer]
             .map(|answer| {
