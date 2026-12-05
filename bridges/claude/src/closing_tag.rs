@@ -158,6 +158,7 @@ const HYPHEN_LOOKALIKE_RANGES: &[(u32, u32)] = &[
     (0xff70, 0xff70),
 ];
 
+/// Tells whether a code point lies in any of the inclusive ranges.
 fn in_ranges(character: char, ranges: &[(u32, u32)]) -> bool {
     let code_point = u32::from(character);
     ranges
@@ -165,6 +166,7 @@ fn in_ranges(character: char, ranges: &[(u32, u32)]) -> bool {
         .any(|(first, last)| (*first..=*last).contains(&code_point))
 }
 
+/// Tells whether a character may appear inside the envelope tag's name.
 const fn is_name_character(character: char) -> bool {
     character.is_ascii_alphanumeric()
         || character == UNDERSCORE_IN_TAG_NAME
@@ -173,17 +175,20 @@ const fn is_name_character(character: char) -> bool {
         || character == KELVIN_SIGN
 }
 
+/// Tells whether a character is neither a name character nor a bracket lookalike.
 fn is_filler(character: char) -> bool {
     !is_name_character(character)
         && !OPENING_BRACKET_LOOKALIKES.contains(&character)
         && !CLOSING_BRACKET_LOOKALIKES.contains(&character)
 }
 
+/// Tells whether a character reads as the expected letter of the tag name.
 const fn is_tag_letter(character: char, expected: char) -> bool {
     character.to_ascii_lowercase() == expected
         || (expected == 's' && character == LATIN_SMALL_LONG_S)
 }
 
+/// Returns the characters left after dropping the leading run that satisfies the predicate.
 fn skip_while(characters: &[char], keeps_going: impl Fn(char) -> bool) -> &[char] {
     let skipped = characters
         .iter()
@@ -192,6 +197,7 @@ fn skip_while(characters: &[char], keeps_going: impl Fn(char) -> bool) -> &[char
     characters.get(skipped..).unwrap_or_default()
 }
 
+/// Tells whether the characters spell the envelope tag name, filler allowed between letters, and end at a name boundary.
 fn matches_tag_name_then_boundary(mut remaining: &[char]) -> bool {
     for (position, expected) in ENVELOPE_TAG.chars().enumerate() {
         if position > 0 {
@@ -215,6 +221,7 @@ fn matches_tag_name_then_boundary(mut remaining: &[char]) -> bool {
         .is_none_or(|character| !is_name_character(*character))
 }
 
+/// Tells whether the characters after an opening bracket form a closing envelope tag.
 fn is_closing_tag_after_opening_bracket(after_bracket: &[char]) -> bool {
     if after_bracket.first() == Some(&BACKSLASH) {
         return false;
