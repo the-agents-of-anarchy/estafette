@@ -168,6 +168,22 @@ struct Environment {
     started: Instant,
 }
 
+impl Environment {
+    /// Names the directory Claude Code keeps its settings, session registry and transcripts in, from the variables that place it.
+    fn claude_config_directory(&self) -> Option<PathBuf> {
+        claude_config_directory(self.claude_config_dir.as_deref(), self.home.as_deref())
+    }
+
+    /// Names the runtime directory inputs from the variables that place it and the user the process runs as.
+    fn runtime_inputs(&self, user_id: u32) -> RuntimeDirectoryInputs {
+        runtime_inputs(
+            self.xdg_runtime_dir.as_deref(),
+            &self.temporary_dir,
+            user_id,
+        )
+    }
+}
+
 /// Reads an environment variable of this process.
 fn process_variable(name: &str) -> Option<OsString> {
     std::env::var_os(name)
@@ -669,11 +685,9 @@ fn bridge_effects<F: Files>(
         .messaging_token
         .clone()
         .ok_or(CommandError::MissingVariable(MESSAGING_TOKEN_VARIABLE))?;
-    let claude_config_directory = claude_config_directory(
-        environment.claude_config_dir.as_deref(),
-        environment.home.as_deref(),
-    )
-    .ok_or(CommandError::MissingVariable(HOME_VARIABLE))?;
+    let claude_config_directory = environment
+        .claude_config_directory()
+        .ok_or(CommandError::MissingVariable(HOME_VARIABLE))?;
     create_config_directory(
         environment.xdg_config_home.as_deref(),
         environment.home.as_deref(),
@@ -682,11 +696,7 @@ fn bridge_effects<F: Files>(
     let started = environment.started;
     Ok(BridgeEffects {
         own_pid: environment.own_pid,
-        runtime_inputs: runtime_inputs(
-            environment.xdg_runtime_dir.as_deref(),
-            &environment.temporary_dir,
-            files.user_id(),
-        ),
+        runtime_inputs: environment.runtime_inputs(files.user_id()),
         session_connector: UnixSocketConnector::new(socket),
         session_token,
         claude_config_directory,
@@ -913,14 +923,14 @@ fn managed_settings_paths(
 }
 
 /// Reads every managed settings file, separating the unreadable ones.
-fn read_managed_settings(files: &impl Files, directory: &Path) -> ManagedSettings {
+fn read_managed_settings(
+    read_text: impl Fn(&Path) -> io::Result<String>,
+    list_directory: impl FnOnce(&Path) -> io::Result<Vec<PathBuf>>,
+    directory: &Path,
+) -> ManagedSettings {
     let mut managed = ManagedSettings::default();
-    for path in managed_settings_paths(
-        |drop_in_directory| files.list_directory(drop_in_directory),
-        directory,
-        &mut managed.unreadable,
-    ) {
-        match files.read_text(&path) {
+    for path in managed_settings_paths(list_directory, directory, &mut managed.unreadable) {
+        match read_text(&path) {
             Ok(text) => managed.files.push(SettingsFile { path, text }),
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
             Err(_) => managed.unreadable.push(path),
@@ -943,38 +953,33 @@ fn messaging_socket_state(
 
 /// Gathers the doctor inputs, writes the report to the output and tells whether every check passed.
 fn run_doctor_command(
-    environment: &Environment,
-    working_dir: &Path,
+    own_pid: Pid,
+    messaging_socket: Option<&Path>,
+    settings_paths: Vec<PathBuf>,
+    runtime_directory_inputs: RuntimeDirectoryInputs,
     files: &impl Files,
     processes: &impl ProcessTable,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
-    let user_config_dir = claude_config_directory(
-        environment.claude_config_dir.as_deref(),
-        environment.home.as_deref(),
-    );
-    let mut settings_files: Vec<SettingsFile> = settings_file_paths(user_config_dir, working_dir)
+    let mut settings_files: Vec<SettingsFile> = settings_paths
         .into_iter()
         .map(|path| read_settings_file(|file| files.read_text(file), path))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
         .collect();
-    let managed = read_managed_settings(files, Path::new(MANAGED_SETTINGS_DIRECTORY));
+    let managed = read_managed_settings(
+        |path| files.read_text(path),
+        |directory| files.list_directory(directory),
+        Path::new(MANAGED_SETTINGS_DIRECTORY),
+    );
     settings_files.extend(managed.files);
     let inputs = DoctorInputs {
-        own_pid: environment.own_pid,
-        messaging_socket: messaging_socket_state(
-            environment.messaging_socket.as_deref(),
-            |socket| files.exists(socket),
-        ),
+        own_pid,
+        messaging_socket: messaging_socket_state(messaging_socket, |socket| files.exists(socket)),
         settings_files,
         unreadable_settings: managed.unreadable,
-        runtime_inputs: runtime_inputs(
-            environment.xdg_runtime_dir.as_deref(),
-            &environment.temporary_dir,
-            files.user_id(),
-        ),
+        runtime_inputs: runtime_directory_inputs,
     };
     let report = run_doctor(
         &inputs,
@@ -1121,8 +1126,10 @@ fn main() -> ExitCode {
                 let working_dir =
                     std::env::current_dir().map_err(CommandError::WorkingDirectoryUnreadable)?;
                 run_doctor_command(
-                    &environment,
-                    &working_dir,
+                    environment.own_pid,
+                    environment.messaging_socket.as_deref(),
+                    settings_file_paths(environment.claude_config_directory(), &working_dir),
+                    environment.runtime_inputs(files.user_id()),
                     &files,
                     &PsProcessTable,
                     &mut std::io::stdout(),
@@ -1142,7 +1149,7 @@ mod tests {
     use super::*;
     use estafette_bridge_claude::discover::ProcessEntry;
     use estafette_private_entry::EntryKind;
-    use estafette_trace_reader::stopped_trace_lines_of;
+    use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -2499,7 +2506,11 @@ mod tests {
                 drop_in.join("notes.txt"),
             ]),
         );
-        let managed = read_managed_settings(&files, directory);
+        let managed = read_managed_settings(
+            |path| files.read_text(path),
+            |path| files.list_directory(path),
+            directory,
+        );
         let read: Vec<(String, String)> = managed
             .files
             .iter()
@@ -2538,10 +2549,19 @@ mod tests {
         files
             .directories
             .insert(drop_in, Ok(vec![unreadable.clone()]));
-        let managed = read_managed_settings(&files, directory);
+        let managed = read_managed_settings(
+            |path| files.read_text(path),
+            |path| files.list_directory(path),
+            directory,
+        );
         assert_eq!(managed.unreadable, [unreadable]);
         assert_eq!(managed.files.len(), 0);
-        let absent = read_managed_settings(&StandInFiles::default(), Path::new("/missing"));
+        let no_files = StandInFiles::default();
+        let absent = read_managed_settings(
+            |path| no_files.read_text(path),
+            |path| no_files.list_directory(path),
+            Path::new("/missing"),
+        );
         assert_eq!((absent.files.len(), absent.unreadable.len()), (0, 0));
     }
 
@@ -2650,9 +2670,27 @@ mod tests {
         }
     }
 
+    fn run_doctor_command_for(
+        environment: &Environment,
+        working_dir: &Path,
+        files: &impl Files,
+        processes: &impl ProcessTable,
+        output: &mut impl Write,
+    ) -> Result<bool, CommandError> {
+        run_doctor_command(
+            environment.own_pid,
+            environment.messaging_socket.as_deref(),
+            settings_file_paths(environment.claude_config_directory(), working_dir),
+            environment.runtime_inputs(files.user_id()),
+            files,
+            processes,
+            output,
+        )
+    }
+
     fn doctor_output_with(files: &StandInFiles) -> (Result<bool, CommandError>, String) {
         let mut output = Vec::new();
-        let outcome = run_doctor_command(
+        let outcome = run_doctor_command_for(
             &doctor_environment(),
             Path::new(TEST_WORKING_DIR),
             files,
@@ -2698,7 +2736,7 @@ mod tests {
 
     #[test]
     fn spec_3_12_a_doctor_report_that_cannot_be_written_ends_the_doctor_with_the_write_error() {
-        let outcome = run_doctor_command(
+        let outcome = run_doctor_command_for(
             &doctor_environment(),
             Path::new(TEST_WORKING_DIR),
             &StandInFiles::default(),
@@ -3546,7 +3584,7 @@ mod tests {
     fn run_scripted_session<S: InboxConnector + Send + 'static>(
         probe: &TraceProbe,
         session: ScriptedSession<S>,
-    ) -> (ExitCode, String, String) {
+    ) -> (ExitCode, String, Vec<TraceLine>) {
         let data_home = probe.data_home.clone();
         let environment =
             move |name: &str| (name == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home));
@@ -3594,7 +3632,7 @@ mod tests {
             )),
         );
         let written = String::from_utf8(lock(&errors).clone()).expect("utf8 standard error");
-        let events = fs::read_to_string(probe.events_file()).expect("events file");
+        let events = stopped_trace_lines_of(&probe.events_file()).expect("events file");
         (status, written, events)
     }
 
@@ -3609,7 +3647,7 @@ mod tests {
         ]
         .concat();
 
-        let (status, written, events) = run_scripted_session(
+        let (status, written, _lines) = run_scripted_session(
             &probe,
             ScriptedSession {
                 session_connector: WritableSessionSocket,
@@ -3645,6 +3683,7 @@ mod tests {
             "\"event\":\"inbox.closed\",\"binary_pid\":101".to_owned(),
             "\"event\":\"inbox.lost\",\"binary_pid\":101,\"reason\":\"connect_failed\"".to_owned(),
         ];
+        let events = fs::read_to_string(probe.events_file()).expect("events file");
         assert_eq!(status, ExitCode::SUCCESS);
         assert_eq!(
             events,
@@ -3720,7 +3759,7 @@ mod tests {
     }
 
     struct RunOverAFailingSessionSocket {
-        events: String,
+        events: Vec<TraceLine>,
         count_file_texts: Vec<String>,
         since_lines: Vec<String>,
         connection_attempts: usize,
@@ -3786,7 +3825,7 @@ mod tests {
             ..doctor_environment()
         };
         let mut output = Vec::new();
-        run_doctor_command(
+        run_doctor_command_for(
             &environment,
             Path::new(TEST_WORKING_DIR),
             &files,
@@ -3814,21 +3853,30 @@ mod tests {
         run: &RunOverAFailingSessionSocket,
         unwritten_notice_event: &str,
     ) {
-        let notice_events: Vec<&str> = run
+        let notice_events: Vec<&TraceLine> = run
             .events
-            .lines()
-            .filter(|line| line.contains("\"event\":\"notice."))
+            .iter()
+            .filter(|line| line.event.starts_with("notice."))
             .collect();
-        assert_eq!(notice_events.len(), 2, "{}", run.events);
+        assert_eq!(notice_events.len(), 2, "{:?}", run.events);
         for (line, seq) in notice_events.iter().zip(1_u64..) {
-            assert!(
-                line.contains(&format!(
-                    "\"event\":\"{unwritten_notice_event}\",\"message\":\"id-{seq}\",\"frame\":{seq}"
-                )),
+            assert_eq!(line.event, unwritten_notice_event, "{line}");
+            assert_eq!(
+                line.fields().get(..2),
+                Some(
+                    &[
+                        ("message".to_owned(), serde_json::json!(format!("id-{seq}"))),
+                        ("frame".to_owned(), serde_json::json!(seq)),
+                    ][..]
+                ),
                 "{line}"
             );
         }
-        assert!(!run.events.contains("frame.dropped_by_rate_limit"));
+        assert!(
+            !run.events
+                .iter()
+                .any(|line| line.event == "frame.dropped_by_rate_limit")
+        );
         assert_eq!(run.count_file_texts, ["0 0 0", "0 0 1", "0 0 2"]);
         assert_eq!(
             doctor_dropped_frames_line_for(
@@ -3905,7 +3953,7 @@ mod tests {
         let probe = TraceProbe::new("markers");
         let session_lines: Arc<Mutex<Vec<u8>>> = Arc::default();
 
-        let (status, written, events) = run_scripted_session(
+        let (status, written, lines) = run_scripted_session(
             &probe,
             ScriptedSession {
                 session_connector: CapturingSessionSocket(Arc::clone(&session_lines)),
@@ -3932,8 +3980,10 @@ mod tests {
             "{session_text}"
         );
         assert!(written.contains(&format!("{MARKER}-runtime")), "{written}");
-        assert!(events.contains("\"event\":\"notice.written\""), "{events}");
-        assert!(events.contains("\"event\":\"inbox.lost\""), "{events}");
+        for event in ["notice.written", "inbox.lost"] {
+            assert!(lines.iter().any(|line| line.event == event), "{lines:?}");
+        }
+        let events = fs::read_to_string(probe.events_file()).expect("events file");
         assert!(!events.contains(MARKER), "{events}");
     }
 
@@ -3966,10 +4016,9 @@ mod tests {
         );
 
         let sources: Vec<&str> = events
-            .lines()
-            .filter(|line| line.contains("\"event\":\"permission_class.read\""))
-            .filter_map(|line| line.split("\"source\":\"").nth(1))
-            .filter_map(|rest| rest.split('"').next())
+            .iter()
+            .filter(|line| line.event == "permission_class.read")
+            .filter_map(|line| line.value("source").and_then(serde_json::Value::as_str))
             .collect();
         assert_eq!(
             sources,
