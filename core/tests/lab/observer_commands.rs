@@ -13,7 +13,9 @@ use crate::live_network::LiveNetwork;
 use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments};
 use crate::scratch_machine::Card;
 use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
-use crate::tail::{Tail, columns_of_presence_of, printed_presence};
+use crate::tail::{
+    PrintedAddr, PrintedPresence, Tail, columns_of_presence_of, presence_line_of, printed_presence,
+};
 use crate::timed_step::timed;
 
 /// How long `tail` may take to print the presence a member answers its join with.
@@ -185,7 +187,7 @@ mod on_the_live_network {
         assert_exited_in_success(exit);
     }
 
-    /// Spec 3.13 with spec/observability.md decision 3: `tail --no-debug` prints a member's presence on standard output, names no trace on either stream, leaves no trace directory under its data directory once it ended, and exits with status 0.
+    /// Spec 3.13 with spec/observability.md decision 3: `tail --no-debug` prints a member's presence on standard output, names no trace on standard error nor on standard output up to its first presence line, leaves no trace directory under its data directory once it ended, and exits with status 0.
     #[test]
     fn spec_3_13_tail_with_no_debug_prints_a_members_presence_names_no_trace_and_leaves_no_trace_directory()
      {
@@ -240,22 +242,33 @@ mod fixtures {
                              fefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefe";
     const HANDLE: &str = "amy7";
     const PUBLIC: &str = r#"{"description":"d"}"#;
-    const ADDR: &str = r#"{"relays":["https://relay.example/"],"direct":[]}"#;
+    const RELAY: &str = "https://relay.example/";
+    const SEQ: u64 = 3;
 
     fn presence_line(card: &str, handle: &str, public: &str, attached: bool) -> String {
-        [
-            "presence",
-            "1",
-            card,
-            handle,
-            public,
-            &attached.to_string(),
-            ADDR,
-            "3",
+        presence_line_of(
+            &PrintedPresence {
+                card: card.to_owned(),
+                handle: handle.to_owned(),
+                public: public.to_owned(),
+                attached,
+                addr: PrintedAddr {
+                    relays: vec![RELAY.to_owned()],
+                    direct: Vec::new(),
+                },
+                seq: SEQ,
+            },
             MAC,
             SIGNATURE,
-        ]
-        .join("\t")
+        )
+    }
+
+    /// Requires the fault of the line against the member's own card, handle, public and no inbox client to name the four values the line printed.
+    #[track_caller]
+    fn assert_faults_printing(line: &str, printed: (&str, &str, &str, bool)) {
+        let fault = presence_fault(line, CARD, HANDLE, PUBLIC, false).unwrap_err();
+
+        assert!(fault.contains(&format!("{printed:?} where")), "{fault}");
     }
 
     #[test]
@@ -271,33 +284,35 @@ mod fixtures {
         let other = "babababababababababababababababababababababababababababababababa";
         let line = presence_line(other, HANDLE, PUBLIC, false);
 
-        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+        assert_faults_printing(&line, (other, HANDLE, PUBLIC, false));
     }
 
     #[test]
     fn spec_3_13_a_presence_line_of_another_handle_is_a_fault() {
         let line = presence_line(CARD, "bob7", PUBLIC, false);
 
-        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+        assert_faults_printing(&line, (CARD, "bob7", PUBLIC, false));
     }
 
     #[test]
     fn spec_3_13_a_presence_line_of_another_public_is_a_fault() {
         let line = presence_line(CARD, HANDLE, "{}", false);
 
-        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+        assert_faults_printing(&line, (CARD, HANDLE, "{}", false));
     }
 
     #[test]
     fn spec_3_13_a_presence_line_with_the_other_attached_flag_is_a_fault() {
         let line = presence_line(CARD, HANDLE, PUBLIC, true);
 
-        assert!(presence_fault(&line, CARD, HANDLE, PUBLIC, false).is_err());
+        assert_faults_printing(&line, (CARD, HANDLE, PUBLIC, true));
     }
 
     #[test]
     fn spec_3_13_a_line_that_is_no_presence_line_is_a_fault() {
-        assert!(presence_fault("presence\t1\tabab", CARD, HANDLE, PUBLIC, false).is_err());
+        let fault = presence_fault("presence\t1\tabab", CARD, HANDLE, PUBLIC, false).unwrap_err();
+
+        assert!(fault.contains("10 columns"), "{fault}");
     }
 
     #[test]
