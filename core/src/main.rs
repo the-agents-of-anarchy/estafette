@@ -2591,8 +2591,7 @@ mod tests {
     fn the_debug_text_of_a_parsed_network_join_command_line_never_carries_the_secret_spec_3_3() {
         for case in 0..SECRET_DEBUG_CASES {
             let mut draws = Draws::seeded(case);
-            let secret_bytes: [u8; 32] =
-                std::array::from_fn(|_| u8::try_from(draws.below(u64::from(u8::MAX) + 1)).unwrap());
+            let secret_bytes: [u8; 32] = std::array::from_fn(|_| draws.byte());
             let invitation = estafette::wire::Invitation {
                 v: estafette::wire::Version::CURRENT,
                 network: "lab".to_owned(),
