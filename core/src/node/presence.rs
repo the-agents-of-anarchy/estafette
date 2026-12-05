@@ -1207,6 +1207,7 @@ pub(super) mod tests {
     pub(in crate::node) const MARKER_SEED: u8 = 80;
     pub(in crate::node) const SECOND_MARKER_SEED: u8 = 81;
     pub(in crate::node) const MARKER_HANDLE: &str = "mark";
+    pub(in crate::node) const SECOND_EFFECTIVE_MARKER_HANDLE: &str = "mark-2";
     pub(in crate::node) const MARKER_PUBLIC: &[u8] = br#"{"role":"marker"}"#;
     pub(in crate::node) const REPLAYED_PUBLIC: &[u8] = br#"{"role":"replayed"}"#;
     pub(in crate::node) const PAYLOAD_WAIT: Duration = Duration::from_secs(3);
@@ -1282,6 +1283,11 @@ pub(super) mod tests {
 
     fn network_secret() -> NetworkSecret {
         NetworkSecret::from_bytes(NETWORK_SECRET)
+    }
+
+    /// A run record that drops every event.
+    pub(in crate::node) fn record_dropping_every_event() -> RunRecord {
+        Arc::new(|_event: Event| {})
     }
 
     pub(in crate::node) fn keys() -> NetworkKeys {
@@ -1475,7 +1481,7 @@ pub(super) mod tests {
                 reachable: Vec::new(),
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
-                report: Arc::new(|_event: Event| {}),
+                report: record_dropping_every_event(),
                 inbox: None,
                 probe_relay: Arc::new(|_relay| Box::pin(async { true })),
                 register: HeldConnections::new(
@@ -1704,7 +1710,7 @@ pub(super) mod tests {
     }
 
     pub(in crate::node) async fn start_pair(scratch: &Scratch) -> (Member, Member) {
-        start_pair_reporting_first(scratch, Arc::new(|_event: Event| {})).await
+        start_pair_reporting_first(scratch, record_dropping_every_event()).await
     }
 
     async fn start_pair_reporting_first(scratch: &Scratch, report: RunRecord) -> (Member, Member) {
@@ -3407,7 +3413,7 @@ pub(super) mod tests {
     #[tokio::test]
     async fn test_5_logic_a_neighbor_down_whose_probe_fails_is_set_unreachable_and_announced() {
         let scratch = Scratch::new("down").await;
-        let (report, mut neighbors) = noting_neighbors(Arc::new(|_event: Event| {}));
+        let (report, mut neighbors) = noting_neighbors(record_dropping_every_event());
         let (first, second) = start_pair_reporting_first(&scratch, report).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await

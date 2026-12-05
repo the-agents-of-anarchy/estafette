@@ -2067,7 +2067,12 @@ mod tests {
 
     /// The longest the member takes to ask to join the members once its handed clock reads the member join wait past its rebind's join, which the runtime's timer would never reach on a clock an hour ahead.
     const MEMBER_JOIN_ASKED_ONCE_THE_CLOCK_READS_IT_WITHIN: Duration = Duration::from_secs(5);
-    /// The longest the member takes to record a peer a gossip neighbor once that peer recorded the member one.
+    /// Whether the event's fields name the peer of the test.
+    fn event_names_the_peer(fields: &EventFields) -> bool {
+        fields.contains(&(PEER, short_peer_id(PEER_SEED)))
+    }
+
+    /// The longest the member takes to record a peer a gossip neighbor once that peer recorded the member one, bounded as a close is: by iroh's documented close latency and the rebind slack.
     const NEIGHBOR_UP_RECORDED_WITHIN: Duration =
         IROH_DOCUMENTED_CLOSE_LATENCY.saturating_add(REBIND_SLACK);
     /// The longest the member takes to record a gossip neighbor gone once that neighbor's endpoint closed.
@@ -2140,7 +2145,7 @@ mod tests {
         recorded_until(
             &mut events,
             NEIGHBOR_UP,
-            |fields| fields.contains(&(PEER, short_peer_id(PEER_SEED))),
+            event_names_the_peer,
             NEIGHBOR_UP_RECORDED_WITHIN,
         )
         .await;
@@ -2148,7 +2153,7 @@ mod tests {
         recorded_until(
             &mut events,
             NEIGHBOR_DOWN,
-            |fields| fields.contains(&(PEER, short_peer_id(PEER_SEED))),
+            event_names_the_peer,
             NEIGHBOR_DOWN_RECORDED_WITHIN,
         )
         .await;
