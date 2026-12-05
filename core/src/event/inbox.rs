@@ -262,21 +262,9 @@ fn handshake_failure_reason(failure: &ServerInitializeError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::write_run_record;
+    use crate::event::test_fixtures::{cancelled_task_failure, run_record_of};
 
     const FAILURE_TEXT: &str = "disk on fire";
-
-    async fn cancelled_task_failure() -> JoinError {
-        let cancelled = tokio::spawn(std::future::pending::<()>());
-        cancelled.abort();
-        cancelled.await.unwrap_err()
-    }
-
-    fn run_record_of(event: &Event) -> String {
-        let mut standard_error = Vec::new();
-        write_run_record(&mut standard_error, event).unwrap();
-        String::from_utf8(standard_error).unwrap()
-    }
 
     #[tokio::test]
     async fn observability_decision_8_each_inbox_and_tool_failure_renders_its_own_line_and_writes_no_field()

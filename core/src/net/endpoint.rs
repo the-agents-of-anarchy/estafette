@@ -830,7 +830,7 @@ pub(crate) mod tests {
     const SECOND_HOST_RELAY: &str = "https://relay-two.estafette.invalid/";
     const UNKNOWN_HOST_RELAY: &str = "https://relay-unknown.estafette.invalid/";
     const RELAY_MAP_EDITED_EVENT: &str = "transport.relay_map_edited";
-    const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
+    use crate::event::test_fixtures::{LOOPBACK_ANY_PORT, bind_failure_on_a_taken_socket};
     const LOCAL_DIAL_WAIT: Duration = Duration::from_millis(2000);
     const QUIC_IDLE_TIMEOUT: Duration =
         Duration::from_millis(QUIC_IDLE_TIMEOUT_MILLIS.into_inner());
@@ -2243,17 +2243,6 @@ pub(crate) mod tests {
                 );
             }
         }
-    }
-
-    /// The error iroh returns when an endpoint's required bind meets a socket already taken.
-    async fn bind_failure_on_a_taken_socket() -> BindError {
-        let taken_socket = std::net::UdpSocket::bind(LOOPBACK_ANY_PORT).unwrap();
-        Endpoint::builder(presets::Minimal)
-            .bind_addr(taken_socket.local_addr().unwrap())
-            .unwrap()
-            .bind()
-            .await
-            .unwrap_err()
     }
 
     /// The transport events of a home relay, a relay probe, a relay map edit, a skipped known host and a router shutdown left at its bound, each with its name.

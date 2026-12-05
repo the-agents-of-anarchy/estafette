@@ -388,6 +388,9 @@ mod tests {
 
     use super::*;
     use crate::each_arm::assert_each_arm;
+    use crate::event::test_fixtures::{
+        bind_failure_on_a_taken_socket, cancelled_task_failure, run_record_of,
+    };
     use crate::net::direct::tests::test_salt;
     use crate::net::endpoint::LocationHash;
 
@@ -404,14 +407,7 @@ mod tests {
         "the old endpoint's listeners did not shut down cleanly before the rebind: ";
     const REBIND_FAILED_PREFIX: &str =
         "the endpoint was not bound again, so this node announces nothing more: ";
-    const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
     const ROUTER_SHUTDOWN_BOUND_MS: u64 = 4321;
-
-    fn run_record_of(event: &crate::event::Event) -> String {
-        let mut standard_error = Vec::new();
-        crate::event::write_run_record(&mut standard_error, event).unwrap();
-        String::from_utf8(standard_error).unwrap()
-    }
 
     #[test]
     fn observability_decision_8_a_rebind_renders_one_line_whatever_its_cause_and_writes_its_cause()
@@ -430,10 +426,8 @@ mod tests {
     #[tokio::test]
     async fn observability_decision_8_a_failed_listener_shutdown_renders_its_line_and_writes_no_field()
      {
-        let cancelled = tokio::spawn(std::future::pending::<()>());
-        cancelled.abort();
         let event: crate::event::Event = TransportEvent::RouterShutdownFailed(
-            RouterShutdownFailure::TaskFailed(cancelled.await.unwrap_err()),
+            RouterShutdownFailure::TaskFailed(cancelled_task_failure().await),
         )
         .into();
 
@@ -484,14 +478,8 @@ mod tests {
 
     #[tokio::test]
     async fn observability_decision_8_a_failed_rebind_renders_its_line_and_writes_no_field() {
-        let taken_socket = std::net::UdpSocket::bind(LOOPBACK_ANY_PORT).unwrap();
-        let bind_failure = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .bind_addr(taken_socket.local_addr().unwrap())
-            .unwrap()
-            .bind()
-            .await
-            .unwrap_err();
-        let event: crate::event::Event = TransportEvent::RebindFailed(bind_failure).into();
+        let event: crate::event::Event =
+            TransportEvent::RebindFailed(bind_failure_on_a_taken_socket().await).into();
 
         let line = run_record_of(&event);
 
