@@ -1003,7 +1003,10 @@ mod tests {
     use crate::node::RuntimeShutdown;
     use crate::seeded_draws::Draws;
     use crate::sidecar;
-    use crate::test_waits::{RecordedEvent, found_within, recorded_events, wall_clock_ms};
+    use crate::test_waits::{
+        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, RecordedEvent,
+        answered_within, found_within, recorded_events, wall_clock_ms,
+    };
 
     const NETWORK: &str = "acme";
     const NETWORK_SECRET_BYTE: u8 = 44;
@@ -1036,18 +1039,18 @@ mod tests {
     const THIRD_HOST_RELAY: &str = "https://relay.third.invalid/";
     const LOOSE_SIDECAR_MODE: u32 = 0o644;
     const UNREADABLE_SIDECAR_MODE: u32 = 0o000;
-    const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration = Duration::from_millis(8000);
+    const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
+    const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
+    const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration =
+        SPEC_JOIN_TIMEOUT.saturating_add(SPEC_OBSERVER_WAIT);
     const NODE_TESTS_AT_ONCE: usize = 1;
+    const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
 
-    /// The pause the card claim takes between two tries of the card's lock as built, which spec:450 leaves to the implementer.
-    const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
-    /// How many pauses the card claim takes in its lock retry window as built.
-    const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
-
-    /// A standing clock that tells its watcher each time a waiter asks it to wake that waiter at a deadline.
+    /// A standing clock that notes every reading it gives and tells its watcher each time a waiter asks it to wake that waiter at a deadline.
     #[derive(Clone)]
     struct StandingClockTellingAsks {
         standing: StandingClock,
+        readings: Arc<Mutex<Vec<tokio::time::Instant>>>,
         asks: Arc<tokio::sync::watch::Sender<()>>,
     }
 
@@ -1055,6 +1058,7 @@ mod tests {
         fn standing_now() -> Self {
             Self {
                 standing: StandingClock::standing_now(),
+                readings: Arc::new(Mutex::new(Vec::new())),
                 asks: Arc::new(tokio::sync::watch::Sender::new(())),
             }
         }
@@ -1063,9 +1067,39 @@ mod tests {
             Arc::new(self.clone())
         }
 
-        /// Drives the clock through every wait the two inits make on it, never ending: each of the loser's claim pauses by name, then each wait of the winner's init up to its join timeout and observer wait.
+        fn deadline_a_span_past_a_reading(&self, span: Duration) -> Option<tokio::time::Instant> {
+            let now = self.standing.now();
+            let readings = self.readings.lock().unwrap();
+            self.standing
+                .asked_deadlines()
+                .into_iter()
+                .find(|deadline| {
+                    *deadline > now
+                        && readings
+                            .iter()
+                            .any(|reading| reading.checked_add(span) == Some(*deadline))
+                })
+        }
+
+        /// Moves the clock to the deadline a waiter asked it to wake that waiter at, a span past a reading it gave, failing by the wait's name when none asks within the wait.
+        async fn moved_to_the_wake_asked_a_span_past_a_reading(&self, wait: &str, span: Duration) {
+            let mut asks = self.asks.subscribe();
+            answered_within(
+                WAKE_ASKED_WITHIN,
+                &format!("wake asked of the clock for {wait} a span of {span:?} past a reading"),
+                asks.wait_for(|()| self.deadline_a_span_past_a_reading(span).is_some()),
+            )
+            .await
+            .expect("the clock holds the sender of its asks");
+            let deadline = self
+                .deadline_a_span_past_a_reading(span)
+                .expect("the wake stays asked");
+            self.standing
+                .move_forward(deadline.saturating_duration_since(self.standing.now()));
+        }
+
+        /// Drives the clock through every wait the two inits make on it, never ending: each of the loser's claim pauses, then the winner's join timeout and its observer wait, each by name.
         async fn moved_through_the_waits_of_the_two_inits(&self) -> Infallible {
-            let started_at = self.standing.now();
             for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
                 let pause_ends_at = later_by(self.standing.now(), BUILT_LOCK_RETRY_INTERVAL);
                 self.standing
@@ -1073,36 +1107,25 @@ mod tests {
                     .await;
                 self.standing.move_forward(BUILT_LOCK_RETRY_INTERVAL);
             }
-            let init_waits_end_by = later_by(
-                started_at,
-                SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT.saturating_add(
-                    BUILT_LOCK_RETRY_INTERVAL.saturating_mul(BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW),
-                ),
-            );
-            let mut asks = self.asks.subscribe();
-            loop {
-                let now = self.standing.now();
-                let next_unreached_wait_of_an_init = self
-                    .standing
-                    .asked_deadlines()
-                    .into_iter()
-                    .find(|deadline| *deadline > now && *deadline <= init_waits_end_by);
-                match next_unreached_wait_of_an_init {
-                    Some(deadline) => self
-                        .standing
-                        .move_forward(deadline.saturating_duration_since(now)),
-                    None => asks
-                        .changed()
-                        .await
-                        .expect("the clock holds the sender of its asks"),
-                }
-            }
+            self.moved_to_the_wake_asked_a_span_past_a_reading(
+                "the winner's join timeout",
+                SPEC_JOIN_TIMEOUT,
+            )
+            .await;
+            self.moved_to_the_wake_asked_a_span_past_a_reading(
+                "the winner's observer wait",
+                SPEC_OBSERVER_WAIT,
+            )
+            .await;
+            std::future::pending().await
         }
     }
 
     impl MonotonicTime for StandingClockTellingAsks {
         fn now(&self) -> tokio::time::Instant {
-            self.standing.now()
+            let reading = self.standing.now();
+            self.readings.lock().unwrap().push(reading);
+            reading
         }
 
         fn reached(

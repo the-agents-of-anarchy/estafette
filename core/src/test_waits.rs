@@ -346,6 +346,12 @@ pub async fn unexpectedly_found_within<Found>(
 /// The longest a test waits for work that a FIFO with no writer would stop.
 pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(30);
 
+/// The pause the card claim takes between two tries of the card's lock as built, which spec:450 leaves to the implementer.
+pub const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
+/// How many pauses the card claim takes in its lock retry window as built.
+pub const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
+
 /// Held by a test for the whole life of a child it spawns and by a test from its first claim to its last check that a released lock is free, since a child holds a copy of every open descriptor, and so of every lock, until it execs.
 static CHILD_SPAWNS_APART_FROM_LOCK_RELEASES: tokio::sync::Mutex<()> =
     tokio::sync::Mutex::const_new(());

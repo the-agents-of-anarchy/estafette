@@ -444,7 +444,10 @@ mod tests {
     use crate::net::endpoint::NodeEndpoint;
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::sidecar::{SEED_BYTES, create_card};
-    use crate::test_waits::{PROBE_NONCE, answered_within, secret_key, wall_clock_ms};
+    use crate::test_waits::{
+        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, PROBE_NONCE,
+        answered_within, secret_key, wall_clock_ms,
+    };
     use crate::wire::Nonce;
 
     const SPEC_FIELD_SEPARATOR: char = '\t';
@@ -952,11 +955,6 @@ mod tests {
     const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
     /// The longest a test waits for the doctor to ask its clock to wake it at the relay deadline.
     const RELAY_DEADLINE_ASKED_WITHIN: Duration = Duration::from_secs(10);
-    /// The pause the card claim takes between two tries of the card's lock as built, which spec:450 leaves to the implementer.
-    const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
-    /// How many pauses the card claim takes in its lock retry window as built.
-    const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
-
     /// The runtime's clock shifted by however far the test has moved it, noting every reading and every deadline a waiter asked it to wake that waiter at.
     #[derive(Default)]
     struct ClockNotingReadingsAndDeadlines {
