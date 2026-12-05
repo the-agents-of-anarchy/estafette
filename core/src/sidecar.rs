@@ -708,8 +708,6 @@ mod tests {
         assert_eq!(held.secret_key().to_bytes(), seed);
     }
 
-    const SIDECAR_UNDER_UMASK_TEST_PATH: &str = "sidecar::tests::a_created_sidecar_is_0600_under_a_umask_that_clears_the_owners_read_bit_spec_3_5";
-
     #[test]
     fn a_created_sidecar_is_0600_under_a_umask_that_clears_the_owners_read_bit_spec_3_5() {
         if let Some(directory) = scratch::directory_handed_by_parent() {
@@ -725,7 +723,7 @@ mod tests {
         let directory = fresh_directory("create_under_umask");
 
         scratch::rerun_under_umask(
-            SIDECAR_UNDER_UMASK_TEST_PATH,
+            a_created_sidecar_is_0600_under_a_umask_that_clears_the_owners_read_bit_spec_3_5,
             scratch::OWNER_READ_CLEARING_UMASK,
             &directory,
         );

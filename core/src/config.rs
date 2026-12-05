@@ -886,8 +886,6 @@ mod tests {
         assert_eq!(mode & PERMISSION_BITS_MASK, OWNER_ONLY_FILE_MODE);
     }
 
-    const OWNER_ONLY_UNDER_UMASK_TEST_PATH: &str = "config::tests::rewrite_leaves_the_file_owner_only_under_a_umask_that_clears_the_owners_read_bit";
-
     /// Spec 3.3: the file is 0600 after a rewrite whatever the umask, also when the umask clears the owner's read bit.
     #[test]
     fn rewrite_leaves_the_file_owner_only_under_a_umask_that_clears_the_owners_read_bit() {
@@ -905,7 +903,7 @@ mod tests {
         let directory = scratch_directory("mode-under-umask");
 
         scratch::rerun_under_umask(
-            OWNER_ONLY_UNDER_UMASK_TEST_PATH,
+            rewrite_leaves_the_file_owner_only_under_a_umask_that_clears_the_owners_read_bit,
             scratch::OWNER_READ_CLEARING_UMASK,
             &directory,
         );
