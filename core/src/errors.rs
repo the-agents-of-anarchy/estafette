@@ -5,15 +5,25 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt;
 
+/// The envelope's status of a caller that holds no card.
 const STATUS_UNCLAIMED: &str = "unclaimed";
+/// The envelope's status of a caller that holds a card.
 const STATUS_CLAIMED: &str = "claimed";
+/// The sentence that opens the message of an ambiguous handle.
 const AMBIGUOUS_HANDLE_MESSAGE: &str = "More than one member matches that handle. Retry shortly.";
+/// The label that precedes the candidate handles in the message of an ambiguous handle.
 const CANDIDATES_LABEL: &str = "Candidates:";
+/// The name the envelope serializes under.
 const ENVELOPE_NAME: &str = "Envelope";
+/// The envelope key that says whether the call succeeded.
 const OK_KEY: &str = "ok";
+/// The envelope key that holds who the caller is.
 const YOU_KEY: &str = "you";
+/// The envelope key that holds a success's result.
 const RESULT_KEY: &str = "result";
+/// The envelope key that holds a failure's error.
 const ERROR_KEY: &str = "error";
+/// The number of keys an envelope serializes.
 const ENVELOPE_FIELD_COUNT: usize = 3;
 
 /// Who the caller is as the server knows it: nobody yet, or a claimed card.
@@ -73,6 +83,7 @@ impl fmt::Display for ErrorCode {
 
 impl std::error::Error for ErrorCode {}
 
+/// The envelope's rendering of who the caller is.
 #[derive(Serialize)]
 struct YouView<'a> {
     card: Option<&'a str>,
@@ -80,6 +91,7 @@ struct YouView<'a> {
     status: &'static str,
 }
 
+/// The envelope's rendering of a failure as its code and message.
 #[derive(Serialize)]
 struct ErrorView {
     code: &'static str,
@@ -106,6 +118,7 @@ impl ErrorCode {
         }
     }
 
+    /// The sentence that tells the caller what the failure means.
     fn message(&self) -> Cow<'static, str> {
         match self {
             Self::NotClaimed => Cow::Borrowed("Claim a card with init first."),
