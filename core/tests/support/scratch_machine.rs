@@ -1016,18 +1016,19 @@ mod tests {
     /// The failure a test plants as the cause of a failed end.
     const PLANTED_END_FAILURE: &str = "planted failure of the wait";
     /// The mode of a file or directory its owner can neither read nor list, so keeping it fails.
-    const UNREADABLE: u32 = 0o000;
+    pub(super) const UNREADABLE: u32 = 0o000;
     /// The mode that makes such a file or directory its owner's again, so the test can remove it.
     pub(super) const READABLE: u32 = 0o700;
     /// An invitation a test plants in what a machine keeps, no real one.
-    const PLANTED_INVITATION: &str = "estafette-invite-1:plantedinvitation0123456789";
+    pub(super) const PLANTED_INVITATION: &str = "estafette-invite-1:plantedinvitation0123456789";
     /// A token a test plants as a card's secret key and in what a machine keeps, no real one.
-    const PLANTED_TOKEN: &str = "plantedtoken0123456789abcdef";
+    pub(super) const PLANTED_TOKEN: &str = "plantedtoken0123456789abcdef";
     /// A network secret a test plants in a machine's network configuration and in what it keeps, no real one.
     const PLANTED_NETWORK_SECRET: &str =
         "5ec2e75ec2e75ec2e75ec2e75ec2e75ec2e75ec2e75ec2e75ec2e75ec2e75ec2";
     /// The owner key a test's planted network configuration names, no real one.
-    const PLANTED_OWNER: &str = "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e";
+    pub(super) const PLANTED_OWNER: &str =
+        "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e";
     /// The shell a test runs a stand-in's command line with, and the flag that hands it the line.
     const SHELL: &str = "sh";
     const SHELL_COMMAND_FLAG: &str = "-c";
@@ -1038,7 +1039,7 @@ mod tests {
     /// The bound a test gives a first-line wait that ends at once, its output closed, so the bound is never waited out.
     const FIRST_LINE_WITHIN: Duration = Duration::from_secs(60);
     /// The failure a test raises before a machine it holds is dropped.
-    const FIRST_FAILURE: &str = "the test failed first";
+    pub(super) const FIRST_FAILURE: &str = "the test failed first";
     /// Where a test moves a machine's configuration base directory so a file can take its place.
     const CONFIGURATION_HOME_SET_ASIDE: &str = "c-set-aside";
     /// The card whose secret key file a test plants.
@@ -1056,7 +1057,7 @@ mod tests {
     const PLANTED_OTHER_NETWORK_SECRET: &str =
         "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4";
     /// What a test writes as a network configuration that loads as TOML and names no secret.
-    const CONFIGURATION_NAMING_NO_SECRET: &str = "owner = \"0e0e0e0e\"\n";
+    pub(super) const CONFIGURATION_NAMING_NO_SECRET: &str = "owner = \"0e0e0e0e\"\n";
     /// The text a test plants in a network owner's key file, no real key.
     const PLANTED_OWNER_KEY: &str = "plantedownerkey0123456789abcdef";
     /// The text a test plants in a key file of the runtime directory, no real key.
@@ -1067,8 +1068,10 @@ mod tests {
     const PLANTED_CACHED_KEY: &str = "plantedcachedkey0123456789abcd";
     /// A file a test plants in a relay's certificate cache.
     const CACHED_ACCOUNT_FILE: &str = "acme-account.json";
+    /// Bytes that are no text in any encoding, which a test plants where text is read.
+    pub(super) const NOT_TEXT_IN_ANY_ENCODING: [u8; 5] = [b'n', b'o', 0xff, 0x00, b'\n'];
     /// A marker a test plants in the `secret` line of a network configuration that does not parse, no real secret.
-    const PLANTED_MALFORMED_SECRET: &str = "plantedmalformedsecret0123456789";
+    pub(super) const PLANTED_MALFORMED_SECRET: &str = "plantedmalformedsecret0123456789";
     /// A file a test makes where a directory is wanted, so no directory can be made beneath it.
     pub(super) const NOT_A_DIRECTORY: &str = "not-a-directory";
     /// The directory a test asks records be kept in, beneath that file.
@@ -1526,7 +1529,7 @@ mod tests {
         let naming_neither = traces.join("20261117T080001Z-2222222222222222-estafette.raw.jsonl");
         let naming_the_network_secret =
             traces.join("20261117T080002Z-3333333333333333-estafette.events.jsonl");
-        let neither_bytes = [b'n', b'o', 0xff, 0x00, b'\n'];
+        let neither_bytes = NOT_TEXT_IN_ANY_ENCODING;
         let network_config_file = machine
             .directories()
             .network_config_file(&NETWORK.parse().unwrap());
@@ -2141,7 +2144,7 @@ mod tests {
     fn observability_decision_16_a_machines_run_record_holding_a_secret_is_kept_redacted_with_a_note_beside_it_naming_it_and_one_holding_none_byte_for_byte()
      {
         let holding = line_holding_the_planted_network_secret();
-        let holding_none = [b'n', b'o', 0xff, 0x00, b'\n'];
+        let holding_none = NOT_TEXT_IN_ANY_ENCODING;
 
         let redacted = kept_after_planting("run-record-note", &holding, |machine| {
             planted_network_configuration(machine, NETWORK);
