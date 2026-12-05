@@ -15,7 +15,8 @@ use crate::owned_entry::check_runtime_directory;
 use crate::permission_class::PermissionClass;
 use estafette_private_entry::EntryFacts;
 
-const BRIDGE_EXECUTABLE_NAME: &str = "estafette-bridge-claude";
+/// The file name of the bridge's executable.
+pub const BRIDGE_EXECUTABLE_NAME: &str = "estafette-bridge-claude";
 const DROPPED_FRAMES_SUFFIX: &str = ".dropped-frames";
 const PERMISSION_CLASS_SUFFIX: &str = ".permission-class";
 pub const RUN_SUBCOMMAND: &str = "run";

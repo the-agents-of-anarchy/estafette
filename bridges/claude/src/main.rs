@@ -14,8 +14,9 @@ use estafette_bridge_claude::discover::{
     RuntimeDirectoryInputs, follow_binary_sockets, runtime_directory,
 };
 use estafette_bridge_claude::doctor::{
-    DoctorInputs, MESSAGING_SOCKET_VARIABLE, MessagingSocket, RUN_SUBCOMMAND, SettingsFile,
-    dropped_frames_path, permission_class_path, run_doctor, running_bridge_for,
+    BRIDGE_EXECUTABLE_NAME, DoctorInputs, MESSAGING_SOCKET_VARIABLE, MessagingSocket,
+    RUN_SUBCOMMAND, SettingsFile, dropped_frames_path, permission_class_path, run_doctor,
+    running_bridge_for,
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
@@ -58,7 +59,6 @@ mod scratch_removal;
 mod this_process_directory;
 
 const DOCTOR_SUBCOMMAND: &str = "doctor";
-const BRIDGE_PROGRAM: &str = "estafette-bridge-claude";
 const RUN_FORM: &str = "run <harness-pid> [--debug | --no-debug]";
 const DEBUG_FLAG: &str = "--debug";
 const NO_DEBUG_FLAG: &str = "--no-debug";
@@ -96,6 +96,7 @@ const ALIVE_LINE_PERIOD: Duration = Duration::from_secs(60);
 /// At most one alive line falls due inside one pause between polls, on a clock that never runs back, while that pause is shorter than the period.
 const _: () = assert!(POLL_INTERVAL.as_nanos() < ALIVE_LINE_PERIOD.as_nanos());
 
+/// The command the command line selects.
 #[derive(Debug, Eq, PartialEq)]
 enum Command {
     Run { harness_pid: Pid, tracing: Tracing },
@@ -106,7 +107,7 @@ enum Command {
 /// The one line naming every form the command line takes.
 fn usage() -> String {
     format!(
-        "usage: {BRIDGE_PROGRAM} {RUN_FORM} | {RUN_SUBCOMMAND} {HELP_FLAG} | {DOCTOR_SUBCOMMAND}"
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM} | {RUN_SUBCOMMAND} {HELP_FLAG} | {DOCTOR_SUBCOMMAND}"
     )
 }
 
@@ -120,7 +121,7 @@ fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_PROGRAM} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. Exits 0 at once when another bridge already serves the session.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. Exits 0 at once when another bridge already serves the session.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
         directory = TraceDirectory::described(),
         rollover_mib = bounds.rollover_mib,
         run_file_mib = bounds.run_file_mib,
@@ -156,6 +157,7 @@ fn tracing_of_flags(flags: &[String]) -> Option<Tracing> {
     }
 }
 
+/// The process environment, the own pid and the start time, captured once at the entry.
 struct Environment {
     messaging_socket: Option<PathBuf>,
     messaging_token: Option<String>,
@@ -206,6 +208,7 @@ fn read_environment() -> Environment {
     }
 }
 
+/// Why a command could not run to its end.
 #[derive(Debug)]
 enum CommandError {
     MissingVariable(&'static str),
@@ -407,9 +410,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Where every event goes, built at the composition root: the run record on standard error and, under `--debug`, the events file; it must not block.
 type RunRecord = Arc<dyn Fn(BridgeEvent) + Send + Sync>;
+/// Reads the time elapsed since the bridge started, on a clock that never runs back.
 type Elapsed = Arc<dyn Fn() -> Duration + Send + Sync>;
+/// One unit of work handed to the spawner.
 type Task = Box<dyn FnOnce() + Send>;
+/// Runs a task beside the caller.
 type Spawner = Arc<dyn Fn(Task) + Send + Sync>;
+/// Waits for the duration given.
 type Pause = Arc<dyn Fn(Duration) + Send + Sync>;
 
 /// Where the bridge read the session's permission class from.
@@ -423,6 +430,7 @@ enum ClassSource {
     KeptFromBefore,
 }
 
+/// Why the live permission class could not be read from the session's registry and transcript.
 #[derive(Debug)]
 enum LiveClassError {
     RegistryUnreadable { path: PathBuf, source: io::Error },
@@ -454,6 +462,7 @@ impl fmt::Display for LiveClassError {
     }
 }
 
+/// What one serving bridge holds for its session: the notifier, the sockets followed, the files it reads and writes, and the run record.
 struct BridgeSession<S: UnixStreamConnector, F: Files> {
     notifier: Mutex<SessionNotifier<S>>,
     followed_sockets: Mutex<BTreeSet<PathBuf>>,
@@ -648,12 +657,14 @@ const fn alive_line_due_after(reading: Duration) -> Duration {
     reading.saturating_add(ALIVE_LINE_PERIOD)
 }
 
+/// How serving a session ended.
 #[derive(Debug, Eq, PartialEq)]
 enum BridgeOutcome {
     HarnessExited,
     AlreadyServed { bridge_pid: Pid },
 }
 
+/// Everything a serving bridge touches beyond its own state: sockets, files, clock, spawner and pauses.
 struct BridgeEffects<S, C, F> {
     own_pid: Pid,
     runtime_inputs: RuntimeDirectoryInputs,
@@ -668,6 +679,7 @@ struct BridgeEffects<S, C, F> {
     wait: Pause,
 }
 
+/// The effects of a serving bridge on the operating system's unix sockets.
 type ProductionBridgeEffects<F> =
     BridgeEffects<UnixSocketConnector, fn(PathBuf) -> UnixSocketConnector, F>;
 
@@ -795,7 +807,7 @@ where
         }
     }
 
-    /// Starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
+    /// Forgets the handled seqs of sockets that are gone, then starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
     fn follow_new_sockets(&self, sockets: &[BinarySocket]) {
         let session = &self.session;
         session.forget_handled_seqs_except(sockets);
@@ -884,6 +896,7 @@ fn settings_file_paths(user_config_dir: Option<PathBuf>, project_dir: &Path) -> 
         .collect()
 }
 
+/// The managed settings files read, and the paths of those that could not be read.
 #[derive(Default)]
 struct ManagedSettings {
     files: Vec<SettingsFile>,
