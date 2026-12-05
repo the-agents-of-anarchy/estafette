@@ -508,6 +508,26 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         )
     }
 
+    /// Starts a witness whose claim through its own host takes the spec 3.14 observer wait, returns it with its host, and requires that the silence since `silence_began` passed the bound that judges a connection gone.
+    fn witness_claiming_past_the_gone_process_silence(
+        network: &LocalNetwork,
+        silence_began: Instant,
+    ) -> (ScriptedNode, Member) {
+        let witness_host = network.stand_in_host();
+        let witness_card = network.create_card(WITNESS_CARD, WITNESS_HANDLE);
+        let mut witness = network.start_member();
+        timed(
+            "a witness claims through its own host, which takes the spec 3.14 observer wait, past the silence that judges a process gone",
+            || witness.init_through(&witness_card, &witness_host),
+        );
+        let silent_for = silence_began.elapsed();
+        assert!(
+            silent_for >= GONE_PROCESS_SILENCE.saturating_add(HEARING_SAMPLE_INTERVAL),
+            "the connection was silent only {silent_for:?} before the presence, under the {GONE_PROCESS_SILENCE:?} close bound plus the {HEARING_SAMPLE_INTERVAL:?} sample that judges it"
+        );
+        (witness_host, witness)
+    }
+
     /// Requires the send before the kill and the send to the restarted bob delivered, and the second acknowledged within 1 s of the new Presence reaching the sender (spec 3.15 test 18).
     #[track_caller]
     fn require_both_sends_delivered_the_second_within_1_s_of_the_new_presence(
@@ -670,18 +690,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             restarted.admit(loopback_address(amy_card.id, &amy.bound_udp_ports()));
             restarted.wait_for_neighbor_up(amy_card.id);
         });
-        let witness_host = network.stand_in_host();
-        let witness_card = network.create_card(WITNESS_CARD, WITNESS_HANDLE);
-        let mut witness = network.start_member();
-        timed(
-            "a witness claims through its own host, which takes the spec 3.14 observer wait, past the silence of a gone process",
-            || witness.init_through(&witness_card, &witness_host),
-        );
-        let silent_for = killed.elapsed();
-        assert!(
-            silent_for >= GONE_PROCESS_SILENCE.saturating_add(HEARING_SAMPLE_INTERVAL),
-            "the first bob was silent only {silent_for:?} before the restarted bob's presence, under the {GONE_PROCESS_SILENCE:?} close bound plus the {HEARING_SAMPLE_INTERVAL:?} sample that judges it"
-        );
+        let _witness = witness_claiming_past_the_gone_process_silence(&network, killed);
         timed("the restarted bob's presence", || {
             restarted.broadcast(presence_signed_by(
                 network.keys(),
@@ -1122,18 +1131,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             )
         });
         let exchanged = Instant::now();
-        let witness_host = network.stand_in_host();
-        let witness_card = network.create_card(WITNESS_CARD, WITNESS_HANDLE);
-        let mut witness = network.start_member();
-        timed(
-            "a witness claims through its own host, which takes the spec 3.14 observer wait, past the silence that judges a connection gone",
-            || witness.init_through(&witness_card, &witness_host),
-        );
-        let held_for = exchanged.elapsed();
-        assert!(
-            held_for >= GONE_PROCESS_SILENCE.saturating_add(HEARING_SAMPLE_INTERVAL),
-            "the held connection carried no message only {held_for:?} before bob's presence, under the {GONE_PROCESS_SILENCE:?} close bound plus the {HEARING_SAMPLE_INTERVAL:?} sample that judges it"
-        );
+        let _witness = witness_claiming_past_the_gone_process_silence(&network, exchanged);
 
         let sent_ms = timed("amy lists bob's presence omitting the held path", || {
             announce_once_neighbor_up_until_seen(
