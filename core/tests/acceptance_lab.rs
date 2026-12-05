@@ -806,7 +806,7 @@ mod spec_3_15_two_members_through_the_live_host {
     use crate::message_body::BODY;
     use crate::new_presence_window::{assert_acknowledged_promptly_after, new_presence_accepted};
     use crate::off_topic_sender::{IntroducedUnderItsHandle, OffTopicSender};
-    use crate::payload_placeholders::{UNSET_MAC, wall_clock_ms};
+    use crate::payload_placeholders::{UNSET_MAC, wall_clock_ms, wall_clock_reading};
     use crate::payloads::{presence_signed_by, presence_signed_by_at};
     use crate::scratch_machine::Card;
     use crate::tail::{
@@ -815,7 +815,7 @@ mod spec_3_15_two_members_through_the_live_host {
     };
     use crate::time_passing::wait_for_time_to_pass;
     use crate::timed_step::timed;
-    use crate::trace_reader::{TraceLine, WallMs};
+    use crate::trace_reader::TraceLine;
 
     /// A relay a test's presence line prints that is no relay URL.
     const NOT_A_RELAY_URL: &str = "not a relay url";
@@ -1167,7 +1167,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let frame = inbox.next_frame(FRAME_WAIT);
         wait_for_time_to_pass(
             bob.member.events(),
-            WallMs(wall_clock_ms()),
+            wall_clock_reading(),
             NO_FURTHER_FRAME_WINDOW,
         );
         assert_eq!(frame["seq"], json!(1));
@@ -1462,7 +1462,7 @@ mod spec_3_15_two_members_through_the_live_host {
         ];
         wait_for_time_to_pass(
             bob.member.events(),
-            WallMs(wall_clock_ms()),
+            wall_clock_reading(),
             NO_FURTHER_FRAME_WINDOW,
         );
 
@@ -1610,7 +1610,7 @@ mod spec_3_15_two_members_through_the_live_host {
         );
 
         bob.member.kill();
-        let killed_ms = WallMs(wall_clock_ms());
+        let killed_ms = wall_clock_reading();
         let mut restarted = timed("the restarted bob starts", || bob.machine.start_server());
         let claim = timed("the restarted bob claims its card", || {
             restarted.call(INIT_TOOL, &init_arguments(&bob.card.name))

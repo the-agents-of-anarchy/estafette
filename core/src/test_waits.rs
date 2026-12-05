@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use iroh::{PublicKey, SecretKey};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -34,16 +34,7 @@ pub fn secret_key(seed: u8) -> SecretKey {
     SecretKey::from_bytes(&[seed; KEY_LEN])
 }
 
-/// The wall clock's reading, in milliseconds since the Unix epoch.
-pub fn wall_clock_ms() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap()
-}
+pub use crate::wall_clock::wall_clock_ms;
 
 /// The name and fields of one event a run record was handed.
 pub type RecordedEvent = (&'static str, EventFields);

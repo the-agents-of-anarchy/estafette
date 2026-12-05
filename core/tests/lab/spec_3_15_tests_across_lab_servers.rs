@@ -29,7 +29,7 @@ use crate::member_transport_events::{
     relay_added_within,
 };
 use crate::message_body::BODY;
-use crate::payload_placeholders::wall_clock_ms;
+use crate::payload_placeholders::{wall_clock_ms, wall_clock_reading};
 use crate::relay_placement::placement_held;
 use crate::scratch_machine::{Card, ScratchMachine};
 use crate::server_member::ServerMember;
@@ -41,7 +41,6 @@ use crate::tail::{
 };
 use crate::time_passing::{wait_for_time_to_pass, wall_after};
 use crate::timed_step::timed;
-use crate::trace_reader::WallMs;
 
 /// How long a member may take to list a peer that just started as online.
 const PRESENCE_WAIT: Duration = Duration::from_secs(30);
@@ -157,11 +156,7 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
         inbox.next_frame(FRAME_WAIT)
     });
     let further = timed("bob's inbox socket emits nothing more", || {
-        wait_for_time_to_pass(
-            bob.events(),
-            WallMs(wall_clock_ms()),
-            NO_FURTHER_FRAME_WINDOW,
-        );
+        wait_for_time_to_pass(bob.events(), wall_clock_reading(), NO_FURTHER_FRAME_WINDOW);
         inbox.frame_already_emitted()
     });
 
@@ -384,7 +379,7 @@ fn spec_3_15_test_24_three_members_running_180_s_with_no_host_killed_never_rebin
             .collect()
     });
 
-    let quiet_run_began_ms = WallMs(wall_clock_ms());
+    let quiet_run_began_ms = wall_clock_reading();
     timed("three members run for 180 s with no host killed", || {
         for member in &trio {
             wait_for_time_to_pass(member.server.events(), quiet_run_began_ms, SPEC_QUIET_RUN);
@@ -484,7 +479,7 @@ fn spec_3_15_test_22_a_host_added_while_members_run_is_in_every_members_configur
         .collect();
 
     let starting = Instant::now();
-    let starting_wall = WallMs(wall_clock_ms());
+    let starting_wall = wall_clock_reading();
     timed("the killable host started while the members run", || {
         killable.start();
     });
@@ -697,7 +692,7 @@ fn spec_3_15_test_23_with_their_home_host_killed_every_member_reaches_every_othe
             break None;
         }
     };
-    let window_left_ms = WallMs(wall_clock_ms());
+    let window_left_ms = wall_clock_reading();
     let window_left = window_ends.saturating_duration_since(Instant::now());
     if !window_left.is_zero() {
         timed("the 60 s after the kill run out", || {
