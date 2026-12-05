@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::mcp_server::{McpServer, SEND_TOOL, gone};
+use crate::mcp_server::{McpServer, SEND_TOOL, UNREACHABLE_CODE, gone};
 use crate::member_events::MemberEvents;
 use crate::message_body::BODY;
 
@@ -16,8 +16,6 @@ const TOOL_ANSWERED_EVENT: &str = "tool.answered";
 const TOOL_FIELD: &str = "tool";
 /// How long a member that has exited may take to be read for lines it wrote before: chosen, not measured, far above a read of a written file.
 const EVENTS_OF_AN_ENDED_MEMBER_WITHIN: Duration = Duration::from_secs(10);
-/// The code of a send to a member that is no longer there (spec 3.10).
-pub const UNREACHABLE_CODE: &str = "unreachable";
 
 /// Requires bob, whose standard input closed at that instant, listed gone by amy within the spec bound, exited cleanly, and unreachable to amy's send.
 #[track_caller]
