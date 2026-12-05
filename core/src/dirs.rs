@@ -303,7 +303,7 @@ pub(crate) mod scratch {
     const RERUN_UNDER_UMASK_SCRIPT: &str = "umask \"$2\"; exec \"$0\" --exact \"$1\"";
     const MODULE_PATH_SEPARATOR: &str = "::";
     /// A umask that clears the owner's read bit, which a file created with an owner-only mode would lose.
-    pub const OWNER_READ_CLEARING_UMASK: &str = "0400";
+    pub const OWNER_READ_CLEARING_UMASK: u32 = 0o400;
 
     pub struct ScratchDirectory(PathBuf);
 
@@ -352,7 +352,7 @@ pub(crate) mod scratch {
     }
 
     /// Runs the test function again in a child process under the umask, handing it the directory to work in, and fails unless the child exits successfully.
-    pub fn rerun_under_umask<Test: Fn()>(_test: Test, umask: &str, directory: &Path) {
+    pub fn rerun_under_umask<Test: Fn()>(_test: Test, umask: u32, directory: &Path) {
         let _apart_from_lock_releases = crate::test_waits::kept_apart_from_child_spawns();
         let path_in_crate = std::any::type_name::<Test>();
         let test_path = path_in_crate
@@ -362,7 +362,7 @@ pub(crate) mod scratch {
             .args(["-c", RERUN_UNDER_UMASK_SCRIPT])
             .arg(std::env::current_exe().unwrap())
             .arg(test_path)
-            .arg(umask)
+            .arg(format!("{umask:04o}"))
             .env(RERUN_DIRECTORY_VARIABLE, directory)
             .output()
             .unwrap();
