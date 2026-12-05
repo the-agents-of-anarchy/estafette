@@ -470,6 +470,7 @@ mod tests {
     use super::{MemberJoins, RebindSchedule, Rebinding, RelayProbe, relay_answers};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
+    use crate::event::test_fixtures::LOOPBACK_ANY_PORT;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
@@ -538,7 +539,6 @@ mod tests {
     const ANSWER_WITHIN_THE_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
     const ANSWER_AFTER_THE_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
     const SPEC_INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
-    const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
     const REBIND_SLACK: Duration = Duration::from_secs(2);
 
     const ATTACHED_ONLY_IN_THE_PEERS_ACK: bool = true;
