@@ -89,7 +89,6 @@ mod observability {
         .unwrap()
     }
 
-    /// The names of the files in the directory, sorted.
     /// The run's id as the file names and lines spell it: `RUN_BYTES` in lowercase hex.
     fn run_hex() -> String {
         RUN_BYTES
@@ -99,6 +98,7 @@ mod observability {
             .concat()
     }
 
+    /// The names of the files in the directory, sorted.
     fn names_in(directory: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(directory)
             .unwrap()
