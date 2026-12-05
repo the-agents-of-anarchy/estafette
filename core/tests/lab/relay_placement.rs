@@ -118,6 +118,14 @@ mod tests {
     const NOISE_STEP_PER_PLACE_MS: u64 = 3;
     /// The exclusive bound of how far above the killed relay's base the living relay's base lies, in milliseconds.
     const LIVING_OFFSET_SPAN_MS: u64 = 20;
+    /// How much each case number moves the noise, in milliseconds: prime, so cases do not repeat within the noise span.
+    const NOISE_STEP_PER_CASE_MS: u64 = 37;
+    /// How much each stream number moves the noise, in milliseconds.
+    const NOISE_STEP_PER_STREAM_MS: u64 = 5;
+    /// The stream of the killed relay's readings.
+    const KILLED_STREAM: u64 = 0;
+    /// The stream of the living relay's readings.
+    const LIVING_STREAM: u64 = 1;
 
     /// Readings of the relay, one per millisecond figure.
     fn times(relay: &str, millis: [u64; CONNECTS_PER_RELAY]) -> RelayConnectTimes {
@@ -134,8 +142,8 @@ mod tests {
             std::array::from_fn(|place| {
                 let place = u64::try_from(place).unwrap();
                 let noise = case
-                    .wrapping_mul(37)
-                    .wrapping_add(stream.wrapping_mul(5))
+                    .wrapping_mul(NOISE_STEP_PER_CASE_MS)
+                    .wrapping_add(stream.wrapping_mul(NOISE_STEP_PER_STREAM_MS))
                     .wrapping_add(place.wrapping_mul(NOISE_STEP_PER_PLACE_MS))
                     .rem_euclid(NOISE_SPAN_MS);
                 base_millis.saturating_add(noise)
@@ -143,17 +151,18 @@ mod tests {
         )
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_holds_exactly_when_every_connection_to_the_killed_relay_beats_every_connection_to_the_living_one()
+    fn lab_support_holds_exactly_when_every_connection_to_the_killed_relay_beats_every_connection_to_the_living_one()
      {
         let held: Vec<bool> = (0..GENERATED_CASES)
             .map(|case| {
-                let killed = generated_times(KILLED_RELAY, KILLED_BASE_MILLIS, case, 0);
+                let killed = generated_times(KILLED_RELAY, KILLED_BASE_MILLIS, case, KILLED_STREAM);
                 let living = generated_times(
                     LIVING_RELAY,
                     KILLED_BASE_MILLIS.saturating_add(case.rem_euclid(LIVING_OFFSET_SPAN_MS)),
                     case,
-                    1,
+                    LIVING_STREAM,
                 );
                 let every_pair_beats = killed
                     .readings
@@ -174,8 +183,9 @@ mod tests {
         assert!(held.contains(&true) && held.contains(&false), "{held:?}");
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_holds_when_the_slowest_connection_to_the_killed_relay_beats_the_fastest_to_the_living_one()
+    fn lab_support_holds_when_the_slowest_connection_to_the_killed_relay_beats_the_fastest_to_the_living_one()
      {
         let killed = times(KILLED_RELAY, [31, 39, 30, 32, 33, 34, 35, 36, 37, 38]);
         let living = times(LIVING_RELAY, [49, 41, 42, 40, 43, 44, 45, 46, 47, 48]);
@@ -183,8 +193,9 @@ mod tests {
         assert_eq!(killed_relay_answers_faster(&killed, &living), Ok(()));
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_is_refused_when_the_slowest_connection_to_the_killed_relay_equals_the_fastest_to_the_living_one()
+    fn lab_support_is_refused_when_the_slowest_connection_to_the_killed_relay_equals_the_fastest_to_the_living_one()
      {
         let killed = times(KILLED_RELAY, [31, 40, 30, 32, 33, 34, 35, 36, 37, 38]);
         let living = times(LIVING_RELAY, [49, 41, 42, 40, 43, 44, 45, 46, 47, 48]);
@@ -192,8 +203,9 @@ mod tests {
         assert!(killed_relay_answers_faster(&killed, &living).is_err());
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_is_refused_when_only_the_slowest_connection_to_the_killed_relay_is_slower_than_the_fastest_to_the_living_one()
+    fn lab_support_is_refused_when_only_the_slowest_connection_to_the_killed_relay_is_slower_than_the_fastest_to_the_living_one()
      {
         let killed = times(KILLED_RELAY, [10, 10, 10, 10, 50, 10, 10, 10, 10, 10]);
         let living = times(
@@ -204,8 +216,9 @@ mod tests {
         assert!(killed_relay_answers_faster(&killed, &living).is_err());
     }
 
+    /// Proves the judge of spec 3.15 test 23.
     #[test]
-    fn spec_3_15_test_23_a_refused_placement_names_the_precondition_and_every_reading() {
+    fn lab_support_a_refused_placement_names_the_precondition_and_every_reading() {
         let killed = times(KILLED_RELAY, [61, 69, 60, 62, 63, 64, 65, 66, 67, 68]);
         let living = times(LIVING_RELAY, [59, 51, 52, 50, 53, 54, 55, 56, 57, 58]);
 
