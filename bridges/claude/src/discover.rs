@@ -66,6 +66,27 @@ impl ProcessEntry {
     }
 }
 
+#[cfg(test)]
+impl ProcessEntry {
+    /// Builds an entry from plain values, the executable being none when empty.
+    pub(crate) fn from_plain_values(
+        pid: u32,
+        parent_pid: u32,
+        executable: &str,
+        arguments: &[&str],
+    ) -> Self {
+        Self {
+            pid: Pid(pid),
+            parent_pid: Pid(parent_pid),
+            executable: ExecutablePath::from_non_empty(executable.to_owned()),
+            arguments: arguments
+                .iter()
+                .map(|argument| (*argument).to_owned())
+                .collect(),
+        }
+    }
+}
+
 /// Why the process table could not be listed or read.
 #[derive(Debug)]
 pub enum ProcessTableError {
@@ -612,18 +633,6 @@ mod tests {
         assert!(!reported, "reported sockets from a failed listing");
     }
 
-    fn entry(pid: u32, parent_pid: u32, executable: &str, arguments: &[&str]) -> ProcessEntry {
-        ProcessEntry {
-            pid: Pid(pid),
-            parent_pid: Pid(parent_pid),
-            executable: ExecutablePath::from_non_empty(executable.to_owned()),
-            arguments: arguments
-                .iter()
-                .map(|argument| (*argument).to_owned())
-                .collect(),
-        }
-    }
-
     fn runtime_inputs() -> RuntimeDirectoryInputs {
         RuntimeDirectoryInputs {
             xdg_runtime_dir: Some(PathBuf::from("/run/user/1000")),
@@ -664,15 +673,15 @@ mod tests {
     #[test]
     fn spec_3_12_steps_1_2_reports_each_mcp_binary_among_all_descendants_with_its_pid_and_socket() {
         let tree = vec![
-            entry(1, 0, "/sbin/init", &[]),
-            entry(100, 1, "/usr/bin/claude", &[]),
-            entry(101, 100, "/usr/bin/estafette", &["mcp"]),
-            entry(102, 100, "/bin/sh", &["-c", "run"]),
-            entry(103, 102, "/opt/bin/estafette", &["mcp"]),
-            entry(104, 100, "/usr/bin/estafette", &["send"]),
-            entry(105, 100, "/usr/bin/estafette-other", &["mcp"]),
-            entry(106, 103, "/usr/bin/estafette", &["mcp"]),
-            entry(200, 1, "/usr/bin/estafette", &["mcp"]),
+            ProcessEntry::from_plain_values(1, 0, "/sbin/init", &[]),
+            ProcessEntry::from_plain_values(100, 1, "/usr/bin/claude", &[]),
+            ProcessEntry::from_plain_values(101, 100, "/usr/bin/estafette", &["mcp"]),
+            ProcessEntry::from_plain_values(102, 100, "/bin/sh", &["-c", "run"]),
+            ProcessEntry::from_plain_values(103, 102, "/opt/bin/estafette", &["mcp"]),
+            ProcessEntry::from_plain_values(104, 100, "/usr/bin/estafette", &["send"]),
+            ProcessEntry::from_plain_values(105, 100, "/usr/bin/estafette-other", &["mcp"]),
+            ProcessEntry::from_plain_values(106, 103, "/usr/bin/estafette", &["mcp"]),
+            ProcessEntry::from_plain_values(200, 1, "/usr/bin/estafette", &["mcp"]),
         ];
         let reports = collect_reports(100, &runtime_inputs(), vec![tree, vec![]]);
         assert_eq!(
@@ -688,9 +697,9 @@ mod tests {
     #[test]
     fn spec_3_12_step_2_a_binary_whose_mcp_argument_is_not_the_first_is_not_in_mcp_mode() {
         let tree = vec![
-            entry(100, 1, "/usr/bin/claude", &[]),
-            entry(101, 100, "/usr/bin/estafette", &["send", "mcp"]),
-            entry(102, 100, "/usr/bin/estafette", &["--verbose", "mcp"]),
+            ProcessEntry::from_plain_values(100, 1, "/usr/bin/claude", &[]),
+            ProcessEntry::from_plain_values(101, 100, "/usr/bin/estafette", &["send", "mcp"]),
+            ProcessEntry::from_plain_values(102, 100, "/usr/bin/estafette", &["--verbose", "mcp"]),
         ];
         let reports = collect_reports(100, &runtime_inputs(), vec![tree, vec![]]);
         assert_eq!(reports, vec![Vec::<BinarySocket>::new()]);
@@ -698,8 +707,8 @@ mod tests {
 
     fn single_binary_under_harness() -> Vec<ProcessEntry> {
         vec![
-            entry(100, 1, "/usr/bin/claude", &[]),
-            entry(101, 100, "/usr/bin/estafette", &["mcp"]),
+            ProcessEntry::from_plain_values(100, 1, "/usr/bin/claude", &[]),
+            ProcessEntry::from_plain_values(101, 100, "/usr/bin/estafette", &["mcp"]),
         ]
     }
 
@@ -718,7 +727,12 @@ mod tests {
 
     #[test]
     fn spec_3_12_steps_5_6_polls_again_after_each_wait_and_returns_when_harness_exits() {
-        let without_binary = vec![entry(100, 1, "/usr/bin/claude", &[])];
+        let without_binary = vec![ProcessEntry::from_plain_values(
+            100,
+            1,
+            "/usr/bin/claude",
+            &[],
+        )];
         let snapshots = vec![
             without_binary.clone(),
             single_binary_under_harness(),
@@ -754,7 +768,12 @@ mod tests {
             let mut snapshots: Vec<Vec<ProcessEntry>> = (0..polls_while_harness_runs)
                 .map(|_| single_binary_under_harness())
                 .collect();
-            snapshots.push(vec![entry(101, 1, "/usr/bin/estafette", &["mcp"])]);
+            snapshots.push(vec![ProcessEntry::from_plain_values(
+                101,
+                1,
+                "/usr/bin/estafette",
+                &["mcp"],
+            )]);
             let table = SnapshotSequence(RefCell::new(snapshots));
             let mut polls = 0_usize;
             let mut waits = 0_usize;
@@ -938,7 +957,7 @@ mod tests {
     fn spec_3_12_step_6_harness_whose_executable_cannot_be_resolved_is_still_running() {
         let harness_without_executable = ProcessEntry {
             executable: None,
-            ..entry(100, 1, "", &[])
+            ..ProcessEntry::from_plain_values(100, 1, "", &[])
         };
         let snapshots = vec![
             vec![harness_without_executable.clone()],

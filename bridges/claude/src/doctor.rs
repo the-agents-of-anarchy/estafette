@@ -153,6 +153,7 @@ pub struct DoctorInputs {
     pub runtime_inputs: RuntimeDirectoryInputs,
 }
 
+/// Names a state file of the bridge of one harness process, by its suffix, inside the temporary directory.
 fn bridge_state_path(temporary_dir: &Path, harness_pid: Pid, suffix: &str) -> PathBuf {
     temporary_dir.join(format!("{BRIDGE_EXECUTABLE_NAME}-{harness_pid}{suffix}"))
 }
@@ -547,7 +548,7 @@ fn judge_hook_installed(settings_files: &[SettingsFile]) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discover::{ExecutablePath, ProcessEntry};
+    use crate::discover::ProcessEntry;
     use crate::seeded::next_below;
     use estafette_private_entry::EntryKind;
 
@@ -678,24 +679,17 @@ mod tests {
         }
     }
 
-    fn process(pid: u32, parent_pid: u32, executable: &str, arguments: &[&str]) -> ProcessEntry {
-        ProcessEntry {
-            pid: Pid(pid),
-            parent_pid: Pid(parent_pid),
-            executable: ExecutablePath::from_non_empty(executable.to_owned()),
-            arguments: arguments
-                .iter()
-                .map(|argument| (*argument).to_owned())
-                .collect(),
-        }
-    }
-
     fn session_with_doctor_beneath_harness_100() -> Vec<ProcessEntry> {
         vec![
-            process(1, 0, "/sbin/init", &[]),
-            process(100, 1, "/usr/bin/claude", &[]),
-            process(400, 100, "/bin/zsh", &["-c"]),
-            process(500, 400, "/opt/bin/estafette-bridge-claude", &["doctor"]),
+            ProcessEntry::from_plain_values(1, 0, "/sbin/init", &[]),
+            ProcessEntry::from_plain_values(100, 1, "/usr/bin/claude", &[]),
+            ProcessEntry::from_plain_values(400, 100, "/bin/zsh", &["-c"]),
+            ProcessEntry::from_plain_values(
+                500,
+                400,
+                "/opt/bin/estafette-bridge-claude",
+                &["doctor"],
+            ),
         ]
     }
 
@@ -709,10 +703,18 @@ mod tests {
 
     #[test]
     fn spec_3_12_doctor_passes_the_bridge_check_only_for_a_bridge_of_an_ancestor_session() {
-        let bridge_of_this_session =
-            process(700, 1, "/opt/bin/estafette-bridge-claude", &["run", "100"]);
-        let bridge_of_another_session =
-            process(701, 1, "/opt/bin/estafette-bridge-claude", &["run", "999"]);
+        let bridge_of_this_session = ProcessEntry::from_plain_values(
+            700,
+            1,
+            "/opt/bin/estafette-bridge-claude",
+            &["run", "100"],
+        );
+        let bridge_of_another_session = ProcessEntry::from_plain_values(
+            701,
+            1,
+            "/opt/bin/estafette-bridge-claude",
+            &["run", "999"],
+        );
         assert_eq!(
             bridge_verdict_among(vec![
                 bridge_of_another_session.clone(),
@@ -738,13 +740,18 @@ mod tests {
 
     fn healthy_session() -> (DoctorInputs, FixedProcessTable) {
         let mut entries = session_with_doctor_beneath_harness_100();
-        entries.push(process(
+        entries.push(ProcessEntry::from_plain_values(
             700,
             1,
             "/opt/bin/estafette-bridge-claude",
             &["run", "100"],
         ));
-        entries.push(process(800, 100, "/usr/bin/estafette", &["mcp"]));
+        entries.push(ProcessEntry::from_plain_values(
+            800,
+            100,
+            "/usr/bin/estafette",
+            &["mcp"],
+        ));
         let inputs = DoctorInputs {
             messaging_socket: MessagingSocket::Present(PathBuf::from("/tmp/cc-socks-1000/s.sock")),
             settings_files: vec![
@@ -891,25 +898,39 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_doctor_fails_the_socket_check_for_a_missing_or_unset_socket() {
-        let missing = report_of_healthy_session_after(|inputs, _| {
+    fn spec_3_12_doctor_fails_the_socket_check_for_a_missing_socket() {
+        let report = report_of_healthy_session_after(|inputs, _| {
             inputs.messaging_socket = MessagingSocket::Missing(PathBuf::from("/tmp/gone.sock"));
         });
         assert_eq!(
-            missing.verdict(Check::SocketPathExists),
+            report.verdict(Check::SocketPathExists),
             &Verdict::Failed(
                 "CLAUDE_CODE_MESSAGING_SOCKET names /tmp/gone.sock, which does not exist"
                     .to_owned()
             )
         );
-        let unset = report_of_healthy_session_after(|inputs, _| {
+    }
+
+    #[test]
+    fn spec_3_12_doctor_fails_the_socket_check_for_an_unset_socket() {
+        let report = report_of_healthy_session_after(|inputs, _| {
             inputs.messaging_socket = MessagingSocket::Unset;
         });
-        assert!(matches!(
-            unset.verdict(Check::SocketPathExists),
-            Verdict::Failed(_)
-        ));
-        assert_eq!(unset.verdict(Check::HookInstalled), &Verdict::Passed);
+        assert_eq!(
+            report.verdict(Check::SocketPathExists),
+            &Verdict::Failed(
+                "CLAUDE_CODE_MESSAGING_SOCKET is not set; run the doctor inside the session"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn spec_3_12_doctor_judges_the_hook_check_apart_from_the_socket_check() {
+        let report = report_of_healthy_session_after(|inputs, _| {
+            inputs.messaging_socket = MessagingSocket::Unset;
+        });
+        assert_eq!(report.verdict(Check::HookInstalled), &Verdict::Passed);
     }
 
     #[test]
@@ -930,7 +951,8 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_doctor_fails_the_refuse_check_for_a_hold_and_for_an_invalid_value_in_any_source() {
+    fn spec_3_12_doctor_fails_the_refuse_check_for_a_hold_and_for_an_invalid_value_in_a_settings_file()
+     {
         for (value, effect) in [
             (
                 "\"hold\"",
@@ -959,28 +981,42 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn spec_3_12_doctor_fails_the_refuse_check_for_a_hold_passed_inline_on_the_harness_command_line()
+     {
         let (inputs, mut processes) = healthy_session();
         processes.0.retain(|entry| entry.pid != Pid(100));
         processes.0.push(harness_with_arguments(&[
             "--settings",
             "{\"crossSessionInbound\":\"hold\"}",
         ]));
-        assert!(matches!(
+        assert_eq!(
             doctor_report(&inputs, &processes).verdict(Check::NoRefuseApplies),
-            Verdict::Failed(_)
-        ));
+            &Verdict::Failed(
+                "--settings on the harness command line sets crossSessionInbound to hold, which parks the bridge's frames until the user approves each"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]
     fn spec_3_12_doctor_fails_the_binary_check_when_no_mcp_binary_runs_under_the_session() {
         let report = report_of_healthy_session_after(|_, processes| {
             processes.0.retain(|entry| entry.pid != Pid(800));
-            processes
-                .0
-                .push(process(801, 1, "/usr/bin/estafette", &["mcp"]));
-            processes
-                .0
-                .push(process(802, 100, "/usr/bin/estafette", &["send"]));
+            processes.0.push(ProcessEntry::from_plain_values(
+                801,
+                1,
+                "/usr/bin/estafette",
+                &["mcp"],
+            ));
+            processes.0.push(ProcessEntry::from_plain_values(
+                802,
+                100,
+                "/usr/bin/estafette",
+                &["send"],
+            ));
         });
         assert_eq!(
             report.verdict(Check::BinaryProcessFound),
@@ -1059,10 +1095,8 @@ mod tests {
         }
     }
 
-    const REFUSE_JSON: &str = r#"{"crossSessionInbound":"refuse"}"#;
-
     fn harness_with_arguments(arguments: &[&str]) -> ProcessEntry {
-        process(100, 1, "/usr/bin/claude", arguments)
+        ProcessEntry::from_plain_values(100, 1, "/usr/bin/claude", arguments)
     }
 
     fn refuse_verdict_with_harness_arguments(
@@ -1096,7 +1130,7 @@ mod tests {
                 .to_owned(),
         );
         for arguments in [
-            vec!["--settings", REFUSE_JSON],
+            vec!["--settings", REFUSING_SETTINGS],
             vec![
                 "--model",
                 "opus",
@@ -1110,7 +1144,7 @@ mod tests {
                 "--settings",
                 r#"{"crossSessionInbound":"accept"}"#,
                 "--settings",
-                REFUSE_JSON,
+                REFUSING_SETTINGS,
             ],
         ] {
             assert_eq!(
@@ -1124,7 +1158,7 @@ mod tests {
     #[test]
     fn spec_3_12_doctor_reads_the_settings_file_alone_when_words_follow_it_on_the_command_line() {
         let read_refusing_file =
-            |path: &Path| (path == Path::new("./s.json")).then(|| REFUSE_JSON.to_owned());
+            |path: &Path| (path == Path::new("./s.json")).then(|| REFUSING_SETTINGS.to_owned());
         assert_eq!(
             refuse_verdict_with_harness_arguments(
                 &["--settings", "./s.json", "fix", "the", "tests"],
@@ -1167,7 +1201,7 @@ mod tests {
     #[test]
     fn spec_3_12_doctor_reads_no_file_when_a_dash_word_follows_the_settings_flag_directly() {
         let read_the_dash_word_as_a_refusing_file =
-            |path: &Path| (path == Path::new("--verbose")).then(|| REFUSE_JSON.to_owned());
+            |path: &Path| (path == Path::new("--verbose")).then(|| REFUSING_SETTINGS.to_owned());
         assert_eq!(
             refuse_verdict_with_harness_arguments(
                 &["--settings", "--verbose"],
@@ -1178,26 +1212,35 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_inline_settings_that_are_never_valid_json_are_kept_as_the_words_up_to_the_next_dash_word()
+    fn spec_3_12_inline_settings_that_are_never_valid_json_are_kept_as_the_words_up_to_the_next_dash_word_for_any_words()
      {
-        let arguments: Vec<String> = [
-            SETTINGS_FLAG,
-            "{\"crossSessionInbound\":",
-            "refuse",
-            "--verbose",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        let flag_words = settings_flag_words(&arguments);
-        let file = settings_from_flag_words(&flag_words[0], &read_nothing)
-            .expect("inline JSON is kept as a source whatever it holds");
-        assert_eq!(file.text, "{\"crossSessionInbound\": refuse");
+        for seed in 0..GENERATED_CASES {
+            let mut state = seed;
+            let unparsable_words: Vec<String> = (0..=next_below(&mut state, 4))
+                .map(|index| format!("w{}x{index}", next_below(&mut state, 1000)))
+                .collect();
+            let mut arguments = vec![
+                SETTINGS_FLAG.to_owned(),
+                "{\"crossSessionInbound\":".to_owned(),
+            ];
+            arguments.extend(unparsable_words.iter().cloned());
+            arguments.extend(["--verbose".to_owned(), "trailing".to_owned()]);
+            let flag_words = settings_flag_words(&arguments);
+            let file = settings_from_flag_words(&flag_words[0], &read_nothing)
+                .expect("inline JSON is kept as a source whatever it holds");
+            assert_eq!(
+                file.text,
+                format!("{{\"crossSessionInbound\": {}", unparsable_words.join(" ")),
+                "seed {seed}"
+            );
+        }
     }
 
     #[test]
     fn spec_3_12_doctor_reads_a_settings_file_named_on_the_harness_command_line() {
-        let read_refusing_file =
-            |path: &Path| (path == Path::new("/work/session.json")).then(|| REFUSE_JSON.to_owned());
+        let read_refusing_file = |path: &Path| {
+            (path == Path::new("/work/session.json")).then(|| REFUSING_SETTINGS.to_owned())
+        };
         assert_eq!(
             refuse_verdict_with_harness_arguments(
                 &["--settings", "/work/session.json"],
@@ -1208,6 +1251,11 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[test]
+    fn spec_3_12_doctor_cannot_verify_an_unreadable_settings_file_named_on_the_harness_command_line()
+     {
         assert_eq!(
             refuse_verdict_with_harness_arguments(
                 &["--settings", "/work/session.json"],
@@ -1217,6 +1265,10 @@ mod tests {
                 "/work/session.json (the --settings file cannot be read)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn spec_3_12_doctor_cannot_verify_inline_settings_that_are_not_valid_json() {
         assert_eq!(
             refuse_verdict_with_harness_arguments(
                 &["--settings", "{\"crossSession"],
@@ -1242,7 +1294,7 @@ mod tests {
         assert!(!report.all_passed());
         inputs.settings_files.push(settings_file(
             "/etc/claude-code/managed-settings.d/10.json",
-            REFUSE_JSON,
+            REFUSING_SETTINGS,
         ));
         assert!(matches!(
             doctor_report(&inputs, &processes).verdict(Check::NoRefuseApplies),
@@ -1286,7 +1338,7 @@ mod tests {
                     .lock()
                     .expect("no panic holds the lock")
                     .push(path.to_owned());
-                (path == Path::new(&settings_path)).then(|| REFUSE_JSON.to_owned())
+                (path == Path::new(&settings_path)).then(|| REFUSING_SETTINGS.to_owned())
             });
             assert!(matches!(verdict, Verdict::Failed(_)), "seed {seed}");
             let prefixes_up_to_the_path: Vec<PathBuf> = (1..=words.len())
@@ -1316,7 +1368,7 @@ mod tests {
             let mut state = seed;
             let entries: Vec<ProcessEntry> = (0..PROCESS_COUNT)
                 .map(|pid| {
-                    process(
+                    ProcessEntry::from_plain_values(
                         u32::try_from(pid).expect("small pid"),
                         u32::try_from(next_below(&mut state, PROCESS_COUNT.saturating_add(1)))
                             .expect("small pid"),
