@@ -36,6 +36,11 @@ pub fn secret_key(seed: u8) -> SecretKey {
 
 pub use crate::wall_clock::wall_clock_ms;
 
+/// A run record that drops every event.
+pub fn record_dropping_every_event() -> RunRecord {
+    Arc::new(|_event: Event| {})
+}
+
 /// The name and fields of one event a run record was handed.
 pub type RecordedEvent = (&'static str, EventFields);
 

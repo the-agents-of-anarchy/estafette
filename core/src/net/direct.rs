@@ -2293,7 +2293,8 @@ pub(crate) mod tests {
     const SPEC_SUPERSEDED_CLOSE_CODE: u64 = 410;
 
     use crate::test_waits::{
-        RecordedEvent, next_recorded, next_recorded_meeting, recorded_events, recorded_until,
+        RecordedEvent, next_recorded, next_recorded_meeting, record_dropping_every_event,
+        recorded_events, recorded_until,
     };
 
     /// Every event the run record has handed the receiver so far, in order.
@@ -2434,7 +2435,7 @@ pub(crate) mod tests {
 
     /// A transport record whose sink drops every event, hashing under the test salt.
     pub fn dropping_transport() -> TransportRecord {
-        TransportRecord::new(Arc::new(|_event: Event| {}), test_salt())
+        TransportRecord::new(record_dropping_every_event(), test_salt())
     }
 
     /// A register on the runtime's monotonic clock whose record drops every event.
