@@ -321,15 +321,13 @@ mod tests {
     use crate::net::direct::tests::StandingClock;
     use crate::seeded_draws::Draws;
     use crate::test_waits::{
-        FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter, ended_on_a_thread_within,
-        kept_apart_from_child_spawns,
+        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, FIFO_WORK_ENDS_WITHIN,
+        FifoWithNoWriter, ended_on_a_thread_within, kept_apart_from_child_spawns,
     };
     use data_encoding::HEXLOWER;
     use std::future::Future;
     use std::path::PathBuf;
 
-    const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
-    const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
     const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
     fn unmoved_clock() -> StandingClock {
