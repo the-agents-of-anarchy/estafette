@@ -992,7 +992,7 @@ mod tests {
     use crate::sidecar;
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, RecordedEvent,
-        answered_within, found_within, recorded_events, wall_clock_ms,
+        answered_within, found_within, record_dropping_every_event, recorded_events, wall_clock_ms,
     };
     use crate::trace::Clock;
 
@@ -1272,7 +1272,7 @@ mod tests {
                 process_id,
                 config: network_config(Vec::new()),
                 bind_endpoint: bind_alone(),
-                report: Arc::new(|_event: Event| {}),
+                report: record_dropping_every_event(),
                 is_card_held: Arc::new(|sidecar_path: &Path| {
                     sidecar::is_held(sidecar_path).is_ok_and(|held| held)
                 }),
@@ -1292,8 +1292,8 @@ mod tests {
                     ts: None,
                     origin: HostOrigin::Configured,
                 }]),
-                bind_endpoint: bind_meeting(meeting, Arc::new(|_event: Event| {})),
-                report: Arc::new(|_event: Event| {}),
+                bind_endpoint: bind_meeting(meeting, record_dropping_every_event()),
+                report: record_dropping_every_event(),
                 is_card_held: Arc::new(|sidecar_path: &Path| {
                     sidecar::is_held(sidecar_path).is_ok_and(|held| held)
                 }),
@@ -1357,7 +1357,7 @@ mod tests {
     }
 
     async fn claimed_pair(machine: &Machine) -> (Client, Client) {
-        claimed_pair_with_amy_recording_to(machine, Arc::new(|_event: Event| {})).await
+        claimed_pair_with_amy_recording_to(machine, record_dropping_every_event()).await
     }
 
     async fn claimed_pair_with_amy_recording_to(
@@ -2853,7 +2853,7 @@ mod tests {
         let machine = Machine::new("one-ms-mints");
         let (mut amy, _bob) = claimed_pair_with_amy_recording_to_on_clock(
             &machine,
-            Arc::new(|_event: Event| {}),
+            record_dropping_every_event(),
             Arc::new(|| FROZEN_MILLISECOND),
         )
         .await;

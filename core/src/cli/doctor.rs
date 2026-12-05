@@ -436,7 +436,6 @@ mod tests {
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::dirs::CardsDirectoryOverride;
-    use crate::event::Event;
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
@@ -446,7 +445,7 @@ mod tests {
     use crate::sidecar::{SEED_BYTES, create_card};
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, PROBE_NONCE,
-        answered_within, secret_key, wall_clock_ms,
+        answered_within, record_dropping_every_event, secret_key, wall_clock_ms,
     };
     use crate::wire::Nonce;
 
@@ -642,7 +641,7 @@ mod tests {
                     clock: Arc::new(wall_clock_ms),
                     monotonic: Arc::new(RuntimeClock),
                     fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
-                    report: Arc::new(|_event: Event| {}),
+                    report: record_dropping_every_event(),
                     inbox,
                     probe_relay: Arc::new(|_relay| Box::pin(async { true })),
                 },
@@ -683,7 +682,7 @@ mod tests {
                         Ok(endpoint)
                     })
                 }),
-                report: Arc::new(|_event: Event| {}),
+                report: record_dropping_every_event(),
                 interrupted: Box::pin(std::future::pending()),
             };
             let probe_relay: RelayProbe = Arc::new(|_relay| Box::pin(async { true }));

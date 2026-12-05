@@ -1019,7 +1019,6 @@ pub(crate) mod tests {
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::dirs::OperatingSystemFilesystem;
-    use crate::event::Event;
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::ProcessTable;
     use crate::keys::render_public_key;
@@ -1041,8 +1040,8 @@ pub(crate) mod tests {
     use crate::stream_items::StreamExt;
     use crate::test_waits::{
         KeptEvent, PROBE_NONCE, RecordedEvent, answered_within, events_kept, found_within,
-        gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
-        secret_key, short_id_field, wall_clock_ms,
+        gossip_events_recorded_until, next_recorded_meeting, record_dropping_every_event,
+        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
     };
     use crate::test_waits::{OrFailTheTest, WaitMissed};
     use crate::wire::{Addr, Nonce, Payload};
@@ -1308,7 +1307,7 @@ pub(crate) mod tests {
                         Ok(endpoint)
                     })
                 }),
-                report: Arc::new(|_event: Event| {}),
+                report: record_dropping_every_event(),
                 interrupted,
             };
             let operator_effects = OperatorEffects {
@@ -1392,7 +1391,7 @@ pub(crate) mod tests {
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
-                report: Arc::new(|_event: Event| {}),
+                report: record_dropping_every_event(),
                 inbox: Arc::clone(&inbox),
                 probe_relay: Arc::new(|_relay| Box::pin(async { true })),
             },
@@ -3828,7 +3827,7 @@ pub(crate) mod tests {
         lab: &Lab,
         neighbor: &mut SilentNeighbor,
     ) -> Observation {
-        observation_whose_topic_lagged_reporting_to(lab, neighbor, Arc::new(|_event: Event| {}))
+        observation_whose_topic_lagged_reporting_to(lab, neighbor, record_dropping_every_event())
             .await
     }
 
