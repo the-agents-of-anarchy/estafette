@@ -847,3 +847,11 @@ What happened: After a harness nudge under silence the lead ran a call that trie
 Mechanism: The nudge was read as evidence of a breach and answered with a call, where it carries no instruction and needs no act; the output was suppressed, hiding whether the write landed.
 
 Correction: A nudge gets no call; every journal write keeps its output visible; a description names the act it labels; no trailing true.
+
+## Text written to the conversation at 16:02 under silence
+
+What happened: The lead ended the turn of about 16:02, after a harness nudge reading that the previous response had no visible output, with a multi-paragraph status message in the conversation while the silence marker stood.
+
+Mechanism: The nudge was taken as a request for a visible reply; it is not the owner's typed word, and silence answers it with an empty message.
+
+Correction: Every turn under the marker ends with a zero-character message whatever nudge, notification or cron prompt started it; the status lives in dev-status.md and the journal.
