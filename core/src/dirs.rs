@@ -54,6 +54,23 @@ pub trait DirectoryFilesystem {
     fn owner_user_id(&self, path: &Path) -> io::Result<u32>;
 }
 
+/// The read of a file as text, supplied by the composition root.
+pub trait FileTextReader {
+    /// Returns the text of a file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read as UTF-8 text.
+    fn read_text(&self, path: &Path) -> io::Result<String>;
+}
+
+impl FileTextReader for OperatingSystemFilesystem {
+    /// Reads the file with `fs::read_to_string`.
+    fn read_text(&self, path: &Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+}
+
 /// The operating system's filesystem, used by one process user.
 #[derive(Clone, Copy, Debug)]
 pub struct OperatingSystemFilesystem {

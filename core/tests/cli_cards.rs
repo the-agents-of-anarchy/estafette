@@ -4,9 +4,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use estafette::cli::cards::{
-    CardCommand, CardRegistryReader, CardsDirectoryArg, FileTextReader, RegistryArgs, run,
+    CardCommand, CardRegistryReader, CardsDirectoryArg, RegistryArgs, run,
 };
-use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
+use estafette::dirs::{DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
 use estafette::errors::ExitStatus;
 use estafette::event::{ProcessEvent, write_run_record};
 use estafette::handle::HandleError;

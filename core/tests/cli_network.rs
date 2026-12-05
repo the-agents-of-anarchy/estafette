@@ -19,10 +19,10 @@ mod network_commands {
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 
     use data_encoding::HEXLOWER;
-    use estafette::cli::cards::FileTextReader;
     use estafette::cli::network::{NetworkCommand, NetworkFilesystem, run};
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
+    use estafette::dirs::FileTextReader;
     use estafette::dirs::{
         CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
     };
