@@ -77,7 +77,7 @@ impl OperatingSystemFilesystem {
     /// # Errors
     ///
     /// Fails with the refusal inside the error when the entry is unsafe, or with the operating system's error when it cannot be inspected.
-    pub(crate) fn require_existing_directory_private(self, path: &Path) -> io::Result<()> {
+    pub(crate) fn require_absent_or_private_directory(self, path: &Path) -> io::Result<()> {
         match EntryFacts::at(path) {
             Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(failure) => Err(failure),
@@ -160,7 +160,7 @@ impl Directories {
         let config =
             xdg_base_directory(&environment, CONFIG_HOME_VARIABLE, CONFIG_HOME_UNDER_HOME)?
                 .join(PRODUCT_NAME);
-        let data = data_base_directory(&environment)?;
+        let data = estafette_trace::data_base_directory(&environment)?;
         create_base_directory(filesystem, &config)?;
         create_base_directory(filesystem, &data)?;
         let user_id = filesystem.owner_user_id(&config).map_err(|source| {
@@ -257,11 +257,13 @@ impl Directories {
             .join(format!("{process_id}.{INBOX_SOCKET_EXTENSION}"))
     }
 
+    /// The path of the card's file of the extension in the network's cards directory.
     fn card_path(&self, network: &Handle, card: &Handle, extension: &str) -> PathBuf {
         self.cards_directory(network)
             .join(format!("{}.{extension}", card.as_str()))
     }
 
+    /// The path of the network's infrastructure file of the extension in the data directory.
     fn infrastructure_path(&self, network: &Handle, extension: &str) -> PathBuf {
         self.data
             .join(INFRASTRUCTURE_SUBDIRECTORY)
@@ -269,19 +271,14 @@ impl Directories {
     }
 }
 
-/// The data base directory the environment names, creating nothing.
-fn data_base_directory(
-    environment: &impl Fn(&str) -> Option<OsString>,
-) -> Result<PathBuf, DirectoriesError> {
-    Ok(estafette_trace::data_base_directory(environment)?)
-}
-
+/// The directory that holds the runtime directory, by the environment's variables in their order of precedence.
 fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
     non_empty_variable(environment, RUNTIME_DIRECTORY_VARIABLE)
         .or_else(|| non_empty_variable(environment, TEMPORARY_DIRECTORY_VARIABLE))
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
 }
 
+/// Creates the base directory private to the user, naming the path when it fails.
 fn create_base_directory(
     filesystem: &impl DirectoryFilesystem,
     path: &Path,
@@ -306,6 +303,7 @@ pub(crate) mod scratch {
     const RERUN_UNDER_UMASK_SCRIPT: &str = "umask \"$2\"; exec \"$0\" --exact \"$1\"";
     /// A umask that clears the owner's read bit, which a file created with an owner-only mode would lose.
     pub const OWNER_READ_CLEARING_UMASK: &str = "0400";
+
     pub struct ScratchDirectory(PathBuf);
 
     impl Deref for ScratchDirectory {
@@ -773,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn every_existing_base_directory_granting_access_beyond_its_owner_is_refused_and_keeps_its_mode_runtime_directory_is_private_or_refused()
+    fn every_existing_config_and_data_base_directory_granting_access_beyond_its_owner_is_refused_and_keeps_its_mode()
      {
         for base in ["config/estafette", "data/estafette"] {
             let root = scratch_root(&format!("loose-{}", base.replace('/', "-")));
@@ -801,8 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_existing_directory_is_the_typed_refusal_inside_the_creation_error_runtime_directory_is_private_or_refused()
-     {
+    fn a_refused_existing_directory_is_the_typed_refusal_inside_the_creation_error() {
         let root = scratch_root("typed-refusal");
         let linked = root.join("linked");
         fs::create_dir_all(root.join("target")).unwrap();
