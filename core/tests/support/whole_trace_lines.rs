@@ -5,11 +5,9 @@ use std::time::{Duration, Instant};
 use super::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use estafette_trace_reader::{
     NO_EVENT_RECORDED, SPEC_TRACE_FILE_SIZED_AHEAD_BYTES, TraceLine, WritingProcess,
-    parse_trace_lines,
+    parse_landed_lines, parse_trace_lines,
 };
 
-/// The writing state of bytes already cut to what landed, which the reader has no further zeros to cut from.
-const ALREADY_CUT_TO_WHAT_LANDED: WritingProcess = WritingProcess::Ended;
 /// How long a test waits for a running process's trace file to come to hold what it waits for.
 pub const WHOLE_LINE_WAIT: Duration = Duration::from_secs(10);
 
@@ -55,8 +53,7 @@ fn whole_lines_of_a_run_file_read_as(path: &Path, writing: WritingProcess) -> Ve
         "{name}: the {} bytes after its last whole line are not the start of this run's own line",
         unended.len()
     );
-    let lines = parse_trace_lines(landed, ALREADY_CUT_TO_WHAT_LANDED)
-        .unwrap_or_else(|failure| panic!("{name}: {failure}"));
+    let lines = parse_landed_lines(landed).unwrap_or_else(|failure| panic!("{name}: {failure}"));
     for line in &lines {
         assert_eq!(line.run, run, "{name}");
     }
@@ -140,6 +137,8 @@ mod tests {
     const ANY_LINE: &str = "any line";
     const NEVER_WRITTEN: &str = "a line never written";
     const WAIT_BOUND: Duration = Duration::from_secs(10);
+    /// The start every trace line shares, a cut short start of the run's own line.
+    const START_OF_ANY_LINE: &str = "{\"v\":";
 
     /// The name of the raw trace file of the run `MEMBER_LINE` belongs to.
     fn run_file_name() -> String {
@@ -226,6 +225,34 @@ mod tests {
             refusal_text.ends_with("are not the start of this run's own line"),
             "{refusal_text}"
         );
+    }
+
+    #[test]
+    fn observability_decision_12_a_file_that_ends_in_an_unended_start_of_the_runs_own_line_passes_with_its_whole_lines()
+     {
+        let own_line_start = format!(
+            "{{\"v\":{},\"run\":\"{MEMBER_RUN}\"",
+            estafette::trace::FORMAT_VERSION
+        );
+        let carried_on = format!("{own_line_start},\"n\":5");
+        let expected_row = parse_trace_lines(MEMBER_LINE.as_bytes(), WritingProcess::Ended)
+            .unwrap()[0]
+            .to_string();
+
+        for (label, unended) in [
+            ("cut-short", START_OF_ANY_LINE),
+            ("carried-on", &carried_on),
+        ] {
+            let mut bytes = MEMBER_LINE.as_bytes().to_vec();
+            bytes.extend_from_slice(unended.as_bytes());
+            let run_file = fresh_run_file(label, &sized_ahead(&bytes));
+
+            let lines = whole_lines_of_a_run_file(&run_file);
+            remove_scratch(run_file.parent().unwrap()).unwrap();
+
+            let rows: Vec<String> = lines.iter().map(ToString::to_string).collect();
+            assert_eq!(rows, std::slice::from_ref(&expected_row), "{label}");
+        }
     }
 
     #[test]

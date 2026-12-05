@@ -284,10 +284,16 @@ pub fn parse_trace_lines(
     bytes: &[u8],
     writing: WritingProcess,
 ) -> Result<Vec<TraceLine>, TraceLineError> {
-    let mut segments: Vec<&[u8]> = writing
-        .landed_part(bytes)
-        .split(|byte| *byte == LINE_END)
-        .collect();
+    parse_landed_lines(writing.landed_part(bytes))
+}
+
+/// Every whole line of bytes already cut to what landed, leaving out the unended last line.
+///
+/// # Errors
+///
+/// Fails as `parse_trace_lines` does.
+pub fn parse_landed_lines(landed: &[u8]) -> Result<Vec<TraceLine>, TraceLineError> {
+    let mut segments: Vec<&[u8]> = landed.split(|byte| *byte == LINE_END).collect();
     segments.pop();
     segments
         .into_iter()
