@@ -114,7 +114,7 @@ pub enum Event {
     Direct(DirectEvent),
     PeerTable(PeerTableEvent),
     Transport(TransportEvent),
-    InboxAndTools(InboxEvent),
+    Inbox(InboxEvent),
     State(StateEvent),
 }
 
@@ -128,7 +128,7 @@ impl Event {
             Self::Direct(event) => event.name_text(),
             Self::PeerTable(event) => event.name_text(),
             Self::Transport(event) => event.name_text(),
-            Self::InboxAndTools(event) => event.name_text(),
+            Self::Inbox(event) => event.name_text(),
             Self::State(event) => event.name_text(),
         }
     }
@@ -142,7 +142,7 @@ impl Event {
             Self::Direct(event) => event.run_record_line(),
             Self::PeerTable(event) => event.run_record_line(),
             Self::Transport(event) => event.run_record_line(),
-            Self::InboxAndTools(event) => event.run_record_line(),
+            Self::Inbox(event) => event.run_record_line(),
             Self::State(event) => event.run_record_line(),
         }
     }
@@ -156,7 +156,7 @@ impl Event {
             Self::Direct(event) => event.fields(),
             Self::PeerTable(event) => event.fields(),
             Self::Transport(event) => event.fields(),
-            Self::InboxAndTools(event) => event.fields(),
+            Self::Inbox(event) => event.fields(),
             Self::State(event) => event.fields(),
         }
     }
@@ -194,7 +194,7 @@ impl From<TransportEvent> for Event {
 
 impl From<InboxEvent> for Event {
     fn from(event: InboxEvent) -> Self {
-        Self::InboxAndTools(event)
+        Self::Inbox(event)
     }
 }
 
