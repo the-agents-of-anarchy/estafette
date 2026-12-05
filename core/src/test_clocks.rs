@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock};
+use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
 use crate::test_waits::answered_within;
 
 /// How far ahead of the runtime's now a clock stands so that no deadline read from it falls due on the runtime's timer while a test runs.
@@ -62,6 +62,12 @@ impl StandingClock {
         )
         .await
         .expect("the clock holds the sender of its asked deadlines");
+    }
+
+    /// Waits until a waiter has asked the clock to wake it the span past the clock's reading, then moves the clock forward by that span.
+    pub async fn moved_by_the_span_a_waiter_waits(&self, waiter: &str, span: Duration) {
+        self.asked_to_wake(waiter, later_by(self.now(), span)).await;
+        self.move_forward(span);
     }
 
     /// Waits until the deadlines asked of the clock are exactly the expected ones, failing with the waiter's name and the deadlines the clock holds when they are not within the wait.

@@ -426,12 +426,6 @@ mod tests {
             .unwrap()
     }
 
-    async fn wait_for_the_claims_pause_then_move_the_clock_by_it(clock: &StandingClock) {
-        let pause_ends_at = later_by(clock.now(), BUILT_LOCK_RETRY_INTERVAL);
-        clock.asked_to_wake(CLAIM_PAUSE_WAITER, pause_ends_at).await;
-        clock.move_forward(BUILT_LOCK_RETRY_INTERVAL);
-    }
-
     #[test]
     fn claim_tries_again_only_once_the_handed_clock_has_moved_by_the_pause_and_holds_once_the_holder_lets_go_spec_3_14()
      {
@@ -471,7 +465,9 @@ mod tests {
         let second = claim_on_its_own_task(&sidecar, public_key, &clock);
 
         for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
-            wait_for_the_claims_pause_then_move_the_clock_by_it(&clock).await;
+            clock
+                .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
+                .await;
         }
 
         let outcome = settled(second, "the refusal after the last pause").await;
