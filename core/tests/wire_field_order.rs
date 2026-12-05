@@ -11,7 +11,7 @@ const IPV4_VARIANT_TAG: u8 = 0;
 const FALSE_FLAG: u8 = 0;
 const TRUE_FLAG: u8 = 1;
 const SOME_TAG: u8 = 1;
-const PUBLIC_KEY_COUNT: u8 = 1;
+const PUBLIC_BYTES_LENGTH: u8 = 1;
 const RELAY_COUNT: u8 = 2;
 const DIRECT_ADDRESS_COUNT: u8 = 2;
 const RELAY_NAME_LENGTH: u8 = 2;
@@ -55,7 +55,7 @@ fn pinned_addr_bytes() -> Vec<u8> {
 fn introduction_bytes() -> Vec<u8> {
     [
         &[SOME_TAG, HANDLE_LENGTH, b'a', b'b'][..],
-        &[PUBLIC_KEY_COUNT, PINNED_PUBLIC_BYTE, TRUE_FLAG],
+        &[PUBLIC_BYTES_LENGTH, PINNED_PUBLIC_BYTE, TRUE_FLAG],
         &pinned_addr_bytes(),
         &[PINNED_MAC_BYTE; MAC_LEN],
     ]
