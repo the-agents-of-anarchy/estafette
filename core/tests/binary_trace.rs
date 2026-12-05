@@ -501,7 +501,7 @@ mod observability {
     }
 
     #[test]
-    fn observability_decision_3_a_trace_directory_that_cannot_be_created_refuses_the_command_before_any_other_side_effect()
+    fn observability_decision_3_a_trace_directory_that_cannot_be_created_refuses_the_command_and_leaves_no_runtime_base_directory()
      {
         let root = machine_with_network("refused");
         let traces = traces_directory(&root.join(DATA_HOME));
@@ -707,7 +707,7 @@ mod observability {
     }
 
     #[test]
-    fn observability_decision_6_a_killed_process_leaves_in_its_trace_files_only_its_whole_numbered_lines_its_own_unended_line_and_zero_bytes()
+    fn observability_decision_12_a_killed_process_leaves_in_its_trace_files_only_its_whole_numbered_lines_its_own_unended_line_and_zero_bytes()
      {
         let root = machine_with_network("killed");
         let cards = root.join(UNREADABLE_CARDS_DIRECTORY);

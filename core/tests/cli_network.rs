@@ -196,6 +196,8 @@ mod network_commands {
         }
     }
 
+    const FIRST_TEMPORARY_FILE_EXTENSION: &str = "0.tmp";
+
     /// Spec 3.13: a create whose owner key name is taken and whose temporary file cannot be removed refuses as an existing network and names the temporary file left behind.
     #[test]
     fn spec_3_13_create_network_names_the_temporary_file_it_left_behind_when_the_owner_key_name_is_taken()
@@ -206,7 +208,7 @@ mod network_commands {
         };
         let temporary = machine
             .owner_key_file(NETWORK)
-            .with_added_extension("0.tmp");
+            .with_added_extension(FIRST_TEMPORARY_FILE_EXTENSION);
 
         let refusal = run(
             &NetworkCommand::Create {
