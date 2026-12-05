@@ -11,7 +11,7 @@ use crate::events_lines::{
 use crate::mcp_server::{PRESENCE_WAIT, RESULT_KEY};
 use crate::member_events::MemberEvents;
 use crate::spec_bounds::SPEC_DELIVERED_WITHIN_OF_NEW_PRESENCE;
-use crate::trace_reader::{MonotonicMs, TraceLine, WallMs};
+use estafette_trace_reader::{MonotonicMs, TraceLine, WallMs};
 
 /// The key of a send result holding the id of the Message it sent (spec 3.10).
 const MESSAGE_ID_KEY: &str = "id";

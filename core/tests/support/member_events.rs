@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
-use crate::trace_reader::{
+use estafette_trace_reader::{
     TraceLine, WritingProcess, events_files_in, lines_of_files_still_present, timeline_read_as,
 };
 

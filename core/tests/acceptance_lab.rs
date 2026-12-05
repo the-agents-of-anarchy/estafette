@@ -98,8 +98,6 @@ mod time_passing;
 #[path = "support/timed_step.rs"]
 mod timed_step;
 #[cfg(test)]
-use estafette_trace_reader as trace_reader;
-#[cfg(test)]
 use scratch_machine::{remove_scratch, this_process_directory};
 
 #[cfg(test)]
@@ -575,7 +573,7 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
         columns_of_kind, columns_of_presence_of,
     };
     use crate::time_passing::SNAPSHOT_PROVING_A_SPAN_WITHIN;
-    use crate::trace_reader::{TraceLine, WallMs};
+    use estafette_trace_reader::{TraceLine, WallMs};
 
     /// How long the member may take to announce an address naming the doomed host's relay, and to announce after the kill at all.
     const ANNOUNCEMENT_WAIT: Duration = Duration::from_secs(60);
@@ -815,7 +813,7 @@ mod spec_3_15_two_members_through_the_live_host {
     };
     use crate::time_passing::wait_for_time_to_pass;
     use crate::timed_step::timed;
-    use crate::trace_reader::TraceLine;
+    use estafette_trace_reader::TraceLine;
 
     /// A relay a test's presence line prints that is no relay URL.
     const NOT_A_RELAY_URL: &str = "not a relay url";

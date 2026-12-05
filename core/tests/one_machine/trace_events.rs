@@ -15,7 +15,7 @@ use crate::scratch_machine::owned_process::{
 use crate::scratch_machine::remove_scratch::remove_scratch;
 use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, TIMELINE_HEADING};
-use crate::trace_reader::{NO_EVENT_RECORDED, events_lines_in};
+use estafette_trace_reader::{NO_EVENT_RECORDED, events_lines_in};
 
 const MEMBERS_STARTED: u32 = 2;
 const HANDSHAKE_FAILED_EVENT: &str = "tool.handshake_failed";
