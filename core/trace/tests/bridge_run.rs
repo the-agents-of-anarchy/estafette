@@ -4,6 +4,9 @@ mod fresh_directory;
 #[cfg(test)]
 #[path = "../../tests/common/remove_scratch.rs"]
 mod remove_scratch;
+#[cfg(test)]
+#[path = "support/run_hex.rs"]
+mod run_hex;
 #[path = "../../tests/common/this_process_directory.rs"]
 mod this_process_directory;
 
@@ -27,6 +30,7 @@ mod observability {
         DATA_HOME_VARIABLE, FROZEN_MONOTONIC_MS, NOW_MS, RUN_BYTES, frozen_clocks_at,
     };
     use super::remove_scratch::remove_scratch;
+    use super::run_hex::run_hex;
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use estafette_trace::{
         BridgeRun, RunId, TraceAction, TraceBounds, TraceDirectory, TraceEffects, TraceRefused,
@@ -87,15 +91,6 @@ mod observability {
             bounds,
         )
         .unwrap()
-    }
-
-    /// The run's id as the file names and lines spell it: `RUN_BYTES` in lowercase hex.
-    fn run_hex() -> String {
-        RUN_BYTES
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .concat()
     }
 
     /// The names of the files in the directory, sorted.

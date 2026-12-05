@@ -8,6 +8,9 @@ mod frozen_run;
 #[path = "../../tests/common/remove_scratch.rs"]
 mod remove_scratch;
 #[cfg(test)]
+#[path = "support/run_hex.rs"]
+mod run_hex;
+#[cfg(test)]
 #[path = "support/scratch_run.rs"]
 mod scratch_run;
 #[path = "../../tests/common/this_process_directory.rs"]
