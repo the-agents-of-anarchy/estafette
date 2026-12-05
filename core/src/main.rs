@@ -2608,11 +2608,11 @@ mod tests {
                 v: estafette::wire::Version::CURRENT,
                 network: JOINED_NETWORK_NAME.to_owned(),
                 secret: estafette::crypto::NetworkSecret::from_bytes(secret_bytes),
-                owner: estafette::wire::PublicKey::from_bytes([JOINED_OWNER_KEY_BYTE; KEY_LEN]),
+                owner: estafette::wire::WirePublicKey::from_bytes([JOINED_OWNER_KEY_BYTE; KEY_LEN]),
                 hosts: vec![estafette::wire::HostAddr {
                     v: estafette::wire::Version::CURRENT,
-                    id: estafette::wire::PublicKey::from_bytes([JOINED_HOST_KEY_BYTE; KEY_LEN]),
-                    relay: estafette::wire::RelayUrl::try_from(JOINED_HOST_RELAY.to_owned())
+                    id: estafette::wire::WirePublicKey::from_bytes([JOINED_HOST_KEY_BYTE; KEY_LEN]),
+                    relay: estafette::wire::WireRelayUrl::try_from(JOINED_HOST_RELAY.to_owned())
                         .unwrap(),
                 }],
             };

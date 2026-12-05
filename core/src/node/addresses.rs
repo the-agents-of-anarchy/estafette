@@ -8,7 +8,7 @@ use crate::net::endpoint::NodeEndpoint;
 use crate::wire::{self, Addr};
 
 /// Replaces the card's lookup entry on the endpoint with the carried address, never merging the two (spec 3.8, address lookup).
-pub fn replace_lookup_entry(endpoint: &NodeEndpoint, card: &wire::PublicKey, addr: &Addr) {
+pub fn replace_lookup_entry(endpoint: &NodeEndpoint, card: &wire::WirePublicKey, addr: &Addr) {
     if let Some(id) = endpoint_id(card) {
         endpoint.replace_address(endpoint_addr(id, addr));
     }
@@ -17,7 +17,7 @@ pub fn replace_lookup_entry(endpoint: &NodeEndpoint, card: &wire::PublicKey, add
 /// The event of the card's lookup entry as the endpoint now holds it, naming the card by the handle given, or none when the endpoint holds no address for the card.
 pub fn lookup_replaced_event(
     endpoint: &NodeEndpoint,
-    card: &wire::PublicKey,
+    card: &wire::WirePublicKey,
     handle: Option<LocalHandle>,
 ) -> Option<Event> {
     let held = endpoint_id(card).and_then(|id| endpoint.address_of(id))?;
@@ -33,7 +33,7 @@ pub fn lookup_replaced_event(
 }
 
 /// The card as an iroh node id, or none when its bytes are not a valid key.
-pub fn endpoint_id(card: &wire::PublicKey) -> Option<EndpointId> {
+pub fn endpoint_id(card: &wire::WirePublicKey) -> Option<EndpointId> {
     EndpointId::from_bytes(card.as_bytes()).ok()
 }
 

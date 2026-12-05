@@ -28,7 +28,7 @@ mod network_commands {
     };
     use estafette::invite::{parse_invitation, render_host_line, render_invitation};
     use estafette::keys::{parse_public_key, parse_secret_key, render_public_key};
-    use estafette::wire::{self, HostAddr, Invitation, RelayUrl, Version};
+    use estafette::wire::{self, HostAddr, Invitation, Version, WireRelayUrl};
     use estafette_private_entry::write_new_file_atomically;
     use iroh::{PublicKey, SecretKey, Signature};
 
@@ -38,7 +38,7 @@ mod network_commands {
     const NETWORK: &str = "home-lab";
     const SECRET_KEY_FILE_LENGTH: usize = 65;
     const CERTIFICATE_TEXT_LENGTH: usize = 129;
-    const NOT_A_PUBLIC_KEY: wire::PublicKey = wire::PublicKey::from_bytes({
+    const NOT_A_PUBLIC_KEY: wire::WirePublicKey = wire::WirePublicKey::from_bytes({
         let mut bytes = [0; 32];
         bytes[0] = 2;
         bytes
@@ -109,8 +109,8 @@ mod network_commands {
     fn host_address(seed: u8, relay: &str) -> HostAddr {
         HostAddr {
             v: Version::CURRENT,
-            id: wire::PublicKey::from(SecretKey::from_bytes(&[seed; 32]).public()),
-            relay: RelayUrl::try_from(relay.to_owned()).unwrap(),
+            id: wire::WirePublicKey::from(SecretKey::from_bytes(&[seed; 32]).public()),
+            relay: WireRelayUrl::try_from(relay.to_owned()).unwrap(),
         }
     }
 
@@ -449,7 +449,7 @@ mod network_commands {
      {
         for case in 0..DUPLICATE_HOST_INVITATIONS {
             let machine = Machine::fresh(&format!("join-duplicate-host-{case}"));
-            let owner = wire::PublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
+            let owner = wire::WirePublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
             let mut seeds: Vec<u8> = (0..HOSTS_PER_INVITATION)
                 .map(|position| 3 + case + position * HOST_SEED_GAP)
                 .collect();
@@ -819,7 +819,7 @@ mod network_commands {
         }
     }
 
-    fn invitation_text(owner: wire::PublicKey, hosts: Vec<HostAddr>) -> String {
+    fn invitation_text(owner: wire::WirePublicKey, hosts: Vec<HostAddr>) -> String {
         render_invitation(&Invitation {
             v: Version::CURRENT,
             network: NETWORK.to_owned(),
@@ -864,7 +864,7 @@ mod network_commands {
     #[test]
     fn spec_3_13_join_refuses_a_host_node_id_that_is_not_a_key_and_writes_no_config() {
         let machine = Machine::fresh("join-bad-host");
-        let owner = wire::PublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
+        let owner = wire::WirePublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
         let text = invitation_text(owner, vec![host_with_node_id_that_is_not_a_key()]);
 
         let output = machine.run(&["network", "join", &text]);
@@ -943,7 +943,7 @@ mod network_commands {
     #[test]
     fn spec_3_1_join_refuses_an_invitation_whose_network_name_breaks_the_handle_grammar() {
         let machine = Machine::fresh("join-bad-network-name");
-        let owner = wire::PublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
+        let owner = wire::WirePublicKey::from(SecretKey::from_bytes(&[3; 32]).public());
         let host = host_address(7, "https://relay-one.example/");
         let text = render_invitation(&Invitation {
             v: Version::CURRENT,

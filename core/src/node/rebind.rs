@@ -372,7 +372,7 @@ impl PresenceLoop {
     /// Strips the relays found down from the lookup entry of every other member, recording each entry it changes.
     fn strip_relays_from_members(&self, down: &BTreeSet<RelayUrl>) {
         let now_ms = self.state.now_ms();
-        let members: Vec<wire::PublicKey> = self
+        let members: Vec<wire::WirePublicKey> = self
             .state
             .rows
             .read(|table| table.peers(now_ms).map(|peer| peer.card).collect());
@@ -798,7 +798,7 @@ mod tests {
             false
         }
 
-        fn own_card(&self) -> Option<crate::wire::PublicKey> {
+        fn own_card(&self) -> Option<crate::wire::WirePublicKey> {
             Some(card(PEER_SEED))
         }
 
@@ -806,13 +806,13 @@ mod tests {
             false
         }
 
-        fn receive_message(&self, _sender: crate::wire::PublicKey, _message: Message) -> bool {
+        fn receive_message(&self, _sender: crate::wire::WirePublicKey, _message: Message) -> bool {
             false
         }
 
         fn receive_introduce(
             &self,
-            _sender: crate::wire::PublicKey,
+            _sender: crate::wire::WirePublicKey,
             _introduce: Introduce,
         ) -> IntroduceAck {
             IntroduceAck {
@@ -1184,12 +1184,12 @@ mod tests {
     }
 
     const NOT_A_NODE_ID_BYTE: u8 = 2;
-    const NOT_A_NODE_ID: crate::wire::PublicKey =
-        crate::wire::PublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
+    const NOT_A_NODE_ID: crate::wire::WirePublicKey =
+        crate::wire::WirePublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
     const NOT_A_RELAY_URL: &str = "not a relay url";
     const PLAIN_HTTP_RELAY: &str = "http://relay-plain.estafette.invalid/";
 
-    fn configured_host_of(id: crate::wire::PublicKey, relay: &str) -> Host {
+    fn configured_host_of(id: crate::wire::WirePublicKey, relay: &str) -> Host {
         Host {
             id,
             relay: relay.to_owned(),
@@ -1208,7 +1208,7 @@ mod tests {
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
         )
         .await;
-        let live_id = crate::wire::PublicKey::from(secret_key(LIVE_HOST_SEED).public());
+        let live_id = crate::wire::WirePublicKey::from(secret_key(LIVE_HOST_SEED).public());
         presence_loop.known_hosts = Arc::new(KnownHosts::new(
             config_with_hosts(vec![
                 configured_host_of(NOT_A_NODE_ID, LIVE_RELAY),
@@ -1254,7 +1254,7 @@ mod tests {
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
         )
         .await;
-        let live_id = crate::wire::PublicKey::from(secret_key(LIVE_HOST_SEED).public());
+        let live_id = crate::wire::WirePublicKey::from(secret_key(LIVE_HOST_SEED).public());
         let over_length_relay =
             format!("https://{}/", "r".repeat(crate::wire::MAX_RELAY_URL_BYTES));
         presence_loop.known_hosts = Arc::new(KnownHosts::new(

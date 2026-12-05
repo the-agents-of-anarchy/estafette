@@ -306,7 +306,7 @@ mod spec_3_15_test_27_forged_payloads_on_the_live_network {
         )) else {
             panic!("an infrastructure record unseals as one");
         };
-        record.host = estafette::wire::PublicKey::from(host.public());
+        record.host = estafette::wire::WirePublicKey::from(host.public());
 
         scene.forger.broadcast(remacked(
             scene.network.keys(),
@@ -629,7 +629,7 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
     fn member_reached_through_its_home_relay(card: &str, doomed: &KillableHost) -> HostAddr {
         HostAddr {
             v: Version::CURRENT,
-            id: estafette::wire::PublicKey::from_bytes(
+            id: estafette::wire::WirePublicKey::from_bytes(
                 HEXLOWER
                     .decode(card.as_bytes())
                     .unwrap()
@@ -1129,7 +1129,7 @@ mod spec_3_15_two_members_through_the_live_host {
         });
         Payload::Presence(Presence {
             v: Version::CURRENT,
-            card: estafette::wire::PublicKey::from_bytes([u8::MAX; 32]),
+            card: estafette::wire::WirePublicKey::from_bytes([u8::MAX; 32]),
             handle: "h".repeat(SPEC_ANNOUNCED_HANDLE_MAX_CHARACTERS),
             public: vec![b'p'; SPEC_PUBLIC_MAX_BYTES],
             attached: true,
@@ -1238,7 +1238,7 @@ mod spec_3_15_two_members_through_the_live_host {
                 hold.before_serving(DirectServer::new(
                     NetworkKeys::clone(network.keys()),
                     IntroducedUnderItsHandle::of(
-                        wire::PublicKey::from(recipient_key.public()),
+                        wire::WirePublicKey::from(recipient_key.public()),
                         &recipient_handle,
                     ),
                     endpoint,
@@ -1565,7 +1565,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let Payload::Presence(mut presence) = largest_presence() else {
             panic!("the largest presence is a Presence")
         };
-        presence.card = wire::PublicKey::from(card);
+        presence.card = wire::WirePublicKey::from(card);
         let bytes = wire::encode(&Payload::Presence(presence)).unwrap();
 
         assert!(is_presence_of_card(&bytes, card));
@@ -1577,7 +1577,7 @@ mod spec_3_15_two_members_through_the_live_host {
     fn is_presence_of_card(bytes: &[u8], card: EndpointId) -> bool {
         matches!(
             wire::decode(bytes),
-            Ok(Payload::Presence(presence)) if presence.card == wire::PublicKey::from(card)
+            Ok(Payload::Presence(presence)) if presence.card == wire::WirePublicKey::from(card)
         )
     }
 

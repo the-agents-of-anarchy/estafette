@@ -281,7 +281,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     fn departure_signed_by(keys: &NetworkKeys, signer: &SecretKey, seq: u64) -> Vec<u8> {
         let departure = Payload::Departure(Departure {
             v: Version::CURRENT,
-            card: estafette::wire::PublicKey::from(signer.public()),
+            card: estafette::wire::WirePublicKey::from(signer.public()),
             seq,
             mac: UNSET_MAC,
             sig: UNSIGNED,
@@ -294,7 +294,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         Request::Message(Message {
             v: Version::CURRENT,
             id: MESSAGE_ID,
-            to: estafette::wire::PublicKey::from(to),
+            to: estafette::wire::WirePublicKey::from(to),
             handle: BOB_HANDLE.to_owned(),
             attached: false,
             sent_at,
@@ -1643,7 +1643,7 @@ mod spec_3_15_with_one_member {
         Request::Message(Message {
             v: Version::CURRENT,
             id: MESSAGE_ID,
-            to: estafette::wire::PublicKey::from(*card),
+            to: estafette::wire::WirePublicKey::from(*card),
             handle: ATTACKER_HANDLE.to_owned(),
             attached: false,
             sent_at: wall_clock_ms(),
@@ -2094,12 +2094,12 @@ mod spec_3_16_absences_on_one_machine {
     }
 
     /// How many Presences of the card the node's topic has delivered so far.
-    fn presences_received_from(node: &ScriptedNode, card: wire::PublicKey) -> usize {
+    fn presences_received_from(node: &ScriptedNode, card: wire::WirePublicKey) -> usize {
         presences_of(&node.events(), card)
     }
 
     /// How many of the topic's events are Presences of the card.
-    fn presences_of(events: &[Event], card: wire::PublicKey) -> usize {
+    fn presences_of(events: &[Event], card: wire::WirePublicKey) -> usize {
         events
             .iter()
             .filter(|event| {
@@ -2269,13 +2269,13 @@ mod spec_3_16_absences_on_one_machine {
         let mut amy = network.start_member();
         amy.init_through(&card, &host);
         host.wait_for_events("presence from amy", PRESENCE_WAIT, |events| {
-            presences_of(events, wire::PublicKey::from(card.id)) > 0
+            presences_of(events, wire::WirePublicKey::from(card.id)) > 0
         });
         amy.wait_for_time_to_pass(wall_clock_reading(), ADDRESS_SETTLE);
 
-        let settled = presences_received_from(&host, wire::PublicKey::from(card.id));
+        let settled = presences_received_from(&host, wire::WirePublicKey::from(card.id));
         amy.wait_for_time_to_pass(wall_clock_reading(), PRESENCE_QUIET_WINDOW);
-        let after_window = presences_received_from(&host, wire::PublicKey::from(card.id));
+        let after_window = presences_received_from(&host, wire::WirePublicKey::from(card.id));
 
         assert_eq!(after_window, settled);
     }

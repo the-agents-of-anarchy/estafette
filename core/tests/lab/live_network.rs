@@ -9,7 +9,7 @@ use estafette::crypto::NetworkKeys;
 use estafette::dirs::Directories;
 use estafette::invite::{parse_invitation, render_host_line};
 use estafette::keys::{render_network_secret, render_public_key};
-use estafette::wire::{self, HostAddr, Invitation, RelayUrl, SignatureBytes, Version};
+use estafette::wire::{self, HostAddr, Invitation, SignatureBytes, Version, WireRelayUrl};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use iroh_gossip::TopicId;
 
@@ -140,8 +140,8 @@ impl LiveNetwork {
     pub fn certify(&self, host: &iroh::PublicKey) -> SignatureBytes {
         let host_line = render_host_line(&HostAddr {
             v: Version::CURRENT,
-            id: wire::PublicKey::from(*host),
-            relay: RelayUrl::try_from(self.host_relay().to_owned()).unwrap(),
+            id: wire::WirePublicKey::from(*host),
+            relay: WireRelayUrl::try_from(self.host_relay().to_owned()).unwrap(),
         })
         .unwrap();
         let certified = Command::new(TASK_RUNNER)

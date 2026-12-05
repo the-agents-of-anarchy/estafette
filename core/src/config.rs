@@ -58,7 +58,7 @@ pub enum HostOrigin {
 /// One host of a network: its node id, relay, newest accepted record `ts`, and its origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
-    pub id: wire::PublicKey,
+    pub id: wire::WirePublicKey,
     pub relay: String,
     pub ts: Option<u64>,
     pub origin: HostOrigin,
@@ -79,7 +79,8 @@ struct WireHost {
 impl WireHost {
     /// The host this entry of `hosts` names, refused when its id is no lowercase hex key or its relay is no host relay.
     fn into_host(self, index_in_hosts: usize, path: &Path) -> Result<Host, ConfigError> {
-        let Some(id) = lowercase_hex_key_bytes(&self.id).map(wire::PublicKey::from_bytes) else {
+        let Some(id) = lowercase_hex_key_bytes(&self.id).map(wire::WirePublicKey::from_bytes)
+        else {
             return Err(host_refusal(
                 path,
                 index_in_hosts,
@@ -342,8 +343,8 @@ impl Host {
         &self,
         index_in_hosts: usize,
         path: &Path,
-    ) -> Result<wire::RelayUrl, ConfigError> {
-        wire::RelayUrl::try_from(self.relay.clone()).map_err(|_over_limit| {
+    ) -> Result<wire::WireRelayUrl, ConfigError> {
+        wire::WireRelayUrl::try_from(self.relay.clone()).map_err(|_over_limit| {
             host_refusal(
                 path,
                 index_in_hosts,
@@ -473,7 +474,7 @@ impl NetworkConfig {
 
     /// Merges the hosts of the configuration on disk with these hosts, these winning over the disk's.
     fn merged_with(&self, on_disk: Option<Self>) -> Self {
-        let mut hosts: BTreeMap<wire::PublicKey, Host> = BTreeMap::new();
+        let mut hosts: BTreeMap<wire::WirePublicKey, Host> = BTreeMap::new();
         let on_disk_hosts = on_disk.into_iter().flat_map(|config| config.hosts);
         for host in on_disk_hosts.chain(self.hosts.iter().cloned()) {
             let merged = match hosts.get(&host.id) {
@@ -650,15 +651,15 @@ mod tests {
         render_public_key(&SecretKey::from_bytes(&[seed; KEY_LEN]).public())
     }
 
-    fn host_key(seed: u8) -> wire::PublicKey {
-        wire::PublicKey::from(SecretKey::from_bytes(&[seed; KEY_LEN]).public())
+    fn host_key(seed: u8) -> wire::WirePublicKey {
+        wire::WirePublicKey::from(SecretKey::from_bytes(&[seed; KEY_LEN]).public())
     }
 
     fn heard_before(millis: u64) -> UnixMillis {
         UnixMillis(NOW_MILLIS.0.checked_sub(millis).unwrap())
     }
 
-    fn learned(id: wire::PublicKey, relay: &str, ts: Option<u64>, heard: UnixMillis) -> Host {
+    fn learned(id: wire::WirePublicKey, relay: &str, ts: Option<u64>, heard: UnixMillis) -> Host {
         Host {
             id,
             relay: relay.to_owned(),
@@ -824,7 +825,7 @@ mod tests {
 
         let written = held.rewrite(&path, NOW_SECONDS).unwrap();
 
-        let ids: BTreeSet<wire::PublicKey> = written.hosts.iter().map(|host| host.id).collect();
+        let ids: BTreeSet<wire::WirePublicKey> = written.hosts.iter().map(|host| host.id).collect();
         assert_eq!(ids, BTreeSet::from([host_key(b'2'), host_key(b'3')]));
         assert_eq!(NetworkConfig::load(&path).unwrap(), written);
     }
@@ -1351,7 +1352,7 @@ mod tests {
                 v: wire::Version::CURRENT,
                 network: String::new(),
                 secret: crate::crypto::NetworkSecret::from_bytes(secret_bytes),
-                owner: wire::PublicKey::from_bytes([0; KEY_LEN]),
+                owner: wire::WirePublicKey::from_bytes([0; KEY_LEN]),
                 hosts: Vec::new(),
             };
             let join_command = crate::cli::network::NetworkCommand::Join {

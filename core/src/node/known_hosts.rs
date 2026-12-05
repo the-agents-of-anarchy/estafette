@@ -64,7 +64,7 @@ fn known_host_address(host: &Host) -> Result<KnownHostAddress, HostUnparsed> {
 pub fn seed_lookup_with_known_hosts(
     endpoint: &NodeEndpoint,
     hosts: &[KnownHostAddress],
-) -> Vec<wire::PublicKey> {
+) -> Vec<wire::WirePublicKey> {
     let mut seeded = Vec::new();
     for host in hosts {
         if endpoint.address_of(host.id).is_none() {
@@ -72,7 +72,7 @@ pub fn seed_lookup_with_known_hosts(
                 host.id,
                 [TransportAddr::Relay(host.relay.clone())],
             ));
-            seeded.push(wire::PublicKey::from(host.id));
+            seeded.push(wire::WirePublicKey::from(host.id));
         }
     }
     seeded
@@ -261,7 +261,7 @@ const fn refuse_past_future_bound(record_ts: u64, now_ms: u64) -> Result<(), Pay
 }
 
 /// The host a record from a host never known before adds, heard now.
-fn learned_host(id: wire::PublicKey, relay: &str, ts: u64, heard: UnixMillis) -> Host {
+fn learned_host(id: wire::WirePublicKey, relay: &str, ts: u64, heard: UnixMillis) -> Host {
     Host {
         id,
         relay: relay.to_owned(),
@@ -307,8 +307,8 @@ mod tests {
 
     const UNHELD_RELAY: &str = "https://relay-unheld.estafette.invalid/";
     const NOT_A_NODE_ID_BYTE: u8 = 2;
-    const NOT_A_NODE_ID: wire::PublicKey =
-        wire::PublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
+    const NOT_A_NODE_ID: wire::WirePublicKey =
+        wire::WirePublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
     const NOT_A_RELAY_URL: &str = "not a relay url";
     const PLAIN_HTTP_RELAY: &str = "http://relay-plain.estafette.invalid/";
     const SPEC_REFUSAL_ACCEPTED: &str =
@@ -370,7 +370,7 @@ mod tests {
     fn spec_3_8_the_known_host_with_a_relay_is_found_by_that_relay_alone() {
         let known_hosts = KnownHosts::new(
             config_with_hosts(vec![Host {
-                id: wire::PublicKey::from(secret_key(HOST_SEED).public()),
+                id: wire::WirePublicKey::from(secret_key(HOST_SEED).public()),
                 relay: HOST_RELAY.to_owned(),
                 ts: None,
                 origin: HostOrigin::Configured,
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn spec_3_8_a_configured_host_that_does_not_parse_refuses_the_start_with_one_text_for_either_part()
      {
-        let live_id = wire::PublicKey::from(secret_key(HOST_SEED).public());
+        let live_id = wire::WirePublicKey::from(secret_key(HOST_SEED).public());
         let unparsed_id = Host {
             id: NOT_A_NODE_ID,
             relay: HOST_RELAY.to_owned(),
@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn spec_d51_a_configured_host_with_a_plain_http_relay_refuses_the_start_as_an_unparsed_relay() {
         let host = Host {
-            id: wire::PublicKey::from(secret_key(HOST_SEED).public()),
+            id: wire::WirePublicKey::from(secret_key(HOST_SEED).public()),
             relay: PLAIN_HTTP_RELAY.to_owned(),
             ts: None,
             origin: HostOrigin::Configured,
@@ -457,7 +457,7 @@ mod tests {
     fn spec_3_8_a_configured_host_with_an_over_length_relay_refuses_the_start_as_an_unparsed_relay()
     {
         let host = Host {
-            id: wire::PublicKey::from(secret_key(HOST_SEED).public()),
+            id: wire::WirePublicKey::from(secret_key(HOST_SEED).public()),
             relay: format!("https://{}/", "r".repeat(wire::MAX_RELAY_URL_BYTES)),
             ts: None,
             origin: HostOrigin::Configured,
@@ -497,7 +497,7 @@ mod tests {
             )
             .await;
 
-        let held: Vec<wire::PublicKey> = known_hosts
+        let held: Vec<wire::WirePublicKey> = known_hosts
             .held()
             .config
             .hosts
@@ -506,7 +506,7 @@ mod tests {
             .collect();
         assert_eq!(
             held,
-            [wire::PublicKey::from(secret_key(HOST_SEED).public())]
+            [wire::WirePublicKey::from(secret_key(HOST_SEED).public())]
         );
     }
 

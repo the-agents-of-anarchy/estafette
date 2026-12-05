@@ -8,7 +8,9 @@ use estafette::invite::render_host_line;
 use estafette::keys::{parse_network_secret, parse_secret_key};
 use estafette::net::direct::{DirectHost, DirectServer};
 use estafette::net::endpoint::NodeEndpoint;
-use estafette::wire::{self, Addr, HostAddr, Introduce, IntroduceAck, Message, RelayUrl, Version};
+use estafette::wire::{
+    self, Addr, HostAddr, Introduce, IntroduceAck, Message, Version, WireRelayUrl,
+};
 use iroh::{EndpointId, SecretKey};
 use iroh_gossip::TopicId;
 use serde_json::Value;
@@ -100,20 +102,20 @@ impl LocalNetwork {
 
     /// Adds by the binary's own command a configured host whose relay never answers, so a member always knows a host and may rebind.
     pub fn add_host_that_never_answers(&self) {
-        self.add_host_named(wire::PublicKey::from(SecretKey::generate().public()));
+        self.add_host_named(wire::WirePublicKey::from(SecretKey::generate().public()));
     }
 
     /// Adds by the binary's own command the stand-in host as a configured host whose relay never answers, so every member sends it its join.
     pub fn add_stand_in_host_to_the_configuration(&self, host: &ScriptedNode) {
-        self.add_host_named(wire::PublicKey::from(host.id()));
+        self.add_host_named(wire::WirePublicKey::from(host.id()));
     }
 
     /// Adds by the binary's own command a configured host of that node id whose relay never answers.
-    fn add_host_named(&self, id: wire::PublicKey) {
+    fn add_host_named(&self, id: wire::WirePublicKey) {
         let host_line = render_host_line(&HostAddr {
             v: Version::CURRENT,
             id,
-            relay: RelayUrl::try_from(SILENT_RELAY.to_owned()).unwrap(),
+            relay: WireRelayUrl::try_from(SILENT_RELAY.to_owned()).unwrap(),
         })
         .unwrap();
         self.machine
@@ -214,7 +216,7 @@ impl LocalNetwork {
         DirectServer::new(
             NetworkKeys::clone(&self.keys),
             ScriptedMemberHost {
-                card: wire::PublicKey::from(key.public()),
+                card: wire::WirePublicKey::from(key.public()),
                 handle: handle.to_owned(),
             },
             endpoint,
@@ -225,7 +227,7 @@ impl LocalNetwork {
 /// The direct side of a scripted member holding a card under a handle: it accepts every Message and answers every Introduce with the handle.
 #[derive(Clone)]
 struct ScriptedMemberHost {
-    card: wire::PublicKey,
+    card: wire::WirePublicKey,
     handle: String,
 }
 
@@ -234,7 +236,7 @@ impl DirectHost for ScriptedMemberHost {
         false
     }
 
-    fn own_card(&self) -> Option<wire::PublicKey> {
+    fn own_card(&self) -> Option<wire::WirePublicKey> {
         Some(self.card)
     }
 
@@ -242,11 +244,15 @@ impl DirectHost for ScriptedMemberHost {
         false
     }
 
-    fn receive_message(&self, _sender: wire::PublicKey, _message: Message) -> bool {
+    fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
         false
     }
 
-    fn receive_introduce(&self, _sender: wire::PublicKey, _introduce: Introduce) -> IntroduceAck {
+    fn receive_introduce(
+        &self,
+        _sender: wire::WirePublicKey,
+        _introduce: Introduce,
+    ) -> IntroduceAck {
         IntroduceAck {
             v: Version::CURRENT,
             handle: Some(self.handle.clone()),

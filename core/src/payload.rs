@@ -101,7 +101,7 @@ macro_rules! on_each_payload_variant {
 }
 
 /// The kind and the signer a payload names for itself.
-fn signer_of(payload: &Payload) -> (SignedPayloadKind, wire::PublicKey) {
+fn signer_of(payload: &Payload) -> (SignedPayloadKind, wire::WirePublicKey) {
     let facts = payload.facts();
     (facts.kind, facts.signer)
 }
@@ -117,7 +117,7 @@ pub enum PayloadStamp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PayloadFacts {
     pub kind: SignedPayloadKind,
-    pub signer: wire::PublicKey,
+    pub signer: wire::WirePublicKey,
     pub stamp: PayloadStamp,
 }
 
@@ -666,7 +666,7 @@ pub(crate) mod tests {
     use crate::test_waits::secret_key;
     use crate::wire::{
         Addr, Departure, Infrastructure, Introduce, IntroduceAck, Message, MessageAck, Presence,
-        PresenceRequest, Probe, ProbeAck, RelayUrl, Unreachable, Version,
+        PresenceRequest, Probe, ProbeAck, Unreachable, Version, WireRelayUrl,
     };
     use std::num::{NonZeroU32, NonZeroU64};
 
@@ -707,8 +707,8 @@ pub(crate) mod tests {
         NetworkKeys::derive(&OTHER_NETWORK_SECRET)
     }
 
-    fn public_bytes(seed: u8) -> wire::PublicKey {
-        wire::PublicKey::from(secret_key(seed).public())
+    fn public_bytes(seed: u8) -> wire::WirePublicKey {
+        wire::WirePublicKey::from(secret_key(seed).public())
     }
 
     fn unsealed_departure(card_seed: u8) -> Payload {
@@ -916,7 +916,7 @@ pub(crate) mod tests {
         Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
             host: public_bytes(HOST_SEED),
-            relay: RelayUrl::try_from(relay.to_owned()).unwrap(),
+            relay: WireRelayUrl::try_from(relay.to_owned()).unwrap(),
             addr: Addr::from_endpoint_report(
                 addr_relays.iter().map(|url| (*url).to_owned()),
                 std::iter::empty(),
@@ -1582,7 +1582,7 @@ pub(crate) mod tests {
     #[test]
     fn spec_3_4_payload_whose_signer_key_is_off_the_curve_is_dropped() {
         let off_the_curve = (0..=u8::MAX)
-            .map(|byte| wire::PublicKey::from_bytes([byte; KEY_LEN]))
+            .map(|byte| wire::WirePublicKey::from_bytes([byte; KEY_LEN]))
             .find(|bytes| PublicKey::from_bytes(bytes.as_bytes()).is_err())
             .unwrap();
         let Payload::Departure(departure) = unsealed_departure(REPORTED_CARD_SEED) else {

@@ -86,7 +86,7 @@ impl Node {
     }
 
     /// The Message that carries the body to the recipient under a fresh id stamped with its send time.
-    fn message_for(&self, recipient: wire::PublicKey, body: &str) -> Message {
+    fn message_for(&self, recipient: wire::WirePublicKey, body: &str) -> Message {
         let sent_at = self.state.now_ms();
         Message {
             v: Version::CURRENT,
@@ -113,7 +113,7 @@ impl Node {
     /// Writes the message to the recipient and waits for its ack, dropping the held connection and recording the contact on any failure.
     async fn deliver(
         &self,
-        recipient: wire::PublicKey,
+        recipient: wire::WirePublicKey,
         message: Message,
     ) -> Result<Delivery, ErrorCode> {
         let target = endpoint_id(&recipient).ok_or(ErrorCode::Unreachable)?;
@@ -148,7 +148,7 @@ fn delivery_of(ack: &MessageAck, id: MessageId) -> Result<Delivery, ErrorCode> {
 }
 
 /// The cards of the peers whose effective handle is `to`, whatever their status.
-fn cards_named(peers: &[Peer], to: &str) -> Vec<wire::PublicKey> {
+fn cards_named(peers: &[Peer], to: &str) -> Vec<wire::WirePublicKey> {
     peers
         .iter()
         .filter(|peer| peer.effective_handle.as_str() == to)
@@ -157,7 +157,7 @@ fn cards_named(peers: &[Peer], to: &str) -> Vec<wire::PublicKey> {
 }
 
 /// The one card of the matches, or `unknown_handle` for none and `ambiguous_handle` naming each card for several.
-fn only_card(matches: &[wire::PublicKey]) -> Result<wire::PublicKey, ErrorCode> {
+fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKey, ErrorCode> {
     match matches {
         [] => Err(ErrorCode::UnknownHandle),
         [card] => Ok(*card),
@@ -273,7 +273,7 @@ mod tests {
     }
 
     struct ScriptedHost {
-        own_card: wire::PublicKey,
+        own_card: wire::WirePublicKey,
         addr: Addr,
         phase: PeerPhase,
         introduced_as: Option<&'static str>,
@@ -292,7 +292,7 @@ mod tests {
             self.phase == PeerPhase::Stopping
         }
 
-        fn own_card(&self) -> Option<wire::PublicKey> {
+        fn own_card(&self) -> Option<wire::WirePublicKey> {
             Some(self.own_card)
         }
 
@@ -300,13 +300,13 @@ mod tests {
             false
         }
 
-        fn receive_message(&self, _sender: wire::PublicKey, _message: Message) -> bool {
+        fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
             false
         }
 
         fn receive_introduce(
             &self,
-            _sender: wire::PublicKey,
+            _sender: wire::WirePublicKey,
             _introduce: Introduce,
         ) -> IntroduceAck {
             IntroduceAck {
@@ -1000,11 +1000,11 @@ mod tests {
         drop(scratch);
     }
 
-    fn cards_seeded_by_index(count: usize) -> Vec<wire::PublicKey> {
+    fn cards_seeded_by_index(count: usize) -> Vec<wire::WirePublicKey> {
         (FIRST_MATCH_SEED..=u8::MAX).take(count).map(card).collect()
     }
 
-    fn rendered(card: &wire::PublicKey) -> String {
+    fn rendered(card: &wire::WirePublicKey) -> String {
         render_public_key(&endpoint_id(card).unwrap())
     }
 

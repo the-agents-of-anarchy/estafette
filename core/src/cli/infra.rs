@@ -130,7 +130,7 @@ impl InfrastructureCommand {
 pub struct RelayDomain {
     name: String,
     url: RelayUrl,
-    wire_url: wire::RelayUrl,
+    wire_url: wire::WireRelayUrl,
 }
 
 /// A domain name refused because it is not the whole host of its relay URL or that URL is over the wire's limit.
@@ -450,7 +450,8 @@ fn parse_relay_domain(text: &str) -> Result<RelayDomain, RelayDomainRefused> {
     if url.domain() != Some(text) {
         return Err(RelayDomainRefused);
     }
-    let wire_url = wire::RelayUrl::try_from(written).map_err(|_over_limit| RelayDomainRefused)?;
+    let wire_url =
+        wire::WireRelayUrl::try_from(written).map_err(|_over_limit| RelayDomainRefused)?;
     Ok(RelayDomain {
         name: text.to_owned(),
         url,
@@ -477,7 +478,7 @@ impl HostFiles {
 /// Reads the network, the host key and the certificate, printing the host address line once the key is known and before the certificate is read.
 fn read_host_files(
     network: &Handle,
-    relay: &wire::RelayUrl,
+    relay: &wire::WireRelayUrl,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: FillFromSecureSource,
@@ -567,12 +568,12 @@ fn create_host_key(
 /// Writes the host address line of the host's node id and relay.
 fn print_host_line(
     host: &iroh::PublicKey,
-    relay: &wire::RelayUrl,
+    relay: &wire::WireRelayUrl,
     result: &mut impl Write,
 ) -> Result<(), Failure> {
     let line = render_host_line(&HostAddr {
         v: Version::CURRENT,
-        id: wire::PublicKey::from(*host),
+        id: wire::WirePublicKey::from(*host),
         relay: relay.clone(),
     })
     .map_err(Failure::HostLine)?;
@@ -665,7 +666,7 @@ fn relay_site(bind_address: IpAddr, domain: &str, certificate_cache: PathBuf) ->
 #[derive(Clone)]
 struct HostAnswers {
     endpoint: BoundEndpoint,
-    relay: wire::RelayUrl,
+    relay: wire::WireRelayUrl,
 }
 
 impl HostAnswers {
@@ -683,7 +684,7 @@ impl DirectHost for HostAnswers {
         false
     }
 
-    fn own_card(&self) -> Option<wire::PublicKey> {
+    fn own_card(&self) -> Option<wire::WirePublicKey> {
         None
     }
 
@@ -691,13 +692,13 @@ impl DirectHost for HostAnswers {
         false
     }
 
-    fn receive_message(&self, _sender: wire::PublicKey, _message: Message) -> bool {
+    fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
         false
     }
 
     fn receive_introduce(
         &self,
-        _sender: wire::PublicKey,
+        _sender: wire::WirePublicKey,
         _introduce: wire::Introduce,
     ) -> IntroduceAck {
         IntroduceAck {
@@ -739,15 +740,15 @@ struct BootstrapNode {
 
 impl BootstrapNode {
     /// This host's node id in wire form.
-    fn host(&self) -> wire::PublicKey {
-        wire::PublicKey::from(self.key.public())
+    fn host(&self) -> wire::WirePublicKey {
+        wire::WirePublicKey::from(self.key.public())
     }
 
     /// Serves the direct protocol and gossip on the endpoint and joins the topic through the other hosts, or alone.
     async fn start(
         files: HostFiles,
         endpoint: NodeEndpoint,
-        relay: wire::RelayUrl,
+        relay: wire::WireRelayUrl,
         clock: Clock,
         monotonic: MonotonicClock,
         report: RunRecord,
@@ -1113,7 +1114,7 @@ mod tests {
         }
 
         fn saved_host(&self, host_seed: u8) -> Option<Host> {
-            let id = crate::wire::PublicKey::from(secret_key(host_seed).public());
+            let id = crate::wire::WirePublicKey::from(secret_key(host_seed).public());
             NetworkConfig::load(&self.config_file())
                 .unwrap()
                 .hosts
@@ -1292,8 +1293,8 @@ mod tests {
     fn spec_host_line(seed: u8) -> String {
         let host = HostAddr {
             v: Version::CURRENT,
-            id: wire::PublicKey::from(secret_key(seed).public()),
-            relay: wire::RelayUrl::try_from(SPEC_RELAY_URL.to_owned()).unwrap(),
+            id: wire::WirePublicKey::from(secret_key(seed).public()),
+            relay: wire::WireRelayUrl::try_from(SPEC_RELAY_URL.to_owned()).unwrap(),
         };
         format!("{}\n", render_host_line(&host).unwrap())
     }
@@ -1496,7 +1497,7 @@ mod tests {
         for record in [first, second] {
             assert_eq!(
                 record.host,
-                wire::PublicKey::from(secret_key(HOST_SEED).public())
+                wire::WirePublicKey::from(secret_key(HOST_SEED).public())
             );
             assert_eq!(record.relay.as_str(), SPEC_RELAY_URL);
             assert_eq!(
@@ -1504,7 +1505,7 @@ mod tests {
                     .addr
                     .relays()
                     .iter()
-                    .map(wire::RelayUrl::as_str)
+                    .map(wire::WireRelayUrl::as_str)
                     .collect::<Vec<_>>(),
                 vec![SPEC_RELAY_URL]
             );
@@ -1919,7 +1920,7 @@ mod tests {
                 &secret_key(PEER_SEED),
                 Payload::PresenceRequest(wire::PresenceRequest {
                     v: Version::CURRENT,
-                    requester: wire::PublicKey::from(secret_key(PEER_SEED).public()),
+                    requester: wire::WirePublicKey::from(secret_key(PEER_SEED).public()),
                     seq,
                     mac: ZERO_MAC,
                     sig: ZERO_SIGNATURE,
@@ -2184,7 +2185,7 @@ mod tests {
         outcome.unwrap();
     }
 
-    fn message_to(card: wire::PublicKey) -> Message {
+    fn message_to(card: wire::WirePublicKey) -> Message {
         Message {
             v: Version::CURRENT,
             id: MESSAGE_ID,
@@ -2232,12 +2233,12 @@ mod tests {
                     crate::net::direct::tests::unrecorded_register(),
                 );
                 let to_host = client
-                    .send_message(host.id(), message_to(wire::PublicKey::from(host.id())))
+                    .send_message(host.id(), message_to(wire::WirePublicKey::from(host.id())))
                     .await;
                 let to_peer_card = client
                     .send_message(
                         host.id(),
-                        message_to(wire::PublicKey::from(secret_key(PEER_SEED).public())),
+                        message_to(wire::WirePublicKey::from(secret_key(PEER_SEED).public())),
                     )
                     .await;
                 let probed = client.probe(host.id(), PROBE_NONCE).await;
@@ -2264,7 +2265,7 @@ mod tests {
                 .addr
                 .relays()
                 .iter()
-                .map(wire::RelayUrl::as_str)
+                .map(wire::WireRelayUrl::as_str)
                 .collect::<Vec<_>>(),
             vec![SPEC_RELAY_URL]
         );
@@ -2272,7 +2273,7 @@ mod tests {
 
     fn configured_host(seed: u8, relay: &str) -> Host {
         Host {
-            id: crate::wire::PublicKey::from(secret_key(seed).public()),
+            id: crate::wire::WirePublicKey::from(secret_key(seed).public()),
             relay: relay.to_owned(),
             ts: None,
             origin: HostOrigin::Configured,
@@ -2504,8 +2505,8 @@ mod tests {
     fn host_record(host_seed: u8, relay: &str, ts: u64) -> Payload {
         Payload::Infrastructure(Infrastructure {
             v: Version::CURRENT,
-            host: wire::PublicKey::from(secret_key(host_seed).public()),
-            relay: wire::RelayUrl::try_from(relay.to_owned()).unwrap(),
+            host: wire::WirePublicKey::from(secret_key(host_seed).public()),
+            relay: wire::WireRelayUrl::try_from(relay.to_owned()).unwrap(),
             addr: Addr::from_endpoint_report([relay.to_owned()], []),
             ts,
             cert: spec_certificate_bytes(host_seed),
@@ -2588,7 +2589,7 @@ mod tests {
     fn peer_presence_at(seq: u64) -> Payload {
         Payload::Presence(wire::Presence {
             v: Version::CURRENT,
-            card: wire::PublicKey::from(secret_key(PEER_SEED).public()),
+            card: wire::WirePublicKey::from(secret_key(PEER_SEED).public()),
             handle: PEER_HANDLE.to_owned(),
             public: PEER_PUBLIC.to_vec(),
             attached: true,

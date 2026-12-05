@@ -61,18 +61,18 @@ pub trait DirectHost: Send + Sync + 'static {
     fn is_stopping(&self) -> bool;
 
     /// The card public key of this process, or none for a node that holds no card and so refuses every Message.
-    fn own_card(&self) -> Option<wire::PublicKey>;
+    fn own_card(&self) -> Option<wire::WirePublicKey>;
 
     /// Whether an inbox client is attached to this process.
     fn is_attached(&self) -> bool;
 
     /// Applies the Message rows of spec 3.8 to the sender, enqueues the validated message in the inbox, and returns whether an inbox client was attached as it was enqueued.
-    fn receive_message(&self, sender: wire::PublicKey, message: Message) -> bool;
+    fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool;
 
     /// Applies the Introduce rows of spec 3.8 to the sender and answers with this node's own introduction.
     fn receive_introduce(
         &self,
-        sender: wire::PublicKey,
+        sender: wire::WirePublicKey,
         introduce: wire::Introduce,
     ) -> IntroduceAck;
 }
@@ -80,7 +80,7 @@ pub trait DirectHost: Send + Sync + 'static {
 /// Every connection the endpoint's gate let through and has not seen close, of any protocol, dialed or accepted, by the card at its other end, how many Introduce answers to each card its peer has yet to acknowledge, and the monotonic clock that times their silence, the gate timeout, the server's read timeout and each request.
 #[derive(Clone)]
 pub struct HeldConnections {
-    held: Arc<Mutex<HashMap<wire::PublicKey, CardConnections>>>,
+    held: Arc<Mutex<HashMap<wire::WirePublicKey, CardConnections>>>,
     introduce_answers_in_flight: IntroduceAnswersInFlight,
     monotonic: MonotonicClock,
     transport: TransportRecord,
@@ -124,17 +124,17 @@ impl HeldConnections {
     }
 
     /// Closes every connection to or from the card, of any protocol, whose process no longer runs, and every other while iroh stays on that process's path, so the endpoint forgets the path it held to that process (spec 3.8, address lookup).
-    pub(crate) fn close_silent_of(&self, card: wire::PublicKey) {
+    pub(crate) fn close_silent_of(&self, card: wire::WirePublicKey) {
         self.close_silent_of_sparing(card, None);
     }
 
     /// Closes every connection to or from the card whose process no longer runs, and every other while iroh stays on that process's path, but the one an Introduce arrived on (spec 3.8, address lookup).
-    fn close_silent_others_of(&self, card: wire::PublicKey, arrived_on: &Connection) {
+    fn close_silent_others_of(&self, card: wire::WirePublicKey, arrived_on: &Connection) {
         self.close_silent_of_sparing(card, Some(ConnectionId::of(arrived_on)));
     }
 
     /// Closes the card's connections that keep iroh on a gone process's path once its peer has acknowledged every Introduce answer to the card, so a dial to the card that follows reaches its live process (spec 3.8, address lookup).
-    async fn close_gone_path_of(&self, card: wire::PublicKey) {
+    async fn close_gone_path_of(&self, card: wire::WirePublicKey) {
         let left_on_a_gone_path = self
             .held()
             .get(&card)
@@ -147,7 +147,7 @@ impl HeldConnections {
     }
 
     /// Closes every connection to or from the card that has heard nothing from its peer for as long as a gone process is silent, but the spared one, and then, when this pass or an earlier one found a gone process and none left reports a path iroh selected, every other but the spared one too.
-    fn close_silent_of_sparing(&self, card: wire::PublicKey, spared: Option<ConnectionId>) {
+    fn close_silent_of_sparing(&self, card: wire::WirePublicKey, spared: Option<ConnectionId>) {
         let now = self.monotonic.now();
         let superseded = self
             .held()
@@ -183,7 +183,7 @@ impl HeldConnections {
 
     /// Holds a connection the gate just let through and follows what it hears until it closes, keeping it no more alive than its users do.
     pub(crate) fn hold(&self, connection: &Connection) {
-        let card = wire::PublicKey::from(connection.remote_id());
+        let card = wire::WirePublicKey::from(connection.remote_id());
         let connection_id = ConnectionId::of(connection);
         let weak = connection.weak_handle();
         let closed = weak.closed();
@@ -211,7 +211,7 @@ impl HeldConnections {
     }
 
     /// Adds the connection under its card, forgetting every card left with no connection and not marked as left on a gone path.
-    fn add(&self, card: wire::PublicKey, held_connection: HeldConnection) {
+    fn add(&self, card: wire::WirePublicKey, held_connection: HeldConnection) {
         let mut held = self.held();
         held.retain(|_, of_card| !of_card.connections.is_empty() || of_card.left_on_a_gone_path);
         held.entry(card)
@@ -223,7 +223,7 @@ impl HeldConnections {
     /// Reads what the connection to or from the card has heard each time the clock reads one hearing sample interval past its last reading, the hold's first, and records each change of its paths, a change already reported before the close included, until it closes, then records the close and forgets it.
     async fn follow_hearing(
         self,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         connection_id: ConnectionId,
         connection: WeakConnectionHandle,
         closed: impl Future<Output = Option<Closed>>,
@@ -321,7 +321,7 @@ impl HeldConnections {
     /// Takes `now` as the last time the connection to or from the card heard from its peer, when it received a datagram since its last reading.
     fn note_hearing(
         &self,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         connection_id: ConnectionId,
         connection: &WeakConnectionHandle,
         now: Instant,
@@ -343,7 +343,7 @@ impl HeldConnections {
     }
 
     /// Forgets a connection to or from the card that has closed.
-    fn forget(&self, card: wire::PublicKey, connection_id: ConnectionId) {
+    fn forget(&self, card: wire::WirePublicKey, connection_id: ConnectionId) {
         if let Some(of_card) = self.held().get_mut(&card) {
             of_card
                 .connections
@@ -352,7 +352,7 @@ impl HeldConnections {
     }
 
     /// The register, locked for one change.
-    fn held(&self) -> MutexGuard<'_, HashMap<wire::PublicKey, CardConnections>> {
+    fn held(&self) -> MutexGuard<'_, HashMap<wire::WirePublicKey, CardConnections>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -405,11 +405,11 @@ impl HeldConnection {
 
 /// How many Introduce answers to each card its peer has yet to acknowledge, a card absent once none is.
 #[derive(Clone, Default)]
-struct IntroduceAnswersInFlight(watch::Sender<HashMap<wire::PublicKey, NonZeroUsize>>);
+struct IntroduceAnswersInFlight(watch::Sender<HashMap<wire::WirePublicKey, NonZeroUsize>>);
 
 impl IntroduceAnswersInFlight {
     /// Counts an Introduce answer to the card in flight until the returned guard is dropped.
-    fn count(&self, card: wire::PublicKey) -> IntroduceAnswerInFlight {
+    fn count(&self, card: wire::WirePublicKey) -> IntroduceAnswerInFlight {
         self.0.send_modify(|in_flight| {
             in_flight
                 .entry(card)
@@ -423,7 +423,7 @@ impl IntroduceAnswersInFlight {
     }
 
     /// Waits until no Introduce answer to the card is in flight.
-    async fn settled(&self, card: wire::PublicKey) {
+    async fn settled(&self, card: wire::WirePublicKey) {
         let mut in_flight = self.0.subscribe();
         drop(
             in_flight
@@ -433,7 +433,7 @@ impl IntroduceAnswersInFlight {
     }
 
     /// Takes one Introduce answer to the card out of flight, leaving the card absent once none is in flight.
-    fn take_one_out_of_flight(&self, card: wire::PublicKey) {
+    fn take_one_out_of_flight(&self, card: wire::WirePublicKey) {
         self.0.send_modify(|in_flight| {
             if let Entry::Occupied(mut answers) = in_flight.entry(card) {
                 match NonZeroUsize::new(answers.get().get().saturating_sub(1)) {
@@ -452,7 +452,7 @@ impl IntroduceAnswersInFlight {
 /// An Introduce answer to the card counted in flight until this is dropped.
 struct IntroduceAnswerInFlight {
     in_flight: IntroduceAnswersInFlight,
-    card: wire::PublicKey,
+    card: wire::WirePublicKey,
 }
 
 impl IntroduceAnswerInFlight {
@@ -766,7 +766,7 @@ impl<H> fmt::Debug for DirectServer<H> {
 
 impl<H: DirectHost> ProtocolHandler for DirectServer<H> {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let sender = wire::PublicKey::from(connection.remote_id());
+        let sender = wire::WirePublicKey::from(connection.remote_id());
         while let Ok((send, recv)) = connection.accept_bi().await {
             let shared = Arc::clone(&self.shared);
             let arrived_on = connection.clone();
@@ -821,7 +821,7 @@ impl<H: DirectHost> ServerState<H> {
     /// Answers the one request on the stream, or resets the stream when no answer is due, and records the request served with how it ended.
     async fn serve_stream(
         &self,
-        sender: wire::PublicKey,
+        sender: wire::WirePublicKey,
         arrived_on: &Connection,
         mut send: SendStream,
         recv: RecvStream,
@@ -867,7 +867,7 @@ impl<H: DirectHost> ServerState<H> {
     /// Reads and opens the request, writes the response and finishes the send side, keeping an Introduce's answer counted in flight until its peer acknowledges it, and says which request it was and how the stream ended once it opened, or how the stream ended before.
     async fn answer_stream(
         &self,
-        sender: wire::PublicKey,
+        sender: wire::WirePublicKey,
         arrived_on: &Connection,
         send: &mut SendStream,
         mut recv: RecvStream,
@@ -924,7 +924,7 @@ impl<H: DirectHost> ServerState<H> {
     /// The response to a validated request, or none while the process is stopping and the request is a Probe or an Introduce, or for an Introduce the node would drop, before any connection of its sender is closed.
     fn answer(
         &self,
-        sender: wire::PublicKey,
+        sender: wire::WirePublicKey,
         arrived_on: &Connection,
         request: Request,
     ) -> Result<Response, StreamEnd> {
@@ -965,7 +965,7 @@ impl<H: DirectHost> ServerState<H> {
     }
 
     /// Queues the message when it is acceptable and acknowledges it, accepted or with the reason it was not, carrying the attached state the queueing read.
-    fn answer_message(&self, sender: wire::PublicKey, message: Message) -> MessageAck {
+    fn answer_message(&self, sender: wire::WirePublicKey, message: Message) -> MessageAck {
         let id = message.id;
         let rejection = judge_message(self.host.own_card(), self.host.is_stopping(), &message);
         let attached = match rejection {
@@ -984,7 +984,7 @@ impl<H: DirectHost> ServerState<H> {
 
 /// The error code a received Message is rejected with by the checks of spec 3.6 steps 3 and 4, or by the node's drop of a Message whose announced handle does not match (spec 3.1), or none when it is acceptable.
 fn judge_message(
-    own_card: Option<wire::PublicKey>,
+    own_card: Option<wire::WirePublicKey>,
     is_stopping: bool,
     message: &Message,
 ) -> Option<ErrorCode> {
@@ -1248,7 +1248,7 @@ impl DirectClient {
             return Ok((connection.clone(), ConnectionSource::Held));
         }
         self.register
-            .close_gone_path_of(wire::PublicKey::from(to))
+            .close_gone_path_of(wire::WirePublicKey::from(to))
             .await;
         let dialed = self
             .endpoint()
@@ -1366,22 +1366,22 @@ pub(crate) mod tests {
         NetworkKeys::derive(&NetworkSecret::from_bytes(NETWORK_SECRET))
     }
 
-    fn card_of(seed: u8) -> wire::PublicKey {
-        wire::PublicKey::from(SecretKey::from_bytes(&[seed; KEY_LEN]).public())
+    fn card_of(seed: u8) -> wire::WirePublicKey {
+        wire::WirePublicKey::from(SecretKey::from_bytes(&[seed; KEY_LEN]).public())
     }
 
     #[derive(Clone)]
     struct RecordingHost {
-        own_card: Option<wire::PublicKey>,
+        own_card: Option<wire::WirePublicKey>,
         attached: Arc<AtomicBool>,
         detaches_on_delivery: bool,
         stopping: Arc<AtomicBool>,
-        received: Arc<Mutex<Vec<(wire::PublicKey, Message)>>>,
-        introduced: Arc<Mutex<Vec<(wire::PublicKey, wire::Introduce)>>>,
+        received: Arc<Mutex<Vec<(wire::WirePublicKey, Message)>>>,
+        introduced: Arc<Mutex<Vec<(wire::WirePublicKey, wire::Introduce)>>>,
     }
 
     impl RecordingHost {
-        fn with_card(own_card: wire::PublicKey) -> Self {
+        fn with_card(own_card: wire::WirePublicKey) -> Self {
             Self::holding(Some(own_card))
         }
 
@@ -1389,7 +1389,7 @@ pub(crate) mod tests {
             Self::holding(None)
         }
 
-        fn holding(own_card: Option<wire::PublicKey>) -> Self {
+        fn holding(own_card: Option<wire::WirePublicKey>) -> Self {
             Self {
                 own_card,
                 attached: Arc::new(AtomicBool::new(false)),
@@ -1400,7 +1400,7 @@ pub(crate) mod tests {
             }
         }
 
-        fn received(&self) -> Vec<(wire::PublicKey, Message)> {
+        fn received(&self) -> Vec<(wire::WirePublicKey, Message)> {
             self.received.lock().unwrap().clone()
         }
     }
@@ -1410,7 +1410,7 @@ pub(crate) mod tests {
             self.stopping.load(Ordering::SeqCst)
         }
 
-        fn own_card(&self) -> Option<wire::PublicKey> {
+        fn own_card(&self) -> Option<wire::WirePublicKey> {
             self.own_card
         }
 
@@ -1418,7 +1418,7 @@ pub(crate) mod tests {
             self.attached.load(Ordering::SeqCst)
         }
 
-        fn receive_message(&self, sender: wire::PublicKey, message: Message) -> bool {
+        fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool {
             self.received.lock().unwrap().push((sender, message));
             let attached_at_delivery = self.is_attached();
             if self.detaches_on_delivery {
@@ -1429,7 +1429,7 @@ pub(crate) mod tests {
 
         fn receive_introduce(
             &self,
-            sender: wire::PublicKey,
+            sender: wire::WirePublicKey,
             introduce: wire::Introduce,
         ) -> IntroduceAck {
             self.introduced.lock().unwrap().push((sender, introduce));
@@ -1541,7 +1541,7 @@ pub(crate) mod tests {
         Rig { host, link }
     }
 
-    fn message_to(card: wire::PublicKey, body: &str) -> Message {
+    fn message_to(card: wire::WirePublicKey, body: &str) -> Message {
         Message {
             v: Version::CURRENT,
             id: MESSAGE_ID,
@@ -2131,7 +2131,7 @@ pub(crate) mod tests {
     }
 
     /// How many connections from the card the endpoint's register holds, whether or not any is still alive.
-    fn connections_held_from(endpoint: &NodeEndpoint, card: wire::PublicKey) -> usize {
+    fn connections_held_from(endpoint: &NodeEndpoint, card: wire::WirePublicKey) -> usize {
         endpoint
             .held_connections()
             .held()
@@ -2141,7 +2141,7 @@ pub(crate) mod tests {
 
     fn connections_held_open_from(
         endpoint: &NodeEndpoint,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
     ) -> Vec<Connection> {
         endpoint
             .held_connections()
@@ -2636,7 +2636,7 @@ pub(crate) mod tests {
     /// A host that holds its card and takes `SERVER_HANDLING_MS` on the shared clock to receive each message.
     #[derive(Clone)]
     struct SlowHost {
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         clock: StandingClock,
     }
 
@@ -2645,7 +2645,7 @@ pub(crate) mod tests {
             false
         }
 
-        fn own_card(&self) -> Option<wire::PublicKey> {
+        fn own_card(&self) -> Option<wire::WirePublicKey> {
             Some(self.card)
         }
 
@@ -2653,7 +2653,7 @@ pub(crate) mod tests {
             false
         }
 
-        fn receive_message(&self, _sender: wire::PublicKey, _message: Message) -> bool {
+        fn receive_message(&self, _sender: wire::WirePublicKey, _message: Message) -> bool {
             self.clock
                 .move_forward(Duration::from_millis(SERVER_HANDLING_MS));
             false
@@ -2661,7 +2661,7 @@ pub(crate) mod tests {
 
         fn receive_introduce(
             &self,
-            _sender: wire::PublicKey,
+            _sender: wire::WirePublicKey,
             _introduce: wire::Introduce,
         ) -> IntroduceAck {
             own_introduction(false)
@@ -3112,7 +3112,7 @@ pub(crate) mod tests {
     /// The count of datagrams the one connection to or from the card has received and the count the register last heard on it, or none while the register holds no live such connection.
     fn datagrams_received_and_heard(
         register: &HeldConnections,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
     ) -> Option<(u64, u64)> {
         register
             .held()
@@ -3133,7 +3133,7 @@ pub(crate) mod tests {
     /// When the register last heard from the peer on its one connection to or from the card, or none while it holds no such connection.
     fn last_heard_on_the_one_of(
         register: &HeldConnections,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
     ) -> Option<tokio::time::Instant> {
         register
             .held()
@@ -3146,7 +3146,7 @@ pub(crate) mod tests {
     /// Waits until the peer's datagram count at the register's one connection to the card passes the count it last heard, failing by the hearing sample's number when none passes within the step's wait.
     async fn a_datagram_from_the_peer_is_past_the_heard_count(
         register: &HeldConnections,
-        peer: wire::PublicKey,
+        peer: wire::WirePublicKey,
         step: u32,
     ) {
         let awaited = format!(
@@ -3163,7 +3163,7 @@ pub(crate) mod tests {
     /// Waits until the register last heard from the peer at the clock's reading, failing by the hearing sample's number when no hearing is noted there within the step's wait.
     async fn the_hearing_is_noted_at_the_reading(
         register: &HeldConnections,
-        peer: wire::PublicKey,
+        peer: wire::WirePublicKey,
         reading: tokio::time::Instant,
         step: u32,
     ) {
@@ -3269,7 +3269,10 @@ pub(crate) mod tests {
     impl HeldConnections {
         /// The facts of each connection to or from the card the register holds, in the order held.
         #[must_use]
-        pub fn held_connection_facts_of(&self, card: wire::PublicKey) -> Vec<HeldConnectionFacts> {
+        pub fn held_connection_facts_of(
+            &self,
+            card: wire::WirePublicKey,
+        ) -> Vec<HeldConnectionFacts> {
             self.held()
                 .get(&card)
                 .into_iter()
@@ -3289,7 +3292,7 @@ pub(crate) mod tests {
     /// Whether each connection to or from the card the register holds reports a path iroh selected, in the order held.
     fn selected_path_reported_by_each_held_of(
         register: &HeldConnections,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
     ) -> Vec<bool> {
         register
             .held_connection_facts_of(card)
@@ -3301,7 +3304,7 @@ pub(crate) mod tests {
     /// Whether the register holds connections to or from the card and has heard from the peer on every one of them at or after the instant.
     fn every_held_of_heard_since(
         register: &HeldConnections,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         since: tokio::time::Instant,
     ) -> bool {
         register.held().get(&card).is_some_and(|of_card| {
@@ -3420,7 +3423,7 @@ pub(crate) mod tests {
     /// Moves the clock on one hearing sample interval at a time until the register has noted every datagram each connection to or from the card has received, so a silence read later starts at the last of them, failing by name when it has not within the wait.
     async fn wait_until_every_datagram_of_is_noted(
         register: &HeldConnections,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         clock: &StandingClock,
     ) {
         let noted = timeout(HEARING_NOTED_WAIT, async {
@@ -3445,7 +3448,7 @@ pub(crate) mod tests {
     /// Each path of each live connection to or from the card the register holds, with whether iroh selected it, in the order held.
     fn paths_of_each_held_of(
         register: &HeldConnections,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
     ) -> Vec<Vec<String>> {
         register
             .held()
@@ -3748,7 +3751,7 @@ pub(crate) mod tests {
     /// Whether the register holds the connection to or from the card on a path iroh selected.
     fn held_on_a_selected_path(
         register: &HeldConnections,
-        card: wire::PublicKey,
+        card: wire::WirePublicKey,
         connection: &Connection,
     ) -> bool {
         register.held().get(&card).is_some_and(|of_card| {
@@ -3760,7 +3763,11 @@ pub(crate) mod tests {
     }
 
     /// Takes the held connection as last heard from as long ago as a gone process is silent, as a connection of a live process that stalled reads.
-    fn stall_the_held(register: &HeldConnections, card: wire::PublicKey, connection: &Connection) {
+    fn stall_the_held(
+        register: &HeldConnections,
+        card: wire::WirePublicKey,
+        connection: &Connection,
+    ) {
         let stalled_since = tokio::time::Instant::now()
             .checked_sub(SILENCE_OF_A_GONE_PROCESS)
             .unwrap();
@@ -4219,7 +4226,7 @@ pub(crate) mod tests {
             self.recording.is_stopping()
         }
 
-        fn own_card(&self) -> Option<wire::PublicKey> {
+        fn own_card(&self) -> Option<wire::WirePublicKey> {
             self.recording.own_card()
         }
 
@@ -4227,13 +4234,13 @@ pub(crate) mod tests {
             self.recording.is_attached()
         }
 
-        fn receive_message(&self, sender: wire::PublicKey, message: Message) -> bool {
+        fn receive_message(&self, sender: wire::WirePublicKey, message: Message) -> bool {
             self.recording.receive_message(sender, message)
         }
 
         fn receive_introduce(
             &self,
-            sender: wire::PublicKey,
+            sender: wire::WirePublicKey,
             introduce: wire::Introduce,
         ) -> IntroduceAck {
             *self.reported_before_the_probe_is_polled.lock().unwrap() = Some(
