@@ -144,7 +144,8 @@ pub(crate) mod tests {
         HeldBackEnds, SMALL_QUEUE_LINES, effects_holding_back, small_queue_bounds, within_bound,
     };
     use super::*;
-    use crate::dirs::{DirectoryFilesystem, OperatingSystemFilesystem, TraceFileKind};
+    use crate::dirs::TraceFileKind;
+    use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::event::{ClaimFailure, InboxEvent, ProcessEvent};
     use crate::node::NodeError;
     use crate::seeded_draws::Draws;
@@ -200,12 +201,6 @@ pub(crate) mod tests {
         })
         .unwrap();
         (root, directory)
-    }
-
-    /// Creates a directory private to the user of this process on the operating system's files.
-    pub fn private_directory_creator_of_this_process() -> impl Fn(&Path) -> io::Result<()> {
-        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
-        move |path| filesystem.create_private_directory(path)
     }
 
     /// Clocks that always read `FROZEN_MONOTONIC_MS` and `wall_ms`.

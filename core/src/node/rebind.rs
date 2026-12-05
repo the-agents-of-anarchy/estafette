@@ -470,6 +470,7 @@ mod tests {
     use super::{MemberJoins, RebindSchedule, Rebinding, RelayProbe, relay_answers};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
+    use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
@@ -507,7 +508,6 @@ mod tests {
         KeptEvent, LOOPBACK_ANY_PORT, RecordedEvent, WaitMissed, events_kept, found_within,
         next_recorded, recorded_events, recorded_until, secret_key, wall_clock_ms,
     };
-    use crate::trace::tests::private_directory_creator_of_this_process;
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);

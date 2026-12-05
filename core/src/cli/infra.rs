@@ -970,8 +970,9 @@ mod tests {
     use crate::crypto::{
         NetworkKeys, NetworkSecret, render_host_certificate, sign_host_certificate,
     };
+    use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::dirs::{
-        CONFIG_HOME_VARIABLE, CardsDirectoryOverride, DATA_HOME_VARIABLE, DirectoryFilesystem,
+        CONFIG_HOME_VARIABLE, CardsDirectoryOverride, DATA_HOME_VARIABLE,
         OperatingSystemFilesystem, RUNTIME_DIRECTORY_VARIABLE,
     };
     use crate::inbox::socket::{InboxSocket, ProcessTable};
@@ -1067,13 +1068,6 @@ mod tests {
         directories: Directories,
     }
 
-    fn make_private_directory(directory: &Path) {
-        OperatingSystemFilesystem::of_this_process()
-            .unwrap()
-            .create_private_directory(directory)
-            .unwrap();
-    }
-
     impl Scratch {
         fn new(tag: &str) -> Self {
             let root = crate::this_process_directory::fresh_directory_of_this_process_in(
@@ -1103,7 +1097,7 @@ mod tests {
 
         fn configure_network_with(&self, hosts: Vec<Host>) {
             let path = self.config_file();
-            make_private_directory(path.parent().unwrap());
+            private_directory_creator_of_this_process()(path.parent().unwrap()).unwrap();
             NetworkConfig {
                 secret: data_encoding::HEXLOWER.encode(&NETWORK_SECRET),
                 owner: render_public_key(&secret_key(OWNER_SEED).public()),
@@ -1139,7 +1133,7 @@ mod tests {
 
         fn certify(&self, host_seed: u8) {
             let path = self.certificate_file();
-            make_private_directory(path.parent().unwrap());
+            private_directory_creator_of_this_process()(path.parent().unwrap()).unwrap();
             fs::write(path, certificate_line(OWNER_SEED, host_seed)).unwrap();
         }
 
@@ -1577,7 +1571,10 @@ mod tests {
                 crate::remove_scratch::remove_scratch(&scratch.certificate_file()).unwrap();
             }
             if let Some(certificate) = certificate {
-                make_private_directory(scratch.certificate_file().parent().unwrap());
+                private_directory_creator_of_this_process()(
+                    scratch.certificate_file().parent().unwrap(),
+                )
+                .unwrap();
                 fs::write(scratch.certificate_file(), certificate).unwrap();
             }
 
@@ -1657,7 +1654,7 @@ mod tests {
         let scratch = Scratch::new("loose-cache-first-start");
         scratch.configure_network();
         let cache = scratch.certificate_cache();
-        make_private_directory(cache.parent().unwrap());
+        private_directory_creator_of_this_process()(cache.parent().unwrap()).unwrap();
         fs::create_dir(&cache).unwrap();
         fs::set_permissions(&cache, fs::Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
         let seen = Seen::default();
@@ -1682,7 +1679,7 @@ mod tests {
         let scratch = Scratch::new("private-cache");
         scratch.configure_network();
         scratch.certify(HOST_SEED);
-        make_private_directory(&scratch.certificate_cache());
+        private_directory_creator_of_this_process()(&scratch.certificate_cache()).unwrap();
         let seen = Seen::default();
 
         let (_printed, outcome) = run_once(&scratch, HOST_SEED, &seen).await;
@@ -1797,7 +1794,7 @@ mod tests {
             .directories
             .infrastructure_last_record_timestamp_file(&NETWORK.parse().unwrap());
         fs::write(&counter_file, HELD_COUNTER).unwrap();
-        make_private_directory(&scratch.certificate_cache());
+        private_directory_creator_of_this_process()(&scratch.certificate_cache()).unwrap();
         let infrastructure_directory = counter_file.parent().unwrap().to_owned();
         fs::set_permissions(
             &infrastructure_directory,

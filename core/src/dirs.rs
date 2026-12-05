@@ -311,9 +311,11 @@ fn create_base_directory(
 #[cfg(test)]
 pub(crate) mod scratch {
     use super::{
-        CONFIG_HOME_VARIABLE, DATA_HOME_VARIABLE, PRODUCT_NAME, RUNTIME_DIRECTORY_VARIABLE,
+        CONFIG_HOME_VARIABLE, DATA_HOME_VARIABLE, DirectoryFilesystem, OperatingSystemFilesystem,
+        PRODUCT_NAME, RUNTIME_DIRECTORY_VARIABLE,
     };
     use std::ffi::OsString;
+    use std::io;
     use std::ops::Deref;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -354,6 +356,12 @@ pub(crate) mod scratch {
         )
         .unwrap();
         ScratchDirectory(directory)
+    }
+
+    /// Creates a directory private to the user of this process on the operating system's files.
+    pub fn private_directory_creator_of_this_process() -> impl Fn(&Path) -> io::Result<()> {
+        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
+        move |path| filesystem.create_private_directory(path)
     }
 
     /// The directory under a scratch root that the config base is named as, one letter long like each base, since an inbox socket's path beneath the runtime base must fit the system's socket path limit.
