@@ -559,7 +559,7 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
     use estafette::wire::{HostAddr, Version};
     use serde_json::Value;
 
-    use crate::events_lines::{KIND_FIELD, PRESENCE_KIND};
+    use crate::events_lines::{KIND_FIELD, PRESENCE_PAYLOAD_KIND};
     use crate::home_relays::{
         every_member_homed_at_the_kill_on, every_member_homed_on, live_host_record_accepted,
         raw_lines_of_running_member, raw_lines_once_stamped_past,
@@ -600,7 +600,7 @@ mod spec_3_15_test_28_addresses_on_the_live_network {
             .iter()
             .filter(|line| {
                 line.event == PAYLOAD_BROADCAST_EVENT
-                    && line.value(KIND_FIELD) == Some(&Value::from(PRESENCE_KIND))
+                    && line.value(KIND_FIELD) == Some(&Value::from(PRESENCE_PAYLOAD_KIND))
             })
             .map(|line| line.wall_ms)
             .max()?;
@@ -781,8 +781,8 @@ mod spec_3_15_two_members_through_the_live_host {
 
     use crate::events_lines::{
         ACKNOWLEDGED_OUTCOME, INTRODUCE_KIND, MESSAGE_FIELD, PAYLOAD_DROPPED_EVENT, PEER_FIELD,
-        PRESENCE_KIND, REQUEST_SENT_EVENT, is_accepted_payload_of, is_acknowledged_request_of_kind,
-        is_dropped_payload_of_seq, short_id_text,
+        PRESENCE_PAYLOAD_KIND, REQUEST_SENT_EVENT, is_accepted_payload_of,
+        is_acknowledged_request_of_kind, is_dropped_payload_of_seq, short_id_text,
     };
     use crate::forger::Forger;
     use crate::handles::{HANDLE_TAG_LETTERS, unique_handle};
@@ -898,12 +898,12 @@ mod spec_3_15_two_members_through_the_live_host {
     fn replay_dropped_by(member: &LabMember, signer: &SecretKey, seq: u64) {
         let signer_peer = short_id_text(signer);
         member.member.events().wait_until(
-            &format!("{PAYLOAD_DROPPED_EVENT} of the {PRESENCE_KIND} signed by {signer_peer} with seq {seq}"),
+            &format!("{PAYLOAD_DROPPED_EVENT} of the {PRESENCE_PAYLOAD_KIND} signed by {signer_peer} with seq {seq}"),
             PRESENCE_WAIT,
             |lines| {
                 lines
                     .iter()
-                    .any(|line| is_dropped_payload_of_seq(line, PRESENCE_KIND, &signer_peer, seq))
+                    .any(|line| is_dropped_payload_of_seq(line, PRESENCE_PAYLOAD_KIND, &signer_peer, seq))
                     .then_some(())
             },
         );
@@ -1061,7 +1061,7 @@ mod spec_3_15_two_members_through_the_live_host {
 
     /// Whether the events line records a Presence signed by the peer accepted.
     fn is_accepted_presence_of(line: &TraceLine, peer: &str) -> bool {
-        is_accepted_payload_of(line, PRESENCE_KIND, peer)
+        is_accepted_payload_of(line, PRESENCE_PAYLOAD_KIND, peer)
     }
 
     /// Waits until the member records an Introduce it sent to the peer acknowledged, requiring it within the introduce wait.
@@ -1540,7 +1540,7 @@ mod spec_3_15_two_members_through_the_live_host {
             .member
             .peer_within(&longest_handle, PRESENCE_WAIT, online);
         let arrived = witness.wait_for_received(
-            &format!("{PRESENCE_KIND} of the card of {longest_handle}"),
+            &format!("{PRESENCE_PAYLOAD_KIND} of the card of {longest_handle}"),
             PRESENCE_WAIT,
             |bytes| is_presence_of_card(bytes, card.id),
         );

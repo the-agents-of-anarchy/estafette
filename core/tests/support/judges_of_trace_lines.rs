@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 
 use crate::events_lines::{
     ACKNOWLEDGED_OUTCOME, INTRODUCE_KIND, KIND_FIELD, MESSAGE_FIELD, MESSAGE_KIND, OUTCOME_FIELD,
-    PAYLOAD_ACCEPTED_EVENT, PAYLOAD_DROPPED_EVENT, PEER_FIELD, PRESENCE_KIND, REQUEST_SENT_EVENT,
-    SEQ_FIELD, is_accepted_payload_of, is_acknowledged_request_of_kind, is_dropped_payload_of,
-    is_dropped_payload_of_seq, short_id_text,
+    PAYLOAD_ACCEPTED_EVENT, PAYLOAD_DROPPED_EVENT, PEER_FIELD, PRESENCE_PAYLOAD_KIND,
+    REQUEST_SENT_EVENT, SEQ_FIELD, is_accepted_payload_of, is_acknowledged_request_of_kind,
+    is_dropped_payload_of, is_dropped_payload_of_seq, short_id_text,
 };
 use crate::member_events::{COUNTERS_EVENT, MemberEvents};
 use crate::new_presence_window::{assert_acknowledged_promptly_after, new_presence_accepted};
@@ -73,25 +73,29 @@ fn observability_decision_6_a_dropped_payload_is_judged_by_its_event_kind_and_si
             |kind, peer: &str| built_line(PAYLOAD_DROPPED_EVENT, &payload_fields(kind, peer, seq));
 
         assert!(is_dropped_payload_of(
-            &dropped(PRESENCE_KIND, &peer),
-            PRESENCE_KIND,
+            &dropped(PRESENCE_PAYLOAD_KIND, &peer),
+            PRESENCE_PAYLOAD_KIND,
             &peer
         ));
         assert!(!is_dropped_payload_of(
             &dropped(DEPARTURE_KIND, &peer),
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             &peer
         ));
         assert!(!is_dropped_payload_of(
-            &dropped(PRESENCE_KIND, &other_peer),
-            PRESENCE_KIND,
+            &dropped(PRESENCE_PAYLOAD_KIND, &other_peer),
+            PRESENCE_PAYLOAD_KIND,
             &peer
         ));
         let accepted = built_line(
             PAYLOAD_ACCEPTED_EVENT,
-            &payload_fields(PRESENCE_KIND, &peer, seq),
+            &payload_fields(PRESENCE_PAYLOAD_KIND, &peer, seq),
         );
-        assert!(!is_dropped_payload_of(&accepted, PRESENCE_KIND, &peer));
+        assert!(!is_dropped_payload_of(
+            &accepted,
+            PRESENCE_PAYLOAD_KIND,
+            &peer
+        ));
     }
 }
 
@@ -104,25 +108,25 @@ fn observability_decision_6_a_dropped_payload_of_a_seq_is_that_one_payload_and_n
         let dropped = |seq| {
             built_line(
                 PAYLOAD_DROPPED_EVENT,
-                &payload_fields(PRESENCE_KIND, &peer, seq),
+                &payload_fields(PRESENCE_PAYLOAD_KIND, &peer, seq),
             )
         };
 
         assert!(is_dropped_payload_of_seq(
             &dropped(seq),
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             &peer,
             seq
         ));
         assert!(!is_dropped_payload_of_seq(
             &dropped(seq + 1),
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             &peer,
             seq
         ));
         assert!(!is_dropped_payload_of_seq(
             &dropped(seq - 1),
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             &peer,
             seq
         ));
@@ -139,25 +143,29 @@ fn observability_decision_6_an_accepted_payload_is_judged_by_its_event_kind_and_
         };
 
         assert!(is_accepted_payload_of(
-            &accepted(PRESENCE_KIND, &peer),
-            PRESENCE_KIND,
+            &accepted(PRESENCE_PAYLOAD_KIND, &peer),
+            PRESENCE_PAYLOAD_KIND,
             &peer
         ));
         assert!(!is_accepted_payload_of(
             &accepted(DEPARTURE_KIND, &peer),
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             &peer
         ));
         assert!(!is_accepted_payload_of(
-            &accepted(PRESENCE_KIND, &other_peer),
-            PRESENCE_KIND,
+            &accepted(PRESENCE_PAYLOAD_KIND, &other_peer),
+            PRESENCE_PAYLOAD_KIND,
             &peer
         ));
         let dropped = built_line(
             PAYLOAD_DROPPED_EVENT,
-            &payload_fields(PRESENCE_KIND, &peer, case),
+            &payload_fields(PRESENCE_PAYLOAD_KIND, &peer, case),
         );
-        assert!(!is_accepted_payload_of(&dropped, PRESENCE_KIND, &peer));
+        assert!(!is_accepted_payload_of(
+            &dropped,
+            PRESENCE_PAYLOAD_KIND,
+            &peer
+        ));
     }
 }
 
@@ -281,21 +289,21 @@ fn sender_lines_after_the_kill(card: &SecretKey, acknowledgements: &[String]) ->
         payload_line(
             PAYLOAD_ACCEPTED_EVENT,
             card,
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             (1_000, BEFORE_THE_KILL_MS),
             after_the_kill,
         ),
         payload_line(
             PAYLOAD_ACCEPTED_EVENT,
             &other_card,
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             (1_100, after_the_kill),
             after_the_kill,
         ),
         payload_line(
             PAYLOAD_ACCEPTED_EVENT,
             card,
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             (1_200, after_the_kill),
             KILLED_AT.0,
         ),
@@ -309,14 +317,14 @@ fn sender_lines_after_the_kill(card: &SecretKey, acknowledgements: &[String]) ->
         payload_line(
             PAYLOAD_DROPPED_EVENT,
             card,
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             (1_400, after_the_kill),
             after_the_kill,
         ),
         payload_line(
             PAYLOAD_ACCEPTED_EVENT,
             card,
-            PRESENCE_KIND,
+            PRESENCE_PAYLOAD_KIND,
             (NEW_PRESENCE_MONO_MS, NEW_PRESENCE_WALL_MS),
             NEW_PRESENCE_SEQ,
         ),

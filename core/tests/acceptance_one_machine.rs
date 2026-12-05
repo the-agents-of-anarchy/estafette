@@ -160,8 +160,8 @@ mod spec_3_15_restart_and_departure_on_one_machine {
 
     use crate::events_lines::{
         ACKNOWLEDGED_OUTCOME, HANDLE_FIELD, INTRODUCE_KIND, KIND_FIELD, MESSAGE_KIND,
-        OUTCOME_FIELD, PAYLOAD_ACCEPTED_EVENT, PEER_FIELD, PRESENCE_KIND, REQUEST_SENT_EVENT,
-        SEQ_FIELD, short_id_of_node,
+        OUTCOME_FIELD, PAYLOAD_ACCEPTED_EVENT, PEER_FIELD, PRESENCE_PAYLOAD_KIND,
+        REQUEST_SENT_EVENT, SEQ_FIELD, short_id_of_node,
     };
     use crate::local_network::{
         AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, CAROL_HANDLE, LocalNetwork, MetPair,
@@ -378,12 +378,12 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     #[track_caller]
     fn presence_applied(member: &Member, sent_ms: u64) {
         member.wait_until(
-            &format!("{LOOKUP_REPLACED_EVENT} for bob after its {PRESENCE_KIND} of seq {sent_ms} or later"),
+            &format!("{LOOKUP_REPLACED_EVENT} for bob after its {PRESENCE_PAYLOAD_KIND} of seq {sent_ms} or later"),
             PRESENCE_WAIT,
             |lines| {
                 let accepted = lines.iter().position(|line| {
                     line.event == PAYLOAD_ACCEPTED_EVENT
-                        && line.value(KIND_FIELD) == Some(&json!(PRESENCE_KIND))
+                        && line.value(KIND_FIELD) == Some(&json!(PRESENCE_PAYLOAD_KIND))
                         && line.value(HANDLE_FIELD) == Some(&json!(BOB_HANDLE))
                         && line.value(SEQ_FIELD).and_then(Value::as_u64) >= Some(sent_ms)
                 })?;
@@ -1563,7 +1563,8 @@ mod spec_3_15_with_one_member {
 
     use crate::MESSAGE_ID;
     use crate::events_lines::{
-        PAYLOAD_DROPPED_EVENT, PEER_FIELD, PRESENCE_KIND, is_dropped_payload_of_seq, short_id_text,
+        PAYLOAD_DROPPED_EVENT, PEER_FIELD, PRESENCE_PAYLOAD_KIND, is_dropped_payload_of_seq,
+        short_id_text,
     };
     use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork};
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments};
@@ -1901,12 +1902,12 @@ mod spec_3_15_with_one_member {
         amy.server_mut()
             .peer_within("honest", PRESENCE_WAIT, |_honest| true);
         amy.wait_until(
-            &format!("{PAYLOAD_DROPPED_EVENT} of the forged {PRESENCE_KIND} signed by {forger_peer} with seq {forged_seq}"),
+            &format!("{PAYLOAD_DROPPED_EVENT} of the forged {PRESENCE_PAYLOAD_KIND} signed by {forger_peer} with seq {forged_seq}"),
             PRESENCE_WAIT,
             |lines| {
                 lines
                     .iter()
-                    .any(|line| is_dropped_payload_of_seq(line, PRESENCE_KIND, &forger_peer, forged_seq))
+                    .any(|line| is_dropped_payload_of_seq(line, PRESENCE_PAYLOAD_KIND, &forger_peer, forged_seq))
                     .then_some(())
             },
         );
