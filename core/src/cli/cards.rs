@@ -12,7 +12,8 @@ use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
 use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
     CARD_EXTENSION, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY, CardsDirectoryOverride,
-    Directories, DirectoriesError, DirectoryFilesystem, KEY_EXTENSION, OperatingSystemFilesystem,
+    Directories, DirectoriesError, DirectoryFilesystem, FileTextReader, KEY_EXTENSION,
+    OperatingSystemFilesystem,
 };
 use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
@@ -147,23 +148,6 @@ pub trait CardRegistryReader: FileTextReader {
     ///
     /// Fails when the directory cannot be read; `NotFound` when it does not exist.
     fn read_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
-}
-
-/// The one read of a file as text, which the card registry and the network commands both extend.
-pub trait FileTextReader {
-    /// Returns the text of a file.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the file cannot be read as UTF-8 text.
-    fn read_text(&self, path: &Path) -> io::Result<String>;
-}
-
-impl FileTextReader for OperatingSystemFilesystem {
-    /// Reads the file with `fs::read_to_string`.
-    fn read_text(&self, path: &Path) -> io::Result<String> {
-        fs::read_to_string(path)
-    }
 }
 
 impl CardRegistryReader for OperatingSystemFilesystem {

@@ -16,8 +16,7 @@ use tokio::time::Instant;
 
 use crate::card::CardUnusable;
 use crate::cli::cards::{
-    CardFailure, CardsDirectoryArg, FileTextReader, NewCard, create_card_with_fresh_key,
-    judge_card_text,
+    CardFailure, CardsDirectoryArg, NewCard, create_card_with_fresh_key, judge_card_text,
 };
 use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
@@ -25,7 +24,7 @@ use crate::cli::network::NetworkFilesystem;
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::GateKey;
-use crate::dirs::{CardsDirectoryOverride, Directories};
+use crate::dirs::{CardsDirectoryOverride, Directories, FileTextReader};
 use crate::errors::ErrorCode;
 use crate::event::{Event, RunRecord, TransportEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};

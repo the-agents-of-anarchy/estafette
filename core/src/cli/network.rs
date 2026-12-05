@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use iroh::PublicKey;
 
-use crate::cli::cards::FileTextReader;
 use crate::config::{
     AcceptedValue, ConfigError, HOST_ID_FIELD, Host, HostOrigin, NetworkConfig, OWNER_FIELD,
     SECRET_FIELD,
@@ -14,7 +13,7 @@ use crate::config::{
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
-use crate::dirs::{Directories, DirectoryFilesystem, OperatingSystemFilesystem};
+use crate::dirs::{Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
 use crate::event::{ProcessEvent, write_run_record};
 use crate::handle::{Handle, HandleError};
 use crate::invite::{
