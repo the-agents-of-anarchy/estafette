@@ -181,6 +181,11 @@ mod tests {
     const MODES_OPEN_TO_GROUP_ALONE: [u32; 3] = [0o070, 0o750, 0o040];
     const MODES_OPEN_TO_OTHER_ALONE: [u32; 3] = [0o007, 0o705, 0o004];
     const MODES_CLOSED_TO_GROUP_AND_OTHER: [u32; 3] = [0o700, 0o500, 0o000];
+    const GROUP_AND_OTHER_BIT_COMBINATIONS: u32 = 0o100;
+
+    fn every_loose_directory_mode() -> impl Iterator<Item = u32> {
+        (1..GROUP_AND_OTHER_BIT_COMBINATIONS).map(|bits| OWNER_ONLY_DIRECTORY_MODE | bits)
+    }
 
     fn every_entry_around_the_user() -> impl Iterator<Item = EntryFacts> {
         ENTRY_KINDS.into_iter().flat_map(|kind| {
@@ -357,21 +362,25 @@ mod tests {
     #[test]
     fn private_directories_are_private_or_refused_a_mode_is_never_set_through_a_symbolic_link() {
         let directory = scratch_directory("mode-through-link");
-        let target = directory.join("target");
-        let named = directory.join("named");
-        fs::create_dir(&target).unwrap();
-        fs::set_permissions(&target, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
-        symlink(&target, &named).unwrap();
+        for loose_mode in every_loose_directory_mode() {
+            let target = directory.join(format!("target-{loose_mode:04o}"));
+            let named = directory.join(format!("named-{loose_mode:04o}"));
+            fs::create_dir(&target).unwrap();
+            fs::set_permissions(&target, Permissions::from_mode(loose_mode)).unwrap();
+            symlink(&target, &named).unwrap();
 
-        let failure =
-            make_directory_private_opened_by(this_user(), &named, |path: &Path| File::open(path))
-                .unwrap_err();
+            let failure = make_directory_private_opened_by(this_user(), &named, |path: &Path| {
+                File::open(path)
+            })
+            .unwrap_err();
 
-        assert_eq!(
-            refusal_inside(&failure).found,
-            DirectoryFinding::Untrusted(UntrustedEntry::SymbolicLink)
-        );
-        assert_eq!(mode_of(&target), LOOSE_DIRECTORY_MODE);
+            assert_eq!(
+                refusal_inside(&failure).found,
+                DirectoryFinding::Untrusted(UntrustedEntry::SymbolicLink),
+                "mode {loose_mode:04o}"
+            );
+            assert_eq!(mode_of(&target), loose_mode, "mode {loose_mode:04o}");
+        }
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -379,28 +388,31 @@ mod tests {
     fn private_directories_are_private_or_refused_a_mode_is_never_set_on_a_directory_swapped_in_after_the_inspection()
      {
         let directory = scratch_directory("mode-on-swapped");
-        let inspected = directory.join("inspected");
-        let swapped_in = directory.join("swapped-in");
-        fs::create_dir(&inspected).unwrap();
-        fs::create_dir(&swapped_in).unwrap();
-        fs::set_permissions(
-            &inspected,
-            Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
-        )
-        .unwrap();
-        fs::set_permissions(&swapped_in, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
+        for loose_mode in every_loose_directory_mode() {
+            let inspected = directory.join(format!("inspected-{loose_mode:04o}"));
+            let swapped_in = directory.join(format!("swapped-in-{loose_mode:04o}"));
+            fs::create_dir(&inspected).unwrap();
+            fs::create_dir(&swapped_in).unwrap();
+            fs::set_permissions(
+                &inspected,
+                Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
+            )
+            .unwrap();
+            fs::set_permissions(&swapped_in, Permissions::from_mode(loose_mode)).unwrap();
 
-        let failure =
-            make_directory_private_opened_by(this_user(), &inspected, |_inspected: &Path| {
-                File::open(&swapped_in)
-            })
-            .unwrap_err();
+            let failure =
+                make_directory_private_opened_by(this_user(), &inspected, |_inspected: &Path| {
+                    File::open(&swapped_in)
+                })
+                .unwrap_err();
 
-        assert_eq!(
-            refusal_inside(&failure).found,
-            DirectoryFinding::Untrusted(UntrustedEntry::ReplacedWhileOpened)
-        );
-        assert_eq!(mode_of(&swapped_in), LOOSE_DIRECTORY_MODE);
+            assert_eq!(
+                refusal_inside(&failure).found,
+                DirectoryFinding::Untrusted(UntrustedEntry::ReplacedWhileOpened),
+                "mode {loose_mode:04o}"
+            );
+            assert_eq!(mode_of(&swapped_in), loose_mode, "mode {loose_mode:04o}");
+        }
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
@@ -427,22 +439,25 @@ mod tests {
     fn private_directories_are_private_or_refused_a_mode_is_never_set_through_a_symbolic_link_when_the_open_is_denied()
      {
         let directory = scratch_directory("denied-open-link");
-        let target = directory.join("target");
-        let named = directory.join("named");
-        fs::create_dir(&target).unwrap();
-        fs::set_permissions(&target, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
-        symlink(&target, &named).unwrap();
+        for loose_mode in every_loose_directory_mode() {
+            let target = directory.join(format!("target-{loose_mode:04o}"));
+            let named = directory.join(format!("named-{loose_mode:04o}"));
+            fs::create_dir(&target).unwrap();
+            fs::set_permissions(&target, Permissions::from_mode(loose_mode)).unwrap();
+            symlink(&target, &named).unwrap();
 
-        let failure = make_directory_private_opened_by(this_user(), &named, |_named: &Path| {
-            Err(io::Error::from(io::ErrorKind::PermissionDenied))
-        })
-        .unwrap_err();
+            let failure = make_directory_private_opened_by(this_user(), &named, |_named: &Path| {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            })
+            .unwrap_err();
 
-        assert_eq!(
-            refusal_inside(&failure).found,
-            DirectoryFinding::Untrusted(UntrustedEntry::SymbolicLink)
-        );
-        assert_eq!(mode_of(&target), LOOSE_DIRECTORY_MODE);
+            assert_eq!(
+                refusal_inside(&failure).found,
+                DirectoryFinding::Untrusted(UntrustedEntry::SymbolicLink),
+                "mode {loose_mode:04o}"
+            );
+            assert_eq!(mode_of(&target), loose_mode, "mode {loose_mode:04o}");
+        }
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 }
