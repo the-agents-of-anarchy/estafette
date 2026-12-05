@@ -59,7 +59,7 @@ pub fn every_member_homed_on<'member>(
         .into_iter()
         .filter_map(|(member, traces)| {
             let lines = own_raw_lines(traces);
-            if lines.iter().any(is_dropped_report) {
+            if lines.iter().any(TraceLine::is_dropped_report) {
                 return Some(format!(
                     "{member}'s raw trace lost lines, so its home relay is not known"
                 ));
@@ -145,17 +145,12 @@ fn lost_lines_could_hold_a_change_by_the_kill(lines: &[TraceLine], kill: KillIns
     lines
         .iter()
         .take(through_the_first_queued_after_the_kill)
-        .any(is_dropped_report)
-}
-
-/// Whether the line is the report a trace writes, before the next line it writes, of the lines it lost (`estafette_trace`'s `dropped` line).
-pub fn is_dropped_report(line: &TraceLine) -> bool {
-    line.event == DROPPED_LINE_NAME
+        .any(TraceLine::is_dropped_report)
 }
 
 /// Whether the raw line was stamped as it was queued, which every line but a `dropped` one is, at a wall-clock instant after the kill's.
 fn is_queued_after_the_kill(line: &TraceLine, kill: KillInstant) -> bool {
-    !is_dropped_report(line) && line.wall_ms > kill.wall_ms()
+    !line.is_dropped_report() && line.wall_ms > kill.wall_ms()
 }
 
 /// Every whole line of the member's own raw trace once it holds a line other than a `dropped` one stamped after the kill's wall-clock instant, which its writer puts on disk only after every line stamped at or before it, failing the test naming that condition when none comes within the bound.
