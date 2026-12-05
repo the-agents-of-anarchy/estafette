@@ -312,17 +312,16 @@ mod tests {
         MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT, SECOND_HANDLE,
         SECOND_MARKER_SEED, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED,
         Witness, bind, card, entry_held_now, host_saved_within, infrastructure_of,
-        joined_and_asked_for_presence, keys, listed_within, record_dropping_every_event,
-        saved_host, settable_clock, short_peer_id, start_members, start_pair, start_witnessed,
-        status_within,
+        joined_and_asked_for_presence, keys, listed_within, saved_host, settable_clock,
+        short_peer_id, start_members, start_pair, start_witnessed, status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
-        next_recorded_meeting, recorded_events, recorded_until, unexpectedly_found_within,
-        wall_clock_ms,
+        next_recorded_meeting, record_dropping_every_event, recorded_events, recorded_until,
+        unexpectedly_found_within, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::wire::{Introduce, Payload, Version};
