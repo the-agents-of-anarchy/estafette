@@ -28,6 +28,8 @@ mod remove_scratch;
 #[cfg(test)]
 mod scratch_removal;
 #[cfg(test)]
+mod secret_leak_forms;
+#[cfg(test)]
 mod seeded_draws;
 pub mod sidecar;
 pub mod stream_items;

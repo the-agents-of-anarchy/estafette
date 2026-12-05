@@ -242,6 +242,7 @@ mod tests {
     use super::*;
 
     const SPEC_FORMAT_VERSION: u64 = 2;
+
     /// Every name an event of the binary can carry, area by area.
     fn every_event_name() -> impl Iterator<Item = &'static str> {
         names_of::<ProcessEventName>()
