@@ -343,7 +343,7 @@ impl Files for OperatingSystemFiles {
     }
 
     fn read_state_text(&self, path: &Path) -> io::Result<String> {
-        read_state_file(path, self.user_id)
+        read_state_file(self.user_id, path)
     }
 
     fn write_text_atomically(&self, path: &Path, text: &str) -> io::Result<()> {
