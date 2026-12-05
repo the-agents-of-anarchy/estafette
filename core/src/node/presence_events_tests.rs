@@ -74,6 +74,7 @@ async fn lookup_replaced_of(
         EVENT_WAIT,
     )
     .await
+    .or_fail_the_test()
 }
 
 /// The fields of the next event of that name naming the seed's card as its peer, failing with the name and the events seen when none is recorded within the wait.
@@ -83,7 +84,9 @@ async fn next_named_from(
     seed: u8,
 ) -> EventFields {
     let peer = ("peer", short_peer_id(seed));
-    next_recorded_meeting(recorded, name, |fields| fields.contains(&peer), EVENT_WAIT).await
+    next_recorded_meeting(recorded, name, |fields| fields.contains(&peer), EVENT_WAIT)
+        .await
+        .or_fail_the_test()
 }
 
 #[tokio::test]
@@ -104,11 +107,15 @@ async fn observability_decision_9_a_member_records_the_topic_joined_and_the_neig
     .await;
 
     assert_eq!(
-        next_recorded(&mut recorded, "gossip.topic_joined").await,
+        next_recorded(&mut recorded, "gossip.topic_joined")
+            .await
+            .or_fail_the_test(),
         []
     );
     assert_eq!(
-        next_recorded(&mut recorded, "gossip.neighbor_up").await,
+        next_recorded(&mut recorded, "gossip.neighbor_up")
+            .await
+            .or_fail_the_test(),
         [("peer", short_peer_id(SECOND_SEED))]
     );
     drop(scratch);
@@ -128,14 +135,18 @@ async fn observability_decision_9_a_member_records_a_neighbor_down_by_its_five_b
         ],
     )
     .await;
-    next_recorded(&mut recorded, "gossip.neighbor_up").await;
+    next_recorded(&mut recorded, "gossip.neighbor_up")
+        .await
+        .or_fail_the_test();
     let second = members.pop().unwrap();
 
     drop(second.node);
     closed_within_the_documented_latency(second.endpoint.close()).await;
 
     assert_eq!(
-        next_recorded(&mut recorded, "gossip.neighbor_down").await,
+        next_recorded(&mut recorded, "gossip.neighbor_down")
+            .await
+            .or_fail_the_test(),
         [("peer", short_peer_id(SECOND_SEED))]
     );
     drop(scratch);
@@ -184,7 +195,9 @@ async fn observability_decision_9_a_member_records_a_payload_it_accepted_with_it
         .await;
 
     assert_eq!(
-        next_recorded(&mut recorded, "gossip.payload_accepted").await,
+        next_recorded(&mut recorded, "gossip.payload_accepted")
+            .await
+            .or_fail_the_test(),
         [
             ("kind", Value::from("presence")),
             ("peer", short_peer_id(MARKER_SEED)),
@@ -561,7 +574,9 @@ async fn observability_decision_9_a_member_records_the_admission_of_every_payloa
     for (step, (signer, payload, name, fields)) in script.into_iter().enumerate() {
         witness.broadcast_as(signer, payload).await;
         assert_eq!(
-            next_recorded_among(&mut recorded, &[ACCEPTED, DROPPED]).await,
+            next_recorded_among(&mut recorded, &[ACCEPTED, DROPPED])
+                .await
+                .or_fail_the_test(),
             (name, fields),
             "step {step}"
         );
@@ -608,7 +623,9 @@ async fn observability_decision_9_a_member_records_a_payload_the_payload_layer_d
     witness
         .broadcast_as(MARKER_SEED, presence_of(MARKER_SEED, MARKER_HANDLE, now))
         .await;
-    next_recorded(&mut recorded, ACCEPTED).await;
+    next_recorded(&mut recorded, ACCEPTED)
+        .await
+        .or_fail_the_test();
     let marker = |seq: u64, rule: &str| {
         admission_fields(
             "presence",
@@ -673,7 +690,9 @@ async fn observability_decision_9_a_member_records_a_payload_the_payload_layer_d
     for (step, (bytes, fields)) in script.into_iter().enumerate() {
         witness.broadcast_bytes(bytes).await;
         assert_eq!(
-            next_recorded(&mut recorded, DROPPED).await,
+            next_recorded(&mut recorded, DROPPED)
+                .await
+                .or_fail_the_test(),
             fields,
             "step {step}"
         );
@@ -695,8 +714,12 @@ async fn observability_decision_9_a_member_records_each_payload_it_broadcast_wit
     )
     .await;
 
-    let requested = next_recorded(&mut recorded, "gossip.payload_broadcast").await;
-    let broadcast = next_recorded(&mut recorded, "gossip.payload_broadcast").await;
+    let requested = next_recorded(&mut recorded, "gossip.payload_broadcast")
+        .await
+        .or_fail_the_test();
+    let broadcast = next_recorded(&mut recorded, "gossip.payload_broadcast")
+        .await
+        .or_fail_the_test();
     let heard = witness
         .payload_where(EVENT_WAIT, |payload| {
             matches!(payload, Payload::Presence(_))
@@ -782,30 +805,40 @@ async fn observability_decision_9_a_member_records_each_entry_its_payloads_creat
     witness
         .broadcast_as(MARKER_SEED, presence_of(MARKER_SEED, MARKER_HANDLE, now))
         .await;
-    let first = next_recorded(&mut recorded, ENTRY_CREATED).await;
+    let first = next_recorded(&mut recorded, ENTRY_CREATED)
+        .await
+        .or_fail_the_test();
     witness
         .broadcast_as(
             SECOND_MARKER_SEED,
             presence_of(SECOND_MARKER_SEED, MARKER_HANDLE, now),
         )
         .await;
-    let second = next_recorded(&mut recorded, ENTRY_CREATED).await;
+    let second = next_recorded(&mut recorded, ENTRY_CREATED)
+        .await
+        .or_fail_the_test();
     witness
         .broadcast_as(MARKER_SEED, departure_of(MARKER_SEED, now + 1))
         .await;
-    let departed = next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    let departed = next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
     witness
         .broadcast_as(
             WITNESS_SEED,
             unreachable_of(WITNESS_SEED, SECOND_MARKER_SEED, now),
         )
         .await;
-    let reported = next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    let reported = next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
     reading.store(later, std::sync::atomic::Ordering::SeqCst);
     witness
         .broadcast_as(PIN_SEED, presence_of(PIN_SEED, PIN_HANDLE, later))
         .await;
-    let expired = next_recorded(&mut recorded, ENTRY_REMOVED).await;
+    let expired = next_recorded(&mut recorded, ENTRY_REMOVED)
+        .await
+        .or_fail_the_test();
 
     assert_eq!(
         first,
@@ -877,7 +910,9 @@ async fn observability_decision_9_a_member_records_its_own_handle_requested_and_
     .await;
 
     assert_eq!(
-        next_recorded(&mut recorded, "peers.own_handle_assigned").await,
+        next_recorded(&mut recorded, "peers.own_handle_assigned")
+            .await
+            .or_fail_the_test(),
         [
             ("requested", Value::from(FIRST_HANDLE)),
             ("handle", Value::from(SECOND_EFFECTIVE_FIRST_HANDLE)),
@@ -963,7 +998,9 @@ async fn observability_decision_9_a_member_records_entries_its_direct_answers_an
         Some(WITNESS_HANDLE),
     )
     .await;
-    let introduced = next_recorded(&mut recorded, ENTRY_CREATED).await;
+    let introduced = next_recorded(&mut recorded, ENTRY_CREATED)
+        .await
+        .or_fail_the_test();
     settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
     witness
         .broadcast_as(
@@ -971,13 +1008,19 @@ async fn observability_decision_9_a_member_records_entries_its_direct_answers_an
             unreachable_of(MARKER_SEED, WITNESS_SEED, FROZEN_CLOCK_MS),
         )
         .await;
-    let reported = next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    let reported = next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
 
     member.node.send(WITNESS_HANDLE, SENT_BODY).await.unwrap();
-    let acknowledged = next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    let acknowledged = next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
     neighbors.until_recorded(WITNESS_SEED).await;
     closed_within_the_documented_latency(witness.close()).await;
-    let probed = next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    let probed = next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
 
     assert_eq!(
         introduced,
@@ -1032,7 +1075,9 @@ async fn observability_decision_9_a_member_records_an_entry_a_probe_answer_and_a
         Some(WITNESS_HANDLE),
     )
     .await;
-    next_recorded(&mut recorded, ENTRY_CREATED).await;
+    next_recorded(&mut recorded, ENTRY_CREATED)
+        .await
+        .or_fail_the_test();
     settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
     witness
         .broadcast_as(
@@ -1040,18 +1085,24 @@ async fn observability_decision_9_a_member_records_an_entry_a_probe_answer_and_a
             unreachable_of(MARKER_SEED, WITNESS_SEED, FROZEN_CLOCK_MS),
         )
         .await;
-    next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
 
     neighbors.until_recorded(WITNESS_SEED).await;
     let answering = witness.leave_topic();
-    let answered = next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    let answered = next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
     answering.shut_down_within_bound().await.unwrap();
     member
         .node
         .send(WITNESS_HANDLE, SENT_BODY)
         .await
         .unwrap_err();
-    let failed = next_recorded(&mut recorded, ENTRY_CHANGED).await;
+    let failed = next_recorded(&mut recorded, ENTRY_CHANGED)
+        .await
+        .or_fail_the_test();
 
     assert_eq!(
         answered,
@@ -1094,10 +1145,14 @@ async fn observability_decision_9_a_member_records_an_entry_its_failed_introduce
             presence_of(MARKER_SEED, MARKER_HANDLE, FROZEN_CLOCK_MS),
         )
         .await;
-    next_recorded(&mut recorded, ENTRY_CREATED).await;
+    next_recorded(&mut recorded, ENTRY_CREATED)
+        .await
+        .or_fail_the_test();
 
     assert_eq!(
-        next_recorded(&mut recorded, ENTRY_CHANGED).await,
+        next_recorded(&mut recorded, ENTRY_CHANGED)
+            .await
+            .or_fail_the_test(),
         changed_fields(
             MARKER_SEED,
             MARKER_HANDLE,
@@ -1143,7 +1198,9 @@ async fn observability_decision_9_a_member_records_entries_an_introduce_and_a_me
     )
     .await
     .unwrap();
-    let created_by_introduce = next_recorded(&mut recorded, ENTRY_CREATED).await;
+    let created_by_introduce = next_recorded(&mut recorded, ENTRY_CREATED)
+        .await
+        .or_fail_the_test();
     DirectClient::new(
         sender.endpoint().clone(),
         keys(),
@@ -1153,7 +1210,9 @@ async fn observability_decision_9_a_member_records_entries_an_introduce_and_a_me
     .send_message(member.endpoint.id(), message_to(FIRST_SEED, PIN_HANDLE))
     .await
     .unwrap();
-    let created_by_message = next_recorded(&mut recorded, ENTRY_CREATED).await;
+    let created_by_message = next_recorded(&mut recorded, ENTRY_CREATED)
+        .await
+        .or_fail_the_test();
 
     assert_eq!(
         created_by_introduce,
@@ -1228,7 +1287,9 @@ async fn observability_decision_9_an_introduce_to_a_card_that_cannot_be_reached_
         .await;
 
     assert_eq!(
-        next_recorded(&mut recorded, "direct.contact_failed").await,
+        next_recorded(&mut recorded, "direct.contact_failed")
+            .await
+            .or_fail_the_test(),
         [
             ("peer", short_peer_id(MARKER_SEED)),
             ("error", Value::from("unreachable")),
@@ -1276,7 +1337,8 @@ async fn spec_3_8_a_member_whose_topic_lagged_records_the_failure_and_goes_on_ac
         |_fields| true,
         FAILURE_RECORDED_WITHIN,
     )
-    .await;
+    .await
+    .or_fail_the_test();
     witness
         .broadcast_as(
             SECOND_MARKER_SEED,
@@ -1289,7 +1351,8 @@ async fn spec_3_8_a_member_whose_topic_lagged_records_the_failure_and_goes_on_ac
         |fields| fields.contains(&("peer", short_peer_id(SECOND_MARKER_SEED))),
         ACCEPTED_AFTER_THE_FAILURE_WITHIN,
     )
-    .await;
+    .await
+    .or_fail_the_test();
 
     assert_eq!(
         accepted_marker,
@@ -1377,7 +1440,8 @@ async fn spec_3_8_a_member_whose_topic_lagged_broadcasts_its_departure_at_once_t
         |_fields| true,
         FAILURE_RECORDED_WITHIN,
     )
-    .await;
+    .await
+    .or_fail_the_test();
     let noted = |name: &str| {
         until_the_first_witness_went_down
             .iter()
@@ -1429,7 +1493,9 @@ async fn relay_map_edit_of_a_host_record(scratch_name: &str) -> EventFields {
             infrastructure_of(HOST_SEED, HOST_RELAY, wall_clock_ms() / 1000),
         )
         .await;
-    let edit = next_recorded(&mut recorded, RELAY_MAP_EDITED).await;
+    let edit = next_recorded(&mut recorded, RELAY_MAP_EDITED)
+        .await
+        .or_fail_the_test();
     drop(scratch);
     edit
 }
@@ -1488,7 +1554,8 @@ async fn spec_3_8_a_host_record_whose_relay_the_map_already_holds_records_no_rel
             &mut recorded,
             &[RELAY_MAP_EDITED, "gossip.payload_accepted"],
         )
-        .await;
+        .await
+        .or_fail_the_test();
         infrastructure_taken += usize::from(
             name == "gossip.payload_accepted"
                 && fields.contains(&("kind", Value::from("infrastructure"))),
@@ -1508,7 +1575,11 @@ async fn spec_3_8_a_host_record_whose_relay_the_map_already_holds_records_no_rel
         .iter()
         .any(|edit| edit.contains(&("host", second_host.clone())))
     {
-        edits.push(next_recorded(&mut recorded, RELAY_MAP_EDITED).await);
+        edits.push(
+            next_recorded(&mut recorded, RELAY_MAP_EDITED)
+                .await
+                .or_fail_the_test(),
+        );
     }
 
     let edits_of_the_held_relay = edits
@@ -1703,8 +1774,9 @@ async fn contact_failed_by_introduce_answered(
     .await;
     let _member = starting.await.unwrap();
 
-    let fields =
-        next_recorded_within(&mut recorded, "direct.contact_failed", CONTACT_FAILURE_WAIT).await;
+    let fields = next_recorded_within(&mut recorded, "direct.contact_failed", CONTACT_FAILURE_WAIT)
+        .await
+        .or_fail_the_test();
     drop(scratch);
     fields
 }
@@ -1758,12 +1830,16 @@ async fn observability_decision_9_a_probe_answered_with_another_nonce_is_recorde
     })
     .await;
     let _member = starting.await.unwrap();
-    next_recorded_within(&mut recorded, "peers.entry_created", CONTACT_FAILURE_WAIT).await;
+    next_recorded_within(&mut recorded, "peers.entry_created", CONTACT_FAILURE_WAIT)
+        .await
+        .or_fail_the_test();
 
     witness.leaves_the_topic();
 
     assert_eq!(
-        next_recorded_within(&mut recorded, "direct.contact_failed", CONTACT_FAILURE_WAIT).await,
+        next_recorded_within(&mut recorded, "direct.contact_failed", CONTACT_FAILURE_WAIT)
+            .await
+            .or_fail_the_test(),
         contact_failed_fields("probe_nonce_mismatch")
     );
     drop(scratch);

@@ -443,7 +443,9 @@ mod tests {
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
-    use crate::test_waits::{RecordedEvent, answered_within, next_recorded_of_any_name};
+    use crate::test_waits::{
+        OrFailTheTest, RecordedEvent, answered_within, next_recorded_of_any_name,
+    };
     use serde_json::Value;
     use tokio::sync::mpsc;
 
@@ -523,6 +525,7 @@ mod tests {
             client.read_line(&mut line),
         )
         .await
+        .or_fail_the_test()
         .unwrap();
         serde_json::from_str(&line).unwrap()
     }
@@ -608,6 +611,7 @@ mod tests {
                 attached.changed()
             )
             .await
+            .or_fail_the_test()
             .unwrap()
         );
         let mut second = connect_with_since(&path, 0).await;
@@ -623,6 +627,7 @@ mod tests {
                 attached.changed()
             )
             .await
+            .or_fail_the_test()
             .unwrap()
         );
     }
@@ -644,6 +649,7 @@ mod tests {
             tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut received),
         )
         .await
+        .or_fail_the_test()
         .unwrap();
         received
     }
@@ -707,6 +713,7 @@ mod tests {
                 attached.changed()
             )
             .await
+            .or_fail_the_test()
             .unwrap()
         );
         drop(stream);
@@ -717,6 +724,7 @@ mod tests {
                 attached.changed()
             )
             .await
+            .or_fail_the_test()
             .unwrap()
         );
     }
@@ -992,11 +1000,17 @@ mod tests {
         .unwrap();
 
         let first_answered_attached = socket.publish(message_with_id(FIRST_MESSAGE_ID));
-        let unattached = next_recorded_of_any_name(&mut recorded).await;
+        let unattached = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
         let _client = connect_with_since(&directories.inbox_socket_file(OWN_PROCESS_ID), 0).await;
-        let connected = next_recorded_of_any_name(&mut recorded).await;
+        let connected = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
         let second_answered_attached = socket.publish(message_with_id(SECOND_MESSAGE_ID));
-        let attached = next_recorded_of_any_name(&mut recorded).await;
+        let attached = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(
             [first_answered_attached, second_answered_attached],
@@ -1042,13 +1056,21 @@ mod tests {
         let path = directories.inbox_socket_file(OWN_PROCESS_ID);
 
         let first = connect_with_since(&path, 0).await;
-        let first_connected = next_recorded_of_any_name(&mut recorded).await;
+        let first_connected = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
         let second = connect_with_since(&path, 0).await;
-        let second_connected = next_recorded_of_any_name(&mut recorded).await;
+        let second_connected = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
         drop(first);
-        let first_gone = next_recorded_of_any_name(&mut recorded).await;
+        let first_gone = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
         drop(second);
-        let second_gone = next_recorded_of_any_name(&mut recorded).await;
+        let second_gone = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(
             [first_connected, second_connected, first_gone, second_gone],

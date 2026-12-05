@@ -336,6 +336,7 @@ pub(crate) mod tests {
             }
         })
         .await
+        .or_fail_the_test()
     }
 
     async fn joined(topic: &mut NetworkTopic) {
@@ -655,7 +656,8 @@ pub(crate) mod tests {
             "event of the topic once the handed clock read the join timeout",
             topic.next_event(),
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(just_before.is_none(), "{just_before:?}");
         assert_eq!(at_the_timeout.unwrap().unwrap(), GossipEvent::JoinTimedOut);
@@ -706,8 +708,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-        next_recorded(&mut closed_at_the_members_gate, GATE_CLOSED_EVENT).await;
-        next_recorded(&mut closed_at_the_outsiders_gate, GATE_CLOSED_EVENT).await;
+        next_recorded(&mut closed_at_the_members_gate, GATE_CLOSED_EVENT)
+            .await
+            .or_fail_the_test();
+        next_recorded(&mut closed_at_the_outsiders_gate, GATE_CLOSED_EVENT)
+            .await
+            .or_fail_the_test();
         outsider_clock.move_forward(SPEC_JOIN_TIMEOUT);
         let first_outsider_event = answered_within(
             EVENT_WAIT,
@@ -715,6 +721,7 @@ pub(crate) mod tests {
             outsider_topic.next_event(),
         )
         .await
+        .or_fail_the_test()
         .unwrap()
         .unwrap();
         outsider_clock.move_forward(NOTHING_MORE_WITHIN);
@@ -742,7 +749,8 @@ pub(crate) mod tests {
             "the end of the topic's events",
             topic.next_event(),
         )
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(ended.is_none());
     }
@@ -774,7 +782,8 @@ pub(crate) mod tests {
                 }
             }
         })
-        .await;
+        .await
+        .or_fail_the_test();
 
         assert!(matches!(first_error, GossipError::Lagged));
     }

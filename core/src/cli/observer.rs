@@ -1552,7 +1552,9 @@ pub(crate) mod tests {
         output: &SharedOutput,
         wanted: &str,
     ) {
-        next_recorded_meeting(tail_recorded, "gossip.topic_joined", |_| true, PAYLOAD_WAIT).await;
+        next_recorded_meeting(tail_recorded, "gossip.topic_joined", |_| true, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
         let client = attach_client(member).await;
         printed_within_payload_wait(output, &[wanted.to_owned()]).await;
         detach_client(member, client).await;
@@ -2630,7 +2632,8 @@ pub(crate) mod tests {
                     |gathered| gathered.len() >= expected.len(),
                     PAYLOAD_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 interrupt.send(()).unwrap_or_default();
                 gossip
             }
@@ -2729,7 +2732,8 @@ pub(crate) mod tests {
                     |_fields| true,
                     ONCE_THE_CLOCK_READS_IT_WITHIN,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 let mut asked = deadline_of_the_gossip_join_timeout(&clock);
                 let (before_the_first, at_the_first_interval) = counters_snapshot_one_interval_on(
                     &clock,
@@ -2811,7 +2815,8 @@ pub(crate) mod tests {
                     |_fields| true,
                     ONCE_THE_CLOCK_READS_IT_WITHIN,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 clock.move_forward(SPEC_JOIN_TIMEOUT);
                 clock
                     .asked_exactly(
@@ -2827,7 +2832,7 @@ pub(crate) mod tests {
             }
         );
 
-        shown.unwrap();
+        shown.or_fail_the_test().unwrap();
         drop(lab);
     }
 
@@ -2933,6 +2938,7 @@ pub(crate) mod tests {
             exchange_on(connection, request),
         )
         .await
+        .or_fail_the_test()
         .expect("the connection failed instead of answering")
     }
 
@@ -2947,6 +2953,7 @@ pub(crate) mod tests {
             exchange_on(connection, request),
         )
         .await
+        .or_fail_the_test()
         .is_some()
     }
 
@@ -3158,6 +3165,7 @@ pub(crate) mod tests {
             PAYLOAD_WAIT,
         )
         .await
+        .or_fail_the_test()
         .0
     }
 
@@ -3440,7 +3448,8 @@ pub(crate) mod tests {
                     },
                     PAYLOAD_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 let recorded_past_the_acks = recorded_once_the_clock_moves_past_every_ack(
                     &neighbor,
                     &mut recorded,
@@ -3473,7 +3482,8 @@ pub(crate) mod tests {
                     },
                     SUPERSEDED_CLOSE_WAIT,
                 )
-                .await;
+                .await
+                .or_fail_the_test();
                 interrupt.send(()).unwrap_or_default();
                 (recorded_before_the_close, closed_at_the_presence)
             }
@@ -3513,7 +3523,8 @@ pub(crate) mod tests {
             },
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         recorded_past_the_acks.extend(
             recorded_until_the_observer_takes_a_request(
                 neighbor,
@@ -3556,7 +3567,8 @@ pub(crate) mod tests {
             },
             PAYLOAD_WAIT,
         )
-        .await;
+        .await
+        .or_fail_the_test();
         before
     }
 
@@ -3790,6 +3802,7 @@ pub(crate) mod tests {
             command,
         )
         .await
+        .or_fail_the_test()
     }
     pub const LAGGED_TOPIC_MESSAGE: &str =
         "the gossip topic failed: the topic dropped this node for reading its events too slowly";

@@ -993,8 +993,8 @@ mod tests {
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, LOOPBACK_ANY_PORT,
-        RecordedEvent, answered_within, found_within, record_dropping_every_event, recorded_events,
-        wall_clock_ms,
+        OrFailTheTest, RecordedEvent, answered_within, found_within, record_dropping_every_event,
+        recorded_events, wall_clock_ms,
     };
     use crate::trace::Clock;
 
@@ -1078,6 +1078,7 @@ mod tests {
                 asks.wait_for(|()| self.deadline_a_span_past_a_reading(span).is_some()),
             )
             .await
+            .or_fail_the_test()
             .expect("the clock holds the sender of its asks");
             let deadline = self
                 .deadline_a_span_past_a_reading(span)
