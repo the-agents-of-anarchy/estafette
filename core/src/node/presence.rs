@@ -31,7 +31,7 @@ use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached, later_by};
 use crate::config::NetworkConfig;
-use crate::crypto::{NetworkKeys, NetworkSecret};
+use crate::crypto::NetworkKeys;
 use crate::event::{ConfigurationRewrite, Event, ProcessEvent, RunRecord};
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::inbox::buffer::ReceivedMessage;
@@ -59,6 +59,9 @@ pub use rebind::{RelayProbe, relay_answers};
 
 /// The longest a node goes without a snapshot of its counters, so a live process writes its events file at least this often (`spec/observability.md` decisions 9 and 13).
 const STATE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
+/// A live process writes its events file more often than the trace counts it fresh.
+const _: () =
+    assert!(STATE_SNAPSHOT_INTERVAL.as_nanos() < estafette_trace::TRACE_FRESHNESS.as_nanos());
 
 pub use crate::trace::Clock;
 
@@ -99,7 +102,7 @@ impl Network {
                 source,
             })?;
         Ok(Self {
-            keys: NetworkKeys::derive(&NetworkSecret::from_bytes(*secret.as_bytes())),
+            keys: NetworkKeys::derive(&secret),
             owner,
             config,
             config_path,
@@ -162,8 +165,11 @@ impl Node {
         network: Network,
         effects: NodeEffects,
     ) -> Result<Self, NodeError> {
-        let (client, state, from_hosts) =
-            client_and_state(&endpoint, &identity, &network.keys, &effects);
+        let DirectParts {
+            client,
+            state,
+            from_hosts,
+        } = direct_parts_of(&endpoint, &identity, &network.keys, &effects);
         let fill_random_bytes = Arc::clone(&effects.fill_probe_nonce);
         let report = Arc::clone(&effects.report);
         let (presence_loop, own_handle) = PresenceLoop::join(
@@ -244,17 +250,20 @@ impl Drop for Node {
     }
 }
 
-/// The direct client and the shared state of a node on the endpoint, with the receiver through which its direct server hands effects to the loop.
-fn client_and_state(
+/// The direct client and the shared state of a node, with the receiver through which its direct server hands effects to the loop.
+struct DirectParts {
+    client: Arc<DirectClient>,
+    state: Arc<NodeState>,
+    from_hosts: mpsc::UnboundedReceiver<LoopEvent>,
+}
+
+/// The direct client, the shared state and the effects receiver of a node on the endpoint.
+fn direct_parts_of(
     endpoint: &NodeEndpoint,
     identity: &Identity,
     keys: &NetworkKeys,
     effects: &NodeEffects,
-) -> (
-    Arc<DirectClient>,
-    Arc<NodeState>,
-    mpsc::UnboundedReceiver<LoopEvent>,
-) {
+) -> DirectParts {
     let client = Arc::new(DirectClient::new(
         endpoint.endpoint().clone(),
         keys.clone(),
@@ -269,7 +278,11 @@ fn client_and_state(
         to_loop,
         endpoint.held_connections(),
     ));
-    (client, state, from_hosts)
+    DirectParts {
+        client,
+        state,
+        from_hosts,
+    }
 }
 
 /// Serves the direct protocol and a fresh gossip instance on the endpoint, returning the router that shuts both down with the endpoint, and the gossip.
@@ -315,9 +328,17 @@ pub(super) struct NodeState {
 }
 
 /// A stop once begun and whether its departure wait has ended, so that no wait ends before a stop begins.
-#[derive(Default)]
 struct Stop {
     departure_wait_over: AtomicBool,
+}
+
+impl Stop {
+    /// A stop that has just begun, whose departure wait has not ended.
+    const fn just_begun() -> Self {
+        Self {
+            departure_wait_over: AtomicBool::new(false),
+        }
+    }
 }
 
 impl NodeState {
@@ -373,7 +394,7 @@ impl NodeState {
 
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
-        drop(self.stop.set(Stop::default()));
+        self.stop.get_or_init(Stop::just_begun);
         self.hand_to_loop(LoopEvent::Depart {
             stopped_at_ms: self.now_ms(),
         });
@@ -1663,8 +1684,11 @@ pub(super) mod tests {
             inbox: scratch.inbox(plan.seed),
             probe_relay: plan.probe_relay,
         };
-        let (client, state, from_hosts) =
-            client_and_state(&node_endpoint, &identity, &network.keys, &effects);
+        let DirectParts {
+            client,
+            state,
+            from_hosts,
+        } = direct_parts_of(&node_endpoint, &identity, &network.keys, &effects);
         let (presence_loop, _own_handle) = PresenceLoop::join(
             node_endpoint,
             identity,
@@ -3975,19 +3999,20 @@ pub(super) mod tests {
     #[test]
     fn spec_3_8_a_presence_sent_for_another_reason_ends_the_put_off_announcement() {
         let origin = Instant::now();
-        let due = origin + SPEC_REANNOUNCE_INTERVAL;
-        let mut announcer = Announcer::default();
+        for case in 0..PROPERTY_CASES {
+            let mut draws = Draws::seeded(case);
+            let due = origin + Duration::from_millis(1 + draws.below(LARGEST_STEP_MS));
+            let later_due = due + Duration::from_millis(1 + draws.below(LARGEST_STEP_MS));
+            let mut announcer = Announcer::default();
 
-        assert!(announcer.put_off_instant_moved_to(due));
-        assert!(!announcer.put_off_instant_moved_to(due));
-        assert!(announcer.put_off_instant_moved_to(due + SPEC_REANNOUNCE_INTERVAL));
-        assert_eq!(
-            announcer.put_off_until(),
-            Some(due + SPEC_REANNOUNCE_INTERVAL)
-        );
-        announcer.record(1, drawn_addr(&mut Draws::seeded(0)), origin);
+            assert!(announcer.put_off_instant_moved_to(due), "case {case}");
+            assert!(!announcer.put_off_instant_moved_to(due), "case {case}");
+            assert!(announcer.put_off_instant_moved_to(later_due), "case {case}");
+            assert_eq!(announcer.put_off_until(), Some(later_due), "case {case}");
+            announcer.record(1, drawn_addr(&mut draws), origin);
 
-        assert_eq!(announcer.put_off_until(), None);
+            assert_eq!(announcer.put_off_until(), None, "case {case}");
+        }
     }
 
     #[tokio::test]
@@ -4706,7 +4731,6 @@ pub(super) mod tests {
         events: UnboundedReceiver<RecordedEvent>,
     }
 
-    /// Starts a member alone on the clock whose only relay is a local one, ending its init by moving the clock past the join timeout once the relay is its home relay.
     /// The deadlines a member alone on a standing clock with a local home relay holds once the clock has read the join timeout and the member took its relay for lost: the relay loss wait of the start, the join timeout, the relay loss wait now asked, and the snapshot.
     #[cfg(feature = "relay")]
     fn deadlines_of_a_member_on_a_local_relay(
@@ -4752,6 +4776,7 @@ pub(super) mod tests {
         ])
     }
 
+    /// Starts a member alone on the clock whose only relay is a local one, ending its init by moving the clock past the join timeout once the relay is its home relay.
     #[cfg(feature = "relay")]
     async fn member_on_a_local_relay(
         scratch: &Scratch,
