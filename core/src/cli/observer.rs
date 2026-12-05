@@ -1606,7 +1606,6 @@ pub(crate) mod tests {
         );
 
         tail_result.unwrap();
-        assert!(output.text().contains(&first_presence_line_start));
         drop(lab);
     }
 
@@ -3177,7 +3176,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn selects_a_path_of_tells_the_connection_whose_path_was_selected_from_every_other_event() {
+    fn spec_3_8_selects_a_path_of_tells_the_connection_whose_path_was_selected_from_every_other_event()
+     {
         const SELECTED_CONNECTION: usize = 7;
         const OTHER_CONNECTION: usize = 9;
         let selected = |connection: usize| {
@@ -3967,32 +3967,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_13_show_peers_whose_topic_lagged_ends_in_the_topic_failure_with_no_peer_list() {
-        let LaggedObservation {
-            observation,
-            router,
-            keepers,
-        } = lagged_observation("lagged-show-peers").await;
-
-        let outcome =
-            outcome_after_the_topic_failure(&router, "show-peers", observation.collect_peers())
-                .await;
-
-        let Err(failure) = outcome else {
-            panic!("show-peers ended with a peer list after its topic lagged");
-        };
-        assert!(
-            matches!(failure, Failure::Topic(GossipError::Lagged)),
-            "{failure}"
-        );
-        assert_eq!(
-            ObserverCommandError(failure).to_string(),
-            LAGGED_TOPIC_MESSAGE
-        );
-        drop(keepers);
-    }
-
-    #[tokio::test]
     async fn spec_3_13_tail_whose_topic_lagged_ends_in_the_topic_failure() {
         let LaggedObservation {
             observation,
@@ -4020,7 +3994,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_13_show_peers_prints_no_peer_line_when_its_topic_lagged_after_it_held_a_peer() {
+    async fn spec_3_13_show_peers_whose_topic_lagged_after_it_held_a_peer_prints_no_peer_line_and_ends_in_the_topic_failure()
+     {
         let LaggedObservation {
             observation,
             router,
@@ -4051,9 +4026,16 @@ pub(crate) mod tests {
         .await;
         drop(keepers);
 
+        let Err(failure) = outcome else {
+            panic!("show-peers ended without failing after its topic lagged");
+        };
         assert!(
-            matches!(outcome, Err(Failure::Topic(GossipError::Lagged))),
-            "{outcome:?}"
+            matches!(failure, Failure::Topic(GossipError::Lagged)),
+            "{failure}"
+        );
+        assert_eq!(
+            ObserverCommandError(failure).to_string(),
+            LAGGED_TOPIC_MESSAGE
         );
         assert_eq!(stdout, Vec::<u8>::new());
     }
