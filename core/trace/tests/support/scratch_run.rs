@@ -11,7 +11,6 @@ use crate::frozen_run::{
 };
 use crate::this_process_directory::fresh_directory_of_this_process_in;
 
-const RUN_HEX: &str = "a1b2c3d4e5f60718";
 /// The one event these tests record.
 pub const ONE_EVENT: &str = "process.clock_before_unix_epoch";
 
@@ -20,10 +19,20 @@ pub fn frozen_clocks() -> TraceClocks {
     frozen_clocks_at(NOW_MS)
 }
 
+/// The run's id as the file names and lines spell it: `RUN_BYTES` in lowercase hex.
+fn run_hex() -> String {
+    RUN_BYTES
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
 /// The line a run on the frozen clocks writes for `ONE_EVENT` as its line `n`.
 pub fn one_event_line(n: u64) -> String {
     format!(
-        "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS},\"event\":\"{ONE_EVENT}\"}}\n"
+        "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS},\"event\":\"{ONE_EVENT}\"}}\n",
+        run_hex()
     )
 }
 
