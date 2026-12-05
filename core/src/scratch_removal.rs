@@ -1,3 +1,5 @@
+//! The scratch removal a test ends with; every mount of this file mounts `remove_scratch` as its sibling.
+
 use std::fmt::Display;
 use std::path::Path;
 
