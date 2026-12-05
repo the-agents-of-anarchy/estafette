@@ -5455,11 +5455,7 @@ pub(super) mod tests {
         within: Duration,
     ) -> Result<Peer, WaitMissed> {
         found_within(within, awaited, async || {
-            member
-                .node
-                .peers()
-                .into_iter()
-                .find(|peer| peer.card == card(seed) && condition(peer))
+            entry_held_now(member, seed).filter(|peer| condition(peer))
         })
         .await
     }
