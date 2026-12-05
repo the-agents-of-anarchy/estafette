@@ -1040,9 +1040,7 @@ mod tests {
     const LOOSE_SIDECAR_MODE: u32 = 0o644;
     const UNREADABLE_SIDECAR_MODE: u32 = 0o000;
     const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
-    const SPEC_OBSERVER_WAIT: Duration = Duration::from_millis(3000);
-    const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration =
-        SPEC_JOIN_TIMEOUT.saturating_add(SPEC_OBSERVER_WAIT);
+    const JOIN_TIMEOUT_SLACK: Duration = Duration::from_millis(3000);
     const NODE_TESTS_AT_ONCE: usize = 1;
     const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
 
@@ -1098,7 +1096,7 @@ mod tests {
                 .move_forward(deadline.saturating_duration_since(self.standing.now()));
         }
 
-        /// Drives the clock through every wait the two inits make on it, never ending: each of the loser's claim pauses, then the winner's join timeout and its observer wait, each by name.
+        /// Drives the clock through every wait the two inits make on it, never ending: each of the loser's claim pauses, then the winner's join timeout, each by name.
         async fn moved_through_the_waits_of_the_two_inits(&self) -> Infallible {
             for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
                 let pause_ends_at = later_by(self.standing.now(), BUILT_LOCK_RETRY_INTERVAL);
@@ -1110,11 +1108,6 @@ mod tests {
             self.moved_to_the_wake_asked_a_span_past_a_reading(
                 "the winner's join timeout",
                 SPEC_JOIN_TIMEOUT,
-            )
-            .await;
-            self.moved_to_the_wake_asked_a_span_past_a_reading(
-                "the winner's observer wait",
-                SPEC_OBSERVER_WAIT,
             )
             .await;
             std::future::pending().await
@@ -2330,7 +2323,7 @@ mod tests {
             )
             .await;
 
-        assert!(started.elapsed() < SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT);
+        assert!(started.elapsed() < SPEC_JOIN_TIMEOUT.saturating_add(JOIN_TIMEOUT_SLACK));
         let inbox_path = machine.directories().inbox_socket_file(FIRST_PROCESS_ID);
         assert_eq!(
             claimed,
