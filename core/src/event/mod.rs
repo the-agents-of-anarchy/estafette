@@ -51,7 +51,7 @@ mod transport;
 pub use direct::DirectEvent;
 pub use gossip::GossipEvent;
 pub use inbox::{InboxEvent, ListCardsFailure};
-pub use peer_table::PeerTableEvent;
+pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub use process::{
     CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, PanicLocation, ProcessEvent,
 };
