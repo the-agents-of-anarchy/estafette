@@ -1009,7 +1009,6 @@ mod tests {
     const OWNER_SEED: u8 = 45;
     const KEY_BYTES: usize = 32;
     const GATE_NONCE_BYTE: u8 = 46;
-    const BYTE_VALUES: u64 = 256;
     const PIPE_BYTES: usize = 1 << 20;
     const RESPONSE_WAIT: Duration = Duration::from_secs(20);
     const CLIENT_PROTOCOL_VERSION: &str = "2025-06-18";
@@ -1345,7 +1344,7 @@ mod tests {
                 fill_probe_nonce: Arc::new(move |nonce: &mut crate::wire::Nonce| {
                     let mut draws = random_draws.lock().unwrap();
                     for byte in nonce.iter_mut() {
-                        *byte = u8::try_from(draws.below(BYTE_VALUES)).unwrap();
+                        *byte = draws.byte();
                     }
                 }),
                 report: plan.report,

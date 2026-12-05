@@ -1,5 +1,6 @@
 //! A seeded draw of numbers for property tests: the same seed gives the same sequence on every run.
 
+const BYTE_VALUES: u64 = 256;
 const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_FIRST_MULTIPLIER: u64 = 0xBF58_476D_1CE4_E5B9;
 const SPLITMIX_SECOND_MULTIPLIER: u64 = 0x94D0_49BB_1331_11EB;
@@ -25,5 +26,10 @@ impl Draws {
         (mixed ^ (mixed >> SPLITMIX_THIRD_SHIFT))
             .checked_rem(bound)
             .unwrap()
+    }
+
+    /// The next byte of the sequence, over all 256 byte values.
+    pub fn byte(&mut self) -> u8 {
+        u8::try_from(self.below(BYTE_VALUES)).unwrap()
     }
 }

@@ -1339,11 +1339,10 @@ mod tests {
     const MAXIMUM_HELD_BYTES: u64 = 40;
     const MILLISECONDS_RANGE: u64 = 4_000_000_000_000;
     const SIDES_OF_THE_EPOCH: u64 = 2;
-    const BYTE_VALUES: u64 = 256;
 
     fn held_bytes(draws: &mut Draws) -> Vec<u8> {
         (0..draws.below(MAXIMUM_HELD_BYTES))
-            .map(|_byte| u8::try_from(draws.below(BYTE_VALUES)).unwrap())
+            .map(|_byte| draws.byte())
             .collect()
     }
 
