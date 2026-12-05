@@ -18,16 +18,17 @@ use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{CARD_FILE_MODE, SEED_BYTES, SidecarError, create_card};
 
-const LINE_END: &str = "\n";
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
 const LIST_CARDS_ABOUT: &str = "List the cards of a network";
 
+/// Names where the cards directory of a network comes from, for the help texts.
 fn cards_directory_description() -> String {
     format!(
         "--cards-dir or {CARDS_DIRECTORY_VARIABLE} followed by the network name, else the data directory's {CARDS_SUBDIRECTORY}/<network>"
     )
 }
 
+/// The long help of the create-card command.
 fn create_card_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
@@ -36,6 +37,7 @@ fn create_card_long_about() -> String {
     )
 }
 
+/// The long help of the list-cards command.
 fn list_cards_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
@@ -158,12 +160,14 @@ pub trait FileTextReader {
 }
 
 impl FileTextReader for OperatingSystemFilesystem {
+    /// Reads the file with `fs::read_to_string`.
     fn read_text(&self, path: &Path) -> io::Result<String> {
         fs::read_to_string(path)
     }
 }
 
 impl CardRegistryReader for OperatingSystemFilesystem {
+    /// Lists the directory with `fs::read_dir`.
     fn read_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
         fs::read_dir(path)?
             .map(|entry| entry.map(|found| found.path()))
@@ -186,6 +190,7 @@ pub fn run(
     execute(command, environment, filesystem, fill_seed, stdout).map_err(CardCommandError)
 }
 
+/// Runs a card command, failing with the crate-private failure that `run` wraps.
 fn execute(
     command: CardCommand,
     environment: impl Fn(&str) -> Option<OsString>,
@@ -205,8 +210,10 @@ fn execute(
                 &directories,
                 filesystem,
                 &registry.network,
-                &card,
-                &handle,
+                NewCard {
+                    file_name: &card,
+                    handle: &handle,
+                },
                 fill_seed,
             )?
         }
@@ -221,6 +228,7 @@ fn execute(
         .map_err(CardFailure::OutputUnwritable)
 }
 
+/// Establishes the directories of this program, offering the cards directory override.
 fn establish_directories(
     environment: impl Fn(&str) -> Option<OsString>,
     filesystem: &impl DirectoryFilesystem,
@@ -234,6 +242,13 @@ fn establish_directories(
     .map_err(CardFailure::Directories)
 }
 
+/// The name a new card is stored under and the handle its card carries.
+#[derive(Clone, Copy)]
+pub(crate) struct NewCard<'a> {
+    pub(crate) file_name: &'a Handle,
+    pub(crate) handle: &'a Handle,
+}
+
 /// Creates the card and its key file from a fresh seed in the network's cards directory, returning the public key line.
 ///
 /// # Errors
@@ -243,8 +258,7 @@ pub(crate) fn create_card_with_fresh_key(
     directories: &Directories,
     filesystem: &impl DirectoryFilesystem,
     network: &Handle,
-    card: &Handle,
-    handle: &Handle,
+    new_card: NewCard<'_>,
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
 ) -> Result<String, CardFailure> {
     let cards_directory = directories.cards_directory(network);
@@ -257,15 +271,16 @@ pub(crate) fn create_card_with_fresh_key(
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
     let public_key = create_card(
-        &directories.card_file(network, card),
-        &directories.card_sidecar_file(network, card),
-        handle,
+        &directories.card_file(network, new_card.file_name),
+        &directories.card_sidecar_file(network, new_card.file_name),
+        new_card.handle,
         seed,
     )
     .map_err(CardFailure::Sidecar)?;
-    Ok(render_public_key(&public_key) + LINE_END)
+    Ok(tab_separated_line(&[&render_public_key(&public_key)]))
 }
 
+/// Returns one line per card of the network, in card name order.
 fn list_registry_cards(
     filesystem: &impl CardRegistryReader,
     directories: &Directories,
@@ -331,6 +346,7 @@ pub(crate) fn judge_card_text(
     Ok((card, usable))
 }
 
+/// Returns the card name and the listing line of one card file.
 fn describe_card_file(
     filesystem: &impl CardRegistryReader,
     card_file: &Path,
