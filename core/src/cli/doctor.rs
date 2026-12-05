@@ -414,6 +414,7 @@ async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
     use std::ffi::OsString;
     use std::future::Future;
     use std::os::unix::fs::PermissionsExt;
@@ -934,8 +935,14 @@ mod tests {
         let _session = claim(&sidecar, public_key.as_bytes(), &RuntimeClock)
             .await
             .unwrap();
+        let (mut effects, probe_relay) = lab.effects();
+        let clock = Arc::new(ClockNotingReadingsAndDeadlines::default());
+        effects.monotonic = clock.clone();
 
-        let (status, lines) = lab.diagnose().await;
+        let (status, lines) = tokio::select! {
+            diagnosed = lab.diagnose_with(effects, probe_relay) => diagnosed,
+            never = clock.moved_by_each_new_ask(BUILT_LOCK_RETRY_INTERVAL) => match never {},
+        };
         drop(lab);
 
         assert_eq!(status, ExitStatus::Success);
@@ -946,6 +953,8 @@ mod tests {
     const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
     /// The longest a test waits for the doctor to ask its clock to wake it at the relay deadline.
     const RELAY_DEADLINE_ASKED_WITHIN: Duration = Duration::from_secs(10);
+    /// The pause the card claim takes between two tries of the card's lock as built, which spec:450 leaves to the implementer.
+    const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
     /// The runtime's clock shifted by however far the test has moved it, noting every reading and every deadline a waiter asked it to wake that waiter at.
     #[derive(Default)]
@@ -993,6 +1002,18 @@ mod tests {
         /// Moves every later reading forward by the span, waking each waiter whose deadline it then reads.
         fn move_forward(&self, by: Duration) {
             self.shifted.move_forward(by);
+        }
+
+        /// Moves every later reading forward by the span each time a waiter asks the clock to wake it at a new deadline, never ending.
+        async fn moved_by_each_new_ask(&self, by: Duration) -> Infallible {
+            let mut asked_deadlines = self.asked_deadlines.subscribe();
+            loop {
+                asked_deadlines
+                    .changed()
+                    .await
+                    .expect("the clock holds the sender of its asked deadlines");
+                self.move_forward(by);
+            }
         }
     }
 
