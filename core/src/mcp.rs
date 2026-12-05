@@ -991,8 +991,9 @@ mod tests {
     use crate::seeded_draws::Draws;
     use crate::sidecar;
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, RecordedEvent,
-        answered_within, found_within, record_dropping_every_event, recorded_events, wall_clock_ms,
+        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, LOOPBACK_ANY_PORT,
+        RecordedEvent, answered_within, found_within, record_dropping_every_event, recorded_events,
+        wall_clock_ms,
     };
     use crate::trace::Clock;
 
@@ -2731,9 +2732,6 @@ mod tests {
             ]
         );
     }
-
-    /// The text of the field of the name, none when the fields hold no such field or it is no text.
-    const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
 
     /// Binds no endpoint: the address it asks for is a UDP socket already taken.
     fn bind_on_a_taken_socket() -> BindEndpoint {

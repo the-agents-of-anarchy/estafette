@@ -36,6 +36,9 @@ pub fn secret_key(seed: u8) -> SecretKey {
 
 pub use crate::wall_clock::wall_clock_ms;
 
+/// The loopback address that asks the operating system for any free port.
+pub const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
+
 /// A run record that drops every event.
 pub fn record_dropping_every_event() -> RunRecord {
     Arc::new(|_event: Event| {})

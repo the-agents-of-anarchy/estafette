@@ -1371,7 +1371,7 @@ pub(crate) mod tests {
     use crate::net::endpoint::{NodeEndpoint, StartedRouter};
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
-    use crate::test_waits::{PROBE_NONCE, answered_within, found_within};
+    use crate::test_waits::{LOOPBACK_ANY_PORT, PROBE_NONCE, answered_within, found_within};
 
     const NETWORK_SECRET: [u8; KEY_LEN] = [7; KEY_LEN];
     const SERVER_SEED: u8 = 1;
@@ -1963,7 +1963,6 @@ pub(crate) mod tests {
         bytes
     }
     const SENDER_DIRECT_ADDRESS: &str = "127.0.0.1:4000";
-    const LOOPBACK_ANY_PORT: &str = "127.0.0.1:0";
     const SPEC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
     const SPEC_ACK_TIMEOUT: Duration = Duration::from_secs(10);
     const SPEC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
