@@ -16,6 +16,7 @@ const HARNESS_DEFAULT_PRIORITY: &str = "next";
 const LONGEST_ENVELOPE_NAME_CHARACTERS: usize = 64;
 const ENVELOPE_NAME_FORBIDDEN_CHARACTERS: [char; 3] = ['"', '<', '>'];
 const TRUNCATED_NAME_MARK: char = '\u{2026}';
+const REFUSED_NAME_RULE: &str = "empty or holds anything but visible ASCII without";
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -81,6 +82,7 @@ fn envelope_content(name: &str, class: PermissionClass, body: &str) -> String {
     )
 }
 
+/// Writes the value as one JSON line to the stream and flushes it.
 fn write_line(stream: &mut impl Write, line: &impl Serialize) -> io::Result<()> {
     let mut text = serde_json::to_string(line)?;
     text.push(LINE_TERMINATOR);
@@ -124,7 +126,7 @@ impl fmt::Display for RefusedSenderName {
             .collect();
         write!(
             formatter,
-            "frame from {:?} dropped: the harness's envelope rebuild alters a sender name that is empty or holds anything but visible ASCII without {}",
+            "frame from {:?} dropped: the harness's envelope rebuild alters a sender name that is {REFUSED_NAME_RULE} {}",
             self.0,
             forbidden.join(" ")
         )
@@ -564,9 +566,7 @@ mod tests {
     }
 
     fn injected_body(written: &str) -> String {
-        let peer_line = written.lines().nth(1).expect("peer line");
-        let line: serde_json::Value = serde_json::from_str(peer_line).expect("peer line json");
-        let content = line["message"]["content"].as_str().expect("content");
+        let content = peer_content(written);
         let (_, after_open_tag) = content.split_once(">\n").expect("open tag");
         after_open_tag
             .strip_suffix(&format!("\n</{ENVELOPE_TAG}>"))
