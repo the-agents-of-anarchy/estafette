@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::print_to_standard_error;
 
@@ -24,6 +24,12 @@ pub const FIXTURE_STANDARD_ERROR: &str = "fixture.stderr";
 pub const FAILED_TEST_EXIT_CODE: i32 = 101;
 /// What a test is failed with when a child it runs closed its standard output and outlived the bound on its exit.
 const OUTLIVED_ITS_OUTPUT: &str = "closed its standard output and had not exited";
+/// The system command that sends a signal to a process.
+const KILL_COMMAND: &str = "kill";
+/// The flag of the kill command that names the signal no handler can refuse.
+const KILL_SIGNAL_FLAG: &str = "-KILL";
+/// What an exit wait fails with when the thread waiting for the child ended without reporting.
+const WAITER_ENDED_UNANSWERED: &str = "the thread waiting for the child ended without an answer";
 
 /// A spawned process owned from its spawn and ended when dropped, killed and waited for, so no failure after its spawn leaves it running unmarked.
 pub struct OwnedProcess {
@@ -212,18 +218,46 @@ fn exited_within(mut child: Child, named: &str, within: Duration) -> ExitStatus 
     }
 }
 
-/// The child's exit once its handle reaps it within the bound, none when the bound runs out first, the thread yielding between two asks and never sleeping.
+/// The child's exit once its handle reaps it within the bound, none when the bound runs out first and the child was killed so that the wait ends, its standard input held open meanwhile.
 pub fn reaped_within(child: &mut Child, within: Duration) -> io::Result<Option<ExitStatus>> {
-    let asked = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
+    let process_id = child.id();
+    let held_standard_input = child.stdin.take();
+    let waited_on = &mut *child;
+    let (reaped, reaping) = mpsc::channel();
+    let exit = std::thread::scope(|waiting| {
+        waiting.spawn(move || drop(reaped.send(waited_on.wait())));
+        match reaping.recv_timeout(within) {
+            Ok(exit) => exit.map(Some),
+            Err(RecvTimeoutError::Timeout) => {
+                sent_kill_signal(process_id)?;
+                exit_after_kill_signal(&reaping).map(|_killed| None)
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(WAITER_ENDED_UNANSWERED)),
         }
-        if asked.elapsed() >= within {
-            return Ok(None);
-        }
-        std::thread::yield_now();
-    }
+    });
+    child.stdin = held_standard_input;
+    exit
+}
+
+/// Sends SIGKILL to the process through the system's kill command, or why it could not be sent.
+fn sent_kill_signal(process_id: u32) -> io::Result<()> {
+    let status = Command::new(KILL_COMMAND)
+        .args([KILL_SIGNAL_FLAG, &process_id.to_string()])
+        .status()?;
+    status.success().then_some(()).ok_or_else(|| {
+        io::Error::other(format!(
+            "{KILL_COMMAND} {KILL_SIGNAL_FLAG} {process_id}: {status}"
+        ))
+    })
+}
+
+/// The exit the waiting thread reports once the kill signal ended the child, or why it could not be taken.
+fn exit_after_kill_signal(
+    reaping: &mpsc::Receiver<io::Result<ExitStatus>>,
+) -> io::Result<ExitStatus> {
+    reaping
+        .recv()
+        .unwrap_or_else(|_unanswered| Err(io::Error::other(WAITER_ENDED_UNANSWERED)))
 }
 
 /// Kills the child through the handle that owns it, which sends no signal once it has reaped the child, and requires its exit within the bound, or why it could not be ended.
@@ -285,8 +319,12 @@ fn written_until_the_stand_in_ended_within(
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+    use std::os::unix::process::ExitStatusExt;
 
     use super::*;
+
+    /// The number of the signal that ends a process no handler can refuse.
+    const KILL_SIGNAL_NUMBER: i32 = 9;
 
     /// The shell a test's outliving child runs in.
     const SHELL: &str = "sh";
@@ -336,6 +374,34 @@ mod tests {
         assert_eq!(
             *failure,
             format!("{WAITED_FOR} had not exited within {RUNS_OUT_AT_ONCE:?}")
+        );
+        drop(only_the_test_writes);
+    }
+
+    #[test]
+    fn harness_a_wait_leaves_the_childs_standard_input_open() {
+        let mut exiting = waited_for(EXIT_WITH_THREE, Stdio::piped());
+
+        reaped_within(exiting.child_mut(), EXIT_BOUND).unwrap();
+
+        assert!(exiting.child().stdin.is_some());
+    }
+
+    #[test]
+    fn harness_a_wait_that_runs_out_leaves_no_process_running() {
+        let (child_input, only_the_test_writes) = io::pipe().unwrap();
+        let mut outliving = waited_for(CLOSE_OUTPUT_THEN_READ_INPUT, Stdio::from(child_input));
+
+        let reaped = reaped_within(outliving.child_mut(), RUNS_OUT_AT_ONCE).unwrap();
+
+        assert_eq!(reaped, None);
+        assert_eq!(
+            outliving
+                .child_mut()
+                .try_wait()
+                .unwrap()
+                .and_then(|status| status.signal()),
+            Some(KILL_SIGNAL_NUMBER)
         );
         drop(only_the_test_writes);
     }
