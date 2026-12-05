@@ -443,7 +443,7 @@ mod tests {
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
-    use crate::test_waits::{RecordedEvent, next_recorded_of_any_name};
+    use crate::test_waits::{RecordedEvent, answered_within, next_recorded_of_any_name};
     use serde_json::Value;
     use tokio::sync::mpsc;
 
@@ -517,10 +517,13 @@ mod tests {
 
     async fn next_frame(client: &mut BufReader<UnixStream>) -> serde_json::Value {
         let mut line = String::new();
-        tokio::time::timeout(READ_DEADLINE, client.read_line(&mut line))
-            .await
-            .unwrap()
-            .unwrap();
+        answered_within(
+            READ_DEADLINE,
+            "line of the inbox socket",
+            client.read_line(&mut line),
+        )
+        .await
+        .unwrap();
         serde_json::from_str(&line).unwrap()
     }
 
@@ -599,10 +602,13 @@ mod tests {
         let path = directories.inbox_socket_file(OWN_PROCESS_ID);
         let first = connect_with_since(&path, 0).await;
         assert!(
-            tokio::time::timeout(READ_DEADLINE, attached.changed())
-                .await
-                .unwrap()
-                .unwrap()
+            answered_within(
+                READ_DEADLINE,
+                "attachment of the first client",
+                attached.changed()
+            )
+            .await
+            .unwrap()
         );
         let mut second = connect_with_since(&path, 0).await;
         drop(first);
@@ -611,10 +617,13 @@ mod tests {
         assert!(attached.is_attached());
         drop(second);
         assert!(
-            !tokio::time::timeout(READ_DEADLINE, attached.changed())
-                .await
-                .unwrap()
-                .unwrap()
+            !answered_within(
+                READ_DEADLINE,
+                "detachment of the last client",
+                attached.changed()
+            )
+            .await
+            .unwrap()
         );
     }
 
@@ -629,12 +638,12 @@ mod tests {
             .unwrap();
         stream.write_all(request).await.unwrap();
         let mut received = Vec::new();
-        tokio::time::timeout(
+        answered_within(
             READ_DEADLINE,
+            "close of the connection by the socket",
             tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut received),
         )
         .await
-        .unwrap()
         .unwrap();
         received
     }
@@ -692,17 +701,23 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            tokio::time::timeout(READ_DEADLINE, attached.changed())
-                .await
-                .unwrap()
-                .unwrap()
+            answered_within(
+                READ_DEADLINE,
+                "attachment of the early client",
+                attached.changed()
+            )
+            .await
+            .unwrap()
         );
         drop(stream);
         assert!(
-            !tokio::time::timeout(READ_DEADLINE, attached.changed())
-                .await
-                .unwrap()
-                .unwrap()
+            !answered_within(
+                READ_DEADLINE,
+                "detachment of the early client",
+                attached.changed()
+            )
+            .await
+            .unwrap()
         );
     }
 
