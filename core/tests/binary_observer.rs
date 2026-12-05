@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "common/bounded_command.rs"]
+mod bounded_command;
 mod common;
 #[cfg(test)]
 #[path = "support/file_growth.rs"]
@@ -24,6 +26,7 @@ mod remove_scratch;
 #[path = "support/trace_files.rs"]
 mod trace_files;
 
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 use common::this_process_directory;
 #[cfg(test)]
 use estafette_trace_reader as trace_reader;
@@ -65,7 +68,9 @@ fn binary(root: &Path) -> Command {
 }
 
 fn run_binary(root: &Path, arguments: &[&str]) -> io::Result<Output> {
-    binary(root).args(arguments).output()
+    binary(root)
+        .args(arguments)
+        .output_within(COMMAND_ENDS_WITHIN)
 }
 
 fn short_scratch_root(test_name: &str) -> io::Result<PathBuf> {
@@ -285,7 +290,7 @@ fn binary_tail_runs_until_interrupted_then_exits_zero_of_spec_3_13() {
     let tail_id = tail.id();
     ended_when_the_wait_fails(&mut tail, || signal_process(INTERRUPT_SIGNAL_FLAG, tail_id))
         .unwrap();
-    let output = tail.wait_with_output().unwrap();
+    let output = wait_with_output_within(tail, COMMAND_ENDS_WITHIN).unwrap();
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, Vec::<u8>::new());

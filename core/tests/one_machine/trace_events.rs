@@ -8,6 +8,7 @@ use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use crate::local_network::{LocalNetwork, NETWORK};
 use crate::member::{first_line_named, wait_for_first_line_named};
 use crate::member_events::MemberEvents;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::{
     FIXTURE_ENDED_WITHIN, FIXTURE_STANDARD_ERROR, FIXTURE_VARIABLE, fixture_run_within,
 };
@@ -28,6 +29,8 @@ const EVENTS_OF_A_MEMBER_WITH_NO_HANDSHAKE: [&str; 4] = [
 const COMMAND_FAILED_EVENT: &str = "process.command_failed";
 const NETWORK_CREATED_EVENT: &str = "process.network_created";
 const EVENT_BOUND: Duration = Duration::from_secs(30);
+/// How long a member whose input ended may take to exit: chosen, not measured, far above the exit of a process with nothing to serve.
+const MEMBER_ENDS_WITHIN: Duration = Duration::from_secs(30);
 const EXHAUSTED_BOUND: Duration = Duration::from_millis(300);
 const FIRST_MEMBER: u32 = 0;
 const SECOND_MEMBER: u32 = 1;
@@ -67,7 +70,7 @@ fn send_to_nobody_as_member(machine: &ScratchMachine, number: u32) {
     let status = machine
         .member_command(number)
         .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap()
         .status;
     assert_eq!(status.code(), Some(1));
@@ -87,7 +90,7 @@ fn observability_decision_16_each_member_starts_with_the_default_and_writes_its_
     for _member in 0..MEMBERS_STARTED {
         let mut server = machine.spawn_mcp_server();
         drop(server.child_mut().stdin.take());
-        assert!(server.child_mut().wait().unwrap().success());
+        assert!(server.exit_within(MEMBER_ENDS_WITHIN).success());
     }
 
     let events_of_member = |number: u32| {
@@ -344,7 +347,7 @@ fn forced_failure_after_two_members_for_the_timeline_print() {
     let machine = network.machine();
     let mut first = machine.spawn_mcp_server();
     drop(first.child_mut().stdin.take());
-    assert!(first.child_mut().wait().unwrap().success());
+    assert!(first.exit_within(MEMBER_ENDS_WITHIN).success());
     let mut second = machine.spawn_mcp_server();
     second.child_mut().kill().unwrap();
     second.child_mut().wait().unwrap();

@@ -9,6 +9,7 @@ use crate::mcp_server::{INIT_TOOL, McpServer, RESULT_KEY, call_succeeded, init_a
 use crate::member_events::{COUNTERS_EVENT, MemberEvents};
 use crate::node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use crate::scratch_machine::Card;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scripted_node::ScriptedNode;
 use crate::time_passing::wait_for_time_to_pass;
@@ -215,7 +216,7 @@ pub fn loopback_address_of(node: &ScriptedNode) -> EndpointAddr {
 fn ipv4_udp_ports_of(process_id: u32) -> Vec<u16> {
     let listing = Command::new(OPEN_FILES_COMMAND)
         .args(["-nP", "-a", "-p", &process_id.to_string(), "-iUDP", "-Ftn"])
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
     let mut socket_type = String::new();
     let mut ports = Vec::new();

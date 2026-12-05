@@ -17,6 +17,8 @@ use estafette::dirs::{
 use estafette::keys::parse_public_key;
 use iroh::EndpointId;
 
+#[path = "../common/bounded_command.rs"]
+pub mod bounded_command;
 #[path = "../common/fresh_directory.rs"]
 pub mod fresh_directory;
 #[path = "owned_process.rs"]
@@ -30,6 +32,7 @@ pub mod server_member_end;
 #[path = "../common/this_process_directory.rs"]
 pub mod this_process_directory;
 
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use estafette_trace_reader::{WritingProcess, timeline_read_as};
 use owned_process::{END_FAILED_EXTENSION, EndMarks, FailedEnd, OwnedProcess};
 use recipe_run::succeeded;
@@ -378,7 +381,11 @@ impl ScratchMachine {
 
     /// Runs the binary to completion on this machine, requiring success, and returns what it printed.
     pub fn run(&self, arguments: &[&str]) -> String {
-        let output = self.command().args(arguments).output().unwrap();
+        let output = self
+            .command()
+            .args(arguments)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
         assert!(output.status.success(), "{arguments:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
     }

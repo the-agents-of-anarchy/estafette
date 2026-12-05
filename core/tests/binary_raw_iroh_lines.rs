@@ -1,4 +1,10 @@
 #[cfg(test)]
+#[path = "common/bounded_command.rs"]
+mod bounded_command;
+#[cfg(test)]
+#[path = "common/bounded_lines.rs"]
+mod bounded_lines;
+#[cfg(test)]
 #[path = "support/file_growth.rs"]
 mod file_growth;
 #[cfg(test)]
@@ -21,13 +27,14 @@ mod whole_trace_lines;
 #[cfg(test)]
 mod raw_iroh_lines {
     use std::fs;
-    use std::io::{BufRead, BufReader};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
 
     use estafette::event::{EventName, TraceLineName};
     use serde_json::Value;
 
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::bounded_lines::first_lines_within;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::trace_files::{announcement_of_one_run, trace_files_of_one_run};
@@ -64,7 +71,7 @@ mod raw_iroh_lines {
         .unwrap();
         let created = binary(&root)
             .args(["network", "create", NETWORK])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
         assert!(created.status.success(), "{created:?}");
         root
@@ -115,7 +122,7 @@ mod raw_iroh_lines {
 
         let sent = binary(&root)
             .args(["test-send", NETWORK, UNKNOWN_HANDLE, BODY])
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         assert_eq!(sent.status.code(), Some(1), "{sent:?}");
@@ -171,10 +178,7 @@ mod raw_iroh_lines {
                 .spawn()
                 .unwrap(),
         );
-        let mut announcement = String::new();
-        BufReader::new(child.0.stderr.take().unwrap())
-            .read_line(&mut announcement)
-            .unwrap();
+        first_lines_within(child.0.stderr.take().unwrap(), 1, COMMAND_ENDS_WITHIN).unwrap();
         let (_events, raw) = trace_files_of_one_run(&root.join(DATA_HOME));
         let waited_for_a_line_of_iroh =
             wait_for_whole_lines(&raw, A_WHOLE_LINE_OF_IROH, hold_a_line_of_iroh);
