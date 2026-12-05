@@ -205,6 +205,7 @@ pub(crate) mod tests {
     use crate::net::direct::tests::StandingClock;
     use crate::net::endpoint::{BoundEndpoint, NodeEndpoint};
     use crate::payload::{PayloadDropRule, PayloadFacts, PayloadStamp, ZERO_MAC};
+    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         WaitMissed, answered_within, found_within, next_recorded, recorded_events, secret_key,
         unexpectedly_found_within,
@@ -435,7 +436,7 @@ pub(crate) mod tests {
     pub async fn flood_received_by(gossip: &Gossip) {
         received_data_messages_within(gossip, EVENTS_PAST_THE_SUBSCRIPTION_CAPACITY, DELIVERY_WAIT)
             .await
-            .unwrap_or_else(|missed| missed.fail_the_test());
+            .or_fail_the_test();
     }
 
     /// Waits until the gossip instance has received the data messages, failing with what was awaited and the bound when the bound runs out first.

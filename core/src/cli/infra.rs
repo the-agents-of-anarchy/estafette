@@ -963,6 +963,7 @@ mod tests {
     use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
+    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         KeptEvent, RecordedEvent, WaitMissed, answered_within, events_kept, found_within,
         gossip_events_recorded_until, next_recorded_meeting, recorded_events, recorded_until,
@@ -1442,7 +1443,7 @@ mod tests {
                 record
             });
         outcome.unwrap();
-        record.unwrap_or_else(|missed| missed.fail_the_test())
+        record.or_fail_the_test()
     }
 
     fn spec_certificate_bytes(host_seed: u8) -> SignatureBytes {
@@ -1946,7 +1947,7 @@ mod tests {
             let last_record = peer
                 .next_host_record(RECORD_AT_JOIN_WAIT)
                 .await
-                .unwrap_or_else(|missed| missed.fail_the_test());
+                .or_fail_the_test();
             let mut recorded_through_the_requests = Vec::new();
             for seq in [FROZEN_CLOCK_MS, FROZEN_CLOCK_MS + 1] {
                 recorded_through_the_requests
@@ -2037,12 +2038,12 @@ mod tests {
                 let first = peer
                     .next_host_record(RECORD_AT_JOIN_WAIT)
                     .await
-                    .unwrap_or_else(|missed| missed.fail_the_test());
+                    .or_fail_the_test();
                 clock_moved_to_the_next_record_due(&clock).await;
                 let second = peer
                     .next_host_record(RECORD_AT_JOIN_WAIT)
                     .await
-                    .unwrap_or_else(|missed| missed.fail_the_test());
+                    .or_fail_the_test();
                 stop.send(()).unwrap();
                 (first, second)
             });
@@ -2152,10 +2153,7 @@ mod tests {
         );
 
         assert!(joined_through_the_first_endpoint);
-        assert_eq!(
-            record.unwrap_or_else(|missed| missed.fail_the_test()).ts,
-            FROZEN_CLOCK_SECONDS
-        );
+        assert_eq!(record.or_fail_the_test().ts, FROZEN_CLOCK_SECONDS);
         outcome.unwrap();
     }
 
@@ -2350,7 +2348,7 @@ mod tests {
 
         first_outcome.unwrap();
         let (learned, first_holds_own, first_holds_second, looked_up) = observed;
-        let learned = learned.unwrap_or_else(|missed| missed.fail_the_test());
+        let learned = learned.or_fail_the_test();
         assert_eq!(learned.relay, SPEC_SECOND_RELAY_URL);
         assert_eq!(learned.ts, Some(FROZEN_CLOCK_SECONDS));
         assert_eq!(
@@ -2470,7 +2468,7 @@ mod tests {
 
         outcome.unwrap();
         let (learned, looked_up, listed) = observed;
-        learned.unwrap_or_else(|missed| missed.fail_the_test());
+        learned.or_fail_the_test();
         assert_eq!(looked_up, vec![SPEC_RELAY_URL]);
         assert_eq!(listed, 0);
     }
@@ -2525,12 +2523,7 @@ mod tests {
             });
 
         outcome.unwrap();
-        assert_eq!(
-            other_learned
-                .unwrap_or_else(|missed| missed.fail_the_test())
-                .relay,
-            OTHER_HOST_RELAY_URL
-        );
+        assert_eq!(other_learned.or_fail_the_test().relay, OTHER_HOST_RELAY_URL);
         assert_eq!(scratch.saved_host(HOST_SEED), None);
     }
 
