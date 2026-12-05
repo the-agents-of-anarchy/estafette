@@ -379,6 +379,11 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
+    /// The filesystem as the user of this test process uses it.
+    fn filesystem_of_this_process() -> OperatingSystemFilesystem {
+        OperatingSystemFilesystem::of_this_process().unwrap()
+    }
+
     const HOME_VARIABLE: &str = "HOME";
     const FAKE_USER_ID: u32 = 4242;
     const SPEC_PRIVATE_DIRECTORY_MODE: u32 = 0o700;
@@ -707,7 +712,7 @@ mod tests {
         let root = scratch_root("fresh");
         let directories = Directories::establish(
             scratch_environment(&root),
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &filesystem_of_this_process(),
             CardsDirectoryOverride::Offered(None),
         )
         .unwrap();
@@ -725,8 +730,7 @@ mod tests {
             .unwrap()
             .to_path_buf();
         assert_eq!(mode_of(&runtime_directory), SPEC_PRIVATE_DIRECTORY_MODE);
-        let user_id = OperatingSystemFilesystem::of_this_process()
-            .unwrap()
+        let user_id = filesystem_of_this_process()
             .owner_user_id(&root.join("config/estafette"))
             .unwrap();
         assert_eq!(
@@ -741,10 +745,7 @@ mod tests {
         let config = root.join("config/estafette");
         let user_id = {
             fs::create_dir_all(&config).unwrap();
-            OperatingSystemFilesystem::of_this_process()
-                .unwrap()
-                .owner_user_id(&config)
-                .unwrap()
+            filesystem_of_this_process().owner_user_id(&config).unwrap()
         };
         let existing = [
             config,
@@ -761,7 +762,7 @@ mod tests {
         }
         Directories::establish(
             scratch_environment(&root),
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &filesystem_of_this_process(),
             CardsDirectoryOverride::Offered(None),
         )
         .unwrap();
@@ -782,7 +783,7 @@ mod tests {
 
             let failure = Directories::establish(
                 scratch_environment(&root),
-                &OperatingSystemFilesystem::of_this_process().unwrap(),
+                &filesystem_of_this_process(),
                 CardsDirectoryOverride::Offered(None),
             )
             .unwrap_err();
@@ -805,8 +806,7 @@ mod tests {
         fs::create_dir_all(root.join("target")).unwrap();
         std::os::unix::fs::symlink(root.join("target"), &linked).unwrap();
 
-        let failure = OperatingSystemFilesystem::of_this_process()
-            .unwrap()
+        let failure = filesystem_of_this_process()
             .create_private_directory(&linked)
             .unwrap_err();
 
@@ -828,7 +828,7 @@ mod tests {
         fs::write(root.join("config/estafette"), b"").unwrap();
         let failure = Directories::establish(
             scratch_environment(&root),
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &filesystem_of_this_process(),
             CardsDirectoryOverride::Offered(None),
         )
         .unwrap_err();
@@ -873,7 +873,7 @@ mod tests {
         fs::write(root.join("config"), b"").unwrap();
         let failure = Directories::establish(
             scratch_environment(&root),
-            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            &filesystem_of_this_process(),
             CardsDirectoryOverride::Offered(None),
         )
         .unwrap_err();
