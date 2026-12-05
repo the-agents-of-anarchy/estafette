@@ -423,6 +423,8 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     const PROCESS_NUMBER_WITHOUT_AN_ENTRY: &str = "4294967295";
+    #[cfg(target_os = "linux")]
+    const INVALID_ARGUMENT_ERROR_NUMBER: i32 = 22;
     const ESRCH_ERROR_NUMBER: i32 = 3;
     const MOST_ERROR_NUMBER_PROBED: i32 = 4095;
     const SKIPPED_ERROR_NUMBERS: [i32; 4] = [1, 2, ESRCH_ERROR_NUMBER, 13];
@@ -444,6 +446,48 @@ mod tests {
         assert_eq!(
             executable_of_process_directory(&process_directory).unwrap(),
             Some(std::env::current_exe().unwrap())
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spec_3_12_step_2_an_executable_entry_that_is_no_link_is_refused_with_its_text() {
+        let process_directory = std::env::temp_dir().join(format!(
+            "estafette-discover-{}-executable-entry-that-is-no-link",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&process_directory).unwrap();
+        std::fs::File::create(process_directory.join(EXECUTABLE_LINK_NAME)).unwrap();
+        let outcome = executable_of_process_directory(&process_directory);
+        std::fs::remove_dir_all(&process_directory).unwrap();
+        let ProcessTableError::ProcDirectoryUnreadable(source) = outcome.unwrap_err() else {
+            panic!(
+                "a read that erred with {INVALID_ARGUMENT_ERROR_NUMBER} must end the poll as an unreadable /proc"
+            );
+        };
+        assert_eq!(source.raw_os_error(), Some(INVALID_ARGUMENT_ERROR_NUMBER));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spec_3_12_step_2_the_walk_of_proc_records_the_running_test_process_and_no_empty_executable()
+    {
+        let images = process_images().unwrap();
+        let own_image = images
+            .get(&Pid(std::process::id()))
+            .expect("the running test process has an image");
+        assert_eq!(
+            own_image.executable,
+            std::env::current_exe().unwrap().to_string_lossy()
+        );
+        let empty_executable_pids: Vec<&Pid> = images
+            .iter()
+            .filter(|(_, image)| image.executable.is_empty())
+            .map(|(pid, _)| pid)
+            .collect();
+        assert!(
+            empty_executable_pids.is_empty(),
+            "images with an empty executable: {empty_executable_pids:?}"
         );
     }
 
