@@ -1,70 +1,38 @@
 #[cfg(test)]
-#[path = "common/fresh_directory.rs"]
-mod fresh_directory;
-#[cfg(test)]
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
-#[path = "common/this_process_directory.rs"]
-mod this_process_directory;
+
+#[cfg(test)]
+#[path = "support/raw_iroh_lines_trace.rs"]
+mod raw_iroh_lines_trace;
 
 /// `spec/observability.md` decision 7 through the install the composition root calls, in a process of its own.
 #[cfg(test)]
 mod raw_iroh_lines_install {
-    use std::ffi::OsString;
     use std::fs;
-    use std::path::PathBuf;
     use std::sync::Arc;
 
-    use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem, TraceDirectory};
     use estafette::event::{EventName, TraceLineName};
     use estafette::trace::iroh_lines::install;
-    use estafette::trace::{
-        RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks, TraceEffects, TraceStop,
-    };
+    use estafette::trace::{TraceBounds, TraceEffects, TraceStop};
 
+    use super::raw_iroh_lines_trace::{frozen_clocks, scratch_trace_directory, started};
     use super::remove_scratch::remove_scratch;
-    use super::this_process_directory::fresh_directory_of_this_process_in;
     use serde_json::Value;
 
-    const RUN_BYTES: [u8; RUN_ID_BYTES] = [0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78];
-    const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
     const SPEC_REFUSAL_START: &str = "cannot write iroh's own lines into the raw trace file: ";
     const SPEC_REFUSAL_END: &str = "; run with --no-debug to write no trace";
     const MARKER_TARGET: &str = "iroh::_events::direct_addrs";
     const MARKER_ADDRS: &str = "a marker";
 
-    /// A fresh scratch root for the test and the trace directory under its data home.
-    fn scratch_trace_directory() -> (PathBuf, TraceDirectory) {
-        let root = fresh_directory_of_this_process_in(
-            &std::env::temp_dir(),
-            "estafette-raw-iroh-lines-install",
-        )
-        .unwrap();
-        let data_home = root.join("data");
-        let directory = TraceDirectory::resolve(&move |name: &str| {
-            (name == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
-        })
-        .unwrap();
-        (root, directory)
-    }
-
     #[test]
     fn observability_decision_7_install_sends_iroh_lines_to_the_raw_file_once_per_process_and_refuses_a_second_install_naming_no_debug()
      {
-        let (root, directory) = scratch_trace_directory();
-        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
-        let trace = Arc::new(
-            Trace::start(
-                &directory,
-                &|path| filesystem.create_private_directory(path),
-                RunId::from_random_bytes(RUN_BYTES),
-                &TraceEffects::of_the_operating_system(TraceClocks {
-                    monotonic_ms: Arc::new(|| 0),
-                    wall_ms: Arc::new(|| 0),
-                }),
-                TraceBounds::SPEC,
-            )
-            .unwrap(),
+        let (root, directory) = scratch_trace_directory("install");
+        let trace = started(
+            &directory,
+            &TraceEffects::of_the_operating_system(frozen_clocks()),
+            TraceBounds::SPEC,
         );
 
         install(Arc::clone(&trace)).unwrap();
