@@ -1,4 +1,4 @@
-pub mod card;
+mod card;
 pub mod cli;
 pub mod clock;
 pub mod config;
@@ -21,7 +21,7 @@ pub mod mcp;
 pub mod net;
 pub mod node;
 pub mod payload;
-pub mod peers;
+mod peers;
 #[cfg(test)]
 #[path = "../tests/common/remove_scratch.rs"]
 mod remove_scratch;

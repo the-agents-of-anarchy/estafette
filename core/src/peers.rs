@@ -7,7 +7,7 @@ use crate::wire::{
     Addr, Departure, Introduce, IntroduceAck, Message, Presence, PublicKey, Unreachable,
 };
 
-pub(crate) const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
+pub const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
 const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
 const ONLINE_STATUS_WORD: &str = "online";
 const UNREACHABLE_STATUS_WORD: &str = "unreachable";
@@ -691,7 +691,7 @@ fn creation_of(
 }
 
 /// The handle a Message announces its sender by, or none when the text is outside the announced-handle grammar and the node drops the Message (spec 3.1).
-pub(crate) fn announced_sender_handle(message: &Message) -> Option<AnnouncedHandle> {
+pub fn announced_sender_handle(message: &Message) -> Option<AnnouncedHandle> {
     message.handle.parse().ok()
 }
 
@@ -733,10 +733,10 @@ impl Introduces for IntroduceAck {
 
 /// An Introduce or `IntroduceAck` the node drops: its handle is outside the announced-handle grammar, or its `public` is one no card sends (spec 3.1, 3.5).
 #[derive(Debug)]
-pub(crate) struct InadmissibleIntroduction;
+pub struct InadmissibleIntroduction;
 
 /// The handle an Introduce or `IntroduceAck` names, none when it names no handle, or `InadmissibleIntroduction` when the node drops it.
-pub(crate) fn admissible_introduction_handle(
+pub fn admissible_introduction_handle(
     handle: Option<&str>,
     public: &[u8],
 ) -> Result<Option<AnnouncedHandle>, InadmissibleIntroduction> {
@@ -754,12 +754,12 @@ pub(crate) fn admissible_introduction_handle(
 }
 
 /// Whether `stamp` is no older than the announcement max age by the clock reading `now_ms`.
-pub(crate) const fn is_within_announcement_max_age(stamp: u64, now_ms: u64) -> bool {
+pub const fn is_within_announcement_max_age(stamp: u64, now_ms: u64) -> bool {
     stamp >= now_ms.saturating_sub(ANNOUNCEMENT_MAX_AGE_MS)
 }
 
 /// Whether `seq` is dated no further ahead of the clock reading `now_ms` than the announcement max age.
-pub(crate) const fn is_within_announcement_max_age_ahead(seq: u64, now_ms: u64) -> bool {
+pub const fn is_within_announcement_max_age_ahead(seq: u64, now_ms: u64) -> bool {
     seq <= now_ms.saturating_add(ANNOUNCEMENT_MAX_AGE_MS)
 }
 
