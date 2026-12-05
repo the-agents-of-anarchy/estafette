@@ -621,6 +621,7 @@ mod tests {
     use crate::crypto::KEY_LEN;
     use crate::dirs::scratch::{self, ScratchDirectory};
     use crate::keys::render_public_key;
+    use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
     use iroh::SecretKey;
     use std::collections::BTreeSet;
@@ -1332,8 +1333,6 @@ mod tests {
         }
     }
 
-    const SECRET_DEBUG_CASES: u64 = 40;
-
     /// Spec 3.3: no `Debug` text of a network secret or of the configuration that holds it carries the secret, in hexadecimal of either case or as a list of byte values.
     #[test]
     fn the_debug_text_of_a_network_secret_and_of_its_configuration_never_carries_the_secret_spec_3_3()
@@ -1366,11 +1365,7 @@ mod tests {
                     crate::crypto::NetworkSecret::from_bytes(secret_bytes)
                 ),
             ];
-            let carried_forms = [
-                secret_hex.clone(),
-                secret_hex.to_uppercase(),
-                format!("{secret_bytes:?}"),
-            ];
+            let carried_forms = text_forms_of(&secret_bytes);
 
             for text in &debug_texts {
                 for form in &carried_forms {
