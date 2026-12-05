@@ -503,7 +503,8 @@ fn listed_cards(
     let mut cards: Vec<ListedCard> = registry_cards(directories, network, registry)?
         .into_iter()
         .map(|(name, card)| ListedCard {
-            held: claimed == Some(&name) || is_locked(directories, network, is_card_held, &name),
+            held: claimed == Some(&name)
+                || is_card_held(&directories.card_sidecar_file(network, &name)),
             name: name.as_str().to_owned(),
             handle: card.handle().to_owned(),
         })
@@ -548,16 +549,6 @@ fn registry_card_at(
     let card: Card = registry.read_text(path).ok()?.parse().ok()?;
     card.check_usable_on(network).ok()?;
     Some((name, card))
-}
-
-/// Whether the probe finds the card's sidecar lock taken.
-fn is_locked(
-    directories: &Directories,
-    network: &Handle,
-    is_card_held: &(dyn Fn(&Path) -> bool + Send + Sync),
-    card: &Handle,
-) -> bool {
-    is_card_held(&directories.card_sidecar_file(network, card))
 }
 
 /// The relays of the configuration's hosts, which the endpoint's relay map starts from (spec 3.8).
