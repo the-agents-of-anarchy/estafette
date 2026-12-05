@@ -44,6 +44,8 @@ pub const HANDLE_KEY: &str = "handle";
 const STATUS_KEY: &str = "status";
 /// How long a member may take to list a peer as a test wants it, through gossip or the direct protocol.
 pub const PRESENCE_WAIT: Duration = Duration::from_secs(20);
+/// How long a server may take to exit once its input ended or it was killed: chosen, not measured, far above the 5000 ms departure wait of spec 3.14.
+const SERVER_EXITS_WITHIN: Duration = Duration::from_secs(30);
 /// The status the peers tool and `show-peers` give a peer whose Presence arrived (spec 3.1).
 pub const ONLINE: &str = "online";
 /// The status the peers tool gives a peer whose Departure arrived (spec 3.1).
@@ -185,9 +187,10 @@ impl McpServer {
         drop(self.process.child_mut().kill());
     }
 
-    /// Waits for the process to exit and returns how it exited.
+    /// Waits for the process to exit within the bound and returns how it exited, failing the test when it runs on.
+    #[track_caller]
     pub fn wait_for_exit(&mut self) -> ExitStatus {
-        self.process.child_mut().wait().unwrap()
+        self.process.exit_within(SERVER_EXITS_WITHIN)
     }
 
     /// Ends the process at once, its standard input closed, killed and waited for, never panicking, so nothing of it runs on once this returns unless a mark beside what its machine keeps says its end failed.

@@ -109,6 +109,19 @@ impl OwnedProcess {
         }
     }
 
+    /// The process's exit once it reaps within the bound, failing the test naming the process and the bound when it runs on or cannot be waited for.
+    #[track_caller]
+    pub fn exit_within(&mut self, within: Duration) -> ExitStatus {
+        reaped_within(&mut self.child, within)
+            .unwrap_or_else(|unwaited| {
+                panic!(
+                    "the exit of {} could not be waited for: {unwaited}",
+                    self.label
+                )
+            })
+            .unwrap_or_else(|| panic!("{} had not exited within {within:?}", self.label))
+    }
+
     /// Kills the process and waits for it, never panicking: a kill or a wait that fails is held, written to standard error and marked by its end marks; a no-op once the process has ended.
     pub fn end(&mut self) {
         self.end_through(|process| process.kill().and_then(|()| process.wait()));
@@ -283,6 +296,50 @@ mod tests {
     const OUTLIVING_CHILD: &str = "the child that outlives its output";
     /// The bound the test hands the run: chosen, not measured, far above a shell's start.
     const EXIT_BOUND: Duration = Duration::from_secs(2);
+    /// A script that exits at once with a status the test tells from success.
+    const EXIT_WITH_THREE: &str = "exit 3";
+    /// The status `EXIT_WITH_THREE` exits with.
+    const THREE: i32 = 3;
+    /// A bound a process that never exits runs out of at once.
+    const RUNS_OUT_AT_ONCE: Duration = Duration::from_millis(1);
+    /// What the test calls the processes it waits for.
+    const WAITED_FOR: &str = "the waited-for process";
+
+    fn waited_for(script: &str, input: Stdio) -> OwnedProcess {
+        OwnedProcess::spawned(
+            Command::new(SHELL)
+                .args(["-c", script])
+                .stdin(input)
+                .stderr(Stdio::null()),
+            &EndMarks::in_directory(&std::env::temp_dir()),
+            WAITED_FOR,
+        )
+    }
+
+    #[test]
+    fn observability_decision_16_a_process_that_exits_is_waited_for_with_its_status() {
+        let mut exiting = waited_for(EXIT_WITH_THREE, Stdio::null());
+
+        assert_eq!(exiting.exit_within(EXIT_BOUND).code(), Some(THREE));
+    }
+
+    #[test]
+    fn observability_decision_16_a_process_that_outlives_the_bound_fails_the_test_naming_it_and_the_bound()
+     {
+        let (child_input, only_the_test_writes) = io::pipe().unwrap();
+        let mut outliving = waited_for(CLOSE_OUTPUT_THEN_READ_INPUT, Stdio::from(child_input));
+
+        let failure = catch_unwind(AssertUnwindSafe(|| outliving.exit_within(RUNS_OUT_AT_ONCE)))
+            .unwrap_err()
+            .downcast::<String>()
+            .unwrap();
+
+        assert_eq!(
+            *failure,
+            format!("{WAITED_FOR} had not exited within {RUNS_OUT_AT_ONCE:?}")
+        );
+        drop(only_the_test_writes);
+    }
 
     #[test]
     fn observability_decision_16_a_child_that_closes_its_standard_output_and_does_not_exit_fails_the_test_within_the_bound_and_is_ended()
