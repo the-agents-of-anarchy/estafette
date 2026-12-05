@@ -1,0 +1,107 @@
+use std::io::{self, Read};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+/// How long a command a test runs may take to end: chosen, not measured, far above any command of the binary that serves nothing.
+pub const COMMAND_ENDS_WITHIN: Duration = Duration::from_secs(60);
+
+/// What a stream's reader thread sends once its pipe closes: every byte it read, or why it could not read.
+type StreamRead = io::Result<Vec<u8>>;
+
+/// A command whose output a test reads once it ends, with the end held to a bound.
+pub trait OutputWithinBound {
+    /// Runs the command with no standard input and both output streams captured, failing naming the process and the bound, and ending the process, when it outlives the bound.
+    fn output_within(&mut self, within: Duration) -> io::Result<Output>;
+}
+
+impl OutputWithinBound for Command {
+    fn output_within(&mut self, within: Duration) -> io::Result<Output> {
+        let child = self
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        wait_with_output_within(child, within)
+    }
+}
+
+/// Every byte the child wrote to its piped streams and its exit, all within the bound, failing naming the process, the stream or the exit and the bound, and ending the child, when one outlives it.
+pub fn wait_with_output_within(mut child: Child, within: Duration) -> io::Result<Output> {
+    let asked = Instant::now();
+    let standard_output = read_on_a_thread(child.stdout.take());
+    let standard_error = read_on_a_thread(child.stderr.take());
+    let stdout = closed_by(
+        &standard_output,
+        "standard output",
+        &mut child,
+        asked,
+        within,
+    )?;
+    let stderr = closed_by(&standard_error, "standard error", &mut child, asked, within)?;
+    let status = exited_by(&mut child, asked, within)?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// The child's exit once it reaps within the bound counted from the start of the wait, failing naming the process and the bound, and ending the child, when it outlives it.
+fn exited_by(child: &mut Child, asked: Instant, within: Duration) -> io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if asked.elapsed() >= within {
+            return Err(ended_after_outliving_the_bound(
+                child,
+                &format!("had not exited within {within:?}"),
+            ));
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// A thread that reads the pipe to its close, none standing for a stream the child was not given a pipe for.
+fn read_on_a_thread(pipe: Option<impl Read + Send + 'static>) -> Receiver<StreamRead> {
+    let (closed, close_seen) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut written = Vec::new();
+        let read = pipe.map_or(Ok(0), |mut open| open.read_to_end(&mut written));
+        drop(closed.send(read.map(|_bytes_read| written)));
+    });
+    close_seen
+}
+
+/// Every byte the stream held once its pipe closed, within the bound counted from the start of the wait, failing naming the stream and the bound, and ending the child, when it stays open.
+fn closed_by(
+    stream: &Receiver<StreamRead>,
+    named: &str,
+    child: &mut Child,
+    asked: Instant,
+    within: Duration,
+) -> io::Result<Vec<u8>> {
+    match stream.recv_timeout(within.saturating_sub(asked.elapsed())) {
+        Ok(read) => read,
+        Err(RecvTimeoutError::Timeout) => Err(ended_after_outliving_the_bound(
+            child,
+            &format!("had not closed its {named} within {within:?}"),
+        )),
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(format!(
+            "the thread reading the {named} of process {} ended without an answer",
+            child.id()
+        ))),
+    }
+}
+
+/// The failure naming the process and what it had not done by the bound, after the child is killed and reaped, saying so too when it cannot be ended.
+fn ended_after_outliving_the_bound(child: &mut Child, outlived: &str) -> io::Error {
+    let failure = format!("process {} {outlived}", child.id());
+    match child.kill().and_then(|()| child.wait()) {
+        Ok(_status) => io::Error::other(failure),
+        Err(unended) => {
+            io::Error::other(format!("{failure}, and it could not be ended: {unended}"))
+        }
+    }
+}
