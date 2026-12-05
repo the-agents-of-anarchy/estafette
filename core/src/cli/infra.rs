@@ -395,18 +395,10 @@ async fn serve_host(
     let relay = (effects.start_relay)(relay_site(bind_address, &domain.name, certificate_cache))
         .await
         .map_err(Failure::RelayNotStarted)?;
-    let endpoint = (effects.bind_endpoint)(
-        files.key.clone(),
-        files.gate_key(),
-        domain.url.clone(),
-        Arc::clone(&effects.monotonic),
-    )
-    .await
-    .map_err(Failure::EndpointNotBound)?;
-    let mut node = BootstrapNode::start(
+    let mut node = start_bootstrap_node(
         files,
-        endpoint,
-        domain.wire_url.clone(),
+        domain,
+        effects.bind_endpoint,
         effects.clock,
         effects.monotonic,
         effects.report,
@@ -422,6 +414,34 @@ async fn serve_host(
             Err(Failure::ServingFailedAndRelayNotShutDown { serving, relay })
         }
     }
+}
+
+/// Binds the host's endpoint for the relay domain and starts the bootstrap node on it, its loop not yet running.
+async fn start_bootstrap_node(
+    files: HostFiles,
+    domain: &RelayDomain,
+    bind_endpoint: BindHostEndpoint,
+    clock: Clock,
+    monotonic: MonotonicClock,
+    report: RunRecord,
+) -> Result<BootstrapNode, Failure> {
+    let endpoint = bind_endpoint(
+        files.key.clone(),
+        files.gate_key(),
+        domain.url.clone(),
+        Arc::clone(&monotonic),
+    )
+    .await
+    .map_err(Failure::EndpointNotBound)?;
+    BootstrapNode::start(
+        files,
+        endpoint,
+        domain.wire_url.clone(),
+        clock,
+        monotonic,
+        report,
+    )
+    .await
 }
 
 /// Reads a domain name that is the whole host of its relay URL `https://<domain>/`, which fits the wire's relay URL limit.
@@ -2696,18 +2716,10 @@ mod tests {
             &mut io::sink(),
         )
         .unwrap();
-        let endpoint = (effects.bind_endpoint)(
-            files.key.clone(),
-            files.gate_key(),
-            domain.url,
-            Arc::clone(&effects.monotonic),
-        )
-        .await
-        .unwrap();
-        BootstrapNode::start(
+        start_bootstrap_node(
             files,
-            endpoint,
-            domain.wire_url,
+            &domain,
+            effects.bind_endpoint,
             effects.clock,
             effects.monotonic,
             effects.report,
