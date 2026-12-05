@@ -49,7 +49,7 @@ fn message_id_as_text<S: Serializer>(id: &MessageId, serializer: S) -> Result<S:
     serializer.serialize_str(&message_id_text(*id))
 }
 
-/// The last 1000 received frames of one process, replayable from any `since`.
+/// The last `INBOX_BUFFER_CAPACITY` received frames of one process, replayable from any `since`.
 #[derive(Debug)]
 pub(super) struct InboxBuffer {
     frames: VecDeque<InboxFrame>,
@@ -99,13 +99,13 @@ impl InboxBuffer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    const SENT_AT_BASE: u64 = 1_000;
-    const RECEIVED_AT_BASE: u64 = 2_000;
+    pub(in crate::inbox) const SENT_AT_BASE: u64 = 1_000;
+    pub(in crate::inbox) const RECEIVED_AT_BASE: u64 = 2_000;
 
-    fn message_number(n: u64) -> ReceivedMessage {
+    pub(in crate::inbox) fn message_number(n: u64) -> ReceivedMessage {
         ReceivedMessage {
             id: u128::from(n).to_be_bytes(),
             from: format!("from-{n}"),

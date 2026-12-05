@@ -411,14 +411,13 @@ mod tests {
     use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::{Event, EventFields};
+    use crate::inbox::buffer::tests::{RECEIVED_AT_BASE, SENT_AT_BASE, message_number};
     use serde_json::Value;
     use std::ffi::OsString;
     use tokio::sync::mpsc;
 
     const OWN_PROCESS_ID: u32 = 4_242;
     const READ_DEADLINE: Duration = Duration::from_secs(5);
-    const SENT_AT_BASE: u64 = 1_000;
-    const RECEIVED_AT_BASE: u64 = 2_000;
 
     struct RunningProcesses(Vec<u32>);
 
@@ -464,16 +463,6 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
         )
         .unwrap()
-    }
-
-    fn message_number(n: u64) -> ReceivedMessage {
-        ReceivedMessage {
-            id: u128::from(n).to_be_bytes(),
-            from: format!("from-{n}"),
-            body: format!("body-{n}"),
-            sent_at: SENT_AT_BASE.saturating_add(n),
-            received_at: RECEIVED_AT_BASE.saturating_add(n),
-        }
     }
 
     fn publish_message_number(socket: &InboxSocket, n: u64) {
