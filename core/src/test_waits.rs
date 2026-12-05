@@ -257,7 +257,6 @@ pub trait OrFailTheTest<Found> {
 }
 
 impl<Found> OrFailTheTest<Found> for Result<Found, WaitMissed> {
-    #[track_caller]
     fn or_fail_the_test(self) -> Found {
         match self {
             Ok(found) => found,
