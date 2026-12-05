@@ -1150,8 +1150,8 @@ pub(super) mod tests {
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_DEAF_TIMEOUT,
-        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, ShiftedClock, StandingClock,
-        closed_within_the_documented_latency, recorded_until_introduce_sent_to, was_taken_at,
+        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, closed_within_the_documented_latency,
+        recorded_until_introduce_sent_to, was_taken_at,
     };
     use crate::net::direct::{DirectError, GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::NodeEndpoint;
@@ -1159,6 +1159,7 @@ pub(super) mod tests {
     use crate::node::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
+    use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::TOPIC_JOINED;
     use crate::test_waits::{

@@ -25,7 +25,7 @@ use crate::clock::{MILLIS_PER_SECOND, RuntimeClock};
 use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
 use crate::event::{EventFields, RunRecord};
 use crate::net::direct::tests::{
-    StandingClock, closed_within_the_documented_latency, test_salt, unrecorded_register,
+    closed_within_the_documented_latency, test_salt, unrecorded_register,
 };
 use crate::net::direct::{ClientTimeouts, DirectClient, HeldConnections};
 use crate::net::endpoint::{
@@ -37,6 +37,7 @@ use crate::node::addresses::wire_addr;
 use crate::node::direct_requests::DirectContact;
 use crate::payload::tests::sealed_by_any_key;
 use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response};
+use crate::test_clocks::StandingClock;
 use crate::test_waits::OrFailTheTest;
 use crate::test_waits::{
     RecordedEvent, TOPIC_FAILED, TOPIC_JOINED, found_within, next_recorded, next_recorded_among,

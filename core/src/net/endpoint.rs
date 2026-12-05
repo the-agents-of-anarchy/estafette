@@ -731,8 +731,9 @@ pub(crate) mod tests {
     use crate::drawn_units::{CATCH_ALL_CASES, DrawnUnit, bytes_beside};
     use crate::each_arm::assert_each_arm;
     use crate::event::ShortId;
-    use crate::net::direct::tests::{StandingClock, dropping_transport};
+    use crate::net::direct::tests::dropping_transport;
     use crate::seeded_draws::Draws;
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{LOOPBACK_ANY_PORT, found_within, unexpectedly_found_within};
 

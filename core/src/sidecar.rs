@@ -327,8 +327,8 @@ mod tests {
     use super::*;
     use crate::clock::later_by;
     use crate::dirs::scratch::{self, ScratchDirectory, names_in, scratch_directory};
-    use crate::net::direct::tests::StandingClock;
     use crate::seeded_draws::Draws;
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, FIFO_WORK_ENDS_WITHIN,
         FifoWithNoWriter, ended_on_a_thread_within, kept_apart_from_child_spawns,

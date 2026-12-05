@@ -980,8 +980,7 @@ mod tests {
     use crate::keys::{render_public_key, render_secret_key};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        StandingClock, counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout,
-        was_taken_at,
+        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, was_taken_at,
     };
     use crate::net::direct::{ClientTimeouts, DirectClient};
     use crate::net::endpoint::tests::{
@@ -992,6 +991,7 @@ mod tests {
     use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
+    use crate::test_clocks::StandingClock;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
         KeptEvent, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED, WaitMissed,
@@ -2870,7 +2870,7 @@ mod tests {
         let seen = Seen::default();
         let (stop, stopped) = stopped_on_signal();
         let (record, mut recorded) = recorded_events();
-        let clock = crate::net::direct::tests::StandingClock::standing_an_hour_ahead();
+        let clock = StandingClock::standing_an_hour_ahead();
         let plan = Plan {
             stopped,
             report: record,
