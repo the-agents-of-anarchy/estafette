@@ -1,6 +1,6 @@
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 #[path = "common/bounded_command.rs"]
 mod bounded_command;
 mod common;
+#[path = "common/runtime_directory.rs"]
+mod runtime_directory;
+use runtime_directory::runtime_directory_of;
 #[cfg(test)]
 #[path = "support/file_growth.rs"]
 mod file_growth;
@@ -542,11 +545,7 @@ const UNCLAIMED_SERVER_ENDS_WITHIN: Duration = Duration::from_secs(10);
 
 /// The inbox socket of the process, `<runtime>/estafette-<user>/<pid>.sock`, under a scratch root the current user owns (spec 3.3).
 fn inbox_socket_of(root: &Path, process_id: u32) -> io::Result<PathBuf> {
-    let user_id = std::fs::metadata(root)?.uid();
-    Ok(root
-        .join("runtime")
-        .join(format!("estafette-{user_id}"))
-        .join(format!("{process_id}.sock")))
+    Ok(runtime_directory_of(root)?.join(format!("{process_id}.sock")))
 }
 
 /// Connects to the socket as soon as it listens, the thread yielding between two tries and never sleeping, failing with the socket and the bound when it never does.

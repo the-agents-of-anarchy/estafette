@@ -1,6 +1,6 @@
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
@@ -13,6 +13,9 @@ mod bounded_command;
 mod common;
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
+#[path = "common/runtime_directory.rs"]
+mod runtime_directory;
+use runtime_directory::runtime_directory_of;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 
@@ -1027,11 +1030,6 @@ fn binary_list_cards_lists_a_card_whose_public_aliases_a_container_anchored_beyo
 }
 
 const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;
-
-fn runtime_directory_of(root: &Path) -> io::Result<PathBuf> {
-    let user_id = std::fs::metadata(root)?.uid();
-    Ok(root.join(format!("runtime/estafette-{user_id}")))
-}
 
 #[test]
 fn binary_refuses_an_existing_runtime_directory_that_grants_access_to_group_and_other_runtime_directory_is_private_or_refused()
