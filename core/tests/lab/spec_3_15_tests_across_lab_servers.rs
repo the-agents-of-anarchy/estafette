@@ -445,8 +445,7 @@ fn hosts_first_read(
     );
     match every_member_read {
         Ok(()) | Err(WaitEnded::RanOut) => first_read,
-        Err(WaitEnded::WatcherFailed(failure)) => panic!("the file watcher failed: {failure}"),
-        Err(WaitEnded::WatcherEnded) => panic!("the file watcher ended"),
+        Err(WaitEnded::Watcher(ending)) => panic!("{ending}"),
     }
 }
 

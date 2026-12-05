@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -19,8 +20,22 @@ pub struct GrowthWatch {
 /// Why a wait on growing files ended with nothing found.
 pub enum WaitEnded {
     RanOut,
-    WatcherFailed(notify::Error),
-    WatcherEnded,
+    Watcher(WatcherEnding),
+}
+
+/// How the file watcher stopped reporting.
+pub enum WatcherEnding {
+    Failed(notify::Error),
+    Ended,
+}
+
+impl fmt::Display for WatcherEnding {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed(failure) => write!(formatter, "the file watcher failed: {failure}"),
+            Self::Ended => formatter.write_str("the file watcher ended"),
+        }
+    }
 }
 
 impl GrowthWatch {
@@ -79,9 +94,11 @@ pub fn first_found_as_files_grow<Found>(
                 }
                 forget_files_renamed_or_removed(&mut watch.watched_files, &notice);
             }
-            Ok(Err(failure)) => return Err(WaitEnded::WatcherFailed(failure)),
+            Ok(Err(failure)) => return Err(WaitEnded::Watcher(WatcherEnding::Failed(failure))),
             Err(RecvTimeoutError::Timeout) => return Err(WaitEnded::RanOut),
-            Err(RecvTimeoutError::Disconnected) => return Err(WaitEnded::WatcherEnded),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(WaitEnded::Watcher(WatcherEnding::Ended));
+            }
         }
         if let Some(found) = look(watch) {
             return if clock() < deadline {
@@ -128,7 +145,7 @@ mod tests {
     use notify::{Config, Error, ErrorKind, Event, EventKind};
 
     use super::{
-        GrowthWatch, Notice, first_found_as_files_grow, forget_files_renamed_or_removed,
+        GrowthWatch, Notice, WaitEnded, first_found_as_files_grow, forget_files_renamed_or_removed,
         wakes_the_wait,
     };
 
@@ -262,6 +279,8 @@ mod tests {
             .collect()
     }
 
+    /// The reason the stand-in watcher failure gives.
+    const WATCHER_FAILURE_REASON: &str = "the directory was unmounted";
     /// The bound a wait is given in the tests of its late finds.
     const WITHIN: Duration = Duration::from_secs(10);
     /// What the look finds on its second look.
@@ -397,5 +416,58 @@ mod tests {
             );
             assert!(watched_files.contains(&other_run), "{kind:?}");
         }
+    }
+
+    /// How the watcher's ending is worded for a wait whose watcher sent the notice, or only went away when there is none.
+    fn watcher_ending_worded_after(notice: Option<Notice>) -> Option<String> {
+        let (notifier, notices) = mpsc::channel::<Notice>();
+        if let Some(notice) = notice {
+            notifier.send(notice).ok()?;
+        }
+        drop(notifier);
+        let mut watch = GrowthWatch {
+            watcher: notify::recommended_watcher(|_notice: Notice| {}).ok()?,
+            notices,
+            watched_files: BTreeSet::new(),
+        };
+
+        match first_found_as_files_grow(
+            &mut watch,
+            WITHIN,
+            Instant::now,
+            || {},
+            |_watch| None::<u8>,
+        ) {
+            Err(WaitEnded::Watcher(ending)) => Some(ending.to_string()),
+            Ok(_) | Err(WaitEnded::RanOut) => None,
+        }
+    }
+
+    #[test]
+    fn observability_decision_14_a_failed_watcher_is_worded_with_its_failure() {
+        let failure = Error::generic(WATCHER_FAILURE_REASON);
+
+        let wording = watcher_ending_worded_after(Some(Err(failure)));
+
+        assert_eq!(
+            wording,
+            Some(format!(
+                "the file watcher failed: {}",
+                Error::generic(WATCHER_FAILURE_REASON)
+            ))
+        );
+        assert!(
+            wording
+                .as_deref()
+                .is_some_and(|text| text.ends_with(WATCHER_FAILURE_REASON))
+        );
+    }
+
+    #[test]
+    fn observability_decision_14_a_watcher_that_went_away_is_worded_as_ended() {
+        assert_eq!(
+            watcher_ending_worded_after(None),
+            Some("the file watcher ended".to_owned())
+        );
     }
 }

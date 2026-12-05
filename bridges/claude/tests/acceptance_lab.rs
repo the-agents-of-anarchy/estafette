@@ -184,8 +184,7 @@ fn wait_until(
             io::ErrorKind::TimedOut,
             format!("not within {bound:?}: {condition}"),
         )),
-        Err(WaitEnded::WatcherFailed(error)) => Err(io::Error::other(error)),
-        Err(WaitEnded::WatcherEnded) => Err(io::Error::other("the file watcher ended")),
+        Err(WaitEnded::Watcher(ending)) => Err(io::Error::other(ending.to_string())),
     }
 }
 

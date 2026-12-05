@@ -199,10 +199,7 @@ fn raw_lines_once_stamped_past_read_by(
             traces.display(),
             kill.wall_ms()
         ),
-        Err(WaitEnded::WatcherFailed(failure)) => {
-            panic!("{}: the file watcher failed: {failure}", traces.display())
-        }
-        Err(WaitEnded::WatcherEnded) => panic!("{}: the file watcher ended", traces.display()),
+        Err(WaitEnded::Watcher(ending)) => panic!("{}: {ending}", traces.display()),
     }
 }
 
