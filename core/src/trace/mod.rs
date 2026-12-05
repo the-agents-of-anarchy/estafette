@@ -152,7 +152,6 @@ pub(crate) mod tests {
     const LEAP_DAY_LAST_SECOND_MS: u64 = 951_868_799_123;
     const FROZEN_MONOTONIC_MS: u64 = 7;
     const RUN_BYTES: [u8; RUN_ID_BYTES] = [0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6, 0x07, 0x18];
-    const RUN_HEX: &str = "a1b2c3d4e5f60718";
     const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
     const STAMPED_STARTS: [(u64, &str); 5] = [
         (0, "19700101T000000Z"),
@@ -245,7 +244,7 @@ pub(crate) mod tests {
             [TraceStop::Drained, TraceStop::Drained]
         ));
 
-        let run_name = format!("20000229T235959Z-{RUN_HEX}-estafette");
+        let run_name = format!("20000229T235959Z-{}-estafette", run_hex());
         let traces = directory.path();
         assert_eq!(
             names_in(&traces),
@@ -266,7 +265,8 @@ pub(crate) mod tests {
         assert_eq!(
             fs::read_to_string(traces.join(format!("{run_name}.raw.jsonl"))).unwrap(),
             format!(
-                "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{LEAP_DAY_LAST_SECOND_MS}{}",
+                "{{\"v\":2,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{LEAP_DAY_LAST_SECOND_MS}{}",
+                run_hex(),
                 raw_first_line_after_header()
             )
         );
@@ -289,11 +289,21 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// The run's id as the file names and lines spell it: `RUN_BYTES` in lowercase hex.
+    fn run_hex() -> String {
+        RUN_BYTES
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
     /// The events line numbered `n` of a clock event, naming `node` when there is one.
     fn clock_line(n: u64, node: Option<&str>) -> String {
         let node = node.map_or_else(String::new, |node| format!(",\"node\":\"{node}\""));
         format!(
-            "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{node},\"event\":\"process.clock_before_unix_epoch\"}}\n"
+            "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{node},\"event\":\"process.clock_before_unix_epoch\"}}\n",
+            run_hex()
         )
     }
 
@@ -311,7 +321,7 @@ pub(crate) mod tests {
 
         let names = names_in(&directory.path());
         for (wall_ms, stamp) in STAMPED_STARTS {
-            let events = format!("{stamp}-{RUN_HEX}-estafette.events.jsonl");
+            let events = format!("{stamp}-{}-estafette.events.jsonl", run_hex());
             assert!(names.contains(&events), "{wall_ms}: {events} in {names:?}");
         }
         assert_eq!(names.len(), STAMPED_STARTS.len() * 2, "{names:?}");
@@ -338,7 +348,8 @@ pub(crate) mod tests {
 
         let header = |n: u64| {
             format!(
-                "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}"
+                "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}",
+                run_hex()
             )
         };
         assert_eq!(
@@ -390,7 +401,8 @@ pub(crate) mod tests {
     /// The raw line numbered `n` of the test raw event.
     fn raw_line(n: u64) -> String {
         format!(
-            "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS},\"event\":\"{}\"}}\n",
+            "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS},\"event\":\"{}\"}}\n",
+            run_hex(),
             iroh_line_event()
         )
     }
@@ -423,7 +435,8 @@ pub(crate) mod tests {
         const MOST_LINES_WRITTEN: u64 = 12;
         const EXACT_FILL_SLACK_BYTES: u64 = 0;
         let not_safe_to_post = format!(
-            "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{}",
+            "{{\"v\":2,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{}",
+            run_hex(),
             raw_first_line_after_header()
         );
         let line_bytes = u64::try_from(raw_line(1).len()).unwrap();
@@ -1241,7 +1254,7 @@ pub(crate) mod tests {
 
         let kept: Vec<String> = names_in(&traces)
             .into_iter()
-            .filter(|name| !name.contains(RUN_HEX))
+            .filter(|name| !name.contains(&run_hex()))
             .collect();
         assert_eq!(
             kept,
