@@ -1981,6 +1981,9 @@ pub(crate) mod tests {
     const STEP_AFTER_CLOSE_BOUND: Duration = Duration::from_secs(10);
     const MESSAGES_PAST_IN_EVENT_CAP: usize = 3;
     const NEIGHBOR_CLOSE_CODE: u32 = 7;
+    const SEED_OF_THE_STEP_AFTER_CLOSE_TEST: u64 = 1;
+    const SEED_OF_THE_NEIGHBOR_DOWN_TEST: u64 = 2;
+    const SEED_OF_THE_SLOW_NEIGHBOR_TEST: u64 = 3;
 
     impl ManualActorLoop {
         /// Takes steps until the condition holds on the actor, failing under the condition's name at the bound.
@@ -2054,8 +2057,8 @@ pub(crate) mod tests {
         endpoint
     }
 
-    /// A manually stepped actor with one neighbor that sends to it but never reads what it sends.
-    struct NeighborThatNeverReads {
+    /// A manually stepped actor with one neighbor that sends to it but reads nothing until a test starts its receive loop.
+    struct NeighborNotYetReading {
         actor: ManualActorLoop,
         neighbor_id: EndpointId,
         neighbor_connection: Connection,
@@ -2070,7 +2073,7 @@ pub(crate) mod tests {
         _endpoint_task: EndpointHandle,
     }
 
-    impl NeighborThatNeverReads {
+    impl NeighborNotYetReading {
         async fn join(seed: u64, relay_map: RelayMap) -> Self {
             let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(seed);
             let cancel = CancellationToken::new();
@@ -2143,20 +2146,20 @@ pub(crate) mod tests {
             }
         }
 
-        async fn broadcast_and_step(&mut self) {
+        async fn broadcast_next_payload(&mut self) {
             self.sender
                 .broadcast(broadcast_payload(self.broadcasts))
                 .await
                 .unwrap();
             self.broadcasts += 1;
-            self.actor.step().await;
-            tokio::task::yield_now().await;
         }
 
         async fn fill_queue_toward_neighbor(&mut self) {
             let filling = async {
                 while self.queue_toward_neighbor.capacity() > 0 {
-                    self.broadcast_and_step().await;
+                    self.broadcast_next_payload().await;
+                    self.actor.step().await;
+                    tokio::task::yield_now().await;
                 }
             };
             timeout(STATE_BOUND, filling)
@@ -2170,7 +2173,7 @@ pub(crate) mod tests {
             );
         }
 
-        async fn fill_in_event_channel_and_block_the_receive_loop(&mut self) {
+        async fn fill_in_event_channel(&mut self) {
             let in_event_tx = self.actor.in_event_tx.clone();
             for _ in 0..IN_EVENT_CAP + MESSAGES_PAST_IN_EVENT_CAP {
                 if self
@@ -2189,6 +2192,10 @@ pub(crate) mod tests {
                 in_event_tx.capacity() == 0
             })
             .await;
+        }
+
+        async fn block_the_receive_loop_on_the_full_in_event_channel(&mut self) {
+            let in_event_tx = self.actor.in_event_tx.clone();
             self.actor
                 .in_event_rx
                 .try_recv()
@@ -2202,7 +2209,8 @@ pub(crate) mod tests {
 
         async fn into_closed_with_both_queues_full(mut self) -> Self {
             self.fill_queue_toward_neighbor().await;
-            self.fill_in_event_channel_and_block_the_receive_loop()
+            self.fill_in_event_channel().await;
+            self.block_the_receive_loop_on_the_full_in_event_channel()
                 .await;
             self.neighbor_connection
                 .close(NEIGHBOR_CLOSE_CODE.into(), b"the neighbor closes");
@@ -2214,16 +2222,12 @@ pub(crate) mod tests {
     #[traced_test]
     async fn actor_takes_a_step_after_a_neighbors_connection_closes_with_both_queues_full() {
         let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
-        let mut scene = NeighborThatNeverReads::join(1, relay_map)
+        let mut scene = NeighborNotYetReading::join(SEED_OF_THE_STEP_AFTER_CLOSE_TEST, relay_map)
             .await
             .into_closed_with_both_queues_full()
             .await;
 
-        scene
-            .sender
-            .broadcast(broadcast_payload(scene.broadcasts))
-            .await
-            .unwrap();
+        scene.broadcast_next_payload().await;
         timeout(STEP_AFTER_CLOSE_BOUND, scene.actor.step())
             .await
             .expect("the actor took no step of its main loop after the neighbor's connection closed while the queue toward it and the in-event channel were full");
@@ -2233,7 +2237,7 @@ pub(crate) mod tests {
     #[traced_test]
     async fn closed_neighbors_neighbor_down_reaches_the_topic_reader() {
         let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
-        let mut scene = NeighborThatNeverReads::join(2, relay_map)
+        let mut scene = NeighborNotYetReading::join(SEED_OF_THE_NEIGHBOR_DOWN_TEST, relay_map)
             .await
             .into_closed_with_both_queues_full()
             .await;
@@ -2260,22 +2264,21 @@ pub(crate) mod tests {
         let neighbor_down_reached_the_reader = timeout(STATE_BOUND, reading)
             .await
             .expect("the closed neighbor's neighbor-down did not reach the topic's reader");
-        assert!(neighbor_down_reached_the_reader);
+        assert!(
+            neighbor_down_reached_the_reader,
+            "the topic's reader ended without reading the closed neighbor's neighbor-down"
+        );
     }
 
     #[tokio::test]
     #[traced_test]
-    async fn full_queue_toward_a_slow_neighbor_delivers_every_message_once_it_reads() {
+    async fn full_queue_toward_a_slow_neighbor_delivers_all_broadcasts_after_it_starts_reading() {
         let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
-        let mut scene = NeighborThatNeverReads::join(3, relay_map).await;
+        let mut scene =
+            NeighborNotYetReading::join(SEED_OF_THE_SLOW_NEIGHBOR_TEST, relay_map).await;
         scene.fill_queue_toward_neighbor().await;
 
-        scene
-            .sender
-            .broadcast(broadcast_payload(scene.broadcasts))
-            .await
-            .unwrap();
-        scene.broadcasts += 1;
+        scene.broadcast_next_payload().await;
         let broadcasts = scene.broadcasts;
         let actor_id = scene.actor.endpoint.id();
         let max_message_size = scene.actor.state.max_message_size();
