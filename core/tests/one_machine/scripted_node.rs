@@ -30,6 +30,8 @@ type Events = Arc<watch::Sender<Vec<Event>>>;
 const SPEC_SERVER_READ_TIMEOUT: Duration = Duration::from_millis(10_000);
 /// The longest a sender of a direct request waits for its ack (spec 3.14, 10000 ms).
 const SPEC_ACK_TIMEOUT: Duration = Duration::from_millis(10_000);
+/// The longest an ungated node's router may take to shut down, the 5000 ms bound of the product's own router shutdown.
+const UNGATED_ROUTER_SHUTS_DOWN_WITHIN: Duration = Duration::from_millis(5000);
 /// What a test allows beyond a spec timeout before it judges the timeout broken.
 const SPEC_TIMEOUT_SLACK: Duration = Duration::from_secs(5);
 /// The longest a direct request waits for its answer and a send for its ack: the longer of the two spec timeouts, with slack.
@@ -126,7 +128,9 @@ impl ScriptedRouter {
     async fn shut_down(&self) {
         match self {
             Self::Gated(router) => drop(router.shut_down_within_bound().await),
-            Self::Ungated(router) => drop(router.shutdown().await),
+            Self::Ungated(router) => drop(
+                tokio::time::timeout(UNGATED_ROUTER_SHUTS_DOWN_WITHIN, router.shutdown()).await,
+            ),
         }
     }
 }
