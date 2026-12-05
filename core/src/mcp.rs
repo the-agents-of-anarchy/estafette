@@ -32,7 +32,6 @@ use crate::event::{
 };
 use crate::handle::{AnnouncedHandle, Handle, MAX_LOCAL_LENGTH};
 use crate::inbox::buffer::InboxFrame;
-use crate::net::direct::message_id_text;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
@@ -40,6 +39,7 @@ use crate::node::{
 };
 use crate::peers::Peer;
 use crate::sidecar::{self, HeldSidecar, SidecarError};
+use crate::wire::message_id_text;
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";

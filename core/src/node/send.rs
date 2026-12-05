@@ -214,7 +214,7 @@ mod tests {
 
     use crate::crypto::CryptoError;
     use crate::net::direct::tests::closed_within_the_documented_latency;
-    use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer, message_id_text};
+    use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, StartedRouter};
     use crate::node::addresses::wire_addr;
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
@@ -236,7 +236,7 @@ mod tests {
     };
     use crate::wire::{
         Addr, Departure, EncodeError, Introduce, IntroduceAck, Payload, ProbeAck, Request,
-        Response, WIRE_LIMIT_BYTES,
+        Response, WIRE_LIMIT_BYTES, message_id_text,
     };
 
     use super::*;

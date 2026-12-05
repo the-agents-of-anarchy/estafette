@@ -2,8 +2,7 @@ use std::collections::VecDeque;
 
 use serde::{Serialize, Serializer};
 
-use crate::net::direct::message_id_text;
-use crate::wire::MessageId;
+use crate::wire::{MessageId, message_id_text};
 
 const INBOX_BUFFER_CAPACITY: usize = 1000;
 const FIRST_SEQ: u64 = 1;
