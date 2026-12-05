@@ -116,6 +116,7 @@ pub async fn recorded_until(
     (before, fields)
 }
 
+/// Every event recorded before the next one of any of the names whose fields meet the condition, in order, and that one, failing with the names and the events seen when none comes within the bound.
 async fn recorded_until_among(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     names: &[&str],
@@ -225,6 +226,7 @@ impl WaitMissed {
     }
 }
 
+/// What the look finds, looked for again each time the runtime has run its other tasks, or none when the bound runs out first.
 async fn looked_for_within<Found>(
     within: Duration,
     mut look: impl AsyncFnMut() -> Option<Found>,
@@ -268,7 +270,7 @@ pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(30);
 static CHILD_SPAWNS_APART_FROM_LOCK_RELEASES: tokio::sync::Mutex<()> =
     tokio::sync::Mutex::const_new(());
 
-/// Waits until no child spawn and no lock release of another test is under way, and keeps both away until the guard drops, for a test that runs no async code while it holds the guard.
+/// Waits until no child spawn and no lock release of another test is under way, and keeps both away until the guard drops, for a test that runs no async code while it holds the guard and panics when called inside a runtime.
 pub fn kept_apart_from_child_spawns() -> tokio::sync::MutexGuard<'static, ()> {
     CHILD_SPAWNS_APART_FROM_LOCK_RELEASES.blocking_lock()
 }
@@ -284,7 +286,7 @@ pub struct FifoWithNoWriter {
 }
 
 impl FifoWithNoWriter {
-    /// A fresh FIFO named `blocked`, made by the `mkfifo` command.
+    /// A fresh FIFO, made by the `mkfifo` command.
     pub fn made(tag: &str) -> Self {
         let root = crate::this_process_directory::fresh_directory_of_this_process_in(
             &std::env::temp_dir(),
@@ -292,11 +294,11 @@ impl FifoWithNoWriter {
         )
         .unwrap();
         let _apart_from_lock_releases = kept_apart_from_child_spawns();
-        let made = std::process::Command::new("mkfifo")
+        let made = std::process::Command::new(MAKE_FIFO_COMMAND)
             .arg(root.join(FIFO_NAME))
             .status()
             .unwrap();
-        assert!(made.success(), "mkfifo exited with {made}");
+        assert!(made.success(), "{MAKE_FIFO_COMMAND} exited with {made}");
         Self { root }
     }
 
@@ -322,6 +324,7 @@ impl Drop for FifoWithNoWriter {
 }
 
 const FIFO_NAME: &str = "blocked";
+const MAKE_FIFO_COMMAND: &str = "mkfifo";
 
 /// What the work ends with, run on a thread of its own under a runtime of its own, or the test failing by the name of what it awaited once the bound runs out, after the FIFO is opened for writing so that a thread blocked reading it ends too, or by the name of a worker that panicked.
 pub fn ended_on_a_thread_within<Output: Send + 'static>(
@@ -449,7 +452,8 @@ mod tests {
     }
 
     #[test]
-    fn the_events_name_a_card_by_the_first_five_bytes_of_its_key_in_lowercase_hex() {
+    fn observability_decision_6_the_events_name_a_card_by_the_first_five_bytes_of_its_key_in_lowercase_hex()
+     {
         let card = iroh::SecretKey::from_bytes(&[7; 32]).public();
 
         let field = short_id_field(&card);
@@ -537,6 +541,7 @@ mod tests {
     }
 
     const MISSED_WAIT_BOUND: Duration = Duration::from_millis(50);
+    const MOST_LOOKS_BEFORE_FINDING: u8 = 5;
 
     #[tokio::test(start_paused = true)]
     async fn a_condition_that_never_holds_fails_naming_it_and_its_bound() {
@@ -555,15 +560,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_condition_that_holds_after_other_tasks_ran_returns_what_was_found() {
-        let mut looks_made = 0_u8;
+        for finding_look in 1..=MOST_LOOKS_BEFORE_FINDING {
+            let mut looks_made = 0_u8;
 
-        let found = found_within(RECORDED_EVENT_WITHIN, "third look", async || {
-            looks_made += 1;
-            (looks_made == 3).then_some(looks_made)
-        })
-        .await;
+            let found = found_within(RECORDED_EVENT_WITHIN, "a later look", async || {
+                looks_made += 1;
+                (looks_made == finding_look).then_some(looks_made)
+            })
+            .await;
 
-        assert_eq!(found, Ok(3));
+            assert_eq!(found, Ok(finding_look));
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -589,14 +596,16 @@ mod tests {
 
     #[tokio::test]
     async fn what_is_found_unexpectedly_after_other_tasks_ran_is_returned() {
-        let mut looks_made = 0_u8;
+        for finding_look in 1..=MOST_LOOKS_BEFORE_FINDING {
+            let mut looks_made = 0_u8;
 
-        let found = unexpectedly_found_within(RECORDED_EVENT_WITHIN, async || {
-            looks_made += 1;
-            (looks_made == 3).then_some(looks_made)
-        })
-        .await;
+            let found = unexpectedly_found_within(RECORDED_EVENT_WITHIN, async || {
+                looks_made += 1;
+                (looks_made == finding_look).then_some(looks_made)
+            })
+            .await;
 
-        assert_eq!(found, Some(3));
+            assert_eq!(found, Some(finding_look));
+        }
     }
 }
