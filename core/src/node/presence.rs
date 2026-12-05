@@ -2786,6 +2786,33 @@ pub(super) mod tests {
         .await;
     }
 
+    #[tokio::test]
+    #[should_panic(
+        expected = "the run record closed before any gossip.payload_dropped of the payload of kind presence signed by the card of seed 63 with seq 4242 by rule not_newer_than_departure; seen []"
+    )]
+    async fn a_missed_wait_for_a_dropped_payload_names_its_kind_signer_seq_and_rule() {
+        let (record, mut recorded) = recorded_events();
+        drop(record);
+
+        recorded_payload_dropped_by(
+            &mut recorded,
+            NOT_NEWER_THAN_DEPARTURE_RULE,
+            (PRESENCE_KIND, THIRD_SEED, 4242),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[should_panic(
+        expected = "the run record closed before any gossip.payload_accepted of the payload of kind departure signed by the card of seed 63 with seq 4242; seen []"
+    )]
+    async fn a_missed_wait_for_a_taken_payload_names_its_kind_signer_and_seq() {
+        let (record, mut recorded) = recorded_events();
+        drop(record);
+
+        recorded_payload_taken(&mut recorded, (DEPARTURE_KIND, THIRD_SEED, 4242)).await;
+    }
+
     /// Every event the member recorded before its broadcast of the Presence carrying the seq, failing when it records none within the wait for a payload.
     async fn recorded_until_presence_broadcast(
         recorded: &mut UnboundedReceiver<RecordedEvent>,
