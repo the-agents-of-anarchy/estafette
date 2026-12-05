@@ -66,6 +66,7 @@ impl ProcessEntry {
     }
 }
 
+/// Why the process table could not be listed or read.
 #[derive(Debug)]
 pub enum ProcessTableError {
     ListingFailed(std::io::Error),
@@ -117,11 +118,13 @@ mod executable_path {
 
 pub use executable_path::ExecutablePath;
 
+/// What the system gives for one process beyond its listing line: the executable and, where it delimits them, the arguments.
 struct ProcessImage {
     executable: ExecutablePath,
     arguments: Option<Vec<String>>,
 }
 
+/// The process table read through `ps` and, on Linux, through `/proc`.
 pub struct PsProcessTable;
 
 impl ProcessTable for PsProcessTable {
@@ -132,6 +135,7 @@ impl ProcessTable for PsProcessTable {
     }
 }
 
+/// Runs `ps` over every process with the given output columns and gives its standard output as text.
 fn run_ps(columns: &str) -> Result<String, ProcessTableError> {
     let listing = Command::new(PS_PROGRAM)
         .args([PS_ALL_PROCESSES_FLAG, PS_OUTPUT_FORMAT_FLAG, columns])
@@ -145,6 +149,7 @@ fn run_ps(columns: &str) -> Result<String, ProcessTableError> {
     Ok(String::from_utf8_lossy(&listing.stdout).into_owned())
 }
 
+/// Lists the executable of every process through `ps`.
 #[cfg(target_os = "macos")]
 fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
     images_from_executable_listing(&run_ps(PS_EXECUTABLE_PATH_COLUMNS)?)
@@ -180,6 +185,7 @@ fn images_from_executable_listing(
         .map(|images| images.into_iter().flatten().collect())
 }
 
+/// Lists the executable and the delimited arguments of every process under `/proc`.
 #[cfg(target_os = "linux")]
 fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
     let mut paths = BTreeMap::new();
@@ -258,6 +264,7 @@ fn arguments_after_program_name(command_line: &[u8]) -> Option<Vec<String>> {
     )
 }
 
+/// Splits text, after its leading whitespace, into its first token and the rest.
 fn split_first_token(text: &str) -> (&str, &str) {
     let trimmed = text.trim_start();
     trimmed
@@ -265,6 +272,7 @@ fn split_first_token(text: &str) -> (&str, &str) {
         .unwrap_or((trimmed, ""))
 }
 
+/// Reads the `pid ppid args` lines of a process listing into entries, each joined to its process image.
 fn entries_from_command_lines(
     listing: &str,
     images: &BTreeMap<Pid, ProcessImage>,
@@ -301,6 +309,7 @@ fn entries_from_command_lines(
     Ok(entries)
 }
 
+/// Splits a listed command line on whitespace after its executable path, or after its first token when the path does not begin it.
 fn arguments_after_executable(command_line: &str, executable: Option<&str>) -> Vec<String> {
     let after_program_name = match executable.and_then(|path| command_line.strip_prefix(path)) {
         Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => rest,
@@ -312,10 +321,12 @@ fn arguments_after_executable(command_line: &str, executable: Option<&str>) -> V
         .collect()
 }
 
+/// Tells whether a path names the binary's executable.
 fn is_binary_path(path: &str) -> bool {
     Path::new(path).file_name() == Some(OsStr::new(BINARY_EXECUTABLE_NAME))
 }
 
+/// The source of the operating system's process listing.
 pub trait ProcessTable {
     /// Lists every process the operating system reports.
     /// # Errors
@@ -323,6 +334,7 @@ pub trait ProcessTable {
     fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError>;
 }
 
+/// What the runtime directory of the inbox sockets is derived from.
 pub struct RuntimeDirectoryInputs {
     pub xdg_runtime_dir: Option<PathBuf>,
     pub temporary_dir: PathBuf,
@@ -397,14 +409,17 @@ pub fn runtime_directory(inputs: &RuntimeDirectoryInputs) -> PathBuf {
     base.join(format!("{RUNTIME_DIRECTORY_PREFIX}{}", inputs.user_id))
 }
 
+/// Names the inbox socket of a process by its pid inside the runtime directory.
 fn socket_path(runtime_dir: &Path, pid: Pid) -> PathBuf {
     runtime_dir.join(format!("{pid}{SOCKET_FILE_SUFFIX}"))
 }
 
+/// Tells whether a process with the pid is listed.
 fn is_running(pid: Pid, entries: &[ProcessEntry]) -> bool {
     entries.iter().any(|entry| entry.pid == pid)
 }
 
+/// Collects the pids of the harness's descendants that run the binary in MCP mode.
 fn binary_pids_under(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> {
     let descendants = descendant_pids(harness_pid, entries);
     entries
@@ -414,6 +429,7 @@ fn binary_pids_under(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid
         .collect()
 }
 
+/// Collects every child, grandchild and further descendant of a process.
 fn descendant_pids(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> {
     let mut descendants = BTreeSet::new();
     let mut parents_to_expand = vec![harness_pid];
@@ -430,6 +446,7 @@ fn descendant_pids(harness_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> 
     descendants
 }
 
+/// Tells whether a process is the binary started with `mcp` as its first argument.
 fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
     entry.executable_path().is_some_and(is_binary_path)
         && entry.arguments.first().map(String::as_str) == Some(MCP_MODE_ARGUMENT)
@@ -442,7 +459,6 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
-    use std::time::Instant;
 
     struct SnapshotSequence(RefCell<Vec<Vec<ProcessEntry>>>);
 
@@ -557,13 +573,12 @@ mod tests {
         }
     }
 
-    const GENERATED_CASES: u64 = 300;
     const NON_PID_TOKENS: [&str; 6] = ["abc", "-5", "1.5", "4294967296", "0x10", "12a"];
     const TOKEN_SUFFIXES: [&str; 3] = ["", "z", "9"];
 
     #[test]
     fn spec_3_12_step_2_a_listing_line_whose_first_token_is_not_a_pid_is_malformed() {
-        for seed in 0..GENERATED_CASES {
+        for seed in 0..PROPERTY_CASES {
             let mut state = seed;
             let token = format!(
                 "{}{}",
@@ -764,8 +779,6 @@ mod tests {
         }
     }
 
-    /// The longest the fake process tree is given to show up in the process table before its harness is stopped.
-    const TREE_STARTUP_WAIT: Duration = Duration::from_secs(30);
     fn executable_table(pid: u32, executable: &str) -> BTreeMap<Pid, ProcessImage> {
         BTreeMap::from([(
             Pid(pid),
@@ -1059,15 +1072,19 @@ mod tests {
     const KILL_PROGRAM: &str = "kill";
     const OTHER_MODE_ARGUMENT: &str = "send";
     const SCRIPTS_DIRECTORY_NAME: &str = "scripts";
-    const FAKE_BINARY_PERL_PROGRAM: &str = "select(undef, undef, undef, undef);\n";
+    const FAKE_PROCESS_COUNT: usize = 4;
+
+    fn fake_binary_perl_program(label: &str) -> String {
+        format!("$| = 1;\nprint \"{label} $$\\n\";\nselect(undef, undef, undef, undef);\n")
+    }
 
     fn fake_tree_script() -> String {
         format!(
             r#"
-        "$1" {MCP_MODE_ARGUMENT} >/dev/null & echo $!
-        "$1" {OTHER_MODE_ARGUMENT} >/dev/null & echo $!
-        "$2" {SCRIPTS_DIRECTORY_NAME}/{BINARY_EXECUTABLE_NAME} {MCP_MODE_ARGUMENT} >/dev/null & echo $!
-        {SHELL_PROGRAM} -c '"$1" {MCP_MODE_ARGUMENT} >/dev/null & echo $!; wait' _ "$1" &
+        "$1" {MCP_MODE_ARGUMENT} &
+        "$1" {OTHER_MODE_ARGUMENT} &
+        "$2" {SCRIPTS_DIRECTORY_NAME}/{BINARY_EXECUTABLE_NAME} {MCP_MODE_ARGUMENT} &
+        {SHELL_PROGRAM} -c '"$1" {MCP_MODE_ARGUMENT} & wait' _ "$1" &
         wait
     "#
         )
@@ -1096,14 +1113,17 @@ mod tests {
             let perl_path = String::from_utf8(perl_path).expect("utf8 path");
             std::fs::copy(perl_path.trim(), &fake_binary).expect("copy perl");
             for mode_argument in [MCP_MODE_ARGUMENT, OTHER_MODE_ARGUMENT] {
-                std::fs::write(directory.join(mode_argument), FAKE_BINARY_PERL_PROGRAM)
-                    .expect("write the perl program named after a mode argument");
+                std::fs::write(
+                    directory.join(mode_argument),
+                    fake_binary_perl_program(mode_argument),
+                )
+                .expect("write the perl program named after a mode argument");
             }
             let scripts_directory = directory.join(SCRIPTS_DIRECTORY_NAME);
             std::fs::create_dir_all(&scripts_directory).expect("create scripts directory");
             std::fs::write(
                 scripts_directory.join(BINARY_EXECUTABLE_NAME),
-                FAKE_BINARY_PERL_PROGRAM,
+                fake_binary_perl_program(SCRIPTS_DIRECTORY_NAME),
             )
             .expect("write a perl script named like the binary");
             let mut harness = Command::new(SHELL_PROGRAM)
@@ -1115,29 +1135,28 @@ mod tests {
                 .spawn()
                 .expect("start the fake harness");
             let stdout = harness.stdout.take().expect("harness stdout");
-            let mut lines = BufReader::new(stdout).lines();
-            let mut next_pid = || -> u32 {
-                lines
-                    .next()
-                    .expect("a pid line")
-                    .expect("readable line")
-                    .trim()
-                    .parse()
-                    .expect("a pid")
-            };
-            let direct_mcp = next_pid();
-            let direct_send = next_pid();
-            let interpreter_running_script = next_pid();
-            let nested_mcp = next_pid();
+            let announcements: Vec<(String, u32)> = BufReader::new(stdout)
+                .lines()
+                .take(FAKE_PROCESS_COUNT)
+                .map(|line| {
+                    let line = line.expect("readable line");
+                    let (label, pid) = line.split_once(' ').expect("a label and a pid");
+                    (label.to_owned(), pid.parse().expect("a pid"))
+                })
+                .collect();
+            assert_eq!(
+                announcements.len(),
+                FAKE_PROCESS_COUNT,
+                "every fake process announces itself once it runs"
+            );
             Self {
                 harness,
-                mcp_pids: vec![direct_mcp, nested_mcp],
-                every_binary_pid: vec![
-                    direct_mcp,
-                    direct_send,
-                    interpreter_running_script,
-                    nested_mcp,
-                ],
+                mcp_pids: announcements
+                    .iter()
+                    .filter(|(label, _)| label == MCP_MODE_ARGUMENT)
+                    .map(|(_, pid)| *pid)
+                    .collect(),
+                every_binary_pid: announcements.iter().map(|(_, pid)| *pid).collect(),
                 directory,
             }
         }
@@ -1180,22 +1199,17 @@ mod tests {
             .collect();
         let matched = Cell::new(false);
         let harness_pid = Pid(tree.harness.id());
-        let started = Instant::now();
         follow_binary_sockets(
             harness_pid,
             &runtime_inputs(),
             &PsProcessTable,
-            &mut |_| {
-                if matched.get() || started.elapsed() >= TREE_STARTUP_WAIT {
-                    tree.stop_harness();
-                }
-            },
+            &mut |_| tree.stop_harness(),
             &mut |sockets| matched.set(matched.get() || sockets == expected),
         )
         .expect("ps works");
         assert!(
             matched.get(),
-            "no poll within {TREE_STARTUP_WAIT:?} reported exactly {expected:?}"
+            "the first poll after every fake process announced itself did not report exactly {expected:?}"
         );
     }
 }
