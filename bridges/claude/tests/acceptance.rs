@@ -23,7 +23,6 @@ mod file_growth;
 #[path = "../src/seeded.rs"]
 mod seeded;
 
-const KILL_PROGRAM: &str = "kill";
 const NETWORK: &str = "lab";
 const CARD: &str = "ana-card";
 const HANDLE: &str = "ana";
@@ -462,37 +461,20 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
     bridge.wait_with_output()
 }
 
-/// The exit status of a bridge serving a harness that has ended, which it must reach within the deadline.
-fn bridge_waiter_panicked(panic: &(dyn std::any::Any + Send)) -> io::Error {
-    io::Error::other(format!("the bridge waiter panicked: {panic:?}"))
-}
-
+/// The exit status of a bridge serving a harness that has ended, which it must reach within the deadline or be killed.
 fn exit_status_of_a_bridge_that_must_end_by_itself(bridge: &mut Child) -> io::Result<ExitStatus> {
-    let bridge_pid = bridge.id();
-    let (exit_seen, bridge_exited) = mpsc::channel();
-    thread::scope(|scope| {
-        let waiter = scope.spawn(|| {
-            let status = bridge.wait();
-            if exit_seen.send(()).is_err() {
-                eprintln!("the bridge exited after its wait ended");
-            }
-            status
-        });
-        if bridge_exited.recv_timeout(BRIDGE_EXIT_DEADLINE).is_err() {
-            Command::new(KILL_PROGRAM)
-                .arg(bridge_pid.to_string())
-                .status()?;
-            waiter
-                .join()
-                .map_err(|panic| bridge_waiter_panicked(&*panic))??;
-            return Err(io::Error::other(format!(
-                "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after it started"
-            )));
+    let started_waiting = Instant::now();
+    while started_waiting.elapsed() < BRIDGE_EXIT_DEADLINE {
+        if let Some(status) = bridge.try_wait()? {
+            return Ok(status);
         }
-        waiter
-            .join()
-            .map_err(|panic| bridge_waiter_panicked(&*panic))?
-    })
+        thread::yield_now();
+    }
+    bridge.kill()?;
+    bridge.wait()?;
+    Err(io::Error::other(format!(
+        "the bridge was still serving {BRIDGE_EXIT_DEADLINE:?} after it started"
+    )))
 }
 
 #[test]
