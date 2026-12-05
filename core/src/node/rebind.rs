@@ -1170,6 +1170,7 @@ mod tests {
     const NOT_A_NODE_ID: crate::wire::PublicKey =
         crate::wire::PublicKey::from_bytes([NOT_A_NODE_ID_BYTE; crate::crypto::KEY_LEN]);
     const NOT_A_RELAY_URL: &str = "not a relay url";
+    const PLAIN_HTTP_RELAY: &str = "http://relay-plain.estafette.invalid/";
 
     fn configured_host_of(id: crate::wire::PublicKey, relay: &str) -> Host {
         Host {
@@ -1210,6 +1211,50 @@ mod tests {
             vec![
                 ("index", serde_json::Value::from(0)),
                 ("reason", serde_json::Value::from("id")),
+            ]
+        );
+        assert_eq!(
+            second_skipped,
+            vec![
+                ("index", serde_json::Value::from(2)),
+                ("reason", serde_json::Value::from("relay")),
+            ]
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_d51_a_rebind_records_a_known_host_with_a_plain_http_or_an_over_length_relay_as_skipped_for_its_relay()
+     {
+        let scratch = Scratch::new("rb-skip-relay").await;
+        let (record, mut events) = recorded_events();
+        let mut presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
+        )
+        .await;
+        let live_id = crate::wire::PublicKey::from(secret_key(LIVE_HOST_SEED).public());
+        let over_length_relay =
+            format!("https://{}/", "r".repeat(crate::wire::MAX_RELAY_URL_BYTES));
+        presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![
+                configured_host_of(live_id, LIVE_RELAY),
+                configured_host_of(live_id, PLAIN_HTTP_RELAY),
+                configured_host_of(live_id, &over_length_relay),
+            ]),
+            std::path::PathBuf::new(),
+        ));
+
+        let flow = presence_loop.rebind(RebindCause::Deaf).await;
+        let first_skipped = next_recorded(&mut events, "transport.known_host_skipped").await;
+        let second_skipped = next_recorded(&mut events, "transport.known_host_skipped").await;
+
+        assert_eq!(flow, std::ops::ControlFlow::Continue(()));
+        assert_eq!(
+            first_skipped,
+            vec![
+                ("index", serde_json::Value::from(1)),
+                ("reason", serde_json::Value::from("relay")),
             ]
         );
         assert_eq!(
