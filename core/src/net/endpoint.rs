@@ -1,5 +1,6 @@
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,6 +38,10 @@ pub const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_millis(
 const LOCATION_HASH_BYTES: usize = 8;
 /// The longest a router's shutdown or an endpoint's close is awaited, which is also the departure wait: the longest wait at exit the limits table names.
 pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
+
+/// What binding a node's endpoint yields, which every command that binds one awaits.
+pub(crate) type EndpointBinding =
+    Pin<Box<dyn Future<Output = Result<NodeEndpoint, BindError>> + Send>>;
 
 /// The node's iroh endpoint, gated on the network secret for every gossip connection, with the address lookup the node feeds and the relay map it edits, both kept across rebinds.
 pub struct NodeEndpoint {

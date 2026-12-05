@@ -4,10 +4,8 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
 
-use iroh::endpoint::BindError;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
@@ -35,7 +33,7 @@ use crate::event::{
 use crate::handle::{AnnouncedHandle, Handle, MAX_LOCAL_LENGTH};
 use crate::inbox::buffer::InboxFrame;
 use crate::net::direct::message_id_text;
-use crate::net::endpoint::{CounterSnapshot, NodeEndpoint, SnapshotMoment};
+use crate::net::endpoint::{CounterSnapshot, EndpointBinding, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
     ShutdownSignal, forward_standard_input, snapshot_due_after,
@@ -79,10 +77,6 @@ const TO_ARGUMENT: &str = "to";
 const BODY_ARGUMENT: &str = "body";
 /// The argument naming the sequence after which the inbox is read, spec 3.10.
 const SINCE_ARGUMENT: &str = "since";
-
-/// What binding a node's endpoint yields, which every command that binds one awaits.
-pub(crate) type EndpointBinding =
-    Pin<Box<dyn Future<Output = Result<NodeEndpoint, BindError>> + Send>>;
 
 /// Binds the node's endpoint under the card key, the gate key and the relays of the known hosts, as the composition root binds it.
 pub type BindEndpoint =
@@ -982,6 +976,7 @@ mod tests {
     use std::time::Duration;
     use std::time::Instant;
 
+    use crate::net::endpoint::NodeEndpoint;
     use serde_json::{Value, json};
     use tokio::io::{
         AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, SimplexStream, WriteHalf,
