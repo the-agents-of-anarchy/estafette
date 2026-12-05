@@ -1108,6 +1108,7 @@ mod seeded_draws;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::ffi::OsStr;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -1251,6 +1252,16 @@ mod tests {
     fn observability_decision_1_the_debug_pair_is_on_every_command_that_starts_an_endpoint_and_on_no_other()
      {
         let program = EstafetteArguments::command();
+        let listed: BTreeSet<&str> = ENDPOINT_COMMANDS
+            .iter()
+            .copied()
+            .chain(COMMANDS_WITHOUT_AN_ENDPOINT)
+            .collect();
+        let defined: BTreeSet<&str> = program
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect();
+        assert_eq!(defined, listed);
 
         for name in ENDPOINT_COMMANDS {
             let flags = long_flags_of(program.find_subcommand(name).unwrap());
