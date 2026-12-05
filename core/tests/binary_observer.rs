@@ -388,8 +388,13 @@ fn binary_test_send_names_a_cards_directory_it_cannot_create_as_the_cards_comman
             "--cards-dir",
             &cards_directory_argument,
         ],
+    );
+    std::fs::set_permissions(
+        &unwritable,
+        Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
     )
     .unwrap();
+    let output = output.unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     let message = String::from_utf8(output.stderr).unwrap();
@@ -400,11 +405,6 @@ fn binary_test_send_names_a_cards_directory_it_cannot_create_as_the_cards_comman
         )),
         "{message}"
     );
-    std::fs::set_permissions(
-        &unwritable,
-        Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
-    )
-    .unwrap();
     remove_scratch::remove_scratch(&root).unwrap();
 }
 
