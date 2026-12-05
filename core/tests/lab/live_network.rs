@@ -24,9 +24,6 @@ const OWNER_MACHINE_RECIPE: &str = "remote::estafette";
 const KEPT_CONFIGURATION_NAME: &str = "network.toml";
 /// The variable that recipe takes the binary's path from.
 pub const LAB_BINARY_VARIABLE: &str = "LAB_BINARY";
-/// What a failure says of the invitation variable when it is set to a value that is not unicode, after the variable's name, never the value.
-const INVITATION_NOT_UNICODE_FAILURE: &str =
-    "is set but not valid unicode, so the live network cannot be joined";
 /// What a failure to read the invitation tells its reader to do, after why.
 const INVITATION_EXPORTED_BY: &str =
     "run `just gate::acceptance`, which exports it from the live lab host";
@@ -39,16 +36,13 @@ pub struct LiveNetwork {
 }
 
 impl LiveNetwork {
-    /// Reads the invitation and the running test's policy for the files it keeps from the variables the acceptance gate exports, failing with the invitation variable's name and the kind of failure, never its value, when it is unset or not unicode.
+    /// Reads the invitation and the running test's policy for the files it keeps from the variables the acceptance gate exports, failing with the invitation variable's name, never its value, when it is unset or not unicode.
     pub fn from_environment() -> Self {
         let kept_files_policy = KeptFilesPolicy::from_environment();
         let text = match kept_files_policy.invitation() {
             Ok(Some(text)) => text.to_owned(),
             Ok(None) => panic!("{INVITATION_VARIABLE} is unset: {INVITATION_EXPORTED_BY}"),
-            Err(unreadable) => panic!(
-                "{INVITATION_VARIABLE} {INVITATION_NOT_UNICODE_FAILURE} ({}): {INVITATION_EXPORTED_BY}",
-                unreadable.kind()
-            ),
+            Err(unreadable) => panic!("{unreadable}: {INVITATION_EXPORTED_BY}"),
         };
         let invitation = parse_invitation(text.trim())
             .unwrap_or_else(|refusal| panic!("{INVITATION_VARIABLE} is refused: {refusal}"));
@@ -177,22 +171,23 @@ impl LiveNetwork {
 mod tests {
     use std::fs::{self, File};
 
-    use super::{INVITATION_NOT_UNICODE_FAILURE, LiveNetwork};
+    use super::LiveNetwork;
     use crate::scratch_machine::owned_process::{
         FAILED_TEST_EXIT_CODE, FIXTURE_ENDED_WITHIN, FIXTURE_STANDARD_ERROR, FIXTURE_VARIABLE,
         fixture_run_within,
     };
     use crate::scratch_machine::{
-        INVITATION_VARIABLE, PLANTED_UNREADABLE_INVITATION_MARKER, planted_invitation_not_unicode,
-        remove_scratch, this_process_directory,
+        INVITATION_NOT_UNICODE, INVITATION_VARIABLE, PLANTED_UNREADABLE_INVITATION_MARKER,
+        planted_invitation_not_unicode, remove_scratch, this_process_directory,
     };
 
     /// The fixture that reads the live network while the invitation variable is not unicode, by the name the test harness runs it by.
     const INVITATION_NOT_UNICODE_FIXTURE: &str =
         "live_network::tests::forced_failure_reading_an_invitation_variable_that_is_not_unicode";
 
+    /// Proves the failure hygiene of observability decision 16.
     #[test]
-    fn observability_decision_16_a_live_network_whose_invitation_variable_is_set_but_not_unicode_fails_naming_the_variable_and_prints_nothing_of_its_value()
+    fn lab_support_a_live_network_whose_invitation_variable_is_set_but_not_unicode_fails_naming_the_variable_and_prints_nothing_of_its_value()
      {
         let scratch = this_process_directory::fresh_directory_of_this_process_in(
             &std::env::temp_dir(),
@@ -213,9 +208,7 @@ mod tests {
         remove_scratch::remove_scratch(&scratch).unwrap();
         assert_eq!(run.exit.code(), Some(FAILED_TEST_EXIT_CODE), "{printed}");
         assert!(
-            printed.contains(&format!(
-                "{INVITATION_VARIABLE} {INVITATION_NOT_UNICODE_FAILURE}"
-            )),
+            printed.contains(&format!("{INVITATION_VARIABLE} {INVITATION_NOT_UNICODE}")),
             "{printed}"
         );
         assert!(
