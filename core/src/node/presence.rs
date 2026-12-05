@@ -206,7 +206,7 @@ impl Node {
 
     /// Every other member this node knows now.
     #[must_use]
-    pub fn peers(&self) -> Vec<Peer> {
+    pub(crate) fn peers(&self) -> Vec<Peer> {
         let now_ms = self.state.now_ms();
         self.state
             .rows
