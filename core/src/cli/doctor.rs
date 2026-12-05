@@ -414,7 +414,6 @@ async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
     use std::ffi::OsString;
     use std::future::Future;
     use std::os::unix::fs::PermissionsExt;
@@ -939,10 +938,10 @@ mod tests {
         let clock = Arc::new(ClockNotingReadingsAndDeadlines::default());
         effects.monotonic = clock.clone();
 
-        let (status, lines) = tokio::select! {
-            diagnosed = lab.diagnose_with(effects, probe_relay) => diagnosed,
-            never = clock.moved_by_each_new_ask(BUILT_LOCK_RETRY_INTERVAL) => match never {},
-        };
+        let ((status, lines), ()) = tokio::join!(
+            lab.diagnose_with(effects, probe_relay),
+            clock.moved_through_the_claim_pauses()
+        );
         drop(lab);
 
         assert_eq!(status, ExitStatus::Success);
@@ -955,6 +954,8 @@ mod tests {
     const RELAY_DEADLINE_ASKED_WITHIN: Duration = Duration::from_secs(10);
     /// The pause the card claim takes between two tries of the card's lock as built, which spec:450 leaves to the implementer.
     const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+    /// How many pauses the card claim takes in its lock retry window as built.
+    const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
 
     /// The runtime's clock shifted by however far the test has moved it, noting every reading and every deadline a waiter asked it to wake that waiter at.
     #[derive(Default)]
@@ -980,19 +981,30 @@ mod tests {
     }
 
     impl ClockNotingReadingsAndDeadlines {
-        /// Waits until a waiter has asked the clock to wake it at a deadline exactly the span past a reading the clock gave, failing by the waiter's name when none has within the wait.
-        async fn asked_to_wake_a_span_past_a_reading(&self, waiter: &str, span: Duration) {
+        /// Waits until waiters have asked the clock the given number of times to wake them at a deadline exactly the span past a reading the clock gave, failing by the waiter's name when they have not within the wait.
+        async fn asked_to_wake_a_span_past_a_reading(
+            &self,
+            waiter: &str,
+            span: Duration,
+            times: usize,
+        ) {
             let mut asked_deadlines = self.asked_deadlines.subscribe();
             answered_within(
                 RELAY_DEADLINE_ASKED_WITHIN,
-                &format!("wake asked of the clock for {waiter} a span of {span:?} past a reading"),
+                &format!(
+                    "wake asked of the clock {times} times for {waiter} a span of {span:?} past a reading"
+                ),
                 asked_deadlines.wait_for(|asked| {
                     let readings = self.readings.lock().unwrap();
-                    asked.iter().any(|deadline| {
-                        readings
-                            .iter()
-                            .any(|reading| reading.checked_add(span) == Some(*deadline))
-                    })
+                    asked
+                        .iter()
+                        .filter(|deadline| {
+                            readings
+                                .iter()
+                                .any(|reading| reading.checked_add(span) == Some(**deadline))
+                        })
+                        .count()
+                        >= times
                 }),
             )
             .await
@@ -1004,15 +1016,16 @@ mod tests {
             self.shifted.move_forward(by);
         }
 
-        /// Moves every later reading forward by the span each time a waiter asks the clock to wake it at a new deadline, never ending.
-        async fn moved_by_each_new_ask(&self, by: Duration) -> Infallible {
-            let mut asked_deadlines = self.asked_deadlines.subscribe();
-            loop {
-                asked_deadlines
-                    .changed()
-                    .await
-                    .expect("the clock holds the sender of its asked deadlines");
-                self.move_forward(by);
+        /// Moves the clock by one pause each time a claim has asked it to wake it a pause past a reading, through every pause of the lock retry window.
+        async fn moved_through_the_claim_pauses(&self) {
+            for pause in 1..=BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
+                self.asked_to_wake_a_span_past_a_reading(
+                    "the claim's pause between lock tries",
+                    BUILT_LOCK_RETRY_INTERVAL,
+                    usize::try_from(pause).unwrap(),
+                )
+                .await;
+                self.move_forward(BUILT_LOCK_RETRY_INTERVAL);
             }
         }
     }
@@ -1045,6 +1058,7 @@ mod tests {
                 .asked_to_wake_a_span_past_a_reading(
                     "the doctor's relay answers",
                     BUILT_RELAY_ANSWER_DEADLINE,
+                    1,
                 )
                 .await;
             assert!(
