@@ -88,11 +88,39 @@ fn shortened_by_a_unit<Unit: DrawnUnit>(mut named: Vec<Unit>, _draws: &mut Draws
     named
 }
 
-/// The named units with one of them replaced by a drawn unit.
-fn with_one_unit_changed<Unit: DrawnUnit>(mut named: Vec<Unit>, draws: &mut Draws) -> Vec<Unit> {
-    let position = draws.usize_below(NonZeroUsize::new(named.len()).unwrap());
-    named[position] = Unit::drawn(draws);
-    named
+/// Units of at least one, so one of them can always be changed.
+struct NonEmptyUnits<Unit> {
+    first: Unit,
+    rest: Vec<Unit>,
+}
+
+impl<Unit: DrawnUnit> NonEmptyUnits<Unit> {
+    /// The units, or nothing where there is no unit.
+    fn of(units: Vec<Unit>) -> Option<Self> {
+        let mut units = units.into_iter();
+        units.next().map(|first| Self {
+            first,
+            rest: units.collect(),
+        })
+    }
+
+    /// The units with one of them replaced by a drawn unit.
+    fn with_one_unit_changed(self, draws: &mut Draws) -> Vec<Unit> {
+        let position = draws.usize_below(NonZeroUsize::MIN.saturating_add(self.rest.len()));
+        let changed = Unit::drawn(draws);
+        let mut units = self.rest;
+        units.insert(0, self.first);
+        units[position] = changed;
+        units
+    }
+}
+
+/// The named units with one of them replaced by a drawn unit, or a drawn unit alone where none is named.
+fn with_one_unit_changed<Unit: DrawnUnit>(named: Vec<Unit>, draws: &mut Draws) -> Vec<Unit> {
+    match NonEmptyUnits::of(named) {
+        Some(units) => units.with_one_unit_changed(draws),
+        None => lengthened_by_a_unit(Vec::new(), draws),
+    }
 }
 
 /// The named units with every ASCII letter's case swapped.
@@ -140,4 +168,47 @@ pub fn bytes_beside<const COUNT: usize>(named: &[&[u8]; COUNT], draws: &mut Draw
 pub fn text_beside<const COUNT: usize>(named: &[&str; COUNT], draws: &mut Draws) -> String {
     let picked = draws.pick(named).chars().collect();
     drawn_beside(picked, draws).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    const NAMED_UNITS: &[u8] = b"abcdef";
+    const NO_UNITS: &[u8] = b"";
+
+    fn the_one_position_changed(units: &[u8]) -> Option<usize> {
+        let changed: Vec<usize> = NAMED_UNITS
+            .iter()
+            .zip(units)
+            .enumerate()
+            .filter(|(_, (named, drawn))| named != drawn)
+            .map(|(position, _)| position)
+            .collect();
+        match (units.len() == NAMED_UNITS.len(), changed.as_slice()) {
+            (true, [position]) => Some(*position),
+            (true | false, _) => None,
+        }
+    }
+
+    #[test]
+    fn a_unit_changed_beside_a_named_input_lands_on_each_of_its_units() {
+        let landed_on: BTreeSet<usize> = (0..CATCH_ALL_CASES)
+            .filter_map(|case| {
+                the_one_position_changed(&bytes_beside(&[NAMED_UNITS], &mut Draws::seeded(case)))
+            })
+            .collect();
+
+        assert_eq!(landed_on, (0..NAMED_UNITS.len()).collect());
+    }
+
+    #[test]
+    fn an_empty_named_input_is_drawn_beside_like_any_other() {
+        for case in 0..CATCH_ALL_CASES {
+            let beside = bytes_beside(&[NO_UNITS], &mut Draws::seeded(case));
+
+            assert!(beside.len() < usize::try_from(LONGEST_DRAWN_UNITS.get()).unwrap() + 2);
+        }
+    }
 }
