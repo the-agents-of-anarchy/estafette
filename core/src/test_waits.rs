@@ -395,17 +395,29 @@ mod tests {
     const FIVE_BYTES_AS_HEX_CHARACTERS: usize = 10;
     const BOUND_RUN_OUT_WITHIN: Duration = Duration::from_millis(100);
 
+    /// The message the panic of the body carries, failing when the body does not panic with a formatted message.
+    fn panic_message_of(body: impl FnOnce()) -> String {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_err();
+        *payload.downcast::<String>().unwrap()
+    }
+
     #[test]
-    #[should_panic(expected = "no end of the blocked work within 100ms")]
     fn a_worker_still_running_when_its_bound_runs_out_fails_naming_the_bound() {
         let fifo = FifoWithNoWriter::made("bound-ran-out");
         let fifo_path = fifo.path();
 
-        ended_on_a_thread_within(
-            "end of the blocked work",
-            BOUND_RUN_OUT_WITHIN,
-            &fifo,
-            async move || drop(std::fs::File::open(fifo_path)),
+        let message = panic_message_of(|| {
+            ended_on_a_thread_within(
+                "end of the blocked work",
+                BOUND_RUN_OUT_WITHIN,
+                &fifo,
+                async move || drop(std::fs::File::open(fifo_path)),
+            );
+        });
+
+        assert_eq!(
+            message,
+            format!("no end of the blocked work within {BOUND_RUN_OUT_WITHIN:?}")
         );
     }
 
@@ -423,20 +435,26 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "no end of the slow work within 100ms")]
     fn a_worker_that_begins_its_bound_and_runs_past_it_fails_naming_the_bound() {
         let fifo = FifoWithNoWriter::made("bound-starts-late");
         let fifo_path = fifo.path();
 
-        ended_on_a_thread_within_once_begun(
-            "end of the slow work",
-            BOUND_RUN_OUT_WITHIN,
-            &fifo,
-            async move |bound| {
-                std::future::ready(()).await;
-                bound.begins();
-                drop(std::fs::File::open(fifo_path));
-            },
+        let message = panic_message_of(|| {
+            ended_on_a_thread_within_once_begun(
+                "end of the slow work",
+                BOUND_RUN_OUT_WITHIN,
+                &fifo,
+                async move |bound| {
+                    std::future::ready(()).await;
+                    bound.begins();
+                    drop(std::fs::File::open(fifo_path));
+                },
+            );
+        });
+
+        assert_eq!(
+            message,
+            format!("no end of the slow work within {BOUND_RUN_OUT_WITHIN:?}")
         );
     }
 
