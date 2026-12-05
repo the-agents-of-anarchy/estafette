@@ -45,7 +45,9 @@ impl Undelivered {
 
 impl From<Undelivered> for ErrorCode {
     fn from(undelivered: Undelivered) -> Self {
-        undelivered.code().clone()
+        match undelivered {
+            Undelivered::BeforeMint(code) | Undelivered::AfterMint { code, .. } => code,
+        }
     }
 }
 
