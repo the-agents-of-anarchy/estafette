@@ -99,13 +99,16 @@ impl ProcessTable for OperatingSystemProcessTable {
     }
 }
 
+/// The line a client sends to ask for the frames after a seq.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SinceRequest {
     since: u64,
 }
 
+/// Accepts the next client of the socket.
 trait ClientAcceptor: Send + 'static {
+    /// Waits for the next client and returns its stream.
     fn accept_client(&self) -> impl Future<Output = io::Result<UnixStream>> + Send;
 }
 
@@ -118,6 +121,7 @@ impl ClientAcceptor for UnixListener {
 /// Where the socket records what it does: each frame delivered, each client connected and gone, and each failure to accept one.
 type InboxRecord = Box<dyn Fn(InboxEvent) + Send + Sync>;
 
+/// What the accept task and every client task share.
 struct Shared {
     buffer: Mutex<InboxBuffer>,
     newest_seq: watch::Sender<u64>,
@@ -125,15 +129,18 @@ struct Shared {
     record: InboxRecord,
 }
 
+/// The guard of the mutex, taken even when another holder panicked.
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A connected client's count in the number of attached clients, held while it is served.
 struct Attachment {
     shared: Arc<Shared>,
 }
 
 impl Attachment {
+    /// Counts one more attached client and records the connection.
     fn begin(shared: Arc<Shared>) -> Self {
         let clients = clients_after(&shared.clients, |clients| clients.saturating_add(1));
         (shared.record)(InboxEvent::ClientConnected { clients });
@@ -170,6 +177,7 @@ pub struct Attached {
 }
 
 impl Attached {
+    /// Starts watching the count of attached clients from its present value.
     fn watching(clients: watch::Receiver<usize>) -> Self {
         let observed = is_any_client(*clients.borrow());
         Self { clients, observed }
@@ -229,6 +237,7 @@ impl InboxSocket {
         ))
     }
 
+    /// Serves clients accepted from `acceptor` on a task of its own.
     fn serving(
         socket_path: PathBuf,
         acceptor: impl ClientAcceptor,
@@ -290,19 +299,28 @@ impl Drop for InboxSocket {
     }
 }
 
+/// Removes the sockets of this process and of every process that no longer runs.
 fn remove_stale_sockets(
     directories: &Directories,
     own_process_id: u32,
     processes: &impl ProcessTable,
 ) -> Result<(), InboxSocketError> {
-    let runtime = directories.runtime_directory();
-    let clear_failure = |source| InboxSocketError::ClearStaleSockets {
-        path: runtime.to_path_buf(),
-        source,
-    };
+    for path in stale_sockets_in(directories, own_process_id, processes)? {
+        remove_file_if_present(&path).map_err(clearing_failure_in(directories))?;
+    }
+    Ok(())
+}
+
+/// The sockets in the runtime directory that belong to this process or to a process that no longer runs.
+fn stale_sockets_in(
+    directories: &Directories,
+    own_process_id: u32,
+    processes: &impl ProcessTable,
+) -> Result<Vec<PathBuf>, InboxSocketError> {
+    let clear_failure = clearing_failure_in(directories);
     let mut stale_sockets = Vec::new();
-    for entry in fs::read_dir(runtime).map_err(clear_failure)? {
-        let path = entry.map_err(clear_failure)?.path();
+    for entry in fs::read_dir(directories.runtime_directory()).map_err(&clear_failure)? {
+        let path = entry.map_err(&clear_failure)?.path();
         let Some(process_id) = socket_owner_process_id(directories, &path) else {
             continue;
         };
@@ -314,17 +332,24 @@ fn remove_stale_sockets(
             stale_sockets.push(path);
         }
     }
-    for path in stale_sockets {
-        remove_file_if_present(&path).map_err(clear_failure)?;
-    }
-    Ok(())
+    Ok(stale_sockets)
 }
 
+/// The error that names the runtime directory and the failure met while clearing it.
+fn clearing_failure_in(directories: &Directories) -> impl Fn(io::Error) -> InboxSocketError + '_ {
+    |source| InboxSocketError::ClearStaleSockets {
+        path: directories.runtime_directory().to_path_buf(),
+        source,
+    }
+}
+
+/// The process id a socket path names, when the path is the inbox socket of that process.
 fn socket_owner_process_id(directories: &Directories, path: &Path) -> Option<u32> {
     let process_id: u32 = path.file_stem()?.to_str()?.parse().ok()?;
     (directories.inbox_socket_file(process_id) == path).then_some(process_id)
 }
 
+/// Binds the socket and restricts it to its owner, removing it again when the restriction fails.
 fn bind_owner_only(socket_path: &Path) -> Result<UnixListener, InboxSocketError> {
     let listener = UnixListener::bind(socket_path).map_err(|source| InboxSocketError::Bind {
         path: socket_path.to_path_buf(),
@@ -341,6 +366,7 @@ fn bind_owner_only(socket_path: &Path) -> Result<UnixListener, InboxSocketError>
     Ok(listener)
 }
 
+/// Accepts clients for as long as the socket lives, recording each accept failure and retrying after a delay.
 async fn accept_clients(acceptor: impl ClientAcceptor, shared: Arc<Shared>, clock: MonotonicClock) {
     let mut clients = JoinSet::new();
     loop {
@@ -360,6 +386,7 @@ async fn accept_clients(acceptor: impl ClientAcceptor, shared: Arc<Shared>, cloc
     }
 }
 
+/// Sends a client the buffered frames after its seq and every frame published later, until it disconnects.
 async fn serve_client(stream: UnixStream, shared: Arc<Shared>, _attachment: Attachment) {
     let mut newest_seq = shared.newest_seq.subscribe();
     let (read_half, mut write_half) = stream.into_split();
@@ -382,6 +409,7 @@ async fn serve_client(stream: UnixStream, shared: Arc<Shared>, _attachment: Atta
     }
 }
 
+/// The seq a client asks to read after, or none when its request line cannot be read.
 async fn read_since(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<u64> {
     let mut line = String::new();
     reader
@@ -394,12 +422,14 @@ async fn read_since(reader: &mut BufReader<impl AsyncRead + Unpin>) -> Option<u6
         .map(|request| request.since)
 }
 
+/// Writes the frame as one terminated line.
 async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), frame: &InboxFrame) -> io::Result<()> {
     let mut line = serde_json::to_vec(frame)?;
     line.push(FRAME_TERMINATOR);
     writer.write_all(&line).await
 }
 
+/// Returns when the client closes its end, discarding anything it sends.
 async fn wait_for_disconnect(reader: &mut BufReader<impl AsyncRead + Unpin>) {
     let mut discarded = [0_u8; DISCARDED_INPUT_CHUNK_BYTES];
     while reader.read(&mut discarded).await.is_ok_and(|read| read > 0) {}
