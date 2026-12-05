@@ -1139,9 +1139,9 @@ pub(super) mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        PROBE_NONCE, RecordedEvent, WaitMissed, found_within, next_recorded_described,
-        next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
-        wall_clock_ms,
+        PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
+        next_recorded_described, next_recorded_meeting, recorded_events, recorded_until,
+        secret_key, short_id_field, wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
 
@@ -1743,12 +1743,12 @@ pub(super) mod tests {
         let mut frames = Vec::new();
         for _ in 0..count {
             let mut line = String::new();
-            tokio::time::timeout(
+            answered_within(
                 INBOX_FRAME_WAIT,
+                "an inbox frame line",
                 tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
             )
             .await
-            .unwrap()
             .unwrap();
             frames.push(serde_json::from_str(&line).unwrap());
         }
@@ -1942,11 +1942,10 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
-            tokio::time::timeout(WITNESS_JOIN_WAIT, async {
+            answered_within(WITNESS_JOIN_WAIT, "the witness's join", async {
                 while topic.next_event().await.unwrap().unwrap() != GossipEvent::Joined {}
             })
-            .await
-            .unwrap();
+            .await;
             Self {
                 gossip,
                 topic,
