@@ -103,6 +103,7 @@ impl fmt::Display for StateFileRefused {
 
 impl std::error::Error for StateFileRefused {}
 
+/// Wraps the refusal of a state file in a permission-denied error naming its path and what was found.
 fn refusal_of(path: &Path, found: StateFileFinding) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -118,13 +119,14 @@ fn refusal_of(path: &Path, found: StateFileFinding) -> io::Error {
 /// # Errors
 ///
 /// Fails when the file cannot be read, or with a `StateFileRefused` inside the error when it is not a regular file of the user.
-pub fn read_state_file(path: &Path, user_id: u32) -> io::Result<String> {
-    read_state_file_opened_by(path, user_id, |path: &Path| File::open(path))
+pub fn read_state_file(user_id: u32, path: &Path) -> io::Result<String> {
+    read_state_file_opened_by(user_id, path, |path: &Path| File::open(path))
 }
 
+/// Reads a state file through the given opener, refusing one that is not the user's regular file or that was replaced between the check and the open.
 fn read_state_file_opened_by(
-    path: &Path,
     user_id: u32,
+    path: &Path,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> io::Result<String> {
     let metadata = fs::symlink_metadata(path)?;
@@ -165,11 +167,12 @@ fn rename_over_after_writing(
     text: &str,
 ) -> io::Result<()> {
     staged.write_all(text.as_bytes())?;
-    require_replaceable(path, user_id)?;
+    require_replaceable(user_id, path)?;
     fs::rename(staging, path)
 }
 
-fn require_replaceable(path: &Path, user_id: u32) -> io::Result<()> {
+/// Refuses a path that exists and is not the user's regular file, and accepts one that is missing.
+fn require_replaceable(user_id: u32, path: &Path) -> io::Result<()> {
     match EntryFacts::at(path) {
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(failure) => Err(failure),
@@ -182,8 +185,7 @@ fn require_replaceable(path: &Path, user_id: u32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use estafette_private_entry::DirectoryFinding;
-    use estafette_private_entry::{PERMISSION_BITS_MASK, process_user_id};
+    use estafette_private_entry::{DirectoryFinding, PERMISSION_BITS_MASK, process_user_id};
     use std::collections::BTreeSet;
     use std::fs::Permissions;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -400,8 +402,8 @@ mod tests {
         symlink(&regular, &linked).unwrap();
         let user_id = fs::metadata(&regular).unwrap().uid();
 
-        assert_eq!(read_state_file(&regular, user_id).unwrap(), STATE_TEXT);
-        let failure = read_state_file(&linked, user_id).unwrap_err();
+        assert_eq!(read_state_file(user_id, &regular).unwrap(), STATE_TEXT);
+        let failure = read_state_file(user_id, &linked).unwrap_err();
 
         assert_eq!(
             refusal_inside(&failure).found,
@@ -420,7 +422,7 @@ mod tests {
         fs::write(&swapped_in, VICTIM_TEXT).unwrap();
         let user_id = fs::metadata(&inspected).unwrap().uid();
 
-        let failure = read_state_file_opened_by(&inspected, user_id, |_inspected: &Path| {
+        let failure = read_state_file_opened_by(user_id, &inspected, |_inspected: &Path| {
             File::open(&swapped_in)
         })
         .unwrap_err();
@@ -441,8 +443,8 @@ mod tests {
         let user_id = fs::metadata(&regular).unwrap().uid();
         let another_user_id = user_id.wrapping_add(1);
 
-        let foreign = read_state_file(&regular, another_user_id).unwrap_err();
-        let not_a_file = read_state_file(&directory, user_id).unwrap_err();
+        let foreign = read_state_file(another_user_id, &regular).unwrap_err();
+        let not_a_file = read_state_file(user_id, &directory).unwrap_err();
 
         assert_eq!(
             refusal_inside(&foreign).found,
