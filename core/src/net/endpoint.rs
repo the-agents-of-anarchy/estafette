@@ -732,6 +732,9 @@ pub(crate) mod tests {
     use crate::drawn_units::{CATCH_ALL_CASES, DrawnUnit, bytes_beside};
     use crate::each_arm::assert_each_arm;
     use crate::event::ShortId;
+    use crate::event::test_fixtures::{
+        RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
+    };
     use crate::net::direct::tests::dropping_transport;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
@@ -831,9 +834,6 @@ pub(crate) mod tests {
     const FIRST_HOST_RELAY: &str = "https://relay-one.estafette.invalid/";
     const SECOND_HOST_RELAY: &str = "https://relay-two.estafette.invalid/";
     const UNKNOWN_HOST_RELAY: &str = "https://relay-unknown.estafette.invalid/";
-    use crate::event::test_fixtures::{
-        RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
-    };
     const LOCAL_DIAL_WAIT: Duration = Duration::from_millis(2000);
     const QUIC_IDLE_TIMEOUT: Duration =
         Duration::from_millis(QUIC_IDLE_TIMEOUT_MILLIS.into_inner());
