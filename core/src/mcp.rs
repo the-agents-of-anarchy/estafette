@@ -1130,16 +1130,6 @@ mod tests {
         NODE_TEST_SLOTS.acquire().await.unwrap()
     }
 
-    /// Waits for the work for the response wait, failing the test naming what was awaited.
-    async fn within_response_wait<Output>(
-        awaited: &str,
-        work: impl Future<Output = Output>,
-    ) -> Output {
-        tokio::time::timeout(RESPONSE_WAIT, work)
-            .await
-            .unwrap_or_else(|_elapsed| panic!("{awaited} did not arrive within {RESPONSE_WAIT:?}"))
-    }
-
     struct EveryProcessRuns;
 
     impl ProcessTable for EveryProcessRuns {
@@ -1492,11 +1482,13 @@ mod tests {
             .await;
             loop {
                 let mut line = String::new();
-                within_response_wait(
-                    "the server's next line",
+                answered_within(
+                    RESPONSE_WAIT,
+                    "next line of the server",
                     self.from_server.read_line(&mut line),
                 )
                 .await
+                .or_fail_the_test()
                 .unwrap();
                 let message: Value = serde_json::from_str(&line).unwrap();
                 if message["id"] == json!(id) {
@@ -1521,11 +1513,13 @@ mod tests {
             let mut answered = std::collections::BTreeMap::new();
             while answered.len() < calls.len() {
                 let mut line = String::new();
-                within_response_wait(
-                    "the server's next line",
+                answered_within(
+                    RESPONSE_WAIT,
+                    "next line of the server",
                     self.from_server.read_line(&mut line),
                 )
                 .await
+                .or_fail_the_test()
                 .unwrap();
                 let message: Value = serde_json::from_str(&line).unwrap();
                 answered.insert(
@@ -1668,7 +1662,9 @@ mod tests {
         client.initialize().await;
 
         client.to_server.shutdown().await.unwrap();
-        let exit = within_response_wait("the server's exit", client.exit).await;
+        let exit = answered_within(RESPONSE_WAIT, "exit of the server", client.exit)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
     }
@@ -1680,7 +1676,9 @@ mod tests {
         client.initialize().await;
 
         client.signals.send(ShutdownSignal::Terminate).unwrap();
-        let exit = within_response_wait("the server's exit", client.exit).await;
+        let exit = answered_within(RESPONSE_WAIT, "exit of the server", client.exit)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::InBackground));
     }
@@ -1692,7 +1690,9 @@ mod tests {
         client.initialize().await;
 
         client.signals.send(ShutdownSignal::Interrupt).unwrap();
-        let exit = within_response_wait("the server's exit", client.exit).await;
+        let exit = answered_within(RESPONSE_WAIT, "exit of the server", client.exit)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
     }
@@ -1704,7 +1704,9 @@ mod tests {
         client.initialize().await;
 
         client.signals.send(ShutdownSignal::Hangup).unwrap();
-        let exit = within_response_wait("the server's exit", client.exit).await;
+        let exit = answered_within(RESPONSE_WAIT, "exit of the server", client.exit)
+            .await
+            .or_fail_the_test();
 
         assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
     }
@@ -1845,9 +1847,14 @@ mod tests {
                 "params": { "requestId": 1, "reason": CLIENT_SECRET_TEXT }
             }))
             .await;
-        let record = within_response_wait("the handshake failure's record", records.recv())
-            .await
-            .unwrap();
+        let record = answered_within(
+            RESPONSE_WAIT,
+            "record of the handshake failure",
+            records.recv(),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
 
         assert!(record.starts_with("the MCP handshake failed"), "{record}");
         assert!(!record.contains(CLIENT_SECRET_TEXT), "{record}");
@@ -2819,8 +2826,9 @@ mod tests {
         });
         let (mut amy, mut bob) = claimed_pair_with_amy_recording_to(&machine, record).await;
         bob.to_server.shutdown().await.unwrap();
-        within_response_wait("bob's exit", &mut bob.exit)
+        answered_within(RESPONSE_WAIT, "exit of bob's server", &mut bob.exit)
             .await
+            .or_fail_the_test()
             .unwrap();
         recorded_so_far(&mut received);
 
