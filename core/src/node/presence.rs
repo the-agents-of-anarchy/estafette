@@ -2799,14 +2799,14 @@ pub(super) mod tests {
         rule: &str,
         (kind, signer_seed, seq): (&str, u8, u64),
     ) {
-        let awaited = format!(
-            "{PAYLOAD_DROPPED} of the {} by rule {rule}",
+        let description = format!(
+            "of the {} by rule {rule}",
             payload_awaited(kind, signer_seed, seq)
         );
         next_recorded_described(
             recorded,
             PAYLOAD_DROPPED,
-            &awaited,
+            &description,
             |fields| {
                 names_payload(fields, kind, signer_seed, seq)
                     && fields.contains(&(RULE, serde_json::Value::from(rule)))
@@ -2822,14 +2822,11 @@ pub(super) mod tests {
         recorded: &mut UnboundedReceiver<RecordedEvent>,
         (kind, signer_seed, seq): (&str, u8, u64),
     ) {
-        let awaited = format!(
-            "{PAYLOAD_ACCEPTED} of the {}",
-            payload_awaited(kind, signer_seed, seq)
-        );
+        let description = format!("of the {}", payload_awaited(kind, signer_seed, seq));
         next_recorded_described(
             recorded,
             PAYLOAD_ACCEPTED,
-            &awaited,
+            &description,
             |fields| names_payload(fields, kind, signer_seed, seq),
             PAYLOAD_WAIT,
         )
