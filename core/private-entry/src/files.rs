@@ -319,7 +319,7 @@ mod tests {
         crate::remove_scratch::remove_scratch(&directory).unwrap();
     }
 
-    /// Spec 3.3: the temporary files beside a path are numbered from 0 and the next free number is taken.
+    /// The temporary files beside a path are numbered from 0 and the next free number is taken.
     #[test]
     fn temporary_files_beside_a_path_take_the_numbered_names_in_order() {
         let directory = scratch_directory("numbered-names");
