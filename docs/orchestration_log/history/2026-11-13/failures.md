@@ -1143,3 +1143,11 @@ What happened: At 01:23 on 2026-12-06 the lead stamped a status line 01:28 and a
 Mechanism: The correction recorded at 01:06 named reading the clock first but no step of the lead's status and deferred writes carries that read.
 
 Correction: Read the clock in a call of its own in every turn that writes a stamp, before writing it; a correction line in the status file fixes the two stamps.
+
+## rm joined to other commands again at 02:02
+
+What happened: At 02:02 on 2026-12-06 the lead cleared the surveyor's leftovers with an rm joined by semicolons to an effort read-back and a clock read in one Bash call, the form recorded as a failure at 01:18.
+
+Mechanism: The lead batched housekeeping into one call to save a step and did not hold the rule that rm stands as a whole command of its own.
+
+Correction: Every deletion runs as its own Bash call holding one plain rm and nothing else; the clearing at 02:02 completed and left nothing.
