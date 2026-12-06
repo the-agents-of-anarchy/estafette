@@ -318,9 +318,8 @@ mod tests {
     use crate::peers::{Peer, Status};
     use crate::sidecar;
     use crate::test_clocks::StandingClock;
-    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
+        OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
         next_recorded_meeting, record_dropping_every_event, recorded_events, recorded_until,
         unexpectedly_found_within, wall_clock_ms,
     };

@@ -1341,8 +1341,9 @@ pub(crate) mod tests {
     use crate::net::endpoint::{NodeEndpoint, StartedRouter};
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};
-    use crate::test_waits::OrFailTheTest;
-    use crate::test_waits::{LOOPBACK_ANY_PORT, PROBE_NONCE, answered_within, found_within};
+    use crate::test_waits::{
+        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_within, found_within,
+    };
 
     const NETWORK_SECRET: [u8; KEY_LEN] = [7; KEY_LEN];
     const SERVER_SEED: u8 = 1;

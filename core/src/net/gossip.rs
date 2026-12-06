@@ -191,10 +191,9 @@ pub(crate) mod tests {
     use crate::net::endpoint::{BoundEndpoint, NodeEndpoint};
     use crate::payload::{PayloadDropRule, PayloadFacts, PayloadStamp, ZERO_MAC};
     use crate::test_clocks::StandingClock;
-    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        WaitMissed, answered_within, found_within, next_recorded, recorded_events, secret_key,
-        unexpectedly_found_within,
+        OrFailTheTest, WaitMissed, answered_within, found_within, next_recorded, recorded_events,
+        secret_key, unexpectedly_found_within,
     };
     use crate::wire::{
         self, Addr, Departure, Infrastructure, Presence, SignatureBytes, Version, WireRelayUrl,
