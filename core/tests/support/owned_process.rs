@@ -105,6 +105,20 @@ impl OwnedProcess {
         self.child.as_mut().expect(EXIT_TAKEN)
     }
 
+    /// Closes the process's standard input, nothing once the wait for its exit took it.
+    pub fn close_standard_input(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            drop(child.stdin.take());
+        }
+    }
+
+    /// Kills the process with SIGKILL, a kill that fails left to the end that follows, nothing once the wait for its exit took it.
+    pub fn kill(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            drop(child.kill());
+        }
+    }
+
     /// Spawns the command, owning the process in the value it returns, a failed end of it to be held and marked by the end marks under the label.
     #[track_caller]
     pub fn spawned(command: &mut Command, end_marks: &EndMarks, label: &str) -> Self {
@@ -367,6 +381,16 @@ mod tests {
             Err(io::ErrorKind::BrokenPipe),
             "{WAITED_FOR} still reads its standard input"
         );
+    }
+
+    #[test]
+    fn harness_a_process_whose_exit_was_taken_is_closed_killed_and_ended_without_failing() {
+        let mut exiting = waited_for(EXIT_WITH_THREE, Stdio::piped());
+        exiting.exit_within(EXIT_BOUND);
+
+        exiting.close_standard_input();
+        exiting.kill();
+        exiting.end();
     }
 
     #[test]
