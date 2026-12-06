@@ -516,7 +516,7 @@ mod tests {
             }
             answered_within(
                 EXITS_AT_ONCE_WITHIN,
-                "the exit of the stopping process",
+                "exit of the stopping process",
                 stopping.exit,
             )
             .await
@@ -558,7 +558,7 @@ mod tests {
         stopping.signals.send(ShutdownSignal::Hangup).unwrap();
         let exit = answered_within(
             EXITS_AT_ONCE_WITHIN,
-            "the exit of the process stopped by hangup",
+            "exit of the process stopped by hangup",
             stopping.exit,
         )
         .await
@@ -763,7 +763,7 @@ mod tests {
             .unwrap();
         drop(standard_input);
 
-        let noted = answered_within(END_NOTED_WITHIN, "the end of standard input noted", ended)
+        let noted = answered_within(END_NOTED_WITHIN, "end of standard input noted", ended)
             .await
             .or_fail_the_test();
         assert_eq!(noted, Ok(()));
@@ -857,7 +857,7 @@ mod tests {
             stopping.signals.send(signal).unwrap();
             let exit = answered_within(
                 EXITS_AT_ONCE_WITHIN,
-                "the exit of the process stopped by a signal",
+                "exit of the process stopped by a signal",
                 stopping.exit,
             )
             .await
@@ -966,7 +966,7 @@ mod tests {
 
         let exit = answered_within(
             EXITS_AT_ONCE_WITHIN,
-            "the exit of the process whose runtime shutdown is awaited",
+            "exit of the process whose runtime shutdown is awaited",
             stopping.exit,
         )
         .await
@@ -1776,7 +1776,7 @@ mod tests {
         .or_fail_the_test();
         answered_within(
             CONNECTION_WAIT,
-            "the exit of the process once the departure wait is over",
+            "exit of the process once the departure wait is over",
             exit,
         )
         .await
