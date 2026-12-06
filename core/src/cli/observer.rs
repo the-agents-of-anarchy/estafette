@@ -3172,30 +3172,33 @@ pub(crate) mod tests {
     }
 
     /// Whether the events hold a path selected on the connection, which iroh records only when it moves its selection onto one of that connection's paths.
-    fn selects_a_path_of(events: &[RecordedEvent], connection_number: usize) -> bool {
+    fn selects_a_path_of(events: &[RecordedEvent], connection: ConnectionId) -> bool {
         events.iter().any(|(name, fields)| {
             *name == PATH_SELECTED_EVENT
                 && field(fields, CONNECTION_FIELD)
-                    == Some(&serde_json::Value::from(connection_number))
+                    == Some(&serde_json::Value::from(connection.value()))
         })
     }
 
     #[test]
     fn spec_3_8_selects_a_path_of_tells_the_connection_whose_path_was_selected_from_every_other_event()
      {
-        const SELECTED_CONNECTION: usize = 7;
-        const OTHER_CONNECTION: usize = 9;
-        let selected = |connection: usize| {
+        const SELECTED_CONNECTION: ConnectionId = ConnectionId::numbered(7);
+        const OTHER_CONNECTION: ConnectionId = ConnectionId::numbered(9);
+        let selected = |connection: ConnectionId| {
             (
                 PATH_SELECTED_EVENT,
-                vec![(CONNECTION_FIELD, serde_json::Value::from(connection))],
+                vec![(
+                    CONNECTION_FIELD,
+                    serde_json::Value::from(connection.value()),
+                )],
             )
         };
         let other_event = (
             PATH_OPENED_EVENT,
             vec![(
                 CONNECTION_FIELD,
-                serde_json::Value::from(SELECTED_CONNECTION),
+                serde_json::Value::from(SELECTED_CONNECTION.value()),
             )],
         );
 
@@ -3342,7 +3345,7 @@ pub(crate) mod tests {
                 .await;
             if selects_a_path_of(
                 &recorded_before_the_second_presence_was_accepted,
-                gone_process_connection.value(),
+                gone_process_connection,
             ) {
                 abandon_attempt(earlier, interrupt).await;
                 return None;
