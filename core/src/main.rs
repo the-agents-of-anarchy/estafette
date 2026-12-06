@@ -1099,6 +1099,17 @@ mod remove_scratch;
 mod this_process_directory;
 
 #[cfg(test)]
+const CONFIG_HOME_VARIABLE: &str = "XDG_CONFIG_HOME";
+#[cfg(test)]
+const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
+#[cfg(test)]
+const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
+
+#[cfg(test)]
+#[path = "scratch_environment.rs"]
+mod scratch_environment;
+
+#[cfg(test)]
 #[path = "scratch_removal.rs"]
 mod scratch_removal;
 
@@ -1135,9 +1146,6 @@ mod tests {
     const AWAITED_SHUTDOWN_ENDS_WITHIN: Duration = Duration::from_millis(2000);
     const BLOCKING_READ_THAT_NEVER_RETURNS_IN_TIME: Duration = Duration::from_secs(10);
     const SPEC_PROGRAM_PURPOSE: &str = "Messaging between agents across machines and harnesses";
-    const CONFIG_HOME_VARIABLE: &str = "XDG_CONFIG_HOME";
-    const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
-    const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
     /// Sends no iroh line anywhere: one test process runs many traced commands, and a process holds one global subscriber.
     const IROH_LINES_LEFT_OUT: InstallIrohLines = |_trace| Ok(());
     /// Sets no panic hook: one test process runs many traced commands, and a process holds one panic hook.
@@ -1161,23 +1169,12 @@ mod tests {
 
     /// A scratch root for the test, removed when the guard drops, and the environment naming its three base directories.
     fn scratch_environment(prefix: &str) -> (ScratchRoot, impl Fn(&str) -> Option<OsString>) {
-        const CONFIG_HOME_UNDER_ROOT: &str = "c";
-        const DATA_HOME_UNDER_ROOT: &str = "d";
-        const RUNTIME_DIRECTORY_UNDER_ROOT: &str = "r";
         let root = crate::this_process_directory::fresh_directory_of_this_process_in(
             &std::env::temp_dir(),
             prefix,
         )
         .unwrap();
-        let base = root.clone();
-        let environment = move |name: &str| match name {
-            CONFIG_HOME_VARIABLE => Some(base.join(CONFIG_HOME_UNDER_ROOT).into_os_string()),
-            DATA_HOME_VARIABLE => Some(base.join(DATA_HOME_UNDER_ROOT).into_os_string()),
-            RUNTIME_DIRECTORY_VARIABLE => {
-                Some(base.join(RUNTIME_DIRECTORY_UNDER_ROOT).into_os_string())
-            }
-            _ => None,
-        };
+        let environment = crate::scratch_environment::scratch_environment(&root);
         (ScratchRoot(root), environment)
     }
 
