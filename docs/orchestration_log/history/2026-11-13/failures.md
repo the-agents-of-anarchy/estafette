@@ -1239,3 +1239,19 @@ What happened: After the cleaner's binding message the lead ran a Bash call of e
 Mechanism: An agent's binding message, which needed no act, was met with a call in place of an empty final message; the earlier failure's correction was not applied.
 
 Correction: A binding message that rests on the Stack paths and needs no act ends the turn at once with an empty final message; a binding that needs an act gets that act alone.
+
+## The final lab run placed both hosts in one location
+
+What happened: Tests 23 and 28 of spec 3.15 failed on the lab's relay-placement precondition at 5a022b3d, their scenarios never run: both servers took the default location nbg1 and the Mac reached both relays in 32 to 39 ms.
+
+Mechanism: The lead's runner brief named no LAB_HOST_A_LOCATION or LAB_HOST_B_LOCATION, though the lab skill and the recipe expect them for tests that kill a host; the brief was drafted from the map report without the placement rule.
+
+Correction: The rerun brief sets host B, the killed host, at the location nearest the Mac and host A elsewhere, read from the live API, and states the placement precondition as a step-1 check.
+
+## The final lab run's live Claude Code session was not logged in
+
+What happened: Started under env -i with CLAUDE_CONFIG_DIR set to the lead's login, the bridge's live session answered its one turn with Not logged in; the run went on because the step's condition was the transcript's existence, and both bridge lab tests then failed: the bridge did not attach to the member's inbox socket within 660 s.
+
+Mechanism: The brief's condition for a ready session was a file's existence, not a logged-in answer; env -i stripped what the login needs, which the researcher's procedure had not been run with.
+
+Correction: The rerun brief makes the ready condition the answer ready in the pane, stops the run before any server exists when the session is not logged in, and the bridge's non-attachment is diagnosed before the rerun.
