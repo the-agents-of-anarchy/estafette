@@ -9,7 +9,9 @@ use crate::mcp_server::{INIT_TOOL, McpServer, RESULT_KEY, call_succeeded, init_a
 use crate::member_events::{COUNTERS_EVENT, MemberEvents};
 use crate::node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use crate::scratch_machine::Card;
-use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::bounded_command::{
+    COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND,
+};
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scripted_node::ScriptedNode;
 use crate::time_passing::wait_for_time_to_pass;
@@ -23,7 +25,6 @@ const BODY_KEY: &str = "body";
 
 const ENDPOINT_BIND_WAIT: Duration = Duration::from_secs(10);
 const OPEN_FILES_COMMAND: &str = "lsof";
-const SIGNAL_COMMAND: &str = "kill";
 const TERMINATE_SIGNAL_FLAG: &str = "-TERM";
 const IPV4_SOCKET_TYPE: &str = "IPv4";
 const LSOF_TYPE_FIELD: char = 't';

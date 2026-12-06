@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use super::bounded_command::reaped_within;
 use super::print_to_standard_error;
 
 /// The extension of the file that marks a process whose kill or wait failed, beside the run records its machine keeps.
@@ -24,12 +25,6 @@ pub const FIXTURE_STANDARD_ERROR: &str = "fixture.stderr";
 pub const FAILED_TEST_EXIT_CODE: i32 = 101;
 /// What a test is failed with when a child it runs closed its standard output and outlived the bound on its exit.
 const OUTLIVED_ITS_OUTPUT: &str = "closed its standard output and had not exited";
-/// The system command that sends a signal to a process.
-const KILL_COMMAND: &str = "kill";
-/// The flag of the kill command that names the signal no handler can refuse.
-const KILL_SIGNAL_FLAG: &str = "-KILL";
-/// What an exit wait fails with when the thread waiting for the child ended without reporting.
-const WAITER_ENDED_UNANSWERED: &str = "the thread waiting for the child ended without an answer";
 
 /// A spawned process owned from its spawn and ended when dropped, killed and waited for, so no failure after its spawn leaves it running unmarked.
 pub struct OwnedProcess {
@@ -118,14 +113,14 @@ impl OwnedProcess {
     /// The process's exit once it reaps within the bound, failing the test naming the process and the bound when it runs on or cannot be waited for.
     #[track_caller]
     pub fn exit_within(&mut self, within: Duration) -> ExitStatus {
-        reaped_within(&mut self.child, within)
-            .unwrap_or_else(|unwaited| {
-                panic!(
-                    "the exit of {} could not be waited for: {unwaited}",
-                    self.label
-                )
-            })
-            .unwrap_or_else(|| panic!("{} had not exited within {within:?}", self.label))
+        match reaped_within(&mut self.child, within) {
+            Ok(Some(status)) => status,
+            Ok(None) => panic!("{} had not exited within {within:?}", self.label),
+            Err(unwaited) => panic!(
+                "the exit of {} could not be waited for: {unwaited}",
+                self.label
+            ),
+        }
     }
 
     /// Kills the process and waits for it, never panicking: a kill or a wait that fails is held, written to standard error and marked by its end marks; a no-op once the process has ended.
@@ -206,53 +201,14 @@ fn exited_within(mut child: Child, named: &str, within: Duration) -> ExitStatus 
     match reaped_within(&mut child, within) {
         Ok(Some(status)) => status,
         Ok(None) => panic!("{named} {OUTLIVED_ITS_OUTPUT} {within:?} later"),
-        Err(unwaited) => panic!(
-            "the exit of {named}, process {}, could not be waited for: {unwaited}",
-            child.id()
-        ),
-    }
-}
-
-/// The child's exit once its handle reaps it within the bound, none when the bound runs out first and the child was killed so that the wait ends, its standard input held open meanwhile.
-pub fn reaped_within(child: &mut Child, within: Duration) -> io::Result<Option<ExitStatus>> {
-    let process_id = child.id();
-    let held_standard_input = child.stdin.take();
-    let waited_on = &mut *child;
-    let (reaped, reaping) = mpsc::channel();
-    let exit = std::thread::scope(|waiting| {
-        waiting.spawn(move || drop(reaped.send(waited_on.wait())));
-        match reaping.recv_timeout(within) {
-            Ok(exit) => exit.map(Some),
-            Err(RecvTimeoutError::Timeout) => {
-                sent_kill_signal(process_id)?;
-                exit_after_kill_signal(&reaping).map(|_killed| None)
-            }
-            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(WAITER_ENDED_UNANSWERED)),
+        Err(unwaited) => {
+            print_unended(named, child.id(), &unwaited);
+            panic!(
+                "the exit of {named}, process {}, could not be waited for: {unwaited}",
+                child.id()
+            )
         }
-    });
-    child.stdin = held_standard_input;
-    exit
-}
-
-/// Sends SIGKILL to the process through the system's kill command, or why it could not be sent.
-fn sent_kill_signal(process_id: u32) -> io::Result<()> {
-    let status = Command::new(KILL_COMMAND)
-        .args([KILL_SIGNAL_FLAG, &process_id.to_string()])
-        .status()?;
-    status.success().then_some(()).ok_or_else(|| {
-        io::Error::other(format!(
-            "{KILL_COMMAND} {KILL_SIGNAL_FLAG} {process_id}: {status}"
-        ))
-    })
-}
-
-/// The exit the waiting thread reports once the kill signal ended the child, or why it could not be taken.
-fn exit_after_kill_signal(
-    reaping: &mpsc::Receiver<io::Result<ExitStatus>>,
-) -> io::Result<ExitStatus> {
-    reaping
-        .recv()
-        .unwrap_or_else(|_unanswered| Err(io::Error::other(WAITER_ENDED_UNANSWERED)))
+    }
 }
 
 /// Writes to standard error that the named process could not be ended, and why.

@@ -6,6 +6,13 @@ use std::time::{Duration, Instant};
 /// How long a command a test runs may take to end: chosen, not measured, far above any command of the binary that serves nothing.
 pub const COMMAND_ENDS_WITHIN: Duration = Duration::from_secs(60);
 
+/// The system command that sends a signal to a process.
+pub const SIGNAL_COMMAND: &str = "kill";
+/// The flag of the signal command that names the signal no handler can refuse.
+const KILL_SIGNAL_FLAG: &str = "-KILL";
+/// What an exit wait fails with when the thread waiting for the child ended without reporting.
+const WAITER_ENDED_UNANSWERED: &str = "the thread waiting for the child ended without an answer";
+
 /// What a stream's reader thread sends once its pipe closes: every byte it read, or why it could not read.
 type StreamRead = io::Result<Vec<u8>>;
 
@@ -49,18 +56,54 @@ pub fn wait_with_output_within(mut child: Child, within: Duration) -> io::Result
 
 /// The child's exit once it reaps within the bound counted from the start of the wait, failing naming the process and the bound, and ending the child, when it outlives it.
 fn exited_by(child: &mut Child, asked: Instant, within: Duration) -> io::Result<ExitStatus> {
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
+    let process_id = child.id();
+    reaped_within(child, within.saturating_sub(asked.elapsed()))?.ok_or_else(|| {
+        io::Error::other(format!(
+            "process {process_id} had not exited within {within:?}"
+        ))
+    })
+}
+
+/// The child's exit once its handle reaps it within the bound, none when the bound runs out first and the child was killed so that the wait ends, its standard input held open meanwhile.
+pub fn reaped_within(child: &mut Child, within: Duration) -> io::Result<Option<ExitStatus>> {
+    let process_id = child.id();
+    let held_standard_input = child.stdin.take();
+    let waited_on = &mut *child;
+    let (reaped, reaping) = mpsc::channel();
+    let exit = std::thread::scope(|waiting| {
+        waiting.spawn(move || drop(reaped.send(waited_on.wait())));
+        match reaping.recv_timeout(within) {
+            Ok(exit) => exit.map(Some),
+            Err(RecvTimeoutError::Timeout) => {
+                sent_kill_signal(process_id)?;
+                exit_after_kill_signal(&reaping).map(|_killed| None)
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(WAITER_ENDED_UNANSWERED)),
         }
-        if asked.elapsed() >= within {
-            return Err(ended_after_outliving_the_bound(
-                child,
-                &format!("had not exited within {within:?}"),
-            ));
-        }
-        std::thread::yield_now();
-    }
+    });
+    child.stdin = held_standard_input;
+    exit
+}
+
+/// Sends SIGKILL to the process through the system's kill command, or why it could not be sent.
+fn sent_kill_signal(process_id: u32) -> io::Result<()> {
+    let status = Command::new(SIGNAL_COMMAND)
+        .args([KILL_SIGNAL_FLAG, &process_id.to_string()])
+        .status()?;
+    status.success().then_some(()).ok_or_else(|| {
+        io::Error::other(format!(
+            "{SIGNAL_COMMAND} {KILL_SIGNAL_FLAG} {process_id}: {status}"
+        ))
+    })
+}
+
+/// The exit the waiting thread reports once the kill signal ended the child, or why it could not be taken.
+fn exit_after_kill_signal(
+    reaping: &mpsc::Receiver<io::Result<ExitStatus>>,
+) -> io::Result<ExitStatus> {
+    reaping
+        .recv()
+        .unwrap_or_else(|_unanswered| Err(io::Error::other(WAITER_ENDED_UNANSWERED)))
 }
 
 /// A thread that reads the pipe to its close, none standing for a stream the child was not given a pipe for.

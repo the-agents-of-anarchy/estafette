@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use crate::mcp_server::{HANDLE_KEY, ONLINE};
 use crate::scratch_machine::ScratchMachine;
-use crate::scratch_machine::owned_process::{OwnedProcess, reaped_within};
+use crate::scratch_machine::bounded_command::{SIGNAL_COMMAND, reaped_within};
+use crate::scratch_machine::owned_process::OwnedProcess;
 
 /// The column separator of the lines `tail` and `show-peers` print (spec 3.13).
 pub const COLUMN_SEPARATOR: char = '\t';
@@ -38,8 +39,6 @@ pub const RECORD_TS_COLUMN: usize = 5;
 const FIRST_LINE_WAIT: Duration = Duration::from_secs(60);
 /// How long an interrupted `tail` may take to exit: the observer's router shutdown bound of 5000 ms doubled; chosen, not measured.
 const INTERRUPTED_EXITS_WITHIN: Duration = Duration::from_secs(10);
-/// The command that sends a signal to a process.
-const SIGNAL_COMMAND: &str = "kill";
 /// The `kill` flag of SIGINT, the signal that ends an observer command.
 const INTERRUPT_SIGNAL_FLAG: &str = "-INT";
 /// The columns of a presence line of `tail` (spec 3.13).
