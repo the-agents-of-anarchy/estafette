@@ -1815,18 +1815,23 @@ mod tests {
             ..Plan::new(HOST_SEED)
         };
 
-        let (run_answered, _peer) = tokio::join!(
+        let (run_answered, _peer) = tokio::try_join!(
             answered_within(
                 PEER_JOIN_WAIT,
                 "end of the host's run once its first record was due",
                 run_planned(&scratch, plan, &seen),
             ),
-            async {
-                let host = bound_endpoint(&seen, 0).await;
-                Peer::subscribed_through(PEER_SEED, &host).await
-            }
-        );
-        let (_printed, outcome) = run_answered.or_fail_the_test();
+            answered_within(
+                PEER_JOIN_WAIT,
+                "peer subscribed through the host's endpoint",
+                async {
+                    let host = bound_endpoint(&seen, 0).await;
+                    Peer::subscribed_through(PEER_SEED, &host).await
+                }
+            )
+        )
+        .or_fail_the_test();
+        let (_printed, outcome) = run_answered;
         drop(stop);
         let recorded = crate::net::direct::tests::recorded_so_far(&mut recorded);
 

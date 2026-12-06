@@ -432,6 +432,7 @@ mod tests {
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::dirs::CardsDirectoryOverride;
+    use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
@@ -440,13 +441,13 @@ mod tests {
     use crate::sidecar::{SEED_BYTES, create_card};
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, next_recorded_among,
-        record_dropping_every_event, recorded_events, secret_key, wall_clock_ms,
+        OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed, answered_within,
+        next_recorded_among, record_dropping_every_event, recorded_events, secret_key,
+        wall_clock_ms,
     };
     use crate::wire::Nonce;
 
     const SPEC_FIELD_SEPARATOR: char = '\t';
-    const PEER_ENTRY_CREATED: &str = "peers.entry_created";
     const PEERS_CHECK_NAME: &str = "peers";
     const FAILED_VERDICT_WORD: &str = "fail";
     const NETWORK_NAME: &str = "lab";
@@ -939,16 +940,27 @@ mod tests {
         let (record, mut recorded) = recorded_events();
         effects.report = record;
 
-        let ((status, lines), ()) = tokio::join!(lab.diagnose_with(effects, probe_relay), async {
-            clock.moved_through_the_claim_pauses().await;
-            moved_past_the_observer_wait(&clock, &mut recorded).await;
-        });
+        let ((status, lines), ()) = tokio::try_join!(
+            answered_within(
+                DIAGNOSIS_WITHIN,
+                "end of the doctor's diagnosis once the test moved every wait it asked",
+                lab.diagnose_with(effects, probe_relay),
+            ),
+            async {
+                clock.moved_through_the_claim_pauses().await;
+                moved_past_the_observer_wait(&clock, &mut recorded).await;
+                Ok::<(), WaitMissed>(())
+            }
+        )
+        .or_fail_the_test();
         drop(lab);
 
         assert_eq!(status, ExitStatus::Success);
         assert_eq!(detail_of_check(&lines, "sidecars"), "sidecars matching: 3");
     }
 
+    /// The longest a diagnosis takes once the test has moved every wait it asked: chosen, not measured, far above the real work of binding and probing.
+    const DIAGNOSIS_WITHIN: Duration = Duration::from_secs(60);
     /// The deadline the doctor gives each relay's answer as built, which spec:450 leaves to the implementer.
     const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
     const OBSERVER_WAIT_WAITER: &str = "the doctor's observer wait";
@@ -958,7 +970,7 @@ mod tests {
         clock: &StandingClock,
         recorded: &mut UnboundedReceiver<RecordedEvent>,
     ) {
-        let mut awaited = vec![TOPIC_JOINED, PEER_ENTRY_CREATED];
+        let mut awaited = vec![TOPIC_JOINED, ENTRY_CREATED];
         while !awaited.is_empty() {
             let (seen, _fields) = next_recorded_among(recorded, &awaited)
                 .await
@@ -995,20 +1007,31 @@ mod tests {
             })
         });
 
-        let ((status, lines), ()) = tokio::join!(lab.diagnose_with(effects, silent_probe), async {
-            clock
-                .asked_to_wake(
-                    "the doctor's relay answers",
-                    later_by(clock.now(), BUILT_RELAY_ANSWER_DEADLINE),
-                )
-                .await;
-            assert!(
-                !observer_started.load(Ordering::SeqCst),
-                "the doctor ended its relays check before the clock it was handed read the relay deadline"
-            );
-            clock.move_forward(BUILT_RELAY_ANSWER_DEADLINE);
-            moved_past_the_observer_wait(&clock, &mut recorded).await;
-        });
+        let ((status, lines), ()) = tokio::try_join!(
+            answered_within(
+                DIAGNOSIS_WITHIN,
+                "end of the doctor's diagnosis once the test moved every wait it asked",
+                lab.diagnose_with(effects, silent_probe),
+            ),
+            async {
+                clock
+                    .asked_to_wake(
+                        &format!(
+                            "the doctor's relay answers, due {BUILT_RELAY_ANSWER_DEADLINE:?} past the clock's reading"
+                        ),
+                        later_by(clock.now(), BUILT_RELAY_ANSWER_DEADLINE),
+                    )
+                    .await;
+                assert!(
+                    !observer_started.load(Ordering::SeqCst),
+                    "the doctor ended its relays check before the clock it was handed read the relay deadline"
+                );
+                clock.move_forward(BUILT_RELAY_ANSWER_DEADLINE);
+                moved_past_the_observer_wait(&clock, &mut recorded).await;
+                Ok::<(), WaitMissed>(())
+            }
+        )
+        .or_fail_the_test();
         drop(lab);
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
