@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bounded_command::{
     COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within, reaped_within_ending_by,
-    wait_with_output_within,
+    sent_kill_signal, wait_with_output_within,
 };
 use bounded_lines::first_lines_within;
 
@@ -44,6 +44,11 @@ const RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH: &str =
 const EMPTY_SEARCH_PATH: &str = "/nonexistent";
 /// A command that copies a standard input the test holds open, by its absolute path since the search path holds nothing, so the child outlives any bound.
 const COPIES_INPUT: &str = "/bin/cat";
+/// The shell by its absolute path, for the runs whose search path holds nothing.
+const SHELL_BY_PATH: &str = "/bin/sh";
+/// The variable that makes the test of the kill signal's standard error run its body instead of starting itself.
+const RUNS_WITH_THE_STANDARD_ERROR_OF_A_REFUSED_SIGNAL: &str =
+    "ESTAFETTE_TEST_RUNS_WITH_THE_STANDARD_ERROR_OF_A_REFUSED_SIGNAL";
 /// What the planted signal failure says.
 const PLANTED_REFUSAL: &str = "the signal was refused";
 /// A bound within which a signal that cannot be sent must end the wait: chosen, not measured, far above the signal's own wait for the child's report and far below a child that never ends.
@@ -227,6 +232,28 @@ fn harness_a_wait_holds_the_childs_standard_input_open_until_the_bound_runs_out(
     let ended = reaped_within(child, INPUT_HELD_BOUND).unwrap();
 
     assert_eq!(ended, None);
+}
+
+#[test]
+fn harness_a_signal_the_system_refuses_writes_nothing_to_the_callers_standard_error() {
+    if std::env::var_os(RUNS_WITH_THE_STANDARD_ERROR_OF_A_REFUSED_SIGNAL).is_some() {
+        let mut ended_child = Command::new(SHELL_BY_PATH)
+            .args(["-c", WRITES_ONE_LINE_THEN_EXITS_WITH_THREE])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let ended_child_id = ended_child.id();
+        ended_child.wait().unwrap();
+
+        let refused = sent_kill_signal(ended_child_id);
+
+        assert!(refused.is_err());
+        return;
+    }
+
+    let rerun = rerun_of_this_test(RUNS_WITH_THE_STANDARD_ERROR_OF_A_REFUSED_SIGNAL, &[]).unwrap();
+
+    assert_eq!(String::from_utf8_lossy(&rerun.stderr), "");
 }
 
 #[test]
