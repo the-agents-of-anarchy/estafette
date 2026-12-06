@@ -78,7 +78,7 @@ impl ProcessEntry {
         Self {
             pid: Pid(pid),
             parent_pid: Pid(parent_pid),
-            executable: ExecutablePath::from_non_empty(executable.to_owned()),
+            executable: ExecutablePath::from_path_unless_empty(executable.to_owned()),
             arguments: arguments
                 .iter()
                 .map(|argument| (*argument).to_owned())
@@ -125,7 +125,7 @@ mod executable_path {
     impl ExecutablePath {
         /// Wraps the path a link read or the process listing gave, and gives none for an empty one.
         #[must_use]
-        pub fn from_non_empty(path: String) -> Option<Self> {
+        pub fn from_path_unless_empty(path: String) -> Option<Self> {
             (!path.is_empty()).then_some(Self(path))
         }
 
@@ -190,15 +190,17 @@ fn images_from_executable_listing(
                 .parse()
                 .ok()
                 .map(|pid| {
-                    ExecutablePath::from_non_empty(path.trim().to_owned()).map(|executable| {
-                        (
-                            pid,
-                            ProcessImage {
-                                executable,
-                                arguments: None,
-                            },
-                        )
-                    })
+                    ExecutablePath::from_path_unless_empty(path.trim().to_owned()).map(
+                        |executable| {
+                            (
+                                pid,
+                                ProcessImage {
+                                    executable,
+                                    arguments: None,
+                                },
+                            )
+                        },
+                    )
                 })
                 .ok_or(ProcessTableError::MalformedListingLine)
         })
@@ -243,7 +245,7 @@ fn executable_of_process_directory(
     process_directory: &Path,
 ) -> Result<Option<ExecutablePath>, ProcessTableError> {
     match std::fs::read_link(process_directory.join(EXECUTABLE_LINK_NAME)) {
-        Ok(executable) => Ok(ExecutablePath::from_non_empty(
+        Ok(executable) => Ok(ExecutablePath::from_path_unless_empty(
             executable.to_string_lossy().into_owned(),
         )),
         Err(error) => skip_process_unless_proc_unreadable(error).map(|()| None),
@@ -802,7 +804,7 @@ mod tests {
         BTreeMap::from([(
             Pid(pid),
             ProcessImage {
-                executable: ExecutablePath::from_non_empty(executable.to_owned()).unwrap(),
+                executable: ExecutablePath::from_path_unless_empty(executable.to_owned()).unwrap(),
                 arguments: None,
             },
         )])
@@ -817,7 +819,7 @@ mod tests {
 
     fn image_with_delimited_arguments(executable: &str, arguments: &[&str]) -> ProcessImage {
         ProcessImage {
-            executable: ExecutablePath::from_non_empty(executable.to_owned()).unwrap(),
+            executable: ExecutablePath::from_path_unless_empty(executable.to_owned()).unwrap(),
             arguments: Some(arguments.iter().map(|word| (*word).to_owned()).collect()),
         }
     }
