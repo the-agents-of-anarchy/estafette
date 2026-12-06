@@ -77,7 +77,7 @@ impl Announcer {
     }
 
     /// Puts the announcement off until `due`, and tells whether that moved the instant it was put off to.
-    pub(super) fn put_off_instant_moved_to(&mut self, due: Instant) -> bool {
+    pub(super) fn put_off_to_telling_if_moved(&mut self, due: Instant) -> bool {
         let moved = self.put_off_until != Some(due);
         self.put_off_until = Some(due);
         moved
