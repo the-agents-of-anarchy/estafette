@@ -1047,7 +1047,7 @@ impl PresenceLoop {
 
     /// Takes the re-announce wake to `due`, recording the put-off once, when it moves the wake.
     fn put_off_announcement_until(&mut self, due: Instant, now: Instant) {
-        if self.announcer.put_off_instant_moved_to(due) {
+        if self.announcer.put_off_to_telling_if_moved(due) {
             (self.report)(
                 crate::event::GossipEvent::PresenceDeferred {
                     deferred_ms: milliseconds_between(now, due),
@@ -4034,9 +4034,12 @@ pub(super) mod tests {
             let later_due = due + Duration::from_millis(1 + draws.below(LARGEST_STEP_MS));
             let mut announcer = Announcer::default();
 
-            assert!(announcer.put_off_instant_moved_to(due), "case {case}");
-            assert!(!announcer.put_off_instant_moved_to(due), "case {case}");
-            assert!(announcer.put_off_instant_moved_to(later_due), "case {case}");
+            assert!(announcer.put_off_to_telling_if_moved(due), "case {case}");
+            assert!(!announcer.put_off_to_telling_if_moved(due), "case {case}");
+            assert!(
+                announcer.put_off_to_telling_if_moved(later_due),
+                "case {case}"
+            );
             assert_eq!(announcer.put_off_until(), Some(later_due), "case {case}");
             announcer.record(1, drawn_addr(&mut draws), origin);
 
