@@ -28,7 +28,7 @@ impl fmt::Display for HandleError {
         match self {
             Self::NotAHandle => write!(
                 formatter,
-                "handle must match ^[a-z][a-z0-9-]*$, at most {MAX_HANDLE_LENGTH} characters"
+                "handle must match ^[a-z][a-z0-9{HANDLE_HYPHEN}]*$, at most {MAX_HANDLE_LENGTH} characters"
             ),
             Self::NotAnAnnouncedHandle => write!(
                 formatter,
