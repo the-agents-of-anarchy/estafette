@@ -136,11 +136,12 @@ fn ended_after_the_bound(
     }
 }
 
-/// Sends SIGKILL to the process through the system shell's own signal command, so no search path decides whether it can be sent, or why it could not be sent.
+/// Sends SIGKILL to the process through the system shell's own signal command, so no search path decides whether it can be sent, its standard error discarded and its outcome judged by its exit status, or why it could not be sent.
 pub fn sent_kill_signal(process_id: u32) -> io::Result<()> {
     let script = format!("{SIGNAL_COMMAND} {KILL_SIGNAL_FLAG} \"$0\"");
     let status = Command::new(KILL_SHELL)
         .args(["-c", &script, &process_id.to_string()])
+        .stderr(Stdio::null())
         .status()?;
     status
         .success()
