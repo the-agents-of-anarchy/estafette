@@ -44,8 +44,8 @@ pub const HANDLE_KEY: &str = "handle";
 const STATUS_KEY: &str = "status";
 /// How long a member may take to list a peer as a test wants it, through gossip or the direct protocol.
 pub const PRESENCE_WAIT: Duration = Duration::from_secs(20);
-/// How long a server may take to exit once its input ended or it was killed: chosen, not measured, far above the 5000 ms departure wait of spec 3.14.
-const SERVER_EXITS_WITHIN: Duration = Duration::from_secs(30);
+/// How long a server may take to exit once its input ended, it was killed or it refused its start: chosen, not measured, far above the 5000 ms departure wait of spec 3.14.
+pub const SERVER_EXITS_WITHIN: Duration = Duration::from_secs(30);
 /// The status the peers tool and `show-peers` give a peer whose Presence arrived (spec 3.1).
 pub const ONLINE: &str = "online";
 /// The status the peers tool gives a peer whose Departure arrived (spec 3.1).
