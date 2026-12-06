@@ -7,6 +7,9 @@ use crate::wire::{EncodeError, WIRE_LIMIT_BYTES};
 /// The name of the event a relay map edit records.
 pub const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
 
+/// The name of the event the peer table records for an entry it creates.
+pub const ENTRY_CREATED: &str = "peers.entry_created";
+
 /// The failure of a structure that encodes to one byte more than the wire limit.
 pub const ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT: EncodeError = EncodeError::PastWireLimit {
     bytes: WIRE_LIMIT_BYTES.saturating_add(1),

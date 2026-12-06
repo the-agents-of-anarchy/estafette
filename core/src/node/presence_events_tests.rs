@@ -1829,7 +1829,7 @@ async fn observability_decision_9_a_probe_answered_with_another_nonce_is_recorde
     })
     .await;
     let _member = starting.await.unwrap();
-    next_recorded_within(&mut recorded, "peers.entry_created", CONTACT_FAILURE_WAIT)
+    next_recorded_within(&mut recorded, ENTRY_CREATED, CONTACT_FAILURE_WAIT)
         .await
         .or_fail_the_test();
 

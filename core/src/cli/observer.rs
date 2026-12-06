@@ -2798,7 +2798,7 @@ pub(crate) mod tests {
         };
         let mut printed = Vec::new();
 
-        let (shown, ()) = tokio::join!(
+        let (shown, ()) = tokio::try_join!(
             answered_within(
                 ONCE_THE_CLOCK_READS_IT_WITHIN,
                 "end of show-peers once the clock read the observer wait past its join timeout",
@@ -2817,8 +2817,7 @@ pub(crate) mod tests {
                     |_fields| true,
                     ONCE_THE_CLOCK_READS_IT_WITHIN,
                 )
-                .await
-                .or_fail_the_test();
+                .await?;
                 clock.move_forward(SPEC_JOIN_TIMEOUT);
                 clock
                     .asked_exactly(
@@ -2831,10 +2830,12 @@ pub(crate) mod tests {
                     )
                     .await;
                 clock.move_forward(SPEC_OBSERVER_WAIT);
+                Ok::<(), WaitMissed>(())
             }
-        );
+        )
+        .or_fail_the_test();
 
-        shown.or_fail_the_test().unwrap();
+        shown.unwrap();
         drop(lab);
     }
 
