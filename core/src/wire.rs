@@ -1511,7 +1511,7 @@ mod tests {
 
         fn text(&mut self, longest: usize) -> String {
             const GLYPHS: [char; 5] = ['a', 'Z', 'é', '語', '🦀'];
-            let length = self.below(NonZeroUsize::MIN.saturating_add(longest));
+            let length = self.0.usize_through(longest);
             (0..length).map(|_| self.0.pick(&GLYPHS)).collect()
         }
 
@@ -1520,14 +1520,12 @@ mod tests {
         }
 
         fn blob(&mut self, longest: usize) -> Vec<u8> {
-            let length = self.below(NonZeroUsize::MIN.saturating_add(longest));
+            let length = self.0.usize_through(longest);
             (0..length).map(|_| self.array::<1>()[0]).collect()
         }
 
         fn relay(&mut self) -> WireRelayUrl {
-            WireRelayUrl(relay_of_bytes(
-                self.below(NonZeroUsize::MIN.saturating_add(MAX_RELAY_URL_BYTES)),
-            ))
+            WireRelayUrl(relay_of_bytes(self.0.usize_through(MAX_RELAY_URL_BYTES)))
         }
 
         fn socket_addr(&mut self) -> SocketAddr {
@@ -1540,9 +1538,8 @@ mod tests {
         }
 
         fn addr(&mut self) -> Addr {
-            let relay_count = self.below(NonZeroUsize::MIN.saturating_add(MAX_RELAY_URLS_PER_ADDR));
-            let direct_count =
-                self.below(NonZeroUsize::MIN.saturating_add(MAX_DIRECT_ADDRS_PER_ADDR));
+            let relay_count = self.0.usize_through(MAX_RELAY_URLS_PER_ADDR);
+            let direct_count = self.0.usize_through(MAX_DIRECT_ADDRS_PER_ADDR);
             Addr {
                 relays: (0..relay_count).map(|_| self.relay()).collect(),
                 direct: (0..direct_count).map(|_| self.socket_addr()).collect(),

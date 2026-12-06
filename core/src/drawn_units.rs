@@ -106,7 +106,7 @@ impl<Unit: DrawnUnit> NonEmptyUnits<Unit> {
 
     /// The units with one of them replaced by a drawn unit.
     fn with_one_unit_changed(self, draws: &mut Draws) -> Vec<Unit> {
-        let position = draws.usize_below(NonZeroUsize::MIN.saturating_add(self.rest.len()));
+        let position = draws.usize_through(self.rest.len());
         let changed = Unit::drawn(draws);
         let mut units = self.rest;
         units.insert(0, self.first);
