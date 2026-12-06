@@ -2997,10 +2997,11 @@ mod tests {
 
     const FROZEN_MONOTONIC_MS: u64 = 7;
     const START_WALL_MS: u64 = 951_868_799_123;
-    const EVENTS_FILE_NAME: &str = "20000229T235959Z-a1b2c3d4e5f60718-bridge.events.jsonl";
+    const START_STAMP: &str = "20000229T235959Z";
+    const RUN_HEX: &str = "a1b2c3d4e5f60718";
     fn trace_line(n: u64, rest: &str) -> String {
         format!(
-            "{{\"v\":2,\"run\":\"a1b2c3d4e5f60718\",\"n\":{n},\"mono_ms\":7,\"wall_ms\":951868799123,{rest}}}\n"
+            "{{\"v\":2,\"run\":\"{RUN_HEX}\",\"n\":{n},\"mono_ms\":7,\"wall_ms\":951868799123,{rest}}}\n"
         )
     }
 
@@ -3010,7 +3011,8 @@ mod tests {
         }
 
         fn events_file(&self) -> PathBuf {
-            self.traces().join(EVENTS_FILE_NAME)
+            self.traces()
+                .join(format!("{START_STAMP}-{RUN_HEX}-bridge.events.jsonl"))
         }
     }
 
