@@ -22,6 +22,7 @@ mod gated_endpoint;
 use gated_endpoint::{bind_gated_endpoint, unrecorded_connections};
 
 use crate::driven_runtime::DrivenRuntime;
+use crate::scratch_machine::print_to_standard_error;
 
 type Admitted = Arc<Mutex<BTreeSet<EndpointId>>>;
 type Events = Arc<watch::Sender<Vec<Event>>>;
@@ -124,13 +125,21 @@ enum ScriptedRouter {
 }
 
 impl ScriptedRouter {
-    /// Shuts the router down, ignoring how it ended.
+    /// Shuts the router down, ignoring how it ended, and writes to standard error when an ungated router outlives its bound.
     async fn shut_down(&self) {
         match self {
             Self::Gated(router) => drop(router.shut_down_within_bound().await),
-            Self::Ungated(router) => drop(
-                tokio::time::timeout(UNGATED_ROUTER_SHUTS_DOWN_WITHIN, router.shutdown()).await,
-            ),
+            Self::Ungated(router) => {
+                let outlived_its_bound =
+                    tokio::time::timeout(UNGATED_ROUTER_SHUTS_DOWN_WITHIN, router.shutdown())
+                        .await
+                        .is_err();
+                if outlived_its_bound {
+                    print_to_standard_error(&format!(
+                        "an ungated router had not shut down within {UNGATED_ROUTER_SHUTS_DOWN_WITHIN:?}"
+                    ));
+                }
+            }
         }
     }
 }
