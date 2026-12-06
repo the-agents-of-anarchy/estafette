@@ -38,6 +38,10 @@ const CONNECTION_FIELD: &str = "connection";
 const ADDED_EDIT: &str = "added";
 /// How the events file words a location that is a relay.
 const RELAY_KIND: &str = "relay";
+/// What a sentence says in place of the connection a line holds none of.
+const NO_CONNECTION_NAMED: &str = "no connection";
+/// What a sentence says in place of the kind a path line holds none of.
+const NO_KIND_NAMED: &str = "no kind";
 
 /// Why a member's line adding a host's relay is not the line spec 3.15 test 22 asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -111,7 +115,10 @@ impl fmt::Display for MessageLine {
 #[derive(Debug, PartialEq, Eq)]
 pub enum RelayPathRefusal {
     /// The trace lost lines before the Message's line, so its selected paths are not all known.
-    TraceLostLinesBeforeIt { line: MessageLine },
+    TraceLostLinesBeforeIt {
+        line: MessageLine,
+        connection: Option<Value>,
+    },
     /// Path events of the connection were lost before the Message's line, so its selected paths are not all known.
     PathEventsLost {
         line: MessageLine,
@@ -175,17 +182,20 @@ impl fmt::Display for RelayAddedRefusal {
 impl fmt::Display for RelayPathRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TraceLostLinesBeforeIt { line } => write!(
+            Self::TraceLostLinesBeforeIt { line, connection } => write!(
                 formatter,
-                "lines of the trace were lost before the {line}, so its selected paths are not all known"
+                "lines of the trace holding {} were lost before the {line}, so its selected paths are not all known",
+                connection_named(connection.as_ref())
             ),
             Self::PathEventsLost { line, connection } => write!(
                 formatter,
-                "path events of connection {connection:?} were lost before the {line}, so its selected paths are not all known"
+                "path events of {} were lost before the {line}, so its selected paths are not all known",
+                connection_named(connection.as_ref())
             ),
             Self::NoPathSelected { line, connection } => write!(
                 formatter,
-                "no {PATH_SELECTED_EVENT} for connection {connection:?} before the {line}"
+                "no {PATH_SELECTED_EVENT} for {} before the {line}",
+                connection_named(connection.as_ref())
             ),
             Self::NotEveryPathIsRelay {
                 line,
@@ -193,10 +203,29 @@ impl fmt::Display for RelayPathRefusal {
                 selected_kinds,
             } => write!(
                 formatter,
-                "paths selected for connection {connection:?} before the {line}: {selected_kinds:?}, and each must be a relay path"
+                "paths selected for {} before the {line} were of kinds {}; each must be a relay path",
+                connection_named(connection.as_ref()),
+                kinds_named(selected_kinds)
             ),
         }
     }
+}
+
+/// How a sentence names the connection a line holds: its value as the events file writes it, or that the line names none.
+fn connection_named(connection: Option<&Value>) -> String {
+    connection.map_or_else(
+        || NO_CONNECTION_NAMED.to_owned(),
+        |connection| format!("connection {connection}"),
+    )
+}
+
+/// How a sentence names the kinds of the paths selected, each as the events file writes it or as naming none.
+fn kinds_named(kinds: &[Option<String>]) -> String {
+    kinds
+        .iter()
+        .map(|kind| kind.as_deref().unwrap_or(NO_KIND_NAMED))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl fmt::Display for MemberRebindFinding {
@@ -221,7 +250,7 @@ impl fmt::Display for MemberRebindFinding {
 
 /// Every member that rebound or lost lines in a run where no host was killed and none may rebind.
 #[derive(Debug, PartialEq, Eq)]
-pub struct MembersRebound(pub Vec<MemberRebindFinding>);
+pub struct MembersRebound(Vec<MemberRebindFinding>);
 
 impl fmt::Display for MembersRebound {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -389,7 +418,10 @@ fn relay_paths_before(
         })
     };
     if before.iter().any(TraceLine::is_dropped_report) {
-        return Err(RelayPathRefusal::TraceLostLinesBeforeIt { line: line.clone() });
+        return Err(RelayPathRefusal::TraceLostLinesBeforeIt {
+            line: line.clone(),
+            connection: connection.cloned(),
+        });
     }
     if of_the_connection(PATH_EVENTS_MISSED_EVENT).next().is_some() {
         return Err(RelayPathRefusal::PathEventsLost {
@@ -855,7 +887,8 @@ mod tests {
         assert_eq!(
             verdict,
             Err(RelayPathRefusal::TraceLostLinesBeforeIt {
-                line: served_line()
+                line: served_line(),
+                connection: Some(serving_connection()),
             })
         );
     }
@@ -1067,7 +1100,8 @@ mod tests {
         assert_eq!(
             verdict,
             Err(RelayPathRefusal::TraceLostLinesBeforeIt {
-                line: acknowledged_line()
+                line: acknowledged_line(),
+                connection: Some(serving_connection()),
             })
         );
     }
@@ -1290,7 +1324,87 @@ mod sentences {
         assert_eq!(
             refusal.to_string(),
             format!(
-                "paths selected for connection Some(Number(7)) before the direct.request_served of the message {MESSAGE}: [Some(\"relay\"), Some(\"direct\")], and each must be a relay path"
+                "paths selected for connection 7 before the direct.request_served of the message {MESSAGE} were of kinds relay, direct; each must be a relay path"
+            )
+        );
+    }
+
+    /// Proves the sentence a failing test of spec 3.15 test 22 prints when the trace lost lines before the line adding the relay.
+    #[test]
+    fn lab_support_lines_lost_before_the_line_adding_the_relay_are_worded_with_the_host() {
+        let refusal = RelayAddedRefusal::TraceLostLinesBeforeIt {
+            host: HOST.to_owned(),
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "lines of the trace holding the relay of host {HOST} were lost before the line adding it, so it may not be the first"
+            )
+        );
+    }
+
+    /// Proves the sentences a failing test of spec 3.15 test 3 prints when lines were lost before the Message's line, naming the connection or none.
+    #[test]
+    fn lab_support_lines_lost_before_the_messages_line_are_worded_with_the_connection() {
+        let line = || MessageLine::Served {
+            message: MESSAGE.to_owned(),
+        };
+        let with_connection = RelayPathRefusal::TraceLostLinesBeforeIt {
+            line: line(),
+            connection: Some(serde_json::Value::from(7)),
+        };
+        let without_connection = RelayPathRefusal::TraceLostLinesBeforeIt {
+            line: line(),
+            connection: None,
+        };
+
+        assert_eq!(
+            with_connection.to_string(),
+            format!(
+                "lines of the trace holding connection 7 were lost before the direct.request_served of the message {MESSAGE}, so its selected paths are not all known"
+            )
+        );
+        assert_eq!(
+            without_connection.to_string(),
+            format!(
+                "lines of the trace holding no connection were lost before the direct.request_served of the message {MESSAGE}, so its selected paths are not all known"
+            )
+        );
+    }
+
+    /// Proves the sentence a failing test of spec 3.15 test 3 prints when path events of the connection were lost.
+    #[test]
+    fn lab_support_path_events_lost_are_worded_with_the_connection() {
+        let refusal = RelayPathRefusal::PathEventsLost {
+            line: MessageLine::Acknowledged {
+                message: MESSAGE.to_owned(),
+            },
+            connection: Some(serde_json::Value::from(7)),
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "path events of connection 7 were lost before the direct.request_sent of the message {MESSAGE} acknowledged, so its selected paths are not all known"
+            )
+        );
+    }
+
+    /// Proves the sentence a failing test of spec 3.15 test 3 prints when no path was selected for the connection.
+    #[test]
+    fn lab_support_no_path_selected_is_worded_with_the_connection() {
+        let refusal = RelayPathRefusal::NoPathSelected {
+            line: MessageLine::Served {
+                message: MESSAGE.to_owned(),
+            },
+            connection: Some(serde_json::Value::from(7)),
+        };
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "no transport.path_selected for connection 7 before the direct.request_served of the message {MESSAGE}"
             )
         );
     }
