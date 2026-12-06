@@ -2920,19 +2920,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// The answer the connection gives to the sealed request, none when the connection fails first.
+    /// The answer the connection gives to the sealed request, or the failure that ended the exchange first.
     async fn exchange_on(
         connection: &iroh::endpoint::Connection,
         request: wire::Request,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
         let sealed = crate::payload::seal_request(&network_keys(), request).unwrap();
-        let (mut send, mut receive) = connection.open_bi().await.ok()?;
-        send.write_all(&sealed).await.ok()?;
-        send.finish().ok()?;
-        receive.read_to_end(wire::WIRE_LIMIT_BYTES).await.ok()
+        let (mut send, mut receive) = connection.open_bi().await?;
+        send.write_all(&sealed).await?;
+        send.finish()?;
+        Ok(receive.read_to_end(wire::WIRE_LIMIT_BYTES).await?)
     }
 
-    /// The answer the connection gives to the request, failing by name when the connection neither answers nor fails within the payload wait.
+    /// The answer the connection gives to the request, failing by name when the connection neither answers nor fails within the payload wait, and with the failure when it fails.
     async fn answer_on(connection: &iroh::endpoint::Connection, request: wire::Request) -> Vec<u8> {
         answered_within(
             PAYLOAD_WAIT,
@@ -2941,7 +2941,7 @@ pub(crate) mod tests {
         )
         .await
         .or_fail_the_test()
-        .expect("the connection failed instead of answering")
+        .unwrap_or_else(|failure| panic!("the connection failed instead of answering: {failure}"))
     }
 
     /// Whether the connection carries the request and returns an answer, a closed connection answering nothing, failing by name when the connection neither answers nor fails within the payload wait.
@@ -2956,7 +2956,7 @@ pub(crate) mod tests {
         )
         .await
         .or_fail_the_test()
-        .is_some()
+        .is_ok()
     }
 
     fn introduce_from_neighbor() -> wire::Request {
