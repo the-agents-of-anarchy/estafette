@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, is_bridge_events_file};
@@ -88,6 +89,22 @@ const NO_SECOND_DELIVERY_WINDOW_ENDS_WITHIN: Duration = NO_SECOND_DELIVERY_WINDO
     .saturating_add(ALIVE_LINE_LATENESS);
 const EITHER_MARKER_LOGGED: &str = "the receiving session logged a delivery or a hold";
 const NO_SECOND_DELIVERY_WINDOW_ENDED: &str = "the bridge's events file holds an alive line stamped at least the window after the first marker";
+
+static BRIDGE_TURN: Mutex<()> = Mutex::new(());
+
+/// The one bridge's turn to serve this test process's pid, held from its start until it is ended and reaped.
+struct BridgeTurn {
+    _held: MutexGuard<'static, ()>,
+}
+
+impl BridgeTurn {
+    /// Waits until no other test of this process has a bridge serving, then takes the turn, whether or not an earlier holder panicked.
+    fn taken() -> Self {
+        Self {
+            _held: BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
 
 fn required_variable(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|source| {
@@ -338,6 +355,7 @@ fn lines_of_event_naming_message(lines: &[TraceLine], event: &str, message_id: &
 
 /// Sends one body from the lab host through the bridge to the running Claude Code session the `ESTAFETTE_ACCEPTANCE_CLAUDE_*` variables name and gathers what that session logged.
 fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
+    let _turn = BridgeTurn::taken();
     let invitation = required_variable(INVITATION_VARIABLE)?;
     let session = ReceivingSession::from_variables()?;
     let card = format!("acc-{}-{}", std::process::id(), body.len());
@@ -452,4 +470,23 @@ fn harness_2_1_319_a_body_holding_the_closing_tag_is_delivered_with_the_tag_rewr
         )
         .unwrap(),
     );
+}
+
+#[test]
+fn lab_support_a_bridge_turn_keeps_every_other_test_from_serving_a_bridge_while_it_is_held() {
+    let _turn = BridgeTurn::taken();
+    assert!(
+        matches!(BRIDGE_TURN.try_lock(), Err(TryLockError::WouldBlock)),
+        "a second bridge could start while a bridge's turn was held"
+    );
+}
+
+#[test]
+fn lab_support_a_bridge_turn_is_taken_after_a_test_failed_while_holding_it() {
+    let failed_holder = std::thread::spawn(|| {
+        let _turn = BridgeTurn::taken();
+        panic!("a live test failed while its bridge served");
+    });
+    assert!(failed_holder.join().is_err());
+    drop(BridgeTurn::taken());
 }
