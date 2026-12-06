@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-pub use crate::errors::ErrorCode;
 use crate::wire::{MessageId, message_id_text};
 
 const CODE_FIELD: &str = "code";
@@ -48,6 +47,7 @@ mod state;
 pub(crate) mod test_fixtures;
 mod transport;
 
+pub use crate::errors::ErrorCode;
 pub use direct::DirectEvent;
 pub use gossip::GossipEvent;
 pub use inbox::{InboxEvent, ListCardsFailure};
