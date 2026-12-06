@@ -1086,6 +1086,86 @@ mod tests {
         }
     }
 
+    const MOST_GENERATED_LISTING_LINES: u64 = 6;
+    const GENERATED_LISTING_LINE_KINDS: u64 = 3;
+    const MOST_GENERATED_GAP: u64 = 3;
+
+    /// Renders generated `pid path` lines, some blank and some with no path, and gives them with the path of each pid that has one.
+    fn generated_executable_listing(
+        generator: &mut SeededGenerator,
+    ) -> (String, BTreeMap<u32, String>) {
+        let line_count = generator
+            .below(MOST_GENERATED_LISTING_LINES)
+            .saturating_add(1);
+        let mut lines = Vec::new();
+        let mut paths_by_pid = BTreeMap::new();
+        for _ in 0..line_count {
+            let padding = " ".repeat(
+                usize::try_from(generator.below(MOST_GENERATED_PADDING)).unwrap_or_default(),
+            );
+            let pid = generator.pid();
+            match generator.below(GENERATED_LISTING_LINE_KINDS) {
+                0 => lines.push(padding),
+                1 => lines.push(format!("{padding}{pid}{padding}")),
+                _ => {
+                    let path = generator.absolute_path_that_may_contain_spaces();
+                    let gap = " ".repeat(
+                        usize::try_from(generator.below(MOST_GENERATED_GAP).saturating_add(1))
+                            .unwrap_or_default(),
+                    );
+                    lines.push(format!("{padding}{pid}{gap}{path}{padding}"));
+                    paths_by_pid.insert(pid, path);
+                }
+            }
+        }
+        let mut listing = lines.join("\n");
+        listing.push('\n');
+        (listing, paths_by_pid)
+    }
+
+    #[test]
+    fn spec_3_12_step_2_generated_listings_keep_the_path_of_each_line_that_has_one_and_skip_the_rest()
+     {
+        for seed in 0..PROPERTY_CASES {
+            let (listing, expected) = generated_executable_listing(&mut SeededGenerator(seed));
+            let images = images_from_executable_listing(&listing).expect("a rendered listing");
+            let paths: BTreeMap<u32, String> = images
+                .iter()
+                .map(|(pid, image)| (pid.0, image.executable.as_str().to_owned()))
+                .collect();
+            assert_eq!(paths, expected, "seed {seed}: {listing:?}");
+        }
+    }
+
+    #[test]
+    fn spec_3_12_step_2_generated_listings_with_a_line_whose_first_token_is_no_pid_are_refused() {
+        for seed in 0..PROPERTY_CASES {
+            let mut generator = SeededGenerator(seed);
+            let (listing, _) = generated_executable_listing(&mut generator);
+            let token = format!(
+                "{}{}",
+                NON_PID_TOKENS[next_below(&mut generator.0, NON_PID_TOKENS.len())],
+                TOKEN_SUFFIXES[next_below(&mut generator.0, TOKEN_SUFFIXES.len())]
+            );
+            let refused_line = format!(
+                "{token} {}\n",
+                generator.absolute_path_that_may_contain_spaces()
+            );
+            let listing = if generator.below(2) == 0 {
+                format!("{refused_line}{listing}")
+            } else {
+                format!("{listing}{refused_line}")
+            };
+            assert!(
+                matches!(
+                    images_from_executable_listing(&listing),
+                    Err(ProcessTableError::MalformedListingLine)
+                ),
+                "seed {seed}: {listing:?}"
+            );
+        }
+    }
+
     const WHICH_PROGRAM: &str = "which";
     const PERL_PROGRAM: &str = "perl";
     const SHELL_PROGRAM: &str = "sh";
