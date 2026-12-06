@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
@@ -33,6 +33,7 @@ pub use alive_event::BRIDGE_ALIVE_EVENT;
 const RUN_NAME_SEPARATOR: char = '-';
 const SETTINGS_FILE: &str = "settings.json";
 const MESSAGING_SOCKET_FILE: &str = "messaging.sock";
+pub const BRIDGE_STDERR_FILE: &str = "bridge-stderr.log";
 const BINARY_NOT_BUILT: &str = "build it first: cargo build -p estafette (cargo test at the workspace root builds it through the integration tests of core)";
 const SUCCESS_EXIT_CODE: i32 = 0;
 const MISSING_PIPE: &str = "the spawned member has no piped standard stream";
@@ -168,11 +169,12 @@ impl Fixture {
         })
     }
 
+    /// Starts the bridge for this test process's pid, its standard error written to `BRIDGE_STDERR_FILE` under the fixture's root.
     pub fn spawn_bridge(&self) -> io::Result<Spawned> {
         self.bridge()
             .args(["run", &std::process::id().to_string()])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(File::create(self.root.join(BRIDGE_STDERR_FILE))?)
             .spawn()
             .map(Spawned)
     }
@@ -191,7 +193,7 @@ pub struct Member {
     _process: Spawned,
 }
 
-pub struct Spawned(Child);
+pub struct Spawned(pub Child);
 
 impl Drop for Spawned {
     fn drop(&mut self) {

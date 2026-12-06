@@ -2,11 +2,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, ExitStatus, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, is_bridge_events_file};
+use common::{
+    BRIDGE_STDERR_FILE, CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, is_bridge_events_file,
+};
 use estafette_bridge_claude::permission_class::PermissionClass;
 use estafette_trace_reader::{TraceLine, WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
@@ -50,6 +52,7 @@ const BODY_HOLDING_THE_CLOSING_TAG_AS_STORED: &str =
 /// The attempts the attach and send waits once made, each followed by a pause of their own, kept so neither wait is shorter than it was.
 const ATTACHED_WAIT_ATTEMPTS: u32 = 60;
 const TEST_SEND_ATTEMPTS: u32 = 10;
+const BRIDGE_STDERR_TAIL_LINES: usize = 10;
 const RETRY_PAUSE: Duration = Duration::from_secs(1);
 const SPEC_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const SPEC_OBSERVER_WAIT: Duration = Duration::from_secs(3);
@@ -243,14 +246,13 @@ impl<'line> SendResult<'line> {
     }
 }
 
-fn attached_peer_listed(fixture: &Fixture, network: &str, card: &str) -> io::Result<bool> {
-    let listing = fixture.run_estafette(&["show-peers", network])?;
-    Ok(String::from_utf8_lossy(&listing.stdout)
+fn attached_peer_listed(listing: &Output, card: &str) -> bool {
+    String::from_utf8_lossy(&listing.stdout)
         .lines()
         .any(|line| {
             let fields: Vec<&str> = line.split(FIELD_SEPARATOR).collect();
             fields.first() == Some(&card) && fields.get(PEER_ATTACHED_FIELD) == Some(&ATTACHED_FLAG)
-        }))
+        })
 }
 
 fn test_send_until_delivered(
@@ -277,19 +279,67 @@ fn test_send_until_delivered(
     }
 }
 
-fn wait_until_bridge_attached(fixture: &Fixture, network: &str, card: &str) -> io::Result<()> {
+/// Runs `show-peers` until it lists the card attached, failing past `within` with the last listing, whether the bridge still lived and its last standard error lines.
+fn wait_until_bridge_attached(
+    mut show_peers: impl FnMut() -> io::Result<Output>,
+    bridge_exit: impl FnOnce() -> io::Result<Option<ExitStatus>>,
+    bridge_stderr: impl FnOnce() -> io::Result<String>,
+    card: &str,
+    within: Duration,
+) -> io::Result<()> {
     let started = Instant::now();
-    while started.elapsed() < BRIDGE_ATTACHED_WITHIN {
-        if attached_peer_listed(fixture, network, card)? {
+    let mut last_listing = None;
+    while started.elapsed() < within {
+        let listing = show_peers()?;
+        if attached_peer_listed(&listing, card) {
             return Ok(());
         }
+        last_listing = Some(listing);
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        format!(
-            "the bridge did not attach to the inbox socket of {card} within {BRIDGE_ATTACHED_WITHIN:?}"
+        attach_failure_text(
+            card,
+            within,
+            last_listing.as_ref(),
+            bridge_exit()?,
+            &bridge_stderr()?,
         ),
     ))
+}
+
+fn attach_failure_text(
+    card: &str,
+    within: Duration,
+    last_listing: Option<&Output>,
+    bridge_exit: Option<ExitStatus>,
+    bridge_stderr: &str,
+) -> String {
+    let listing = last_listing.map_or_else(
+        || "show-peers did not run".to_owned(),
+        |listing| {
+            format!(
+                "last show-peers: {}, standard output {:?}, standard error {:?}",
+                listing.status,
+                String::from_utf8_lossy(&listing.stdout),
+                String::from_utf8_lossy(&listing.stderr),
+            )
+        },
+    );
+    let bridge = bridge_exit.map_or_else(
+        || "the bridge still lived".to_owned(),
+        |status| format!("the bridge had ended with {status}"),
+    );
+    let stderr_lines: Vec<&str> = bridge_stderr.lines().collect();
+    let stderr_tail = stderr_lines
+        .iter()
+        .skip(stderr_lines.len().saturating_sub(BRIDGE_STDERR_TAIL_LINES))
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "the bridge did not attach to the inbox socket of {card} within {within:?}; {listing}; {bridge}; last {BRIDGE_STDERR_TAIL_LINES} lines of the bridge's standard error: {stderr_tail:?}"
+    )
 }
 
 /// Gives the bridge, which serves this test process, a registry entry and the project transcripts of the receiving session.
@@ -370,8 +420,17 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
     if member.claimed.pointer("/you/handle") != Some(&Value::from(card.as_str())) {
         return Err(format!("the member did not claim {card}: {}", member.claimed).into());
     }
-    let _bridge = fixture.spawn_bridge()?;
-    wait_until_bridge_attached(&fixture, &network, &card)?;
+    let mut bridge = fixture.spawn_bridge()?;
+    wait_until_bridge_attached(
+        || fixture.run_estafette(&["show-peers", &network]),
+        || bridge.0.try_wait(),
+        || {
+            fs::read(fixture.root.join(BRIDGE_STDERR_FILE))
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        },
+        &card,
+        BRIDGE_ATTACHED_WITHIN,
+    )?;
 
     let debug_log_offset = file_length(&session.debug_log)?;
     let transcript_offset = file_length(&session.transcript)?;
@@ -472,21 +531,109 @@ fn harness_2_1_319_a_body_holding_the_closing_tag_is_delivered_with_the_tag_rewr
     );
 }
 
-#[test]
-fn lab_support_a_bridge_turn_keeps_every_other_test_from_serving_a_bridge_while_it_is_held() {
-    let _turn = BridgeTurn::taken();
-    assert!(
-        matches!(BRIDGE_TURN.try_lock(), Err(TryLockError::WouldBlock)),
-        "a second bridge could start while a bridge's turn was held"
-    );
-}
+#[cfg(test)]
+mod lab_support {
+    use super::*;
 
-#[test]
-fn lab_support_a_bridge_turn_is_taken_after_a_test_failed_while_holding_it() {
-    let failed_holder = std::thread::spawn(|| {
+    #[test]
+    fn lab_support_a_bridge_turn_keeps_every_other_test_from_serving_a_bridge_while_it_is_held() {
         let _turn = BridgeTurn::taken();
-        panic!("a live test failed while its bridge served");
-    });
-    assert!(failed_holder.join().is_err());
-    drop(BridgeTurn::taken());
+        assert!(
+            matches!(BRIDGE_TURN.try_lock(), Err(TryLockError::WouldBlock)),
+            "a second bridge could start while a bridge's turn was held"
+        );
+    }
+
+    #[test]
+    fn lab_support_a_bridge_turn_is_taken_after_a_test_failed_while_holding_it() {
+        let failed_holder = std::thread::spawn(|| {
+            let _turn = BridgeTurn::taken();
+            panic!("a live test failed while its bridge served");
+        });
+        assert!(failed_holder.join().is_err());
+        drop(BridgeTurn::taken());
+    }
+
+    const MISS_WITHIN: Duration = Duration::from_millis(20);
+    const MISS_CARD: &str = "acc-731-4";
+
+    fn exited_with(code: u8) -> ExitStatus {
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("exit {code}"))
+            .status()
+            .unwrap()
+    }
+
+    fn show_peers_output(code: u8, stdout: &str, stderr: &str) -> Output {
+        Output {
+            status: exited_with(code),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    fn attach_wait_failure(
+        listing: &Output,
+        bridge_exit: Option<ExitStatus>,
+        bridge_stderr: &str,
+    ) -> String {
+        wait_until_bridge_attached(
+            || Ok(listing.clone()),
+            || Ok(bridge_exit),
+            || Ok(bridge_stderr.to_owned()),
+            MISS_CARD,
+            MISS_WITHIN,
+        )
+        .unwrap_err()
+        .to_string()
+    }
+
+    #[test]
+    fn lab_support_an_attach_wait_that_ran_out_names_what_show_peers_printed_and_how_the_ended_bridge_ended()
+     {
+        let bridge_stderr = (1..=12)
+            .map(|number| format!("line {number}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            attach_wait_failure(
+                &show_peers_output(1, "no network\n", "observer failed\n"),
+                Some(exited_with(3)),
+                &bridge_stderr,
+            ),
+            "the bridge did not attach to the inbox socket of acc-731-4 within 20ms; last show-peers: exit status: 1, standard output \"no network\\n\", standard error \"observer failed\\n\"; the bridge had ended with exit status: 3; last 10 lines of the bridge's standard error: \"line 3\\nline 4\\nline 5\\nline 6\\nline 7\\nline 8\\nline 9\\nline 10\\nline 11\\nline 12\""
+        );
+    }
+
+    #[test]
+    fn lab_support_an_attach_wait_that_ran_out_names_a_bridge_that_still_lived_and_a_member_not_attached()
+     {
+        assert_eq!(
+            attach_wait_failure(
+                &show_peers_output(0, "acc-731-4\tpeer\tfalse\n", ""),
+                None,
+                "",
+            ),
+            "the bridge did not attach to the inbox socket of acc-731-4 within 20ms; last show-peers: exit status: 0, standard output \"acc-731-4\\tpeer\\tfalse\\n\", standard error \"\"; the bridge still lived; last 10 lines of the bridge's standard error: \"\""
+        );
+    }
+
+    #[test]
+    fn lab_support_an_attach_wait_ends_when_show_peers_lists_the_card_attached() {
+        wait_until_bridge_attached(
+            || {
+                Ok(show_peers_output(
+                    0,
+                    "other\tpeer\ttrue\nacc-731-4\tpeer\ttrue\n",
+                    "",
+                ))
+            },
+            || Ok(None),
+            || Ok(String::new()),
+            MISS_CARD,
+            MISS_WITHIN,
+        )
+        .unwrap();
+    }
 }
