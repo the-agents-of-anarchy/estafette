@@ -20,7 +20,7 @@ use estafette_bridge_claude::doctor::{
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
-    InboxConnection, InboxFrame, UnixSocketConnector, UnixStreamConnector, follow_inbox,
+    InboxConnection, InboxFrame, PathSocketConnector, UnixStreamConnector, follow_inbox,
 };
 use estafette_bridge_claude::inject::SessionNotifier;
 use estafette_bridge_claude::owned_entry::{
@@ -686,7 +686,7 @@ struct BridgeEffects<S, C, F> {
 
 /// The effects of a serving bridge on the operating system's unix sockets.
 type ProductionBridgeEffects<F> =
-    BridgeEffects<UnixSocketConnector, fn(PathBuf) -> UnixSocketConnector, F>;
+    BridgeEffects<PathSocketConnector, fn(PathBuf) -> PathSocketConnector, F>;
 
 /// Builds the production sockets, clock, spawner and pauses the bridge runs on from the environment, beside the run record handed in.
 fn bridge_effects<F: Files>(
@@ -714,10 +714,10 @@ fn bridge_effects<F: Files>(
     Ok(BridgeEffects {
         own_pid: environment.own_pid,
         runtime_inputs: environment.runtime_inputs(files.user_id()),
-        session_connector: UnixSocketConnector::new(socket),
+        session_connector: PathSocketConnector::new(socket),
         session_token,
         claude_config_directory,
-        connect_binary_socket: UnixSocketConnector::new,
+        connect_binary_socket: PathSocketConnector::new,
         files,
         elapsed: Arc::new(move || started.elapsed()),
         record,
@@ -2442,7 +2442,7 @@ mod tests {
             received
         });
         run_scripted_bridge(ScriptedBridge::over(
-            UnixSocketConnector::new(socket_path.clone()),
+            PathSocketConnector::new(socket_path.clone()),
             files_of_live_session("bypassPermissions"),
             one_inbox_connection_replying(frames_from("ana", ["x"])),
             polls_that_see_one_binary(),

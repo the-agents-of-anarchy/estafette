@@ -123,25 +123,25 @@ impl std::error::Error for InboxClientError {
 pub trait UnixStreamConnector {
     type Stream: Read + Write;
 
-    /// Opens one connection to an inbox socket.
+    /// Opens one connection to the socket.
     /// # Errors
     /// Returns the `io::Error` of the failed connection.
     fn connect(&mut self) -> io::Result<Self::Stream>;
 }
 
-pub struct UnixSocketConnector {
+pub struct PathSocketConnector {
     socket_path: PathBuf,
 }
 
-impl UnixSocketConnector {
-    /// Names the inbox socket every connection goes to.
+impl PathSocketConnector {
+    /// Names the socket every connection goes to.
     #[must_use]
     pub const fn new(socket_path: PathBuf) -> Self {
         Self { socket_path }
     }
 }
 
-impl UnixStreamConnector for UnixSocketConnector {
+impl UnixStreamConnector for PathSocketConnector {
     type Stream = UnixStream;
 
     fn connect(&mut self) -> io::Result<UnixStream> {
@@ -760,7 +760,7 @@ mod tests {
             drop(second_connection);
             vec![first_since_line, second_since_line]
         });
-        let mut connector = UnixSocketConnector::new(socket_path);
+        let mut connector = PathSocketConnector::new(socket_path);
         let mut delivered = Vec::new();
         let ended_with = follow_inbox(
             &mut connector,

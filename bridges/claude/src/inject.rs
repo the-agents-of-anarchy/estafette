@@ -742,7 +742,7 @@ mod tests {
 
     #[test]
     fn spec_3_12_a_real_unix_socket_receives_both_lines_and_is_closed_after_them() {
-        use crate::inbox_client::UnixSocketConnector;
+        use crate::inbox_client::PathSocketConnector;
         use std::os::unix::net::UnixListener;
         const SOCKET_FILE: &str = "session.sock";
         let socket_directory = crate::this_process_directory::fresh_directory_of_this_process_in(
@@ -761,7 +761,7 @@ mod tests {
             received
         });
         let mut notifier = SessionNotifier::new(
-            UnixSocketConnector::new(socket_path.clone()),
+            PathSocketConnector::new(socket_path.clone()),
             TEST_TOKEN.to_owned(),
             PermissionClass::Bypass,
         );
