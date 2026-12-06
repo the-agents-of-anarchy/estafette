@@ -81,6 +81,7 @@ mod network_commands {
             drop(closed_reader);
             let child = self
                 .command(arguments)
+                .stdin(Stdio::null())
                 .stdout(standard_output)
                 .stderr(Stdio::piped())
                 .spawn()
@@ -443,7 +444,7 @@ mod network_commands {
         render_public_key(&PublicKey::from_bytes(host.id.as_bytes()).unwrap())
     }
 
-    /// Spec 3.13: joining an invitation that names one host id twice writes one entry for it, the later relay, with the hosts sorted by id, whichever hosts the invitation repeats and in whatever order it names them.
+    /// Spec 3.13: joining an invitation that names one host id twice writes one entry for it, the later relay, with the hosts sorted by id, whichever hosts the invitation repeats and in whatever order it first names them, the repeats following.
     #[test]
     fn spec_3_13_joining_an_invitation_that_names_a_host_twice_writes_one_entry_for_it_sorted_by_id()
      {
