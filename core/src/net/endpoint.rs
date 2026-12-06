@@ -748,6 +748,13 @@ pub(crate) mod tests {
         }
     }
 
+    impl ConnectionId {
+        /// The identifier a test gives a connection that does not exist, as iroh's trace lines print it.
+        pub(crate) const fn numbered(number: usize) -> Self {
+            Self(number)
+        }
+    }
+
     impl BoundEndpoint {
         /// Whether the endpoint has been closed.
         pub(crate) fn is_closed(&self) -> bool {
