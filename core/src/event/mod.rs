@@ -53,7 +53,8 @@ pub use gossip::GossipEvent;
 pub use inbox::{InboxEvent, ListCardsFailure};
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub use process::{
-    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, PanicLocation, ProcessEvent,
+    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, PanicLocation,
+    ProcessEvent,
 };
 pub(crate) use short_id::ShortId;
 pub use state::StateEvent;
