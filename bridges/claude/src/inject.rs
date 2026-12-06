@@ -16,7 +16,6 @@ const HARNESS_DEFAULT_PRIORITY: &str = "next";
 const LONGEST_ENVELOPE_NAME_CHARACTERS: usize = 64;
 const ENVELOPE_NAME_FORBIDDEN_CHARACTERS: [char; 3] = ['"', '<', '>'];
 const TRUNCATED_NAME_MARK: char = '\u{2026}';
-const REFUSED_NAME_RULE: &str = "empty or holds anything but visible ASCII without";
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -126,7 +125,7 @@ impl fmt::Display for RefusedSenderName {
             .collect();
         write!(
             formatter,
-            "frame from {:?} dropped: the harness's envelope rebuild alters a sender name that is {REFUSED_NAME_RULE} {}",
+            "frame from {:?} dropped: the harness's envelope rebuild alters a sender name that is empty or holds anything but visible ASCII without {}",
             self.0,
             forbidden.join(" ")
         )
