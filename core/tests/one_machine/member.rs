@@ -279,7 +279,8 @@ mod stopping_a_claimed_member {
     }
 
     #[test]
-    fn spec_3_8_a_claimed_member_releases_its_lock_before_it_decides_the_configuration_rewrite() {
+    fn spec_3_8_a_stopping_member_hands_over_its_departure_then_releases_its_lock_then_decides_the_configuration_rewrite_then_drops_its_held_connections()
+     {
         let (member, _network) = claimed_member("stopping-order");
 
         member.terminate();
