@@ -165,7 +165,7 @@ async fn recorded_until_among(
 pub async fn next_recorded_of_any_name(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
 ) -> Result<RecordedEvent, WaitMissed> {
-    recorded_until_meeting_the_condition(
+    recorded_until_awaiting(
         receiver,
         "event of any name",
         |_recorded_name, _fields| true,
@@ -278,6 +278,7 @@ pub struct WaitMissed {
     ending: Ending,
 }
 
+/// How a wait ended without what it awaited: its bound ran out, or the run record it read closed.
 #[derive(Debug, PartialEq, Eq)]
 enum Ending {
     BoundRanOut {
@@ -293,13 +294,11 @@ impl std::fmt::Display for WaitMissed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let awaited = &self.awaited;
         match &self.ending {
-            Ending::BoundRanOut { within, seen: None } => {
-                write!(formatter, "no {awaited} within {within:?}")
+            Ending::BoundRanOut { within, seen } => {
+                write!(formatter, "no {awaited} within {within:?}")?;
+                seen.as_ref()
+                    .map_or(Ok(()), |seen| write!(formatter, "; seen {seen}"))
             }
-            Ending::BoundRanOut {
-                within,
-                seen: Some(seen),
-            } => write!(formatter, "no {awaited} within {within:?}; seen {seen}"),
             Ending::RunRecordClosed { seen } => write!(
                 formatter,
                 "the run record closed before any {awaited}; seen {seen}"
@@ -317,6 +316,7 @@ impl WaitMissed {
         }
     }
 
+    /// The miss of a wait whose bound ran out after it saw the events given.
     fn bound_ran_out_after_seeing(
         awaited: &str,
         within: Duration,
@@ -331,6 +331,7 @@ impl WaitMissed {
         }
     }
 
+    /// The miss of a wait whose run record closed after it saw the events given.
     fn run_record_closed(awaited: &str, seen: &impl std::fmt::Debug) -> Self {
         Self {
             awaited: awaited.to_owned(),
@@ -343,7 +344,7 @@ impl WaitMissed {
 
 /// A result of a bounded wait that fails the test, at the line of the caller, when the wait missed.
 pub trait OrFailTheTest<Found> {
-    /// What the wait found, or the test failed with the name of what was awaited and the bound.
+    /// What the wait found, or the test failed with the miss's text: what was awaited and the bound or the closed run record, and the events seen where the wait saw any.
     #[track_caller]
     fn or_fail_the_test(self) -> Found;
 }
@@ -528,9 +529,47 @@ pub fn ended_on_a_thread_within_once_begun<Output: Send + 'static>(
 mod tests {
     use super::*;
     use crate::event::{GossipEvent, ProcessEvent, ShortId};
+    use crate::seeded_draws::Draws;
+    use crate::wire::WirePublicKey;
 
     const FIVE_BYTES_AS_HEX_CHARACTERS: usize = 10;
     const BOUND_RUN_OUT_WITHIN: Duration = Duration::from_millis(100);
+    const BODY_WAS_TO_PANIC: &str = "the body was to panic and did not";
+    const GOSSIP_EVENT_CASES: u64 = 64;
+    const MOST_GOSSIP_EVENTS_DRAWN: usize = 3;
+
+    type GossipEventWay = fn(&mut Draws) -> GossipEvent;
+
+    fn short_id_drawn(draws: &mut Draws) -> ShortId {
+        ShortId::from(&WirePublicKey::from_bytes(std::array::from_fn(|_| {
+            draws.byte()
+        })))
+    }
+
+    /// The gossip events the case draws, the same events each time the case is drawn.
+    fn gossip_events_drawn(case: u64) -> Vec<GossipEvent> {
+        let ways: [GossipEventWay; 4] = [
+            |_draws| GossipEvent::TopicJoined,
+            |draws| GossipEvent::NeighborUp(short_id_drawn(draws)),
+            |draws| GossipEvent::NeighborDown(short_id_drawn(draws)),
+            |_draws| GossipEvent::TopicClosed,
+        ];
+        let mut draws = Draws::seeded(case);
+        let count = draws.usize_through(MOST_GOSSIP_EVENTS_DRAWN);
+        (0..count).map(|_| draws.pick(&ways)(&mut draws)).collect()
+    }
+
+    /// The text a miss prints for the events of the case, as the wait that recorded them saw them.
+    fn seen_after_recording(case: u64) -> String {
+        let seen: Vec<RecordedEvent> = gossip_events_drawn(case)
+            .into_iter()
+            .map(|event| {
+                let event: Event = event.into();
+                (event.name(), event.fields())
+            })
+            .collect();
+        format!("{seen:?}")
+    }
 
     /// The message the panic of the body carries, failing when the body does not panic with a formatted message.
     fn panic_message_of(body: impl FnOnce()) -> String {
@@ -561,8 +600,9 @@ mod tests {
                 previous_for_other_threads(info);
             }
         }));
-        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).unwrap_err());
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
         std::panic::set_hook(Box::new(move |info| previous(info)));
+        assert!(outcome.is_err(), "{BODY_WAS_TO_PANIC}");
         let location = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
         location.unwrap()
     }
@@ -757,38 +797,55 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(
-        expected = "the run record closed before any gossip events meeting the completeness condition; seen [(\"gossip.topic_joined\", [])]"
-    )]
     async fn a_closed_run_record_fails_naming_the_gossip_events_gathered() {
-        let (record, mut receiver) = recorded_events();
-        record(GossipEvent::TopicJoined.into());
-        drop(record);
+        for case in 0..GOSSIP_EVENT_CASES {
+            let (record, mut receiver) = recorded_events();
+            for event in gossip_events_drawn(case) {
+                record(event.into());
+            }
+            drop(record);
 
-        gossip_events_recorded_until(
-            &mut receiver,
-            |gathered| gathered.len() == 2,
-            RECORDED_EVENT_WITHIN,
-        )
-        .await
-        .or_fail_the_test();
+            let missed = gossip_events_recorded_until(
+                &mut receiver,
+                |_gathered| false,
+                RECORDED_EVENT_WITHIN,
+            )
+            .await
+            .unwrap_err();
+
+            assert_eq!(
+                missed.to_string(),
+                format!(
+                    "the run record closed before any gossip events meeting the completeness condition; seen {}",
+                    seen_after_recording(case)
+                ),
+                "case {case}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
-    #[should_panic(
-        expected = "no gossip events meeting the completeness condition within 50ms; seen [(\"gossip.topic_joined\", [])]"
-    )]
     async fn a_gossip_wait_that_runs_out_fails_naming_the_events_gathered() {
-        let (record, mut receiver) = recorded_events();
-        record(GossipEvent::TopicJoined.into());
+        for case in 0..GOSSIP_EVENT_CASES {
+            let (record, mut receiver) = recorded_events();
+            for event in gossip_events_drawn(case) {
+                record(event.into());
+            }
 
-        gossip_events_recorded_until(
-            &mut receiver,
-            |gathered| gathered.len() == 2,
-            MISSED_WAIT_BOUND,
-        )
-        .await
-        .or_fail_the_test();
+            let missed =
+                gossip_events_recorded_until(&mut receiver, |_gathered| false, MISSED_WAIT_BOUND)
+                    .await
+                    .unwrap_err();
+
+            assert_eq!(
+                missed.to_string(),
+                format!(
+                    "no gossip events meeting the completeness condition within {MISSED_WAIT_BOUND:?}; seen {}",
+                    seen_after_recording(case)
+                ),
+                "case {case}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -829,9 +886,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(
-        expected = "the run record closed before any event of any name meeting the condition; seen []"
-    )]
+    #[should_panic(expected = "the run record closed before any event of any name; seen []")]
     async fn a_closed_run_record_fails_naming_the_event_of_any_name_awaited() {
         let (record, mut receiver) = recorded_events();
         drop(record);
@@ -862,14 +917,11 @@ mod tests {
     const MOST_LOOKS_BEFORE_FINDING: u8 = 5;
 
     #[tokio::test(start_paused = true)]
-    #[should_panic(
-        expected = "no gossip.payload_dropped of kind presence with seq 7 within 50ms; seen [\"gossip.topic_joined\"]"
-    )]
     async fn a_described_wait_that_misses_fails_with_its_description_and_the_events_seen() {
         let (record, mut receiver) = recorded_events();
         record(GossipEvent::TopicJoined.into());
 
-        next_recorded_described(
+        let missed = next_recorded_described(
             &mut receiver,
             "gossip.payload_dropped",
             "gossip.payload_dropped of kind presence with seq 7",
@@ -877,18 +929,22 @@ mod tests {
             MISSED_WAIT_BOUND,
         )
         .await
-        .or_fail_the_test();
+        .unwrap_err();
+
+        assert_eq!(
+            missed.to_string(),
+            format!(
+                "no gossip.payload_dropped of kind presence with seq 7 within {MISSED_WAIT_BOUND:?}; seen [\"gossip.topic_joined\"]"
+            )
+        );
     }
 
     #[tokio::test]
-    #[should_panic(
-        expected = "the run record closed before any gossip.payload_dropped of kind presence with seq 7; seen []"
-    )]
     async fn a_described_wait_on_a_closed_run_record_fails_with_its_description() {
         let (record, mut receiver) = recorded_events();
         drop(record);
 
-        next_recorded_described(
+        let missed = next_recorded_described(
             &mut receiver,
             "gossip.payload_dropped",
             "gossip.payload_dropped of kind presence with seq 7",
@@ -896,7 +952,12 @@ mod tests {
             RECORDED_EVENT_WITHIN,
         )
         .await
-        .or_fail_the_test();
+        .unwrap_err();
+
+        assert_eq!(
+            missed.to_string(),
+            "the run record closed before any gossip.payload_dropped of kind presence with seq 7; seen []"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -910,7 +971,7 @@ mod tests {
 
         assert_eq!(
             missed.unwrap_err().to_string(),
-            "no card listed within 50ms"
+            format!("no card listed within {MISSED_WAIT_BOUND:?}")
         );
     }
 
@@ -930,14 +991,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    #[should_panic(expected = "no card listed within 50ms")]
     async fn a_missed_wait_fails_the_test_with_its_text() {
         let (missed, ()) = tokio::join!(
             found_within(MISSED_WAIT_BOUND, "card listed", async || None::<()>),
             tokio::time::advance(MISSED_WAIT_BOUND),
         );
 
-        missed.or_fail_the_test();
+        let message = panic_message_of(|| missed.or_fail_the_test());
+
+        assert_eq!(
+            message,
+            format!("no card listed within {MISSED_WAIT_BOUND:?}")
+        );
+    }
+
+    #[test]
+    fn a_body_that_does_not_panic_fails_the_location_capture_naming_it() {
+        let message = panic_message_of(|| {
+            panic_location_of(|| {});
+        });
+
+        assert_eq!(message, "the body was to panic and did not");
     }
 
     #[tokio::test(start_paused = true)]
