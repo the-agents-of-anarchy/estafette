@@ -898,13 +898,19 @@ mod tests {
 
     const WALL_READING_BASE_MS: u64 = 1_794_524_353_720;
     const WALL_READING_CASES: u64 = 64;
+    const WALL_READING_STEP_MS: u64 = 13;
+    const WALL_READING_GAP_STEP_MS: u64 = 7;
 
     #[test]
     fn observability_decision_11_a_wall_reading_stands_the_gap_after_an_earlier_one_and_none_before_it()
      {
         for case in 0..WALL_READING_CASES {
-            let earlier = WallMs(WALL_READING_BASE_MS.checked_add(case * 13).unwrap());
-            let gap = case * 7 + 1;
+            let earlier = WallMs(
+                WALL_READING_BASE_MS
+                    .checked_add(case * WALL_READING_STEP_MS)
+                    .unwrap(),
+            );
+            let gap = case * WALL_READING_GAP_STEP_MS + 1;
             let later = WallMs(earlier.0.checked_add(gap).unwrap());
 
             assert_eq!(later.milliseconds_after(earlier), gap, "case {case}");
