@@ -80,7 +80,7 @@ pub enum Interruption {
     EndsTheProcess,
 }
 
-/// The commands that join a network as an observer without a card.
+/// The commands that join a network apart from its members: two as an observer without a card, one as the reserved operator card.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ObserverCommand {
     /// Join the network without a card, wait out the observer wait, and print each peer as handle, status, attached and public, refusing a network without a configuration file
