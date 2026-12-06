@@ -1,4 +1,5 @@
 use std::io::{self, Read};
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -10,6 +11,8 @@ pub const COMMAND_ENDS_WITHIN: Duration = Duration::from_secs(60);
 pub const SIGNAL_COMMAND: &str = "kill";
 /// The flag of the signal command that names the signal no handler can refuse.
 const KILL_SIGNAL_FLAG: &str = "-KILL";
+/// The number of the signal no handler can refuse.
+const KILL_SIGNAL_NUMBER: i32 = 9;
 /// What an exit wait fails with when the thread waiting for the child ended without reporting.
 const WAITER_ENDED_UNANSWERED: &str = "the thread waiting for the child ended without an answer";
 
@@ -64,8 +67,11 @@ fn exited_by(child: &mut Child, asked: Instant, within: Duration) -> io::Result<
     })
 }
 
-/// The child's exit once its handle reaps it within the bound, none when the bound runs out first and the child was killed so that the wait ends, its standard input held open meanwhile.
+/// The child's exit once its handle reaps it within the bound, a child that has exited never failing the wait, none when the bound runs out first and the child was killed so that the wait ends, its standard input held open meanwhile.
 pub fn reaped_within(child: &mut Child, within: Duration) -> io::Result<Option<ExitStatus>> {
+    if let Some(exited) = child.try_wait()? {
+        return Ok(Some(exited));
+    }
     let process_id = child.id();
     let held_standard_input = child.stdin.take();
     let waited_on = &mut *child;
@@ -74,15 +80,26 @@ pub fn reaped_within(child: &mut Child, within: Duration) -> io::Result<Option<E
         waiting.spawn(move || drop(reaped.send(waited_on.wait())));
         match reaping.recv_timeout(within) {
             Ok(exit) => exit.map(Some),
-            Err(RecvTimeoutError::Timeout) => {
-                sent_kill_signal(process_id)?;
-                exit_after_kill_signal(&reaping).map(|_killed| None)
-            }
+            Err(RecvTimeoutError::Timeout) => ended_after_the_bound(process_id, &reaping),
             Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(WAITER_ENDED_UNANSWERED)),
         }
     });
     child.stdin = held_standard_input;
     exit
+}
+
+/// The exit of a child the bound ran out on, none when the kill signal ended it and its own exit when it ended before the signal reached it.
+fn ended_after_the_bound(
+    process_id: u32,
+    reaping: &Receiver<io::Result<ExitStatus>>,
+) -> io::Result<Option<ExitStatus>> {
+    if let Ok(exit) = reaping.try_recv() {
+        return exit.map(Some);
+    }
+    let signal_sent = sent_kill_signal(process_id);
+    let exit = exit_after_kill_signal(reaping)?;
+    let killed = signal_sent.is_ok() && exit.signal() == Some(KILL_SIGNAL_NUMBER);
+    Ok((!killed).then_some(exit))
 }
 
 /// Sends SIGKILL to the process through the system's kill command, or why it could not be sent.
@@ -97,10 +114,8 @@ fn sent_kill_signal(process_id: u32) -> io::Result<()> {
     })
 }
 
-/// The exit the waiting thread reports once the kill signal ended the child, or why it could not be taken.
-fn exit_after_kill_signal(
-    reaping: &mpsc::Receiver<io::Result<ExitStatus>>,
-) -> io::Result<ExitStatus> {
+/// The exit the waiting thread reports once the child ended, or why it could not be taken.
+fn exit_after_kill_signal(reaping: &Receiver<io::Result<ExitStatus>>) -> io::Result<ExitStatus> {
     reaping
         .recv()
         .unwrap_or_else(|_unanswered| Err(io::Error::other(WAITER_ENDED_UNANSWERED)))
