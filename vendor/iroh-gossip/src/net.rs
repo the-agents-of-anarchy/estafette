@@ -2057,6 +2057,9 @@ pub(crate) mod tests {
         endpoint
     }
 
+    /// The name the topic of a neighbor that sends but reads nothing is hashed from.
+    const TOPIC_NAME_OF_THE_NEIGHBOR_NOT_YET_READING: &[u8] = b"neighbor_that_never_reads";
+
     /// A manually stepped actor with one neighbor that sends to it but reads nothing until a test starts its receive loop.
     struct NeighborNotYetReading {
         actor: ManualActorLoop,
@@ -2082,7 +2085,7 @@ pub(crate) mod tests {
                     .await
                     .unwrap();
             let mut actor = ManualActorLoop::new(actor).await;
-            let topic: TopicId = blake3::hash(b"neighbor_that_never_reads").into();
+            let topic: TopicId = blake3::hash(TOPIC_NAME_OF_THE_NEIGHBOR_NOT_YET_READING).into();
 
             let subscribing = task::spawn({
                 let gossip = gossip.clone();
