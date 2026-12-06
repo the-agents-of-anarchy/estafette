@@ -496,7 +496,7 @@ fn status_after_sigint(
     ended_when_the_wait_fails(&mut command, || {
         signal_process(INTERRUPT_SIGNAL_FLAG, command_id)
     })?;
-    let ended = reaped_within(&mut command, INTERRUPTED_COMMAND_ENDS_WITHIN)?;
+    let ended = reaped_within(command, INTERRUPTED_COMMAND_ENDS_WITHIN)?;
     drop(errors);
     Ok(ended)
 }
@@ -600,7 +600,7 @@ fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3
     })
     .unwrap();
     drop(server.stdin.take());
-    let ended = reaped_within(&mut server, UNCLAIMED_SERVER_ENDS_WITHIN).unwrap();
+    let ended = reaped_within(server, UNCLAIMED_SERVER_ENDS_WITHIN).unwrap();
 
     assert!(
         !events_when_connected.contains(&CLAIMED_EVENT.to_owned()),

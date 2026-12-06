@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::mcp_server::{HANDLE_KEY, ONLINE};
 use crate::scratch_machine::ScratchMachine;
-use crate::scratch_machine::bounded_command::{SIGNAL_COMMAND, reaped_within};
+use crate::scratch_machine::bounded_command::SIGNAL_COMMAND;
 use crate::scratch_machine::owned_process::OwnedProcess;
 
 /// The column separator of the lines `tail` and `show-peers` print (spec 3.13).
@@ -306,8 +306,7 @@ impl Tail {
     /// Sends the command SIGINT and returns its exit status, requiring it to exit within the bound and naming the signal and the bound when it does not.
     #[track_caller]
     pub fn interrupted_exit(mut self) -> ExitStatus {
-        let child = self.process.child_mut();
-        let process_id = child.id();
+        let process_id = self.process.child().id();
         let sent = Command::new(SIGNAL_COMMAND)
             .args([INTERRUPT_SIGNAL_FLAG, &process_id.to_string()])
             .status()
@@ -316,7 +315,8 @@ impl Tail {
             sent.success(),
             "{SIGNAL_COMMAND} {INTERRUPT_SIGNAL_FLAG} {process_id}: {sent}"
         );
-        reaped_within(child, INTERRUPTED_EXITS_WITHIN)
+        self.process
+            .reaped_within(INTERRUPTED_EXITS_WITHIN)
             .unwrap()
             .unwrap_or_else(|| {
                 panic!("tail did not exit within {INTERRUPTED_EXITS_WITHIN:?} of SIGINT")
