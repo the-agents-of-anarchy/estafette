@@ -215,6 +215,7 @@ mod tests {
     use iroh::protocol::{AcceptError, ProtocolHandler};
 
     use crate::crypto::CryptoError;
+    use crate::event::test_fixtures::ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT;
     use crate::net::direct::tests::closed_within_the_documented_latency;
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, StartedRouter};
@@ -236,8 +237,8 @@ mod tests {
         PROBE_NONCE, found_within, next_recorded_meeting, recorded_events, wall_clock_ms,
     };
     use crate::wire::{
-        Addr, Departure, EncodeError, Introduce, IntroduceAck, Payload, ProbeAck, Request,
-        Response, WIRE_LIMIT_BYTES, message_id_text,
+        Addr, Departure, Introduce, IntroduceAck, Payload, ProbeAck, Request, Response,
+        WIRE_LIMIT_BYTES, message_id_text,
     };
 
     use super::*;
@@ -1045,7 +1046,7 @@ mod tests {
             (DirectError::Timeout, ErrorCode::Timeout),
             (DirectError::Refused, ErrorCode::Refused),
             (
-                DirectError::UnsealableRequest(EncodeError::ONE_BYTE_PAST_THE_WIRE_LIMIT),
+                DirectError::UnsealableRequest(ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT),
                 ErrorCode::Refused,
             ),
             (

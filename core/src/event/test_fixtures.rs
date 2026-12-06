@@ -2,9 +2,15 @@ use tokio::task::JoinError;
 
 use super::{Event, write_run_record};
 use crate::test_waits::LOOPBACK_ANY_PORT;
+use crate::wire::{EncodeError, WIRE_LIMIT_BYTES};
 
 /// The name of the event a relay map edit records.
 pub const RELAY_MAP_EDITED: &str = "transport.relay_map_edited";
+
+/// The failure of a structure that encodes to one byte more than the wire limit.
+pub const ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT: EncodeError = EncodeError::PastWireLimit {
+    bytes: WIRE_LIMIT_BYTES.saturating_add(1),
+};
 
 /// The run record line standard error gets for the event.
 pub fn run_record_of(event: &Event) -> String {

@@ -67,14 +67,6 @@ pub enum EncodeError {
     Unencodable(postcard::Error),
 }
 
-#[cfg(test)]
-impl EncodeError {
-    /// The failure of a structure that encodes to one byte more than the wire limit.
-    pub(crate) const ONE_BYTE_PAST_THE_WIRE_LIMIT: Self = Self::PastWireLimit {
-        bytes: WIRE_LIMIT_BYTES.saturating_add(1),
-    };
-}
-
 impl fmt::Display for EncodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
