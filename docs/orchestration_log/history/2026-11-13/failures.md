@@ -1175,3 +1175,19 @@ What happened: At about 03:33 on 2026-12-06 the lead called ScheduleWakeup with 
 Mechanism: A tool call was made to answer an inert nudge, where silence ends the turn with no call; ScheduleWakeup is barred in this session.
 
 Correction: Nudges get no tool call and no text; wakes are set by CronCreate alone.
+
+## Silence broken by a note on padding
+
+What happened: At about 06:25 on 2026-12-06, under the silence marker, the lead ended a turn with a text message judging its own stat call as padding and naming the pending wake.
+
+Mechanism: The lead answered its own padding call with a correction written into the conversation, treating the correction as substance; silence admits no text at all, a correction included, and the padding finding belongs in the records.
+
+Correction: Every turn ends with a message of zero characters; a finding about the lead's own conduct goes to the failure log or the journal alone; a stat on a run a wake already guards is not made between wakes.
+
+## Silence broken again on a harness nudge
+
+What happened: At about 06:34 on 2026-12-06, minutes after recording the same failure, the lead answered a harness nudge asking for a visible response with a text line naming the pending reviewer and wake.
+
+Mechanism: The nudge's wording, produce a user-visible response, pulled a status line; the earlier correction named nudges but the lead read the turn as owing a report once its look had run.
+
+Correction: A harness nudge gets no text and, when nothing is due, no tool call; the turn after a look ends with a message of zero characters, whatever the nudge asks.
