@@ -150,7 +150,9 @@ pub(crate) mod tests {
     use super::run_hex::run_hex;
     use super::*;
     use crate::dirs::TraceFileKind;
-    use crate::dirs::scratch::private_directory_creator_of_this_process;
+    use crate::dirs::scratch::{
+        create_private_directory_of_this_process, private_directory_creator_of_this_process,
+    };
     use crate::event::{ClaimFailure, InboxEvent, ProcessEvent};
     use crate::node::NodeError;
     use crate::seeded_draws::Draws;
@@ -1210,7 +1212,7 @@ pub(crate) mod tests {
         let (root, directory) = scratch_trace_directory("prune");
         let traces = directory.path();
         for private_directory in directory.private_directories() {
-            private_directory_creator_of_this_process()(&private_directory).unwrap();
+            create_private_directory_of_this_process(&private_directory).unwrap();
         }
         let fresh_at_the_bound = NOW_MS - SMALL_FRESHNESS_MS;
         let stale_by_one = NOW_MS - SMALL_FRESHNESS_MS - 1;
