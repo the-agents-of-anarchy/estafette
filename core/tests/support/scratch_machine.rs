@@ -1005,9 +1005,10 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::LazyLock;
 
+    use super::bounded_command::reaped_within;
     use super::owned_process::{
         FAILED_TEST_EXIT_CODE, FIXTURE_ENDED_WITHIN, FIXTURE_STANDARD_ERROR, FIXTURE_VARIABLE,
-        fixture_run_within, reaped_within,
+        fixture_run_within,
     };
     use super::*;
 

@@ -29,7 +29,9 @@ mod remove_scratch;
 #[path = "support/trace_files.rs"]
 mod trace_files;
 
-use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use bounded_command::{
+    COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND, reaped_within, wait_with_output_within,
+};
 use common::this_process_directory;
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
@@ -53,8 +55,6 @@ const SIGINT_NUMBER: i32 = 2;
 const DATA_HOME: &str = "data";
 const NODE_RUNS_WITHIN: Duration = Duration::from_secs(10);
 const COMMAND_LABEL: &str = "the command";
-/// The command that sends a process a signal.
-const SIGNAL_COMMAND: &str = "kill";
 /// The `kill` flag of SIGINT, the signal whose prompt end spec 3.13 asks of an interrupted command.
 const INTERRUPT_SIGNAL_FLAG: &str = "-INT";
 
@@ -105,7 +105,7 @@ fn signal_process(signal: &str, process_id: u32) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!(
-            "kill {signal} {process_id}: {sent}"
+            "{SIGNAL_COMMAND} {signal} {process_id}: {sent}"
         )))
     }
 }
@@ -493,7 +493,7 @@ fn status_after_sigint(
     ended_when_the_wait_fails(&mut command, || {
         signal_process(INTERRUPT_SIGNAL_FLAG, command_id)
     })?;
-    let ended = exit_within(command, INTERRUPTED_COMMAND_ENDS_WITHIN)?;
+    let ended = reaped_within(&mut command, INTERRUPTED_COMMAND_ENDS_WITHIN)?;
     drop(errors);
     Ok(ended)
 }
@@ -599,29 +599,13 @@ fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3
     })
     .unwrap();
     drop(server.stdin.take());
-    let ended = exit_within(server, UNCLAIMED_SERVER_ENDS_WITHIN).unwrap();
+    let ended = reaped_within(&mut server, UNCLAIMED_SERVER_ENDS_WITHIN).unwrap();
 
     assert!(
         !events_when_connected.contains(&CLAIMED_EVENT.to_owned()),
         "{events_when_connected:?}"
     );
     assert_eq!(ended.map(|status| status.code()), Some(Some(0)));
-}
-
-/// How the command exited when its handle reaps it within the bound, none when it outlives it and is killed through that handle, the thread yielding between two asks and never sleeping.
-fn exit_within(mut command: Child, bound: Duration) -> io::Result<Option<ExitStatus>> {
-    let asked = Instant::now();
-    loop {
-        if let Some(status) = command.try_wait()? {
-            return Ok(Some(status));
-        }
-        if asked.elapsed() >= bound {
-            command.kill()?;
-            command.wait()?;
-            return Ok(None);
-        }
-        std::thread::yield_now();
-    }
 }
 
 #[test]
