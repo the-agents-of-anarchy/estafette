@@ -474,6 +474,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Instant;
 
     struct SnapshotSequence(RefCell<Vec<Vec<ProcessEntry>>>);
 
@@ -508,6 +510,15 @@ mod tests {
     const SKIPPED_ERROR_NUMBERS: [i32; 4] = [1, 2, ESRCH_ERROR_NUMBER, 13];
 
     #[cfg(target_os = "linux")]
+    /// The running test's executable path as text, the way the product reads it, with each byte that is no UTF-8 replaced.
+    fn own_executable_path_as_the_product_reads_it() -> String {
+        std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn spec_3_12_step_2_a_process_directory_with_no_entry_gives_no_executable() {
         let process_directory = Path::new(PROC_DIRECTORY).join(PROCESS_NUMBER_WITHOUT_AN_ENTRY);
@@ -526,21 +537,21 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .map(ExecutablePath::as_str),
-            std::env::current_exe().unwrap().to_str()
+            Some(own_executable_path_as_the_product_reads_it().as_str())
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn spec_3_12_step_2_an_executable_entry_that_is_no_link_is_refused_with_its_text() {
-        let process_directory = std::env::temp_dir().join(format!(
-            "estafette-discover-{}-executable-entry-that-is-no-link",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&process_directory).unwrap();
+        let process_directory = crate::this_process_directory::fresh_directory_of_this_process_in(
+            &std::env::temp_dir(),
+            "estafette-discover-executable-entry-that-is-no-link",
+        )
+        .unwrap();
         std::fs::File::create(process_directory.join(EXECUTABLE_LINK_NAME)).unwrap();
         let outcome = executable_of_process_directory(&process_directory);
-        std::fs::remove_dir_all(&process_directory).unwrap();
+        crate::scratch_removal::remove_when_the_test_ends(&process_directory);
         let ProcessTableError::ProcDirectoryUnreadable(source) = outcome.unwrap_err() else {
             panic!(
                 "a read that erred with {INVALID_ARGUMENT_ERROR_NUMBER} must end the poll as an unreadable /proc"
@@ -559,7 +570,7 @@ mod tests {
             .expect("the running test process is listed");
         assert_eq!(
             own_entry.executable_path(),
-            std::env::current_exe().unwrap().to_str()
+            Some(own_executable_path_as_the_product_reads_it().as_str())
         );
     }
 
@@ -949,10 +960,7 @@ mod tests {
 
     #[test]
     fn spec_3_12_step_6_harness_whose_executable_cannot_be_resolved_is_still_running() {
-        let harness_without_executable = ProcessEntry {
-            executable: None,
-            ..ProcessEntry::from_plain_values(100, 1, "", &[])
-        };
+        let harness_without_executable = ProcessEntry::from_plain_values(100, 1, "", &[]);
         let snapshots = vec![
             vec![harness_without_executable.clone()],
             vec![harness_without_executable],
@@ -1166,6 +1174,24 @@ mod tests {
     const OTHER_MODE_ARGUMENT: &str = "send";
     const SCRIPTS_DIRECTORY_NAME: &str = "scripts";
     const FAKE_PROCESS_COUNT: usize = 4;
+    const FAKE_PROCESS_ANNOUNCEMENT_DEADLINE: Duration = Duration::from_secs(30);
+
+    /// Forwards the first `FAKE_PROCESS_COUNT` lines of a stream from a thread, so a reader can wait on them within a deadline.
+    fn lines_forwarded(stream: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String> {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stream)
+                .lines()
+                .take(FAKE_PROCESS_COUNT)
+                .map_while(Result::ok)
+            {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        receiver
+    }
 
     fn fake_binary_perl_program(label: &str) -> String {
         format!("$| = 1;\nprint \"{label} $$\\n\";\nselect(undef, undef, undef, undef);\n")
@@ -1228,29 +1254,40 @@ mod tests {
                 .spawn()
                 .expect("start the fake harness");
             let stdout = harness.stdout.take().expect("harness stdout");
-            let announcements: Vec<(String, u32)> = BufReader::new(stdout)
-                .lines()
-                .take(FAKE_PROCESS_COUNT)
-                .map(|line| {
-                    let line = line.expect("readable line");
-                    let (label, pid) = line.split_once(' ').expect("a label and a pid");
-                    (label.to_owned(), pid.parse().expect("a pid"))
-                })
-                .collect();
-            assert_eq!(
-                announcements.len(),
-                FAKE_PROCESS_COUNT,
-                "every fake process announces itself once it runs"
-            );
-            Self {
+            let mut tree = Self {
                 harness,
-                mcp_pids: announcements
-                    .iter()
-                    .filter(|(label, _)| label == MCP_MODE_ARGUMENT)
-                    .map(|(_, pid)| *pid)
-                    .collect(),
-                every_binary_pid: announcements.iter().map(|(_, pid)| *pid).collect(),
+                mcp_pids: Vec::new(),
+                every_binary_pid: Vec::new(),
                 directory,
+            };
+            tree.record_announcements_within(
+                &lines_forwarded(stdout),
+                FAKE_PROCESS_ANNOUNCEMENT_DEADLINE,
+            );
+            tree
+        }
+
+        /// Records the label and pid each fake process announces, failing with how many announced when the deadline passes first.
+        fn record_announcements_within(
+            &mut self,
+            announcements: &mpsc::Receiver<String>,
+            deadline: Duration,
+        ) {
+            let started_waiting = Instant::now();
+            for announced in 0..FAKE_PROCESS_COUNT {
+                let line = announcements
+                    .recv_timeout(deadline.saturating_sub(started_waiting.elapsed()))
+                    .unwrap_or_else(|failure| {
+                        panic!(
+                            "{announced} of {FAKE_PROCESS_COUNT} fake processes announced themselves within {deadline:?}: {failure}"
+                        )
+                    });
+                let (label, pid) = line.split_once(' ').expect("a label and a pid");
+                let pid = pid.parse().expect("a pid");
+                if label == MCP_MODE_ARGUMENT {
+                    self.mcp_pids.push(pid);
+                }
+                self.every_binary_pid.push(pid);
             }
         }
 
