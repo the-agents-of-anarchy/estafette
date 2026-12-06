@@ -537,6 +537,14 @@ mod tests {
         let (ended, kept) = ended_with_stop_failing("no-secret", &secrets);
 
         require_nothing_kept_and_each_failure_answered(&secrets, &ended, &kept);
+        assert!(
+            ended
+                .failures
+                .iter()
+                .any(|failure| failure.contains(&format!("names no {NETWORK_SECRET_FIELD} string"))),
+            "{:?}",
+            ended.failures
+        );
     }
 
     #[test]
