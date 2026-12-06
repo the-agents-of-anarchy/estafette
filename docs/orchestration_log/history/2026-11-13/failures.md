@@ -1167,3 +1167,11 @@ What happened: At about 02:58 on 2026-12-06 the lead ended a turn with a status 
 Mechanism: The nudge was taken as a demand for output; it is inert text the owner did not type, and silence answers it with an empty message.
 
 Correction: Every later turn ends with an empty message; harness nudges and notifications get no text.
+
+## ScheduleWakeup called outside a self-paced loop
+
+What happened: At about 03:33 on 2026-12-06 the lead called ScheduleWakeup with stop true on a harness nudge; no loop ran, the call changed nothing, and the one-shot cron 3d5f8213 at 03:44 stands.
+
+Mechanism: A tool call was made to answer an inert nudge, where silence ends the turn with no call; ScheduleWakeup is barred in this session.
+
+Correction: Nudges get no tool call and no text; wakes are set by CronCreate alone.
