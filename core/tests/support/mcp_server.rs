@@ -3,12 +3,12 @@ use std::process::ExitStatus;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+use estafette_trace_reader::TraceLine;
 use serde_json::{Value, json};
 
 use crate::events_lines::HANDLE_FIELD;
 use crate::member_events::MemberEvents;
 use crate::scratch_machine::owned_process::OwnedProcess;
-use estafette_trace_reader::TraceLine;
 
 /// The JSON-RPC version MCP speaks.
 const JSON_RPC_VERSION: &str = "2.0";

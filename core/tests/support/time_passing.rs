@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use crate::member_events::{COUNTERS_EVENT, MemberEvents};
 use estafette_trace_reader::{TraceLine, WallMs};
+
+use crate::member_events::{COUNTERS_EVENT, MemberEvents};
 
 /// The longest a running node goes without a counters snapshot: one every 60 s, and one at each rebind, which starts the 60 s afresh (spec/observability.md decisions 9 and 13).
 const SPEC_COUNTERS_INTERVAL: Duration = Duration::from_secs(60);
