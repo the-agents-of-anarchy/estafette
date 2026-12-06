@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use common::{BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
@@ -16,6 +17,8 @@ use estafette_trace::{TraceDirectory, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 
+#[path = "../../../core/tests/common/bounded_command.rs"]
+mod bounded_command;
 mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
@@ -70,7 +73,11 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
     let _bridge = fixture.spawn_bridge().unwrap();
 
     wait_until_the_bridge_has_started(&fixture).unwrap();
-    let doctor = fixture.bridge().arg("doctor").output().unwrap();
+    let doctor = fixture
+        .bridge()
+        .arg("doctor")
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
     let report = String::from_utf8(doctor.stdout).unwrap();
     assert_eq!(doctor.status.code(), Some(0), "{report}");
     assert_eq!(
@@ -94,7 +101,10 @@ fn exited_harness_pid() -> io::Result<String> {
 }
 
 fn run_bridge(fixture: &Fixture, words: &[&str]) -> io::Result<Output> {
-    fixture.bridge().args(words).output()
+    fixture
+        .bridge()
+        .args(words)
+        .output_within(COMMAND_ENDS_WITHIN)
 }
 
 fn mode_of(path: &Path) -> io::Result<u32> {
@@ -203,7 +213,7 @@ fn run_bridge_from_a_removed_directory(fixture: &Fixture, words: &[&str]) -> io:
         .arg(BRIDGE)
         .args(words)
         .current_dir(&fixture.root)
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
 }
 
 const MISSING_VARIABLE_EXIT_CODE: i32 = 1;
@@ -218,7 +228,7 @@ fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_
         .bridge()
         .env_remove("HOME")
         .args(["run", &exited_harness_pid().unwrap(), "--no-debug"])
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     assert_eq!(output.status.code(), Some(MISSING_VARIABLE_EXIT_CODE));
@@ -703,7 +713,7 @@ fn spec_3_12_the_doctor_reports_its_report_though_the_temporary_directory_is_unu
             .bridge()
             .env("TMPDIR", temporary_directory)
             .arg("doctor")
-            .output()
+            .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
 
         let report = String::from_utf8(doctor.stdout).unwrap();
@@ -745,7 +755,7 @@ fn spec_3_3_the_bridge_refuses_to_start_when_it_cannot_make_a_pipe_to_learn_its_
         )
         .current_dir(&fixture.root);
 
-    let output = limited.output().unwrap();
+    let output = limited.output_within(COMMAND_ENDS_WITHIN).unwrap();
 
     assert_eq!(
         output.status.code(),
@@ -956,7 +966,7 @@ fn start_bridge_under_umask(umask: &str) -> io::Result<StartUnderUmask> {
     for parent in [config_base, fixture.data_home().as_path()] {
         fs::create_dir_all(parent)?;
     }
-    let output = bridge_under_umask(&fixture, umask)?.output()?;
+    let output = bridge_under_umask(&fixture, umask)?.output_within(COMMAND_ENDS_WITHIN)?;
 
     let created_modes = [config, data_base, traces]
         .into_iter()
@@ -1032,7 +1042,7 @@ fn spec_3_3_the_bridge_refuses_a_missing_ancestor_under_a_umask_that_strips_the_
 
     let output = bridge_under_umask(&fixture, STRIPS_OWNER_SEARCH_AND_ALL_OTHER_ACCESS_UMASK)
         .unwrap()
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     assert_eq!(output.status.code(), Some(START_REFUSED_EXIT_CODE));
@@ -1058,7 +1068,7 @@ fn spec_3_3_the_bridge_creates_the_config_directory_under_the_home_when_no_confi
         .bridge()
         .env_remove("XDG_CONFIG_HOME")
         .args(["run", &exited_harness_pid().unwrap(), "--no-debug"])
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     let errors = String::from_utf8(output.stderr).unwrap();
@@ -1086,7 +1096,7 @@ fn spec_3_3_the_bridge_keeps_its_state_files_in_the_system_temporary_directory_w
         .env_remove("TMPDIR")
         .env_remove("XDG_RUNTIME_DIR")
         .args(["run", &harness_pid, "--no-debug"])
-        .output()
+        .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
     let errors = String::from_utf8(output.stderr).unwrap();
