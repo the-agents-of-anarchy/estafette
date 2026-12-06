@@ -184,12 +184,12 @@ pub trait InfrastructureFilesystem: NetworkFilesystem + Sync {
     /// Fails with the operating system's error when the file cannot be written or renamed.
     fn replace_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()>;
 
-    /// Refuses an existing entry at the path that is not a private directory of the user, creating nothing.
+    /// Refuses an existing entry at the path that is not a private directory of the user, creating nothing, and passes a path where nothing exists.
     ///
     /// # Errors
     ///
     /// Fails with the refusal when the entry is unsafe, or with the operating system's error when it cannot be inspected.
-    fn require_existing_directory_private(&self, path: &Path) -> io::Result<()>;
+    fn require_absent_or_private_directory(&self, path: &Path) -> io::Result<()>;
 }
 
 impl InfrastructureFilesystem for OperatingSystemFilesystem {
@@ -197,7 +197,7 @@ impl InfrastructureFilesystem for OperatingSystemFilesystem {
         write_atomically(path, contents)
     }
 
-    fn require_existing_directory_private(&self, path: &Path) -> io::Result<()> {
+    fn require_absent_or_private_directory(&self, path: &Path) -> io::Result<()> {
         Self::require_absent_or_private_directory(*self, path)
     }
 }
@@ -378,7 +378,7 @@ async fn serve_host(
 ) -> Result<(), Failure> {
     let certificate_cache = directories.infrastructure_certificate_cache_directory(network);
     filesystem
-        .require_existing_directory_private(&certificate_cache)
+        .require_absent_or_private_directory(&certificate_cache)
         .map_err(io_failure(&certificate_cache))?;
     let files = read_host_files(
         network,
