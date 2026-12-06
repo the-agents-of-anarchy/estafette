@@ -184,8 +184,10 @@ impl HeldConnections {
     /// Holds a connection the gate just let through and follows what it hears until it closes, keeping it no more alive than its users do.
     pub(crate) fn hold(&self, connection: &Connection) {
         let card = wire::WirePublicKey::from(connection.remote_id());
-        let connection_id = ConnectionId::of(connection);
-        let weak = connection.weak_handle();
+        let held_at = self.monotonic.now();
+        let held_connection = HeldConnection::heard_at(connection, held_at);
+        let connection_id = held_connection.id;
+        let weak = held_connection.connection.clone();
         let closed = weak.closed();
         let paths = connection.path_events();
         self.record(|_transport| TransportEvent::ConnectionOpened {
@@ -195,11 +197,7 @@ impl HeldConnections {
             protocol: Protocol::of(connection.alpn()),
         });
         self.record_paths_open_at_hold(connection);
-        let held_at = self.monotonic.now();
-        self.add(
-            card,
-            HeldConnection::heard_at(connection, connection_id, weak.clone(), held_at),
-        );
+        self.add(card, held_connection);
         tokio::spawn(self.clone().follow_hearing(
             card,
             connection_id,
@@ -367,16 +365,11 @@ struct HeldConnection {
 }
 
 impl HeldConnection {
-    /// The connection, known by its id and weak handle, taken as heard from its peer at `now`.
-    fn heard_at(
-        connection: &Connection,
-        id: ConnectionId,
-        weak: WeakConnectionHandle,
-        now: Instant,
-    ) -> Self {
+    /// The connection, held by its id and a weak handle of its own, taken as heard from its peer at `now`.
+    fn heard_at(connection: &Connection, now: Instant) -> Self {
         Self {
-            connection: weak,
-            id,
+            connection: connection.weak_handle(),
+            id: ConnectionId::of(connection),
             datagrams_heard: connection.stats().udp_rx.datagrams,
             last_heard: now,
         }
