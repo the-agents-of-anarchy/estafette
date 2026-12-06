@@ -1231,3 +1231,11 @@ What happened: After the usage reader's binding and the card's wake edit, the le
 Mechanism: Nothing remained to do in the turn and the lead reached for a call in place of ending it with an empty message.
 
 Correction: When nothing that advances the work remains, the turn ends at once with an empty final message; no call stands in for that ending.
+
+## A second padding call in silence
+
+What happened: After the cleaner's binding message the lead ran a Bash call of echo -n that advanced nothing, at about 09:31 on 2026-12-06, the second such call in under half an hour.
+
+Mechanism: An agent's binding message, which needed no act, was met with a call in place of an empty final message; the earlier failure's correction was not applied.
+
+Correction: A binding message that rests on the Stack paths and needs no act ends the turn at once with an empty final message; a binding that needs an act gets that act alone.
