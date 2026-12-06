@@ -813,8 +813,7 @@ pub(crate) mod tests {
     }
 
     fn forged_by(foreign_seed: u8, payload: Payload) -> Vec<u8> {
-        let (kind, _) = signer_of(&payload);
-        sign_then_mac(&keys(), kind, &secret_key(foreign_seed), payload).unwrap()
+        sealed_by_any_key(&keys(), &secret_key(foreign_seed), payload).unwrap()
     }
 
     #[test]
