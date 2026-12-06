@@ -30,14 +30,16 @@ const DEPARTURE_KIND: &str = "departure";
 const REBIND_MOMENT: &str = "rebound";
 /// An outcome of a request its recipient did not acknowledge.
 const FAILED_OUTCOME: &str = "failed";
+/// The number every built line carries in its run.
+const BUILT_LINE_NUMBER: u64 = 0;
 
 /// The text of one events line as a member writes it: the header, the event's name and its own fields in order.
-pub fn line_text(mono_ms: u64, wall_ms: u64, event: &str, fields: &[(&str, Value)]) -> String {
+fn line_text(mono_ms: u64, wall_ms: u64, event: &str, fields: &[(&str, Value)]) -> String {
     let own_fields = fields
         .iter()
         .map(|(key, value)| format!(",{}:{value}", json!(key)));
     format!(
-        "{{\"v\":{},\"run\":\"{MEMBER_RUN}\",\"n\":0,\"mono_ms\":{mono_ms},\"wall_ms\":{wall_ms},\"event\":{}{}}}\n",
+        "{{\"v\":{},\"run\":\"{MEMBER_RUN}\",\"n\":{BUILT_LINE_NUMBER},\"mono_ms\":{mono_ms},\"wall_ms\":{wall_ms},\"event\":{}{}}}\n",
         estafette::trace::FORMAT_VERSION,
         json!(event),
         own_fields.collect::<String>()
@@ -45,7 +47,7 @@ pub fn line_text(mono_ms: u64, wall_ms: u64, event: &str, fields: &[(&str, Value
 }
 
 /// The events line as a member writes it, read back by the trace reader.
-pub fn built_line(event: &str, fields: &[(&str, Value)]) -> TraceLine {
+fn built_line(event: &str, fields: &[(&str, Value)]) -> TraceLine {
     parse_trace_lines(
         line_text(0, 0, event, fields).as_bytes(),
         WritingProcess::Ended,
@@ -172,48 +174,67 @@ fn observability_decision_6_an_accepted_payload_is_judged_by_its_event_kind_and_
 #[test]
 fn observability_decision_6_a_request_is_acknowledged_only_when_its_event_kind_and_outcome_say_so()
 {
-    let sent = |event, kind, outcome| {
-        built_line(
-            event,
-            &[(KIND_FIELD, json!(kind)), (OUTCOME_FIELD, json!(outcome))],
-        )
-    };
+    for case in 0..CASES {
+        let other_kind = format!("{INTRODUCE_KIND}-{case}");
+        let other_outcome = format!("{FAILED_OUTCOME}-{case}");
+        let sent = |event, kind: &str, outcome: &str| {
+            built_line(
+                event,
+                &[(KIND_FIELD, json!(kind)), (OUTCOME_FIELD, json!(outcome))],
+            )
+        };
 
-    assert!(is_acknowledged_request_of_kind(
-        &sent(REQUEST_SENT_EVENT, MESSAGE_KIND, ACKNOWLEDGED_OUTCOME),
-        MESSAGE_KIND
-    ));
-    assert!(!is_acknowledged_request_of_kind(
-        &sent(REQUEST_SENT_EVENT, INTRODUCE_KIND, ACKNOWLEDGED_OUTCOME),
-        MESSAGE_KIND
-    ));
-    assert!(!is_acknowledged_request_of_kind(
-        &sent(REQUEST_SENT_EVENT, MESSAGE_KIND, FAILED_OUTCOME),
-        MESSAGE_KIND
-    ));
-    assert!(!is_acknowledged_request_of_kind(
-        &sent(PAYLOAD_ACCEPTED_EVENT, MESSAGE_KIND, ACKNOWLEDGED_OUTCOME),
-        MESSAGE_KIND
-    ));
+        assert!(is_acknowledged_request_of_kind(
+            &sent(REQUEST_SENT_EVENT, MESSAGE_KIND, ACKNOWLEDGED_OUTCOME),
+            MESSAGE_KIND
+        ));
+        assert!(!is_acknowledged_request_of_kind(
+            &sent(REQUEST_SENT_EVENT, INTRODUCE_KIND, ACKNOWLEDGED_OUTCOME),
+            MESSAGE_KIND
+        ));
+        assert!(!is_acknowledged_request_of_kind(
+            &sent(REQUEST_SENT_EVENT, &other_kind, ACKNOWLEDGED_OUTCOME),
+            MESSAGE_KIND
+        ));
+        assert!(!is_acknowledged_request_of_kind(
+            &sent(REQUEST_SENT_EVENT, MESSAGE_KIND, FAILED_OUTCOME),
+            MESSAGE_KIND
+        ));
+        assert!(!is_acknowledged_request_of_kind(
+            &sent(REQUEST_SENT_EVENT, MESSAGE_KIND, &other_outcome),
+            MESSAGE_KIND
+        ));
+        assert!(!is_acknowledged_request_of_kind(
+            &sent(PAYLOAD_ACCEPTED_EVENT, MESSAGE_KIND, ACKNOWLEDGED_OUTCOME),
+            MESSAGE_KIND
+        ));
+    }
 }
 
 #[test]
 fn observability_decision_9_the_snapshot_of_the_nodes_start_is_a_counters_line_of_that_moment_alone()
  {
-    let snapshot = |event, moment| built_line(event, &[(MOMENT_FIELD, json!(moment))]);
+    for case in 0..CASES {
+        let other_moment = format!("{REBIND_MOMENT}-{case}");
+        let snapshot = |event, moment: &str| built_line(event, &[(MOMENT_FIELD, json!(moment))]);
 
-    assert!(is_counters_snapshot_of_moment(
-        &snapshot(COUNTERS_EVENT, NODE_START_MOMENT),
-        NODE_START_MOMENT
-    ));
-    assert!(!is_counters_snapshot_of_moment(
-        &snapshot(COUNTERS_EVENT, REBIND_MOMENT),
-        NODE_START_MOMENT
-    ));
-    assert!(!is_counters_snapshot_of_moment(
-        &snapshot(PAYLOAD_ACCEPTED_EVENT, NODE_START_MOMENT),
-        NODE_START_MOMENT
-    ));
+        assert!(is_counters_snapshot_of_moment(
+            &snapshot(COUNTERS_EVENT, NODE_START_MOMENT),
+            NODE_START_MOMENT
+        ));
+        assert!(!is_counters_snapshot_of_moment(
+            &snapshot(COUNTERS_EVENT, REBIND_MOMENT),
+            NODE_START_MOMENT
+        ));
+        assert!(!is_counters_snapshot_of_moment(
+            &snapshot(COUNTERS_EVENT, &other_moment),
+            NODE_START_MOMENT
+        ));
+        assert!(!is_counters_snapshot_of_moment(
+            &snapshot(PAYLOAD_ACCEPTED_EVENT, NODE_START_MOMENT),
+            NODE_START_MOMENT
+        ));
+    }
 }
 
 /// The instant the card is killed at, as the sender's wall clock read it.
@@ -236,6 +257,10 @@ const OTHER_ID: &str = "message-other";
 const SENDER: &str = "the sender";
 /// The key of a send result holding the id of the Message it sent (spec 3.10).
 const MESSAGE_ID_KEY: &str = "id";
+/// How many spec seconds after the new Presence the first seeded case writes the late acknowledgement of the Message sent.
+const FIRST_LATE_ACKNOWLEDGEMENT_SPEC_SECONDS: u64 = 5;
+/// How many milliseconds after the new Presence the first seeded case writes the acknowledgement of the other Message.
+const FIRST_OTHER_ACKNOWLEDGEMENT_MS: u64 = 100;
 
 /// The sender's events directory holding the lines, written in one events file of the run `MEMBER_RUN`.
 fn sender_events(label: &str, lines: &[String]) -> (PathBuf, MemberEvents) {
@@ -362,32 +387,57 @@ fn spec_second_in_milliseconds() -> u64 {
 #[test]
 fn spec_3_15_test_18_the_second_counts_from_the_new_presence_of_the_card_stamped_and_written_after_the_kill()
  {
-    let just_inside_the_second =
-        acknowledged_after_new_presence(SENT_ID, spec_second_in_milliseconds() - 1);
+    for case in 0..CASES {
+        let just_inside_the_second =
+            acknowledged_after_new_presence(SENT_ID, spec_second_in_milliseconds() - 1 - case);
 
-    assert!(delivery_held(
-        "test-18-counted-from",
-        &[just_inside_the_second]
-    ));
+        assert!(delivery_held(
+            &format!("test-18-counted-from-{case}"),
+            &[just_inside_the_second]
+        ));
+    }
 }
 
 #[test]
 fn spec_3_15_test_18_a_message_acknowledged_a_whole_second_after_the_new_presence_is_not_prompt() {
-    let at_the_second = acknowledged_after_new_presence(SENT_ID, spec_second_in_milliseconds());
+    for case in 0..CASES {
+        let at_the_second =
+            acknowledged_after_new_presence(SENT_ID, spec_second_in_milliseconds() + case);
 
-    assert!(!delivery_held("test-18-the-second", &[at_the_second]));
+        assert!(!delivery_held(
+            &format!("test-18-the-second-{case}"),
+            &[at_the_second]
+        ));
+    }
 }
 
 #[test]
 fn spec_3_15_test_18_only_the_acknowledgement_of_the_message_sent_counts() {
-    let late = acknowledged_after_new_presence(SENT_ID, 5 * spec_second_in_milliseconds());
-    let other_at_once = acknowledged_after_new_presence(OTHER_ID, 100);
+    for case in 0..CASES {
+        let late = acknowledged_after_new_presence(
+            SENT_ID,
+            (FIRST_LATE_ACKNOWLEDGEMENT_SPEC_SECONDS + case) * spec_second_in_milliseconds(),
+        );
+        let other_at_once =
+            acknowledged_after_new_presence(OTHER_ID, FIRST_OTHER_ACKNOWLEDGEMENT_MS + case);
 
-    assert!(!delivery_held(
-        "test-18-the-message-sent",
-        &[other_at_once, late]
-    ));
+        assert!(!delivery_held(
+            &format!("test-18-the-message-sent-{case}"),
+            &[other_at_once, late]
+        ));
+    }
 }
+
+/// The wall-clock reading in milliseconds the first seeded case of the counters-snapshot judge is due at.
+const FIRST_DUE_MS: u64 = 20_000;
+/// The milliseconds between the instants two seeded cases are due at.
+const DUE_GAP_MS: u64 = 7;
+/// The wall-clock reading in milliseconds the first seeded case of the span test starts from.
+const FIRST_SINCE_MS: u64 = 1_794_524_353_720;
+/// The span in milliseconds of the first seeded case of the span test.
+const FIRST_SPAN_MS: u64 = 60_000;
+/// The milliseconds by which each seeded case's span exceeds the case before.
+const SPAN_GAP_MS: u64 = 13;
 
 /// The events line at the wall-clock reading, read back by the trace reader.
 fn built_line_at(event: &str, wall_ms: u64) -> TraceLine {
@@ -402,7 +452,7 @@ fn built_line_at(event: &str, wall_ms: u64) -> TraceLine {
 #[test]
 fn observability_decision_13_a_counters_snapshot_proves_time_passed_only_at_or_after_the_instant() {
     for case in 0..CASES {
-        let due = WallMs(20_000 + case * 7);
+        let due = WallMs(FIRST_DUE_MS + case * DUE_GAP_MS);
 
         assert!(is_counters_snapshot_at_or_after(
             &built_line_at(COUNTERS_EVENT, due.0),
@@ -427,12 +477,12 @@ fn observability_decision_13_a_counters_snapshot_proves_time_passed_only_at_or_a
 fn observability_decision_13_a_wall_clock_reading_after_a_span_is_the_reading_and_the_span_in_milliseconds()
  {
     for case in 0..CASES {
-        let since = WallMs(1_794_524_353_720 + case);
-        let span = Duration::from_millis(60_000 + case * 13);
+        let since = WallMs(FIRST_SINCE_MS + case);
+        let span_ms = FIRST_SPAN_MS + case * SPAN_GAP_MS;
 
         assert_eq!(
-            wall_after(since, span),
-            WallMs(since.0 + 60_000 + case * 13)
+            wall_after(since, Duration::from_millis(span_ms)),
+            WallMs(since.0 + span_ms)
         );
     }
 }
