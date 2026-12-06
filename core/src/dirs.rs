@@ -361,9 +361,19 @@ pub(crate) mod scratch {
         ScratchDirectory(directory)
     }
 
+    /// The operating system's files as the user of this process sees them.
+    fn filesystem_of_this_process() -> OperatingSystemFilesystem {
+        OperatingSystemFilesystem::of_this_process().unwrap()
+    }
+
     /// Creates a directory private to the user of this process on the operating system's files.
+    pub fn create_private_directory_of_this_process(path: &Path) -> io::Result<()> {
+        filesystem_of_this_process().create_private_directory(path)
+    }
+
+    /// The function that creates a directory private to the user of this process on the operating system's files.
     pub fn private_directory_creator_of_this_process() -> impl Fn(&Path) -> io::Result<()> {
-        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
+        let filesystem = filesystem_of_this_process();
         move |path| filesystem.create_private_directory(path)
     }
 
