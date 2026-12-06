@@ -181,31 +181,23 @@ fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
 fn images_from_executable_listing(
     listing: &str,
 ) -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
-    listing
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let (pid_text, path) = split_first_token(line);
-            pid_text
-                .parse()
-                .ok()
-                .map(|pid| {
-                    ExecutablePath::from_path_unless_empty(path.trim().to_owned()).map(
-                        |executable| {
-                            (
-                                pid,
-                                ProcessImage {
-                                    executable,
-                                    arguments: None,
-                                },
-                            )
-                        },
-                    )
-                })
-                .ok_or(ProcessTableError::MalformedListingLine)
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|images| images.into_iter().flatten().collect())
+    let mut images = BTreeMap::new();
+    for line in listing.lines().filter(|line| !line.trim().is_empty()) {
+        let (pid_text, path) = split_first_token(line);
+        let Ok(pid) = pid_text.parse() else {
+            return Err(ProcessTableError::MalformedListingLine);
+        };
+        if let Some(executable) = ExecutablePath::from_path_unless_empty(path.trim().to_owned()) {
+            images.insert(
+                pid,
+                ProcessImage {
+                    executable,
+                    arguments: None,
+                },
+            );
+        }
+    }
+    Ok(images)
 }
 
 /// Lists the executable and the delimited arguments of every process under `/proc`.
