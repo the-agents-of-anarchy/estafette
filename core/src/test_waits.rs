@@ -115,17 +115,17 @@ pub async fn next_recorded_meeting(
         .map(|(_before, fields)| fields)
 }
 
-/// The fields of the next recorded event of the name whose fields meet the condition, consuming every event before it, missing with the description of what was awaited and the events seen when none comes within the bound.
+/// The fields of the next recorded event of the name whose fields meet the condition, consuming every event before it, missing with the name followed by the description of that event and the events seen when none comes within the bound.
 pub async fn next_recorded_described(
     receiver: &mut UnboundedReceiver<RecordedEvent>,
     name: &str,
-    awaited: &str,
+    description: &str,
     meets: impl Fn(&EventFields) -> bool + Send + Sync,
     within: Duration,
 ) -> Result<EventFields, WaitMissed> {
     recorded_until_awaiting(
         receiver,
-        awaited,
+        &format!("{name} {description}"),
         |recorded_name, fields| recorded_name == name && meets(fields),
         within,
     )
@@ -924,7 +924,7 @@ mod tests {
         let missed = next_recorded_described(
             &mut receiver,
             "gossip.payload_dropped",
-            "gossip.payload_dropped of kind presence with seq 7",
+            "of kind presence with seq 7",
             |_fields| true,
             MISSED_WAIT_BOUND,
         )
@@ -947,7 +947,7 @@ mod tests {
         let missed = next_recorded_described(
             &mut receiver,
             "gossip.payload_dropped",
-            "gossip.payload_dropped of kind presence with seq 7",
+            "of kind presence with seq 7",
             |_fields| true,
             RECORDED_EVENT_WITHIN,
         )
