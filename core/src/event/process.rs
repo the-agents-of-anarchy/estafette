@@ -12,7 +12,6 @@ use super::{
     AnsweredFailure, AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD,
     answered,
 };
-use crate::cli::ExitStatus;
 use crate::dirs::TraceFileKind;
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
@@ -28,6 +27,24 @@ const LINE_FIELD: &str = "line";
 const CARD_FIELD: &str = "card";
 const SIGNAL_FIELD: &str = "signal";
 const WAIT_FIELD: &str = "wait_ms";
+
+/// How the process ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitStatus {
+    Success,
+    Failure,
+    DoctorFoundFailedCheck,
+}
+
+impl From<ExitStatus> for u8 {
+    fn from(status: ExitStatus) -> Self {
+        match status {
+            ExitStatus::Success => 0,
+            ExitStatus::Failure => 1,
+            ExitStatus::DoctorFoundFailedCheck => 3,
+        }
+    }
+}
 
 super::event_names! {
     /// The names of the process's events: its command, its clock and its claim.
@@ -330,6 +347,18 @@ mod tests {
     use crate::event::test_fixtures::{
         bind_failure_on_a_taken_socket, cancelled_task_failure, run_record_of,
     };
+
+    #[test]
+    fn exit_codes_are_those_of_spec_3_13() {
+        let expected = [
+            (ExitStatus::Success, 0_u8),
+            (ExitStatus::Failure, 1),
+            (ExitStatus::DoctorFoundFailedCheck, 3),
+        ];
+        for (status, code) in expected {
+            assert_eq!(u8::from(status), code);
+        }
+    }
 
     #[tokio::test]
     async fn observability_decision_8_a_failed_lock_task_renders_the_init_line_with_its_code() {
