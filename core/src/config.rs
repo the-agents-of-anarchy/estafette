@@ -472,7 +472,7 @@ impl NetworkConfig {
         Ok(())
     }
 
-    /// Merges the hosts of the configuration on disk with these hosts, these winning over the disk's.
+    /// Merges the hosts of the configuration on disk with these hosts, combining each host's two records as `Host::merged_with` does and keeping these hosts' secret and owner.
     fn merged_with(&self, on_disk: Option<Self>) -> Self {
         let mut hosts: BTreeMap<wire::WirePublicKey, Host> = BTreeMap::new();
         let on_disk_hosts = on_disk.into_iter().flat_map(|config| config.hosts);
