@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
-use crate::test_waits::{OrFailTheTest, answered_within};
+use crate::test_waits::{
+    BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest,
+    answered_within,
+};
 
 /// How far ahead of the runtime's now a clock stands so that no deadline read from it falls due on the runtime's timer while a test runs.
 const AHEAD_OF_THE_RUNTIME: Duration = Duration::from_secs(3600);
@@ -15,6 +18,8 @@ const AHEAD_OF_THE_RUNTIME: Duration = Duration::from_secs(3600);
 pub const WAKE_ASKED_WAIT: Duration = Duration::from_secs(10);
 /// How far past a deadline a test moves a clock to wake its waiter late, so the reading at the wake and the deadline disagree.
 const WOKEN_LATE_BY: Duration = Duration::from_millis(7);
+/// The waiter a test expects to ask a clock to wake it between a claim's lock tries.
+pub const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
 
 /// A monotonic clock standing at the instant the test last moved it to, keeping every deadline a waiter asked it to wake at and waking each waiter once it reads that waiter's deadline.
 #[derive(Clone)]
@@ -69,6 +74,14 @@ impl StandingClock {
     pub async fn moved_by_the_span_a_waiter_waits(&self, waiter: &str, span: Duration) {
         self.asked_to_wake(waiter, later_by(self.now(), span)).await;
         self.move_forward(span);
+    }
+
+    /// Moves the clock by one lock retry interval each time a claim has asked it to wake it that interval past its reading, through every pause of the lock retry window.
+    pub async fn moved_through_the_claim_pauses(&self) {
+        for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
+            self.moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
+                .await;
+        }
     }
 
     /// Waits until the deadlines asked of the clock are exactly the expected ones, failing with the waiter's name and the deadlines the clock holds when they are not within the wait.

@@ -328,10 +328,10 @@ mod tests {
     use crate::clock::later_by;
     use crate::dirs::scratch::{self, ScratchDirectory, names_in, scratch_directory};
     use crate::seeded_draws::Draws;
-    use crate::test_clocks::StandingClock;
+    use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, FIFO_WORK_ENDS_WITHIN,
-        FifoWithNoWriter, ended_on_a_thread_within, kept_apart_from_child_spawns,
+        BUILT_LOCK_RETRY_INTERVAL, FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter,
+        ended_on_a_thread_within, kept_apart_from_child_spawns,
     };
     use data_encoding::HEXLOWER;
     use std::cell::RefCell;
@@ -340,7 +340,6 @@ mod tests {
     use std::path::PathBuf;
 
     const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
-    const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
 
     fn unmoved_clock() -> StandingClock {
         StandingClock::standing_now()
@@ -465,11 +464,7 @@ mod tests {
         let _first_holder = claim(&sidecar, &public_key, &clock).await.unwrap();
         let second = claim_on_its_own_task(&sidecar, public_key, &clock);
 
-        for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
-            clock
-                .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
-                .await;
-        }
+        clock.moved_through_the_claim_pauses().await;
 
         let outcome = settled(second, "the refusal after the last pause").await;
         assert!(matches!(outcome, Err(SidecarError::CardHeld)));
