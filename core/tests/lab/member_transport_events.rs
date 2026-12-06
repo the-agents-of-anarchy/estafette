@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use estafette_trace_reader::{TraceLine, WallMs};
 use serde_json::Value;
 
 use crate::events_lines::{
@@ -8,7 +9,6 @@ use crate::events_lines::{
     is_acknowledged_request_of_kind,
 };
 use crate::member_events::MemberEvents;
-use estafette_trace_reader::{TraceLine, WallMs};
 
 /// How long a member may take to record the addition of the added host's relay to its relay map after the host's first record: chosen, not measured, so only a line never written fails the wait and a late one fails by its stamp.
 const RELAY_MAP_EDIT_WAIT: Duration = Duration::from_secs(30);

@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
+use estafette_trace_reader::{NO_EVENT_RECORDED, events_lines_in};
 
 use crate::local_network::{LocalNetwork, NETWORK};
 use crate::member::{first_line_named, wait_for_first_line_named};
@@ -15,7 +16,6 @@ use crate::scratch_machine::owned_process::{
 use crate::scratch_machine::remove_scratch::remove_scratch;
 use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine, TIMELINE_HEADING};
-use estafette_trace_reader::{NO_EVENT_RECORDED, events_lines_in};
 
 const MEMBERS_STARTED: u32 = 2;
 const HANDSHAKE_FAILED_EVENT: &str = "tool.handshake_failed";

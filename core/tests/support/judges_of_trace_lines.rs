@@ -3,6 +3,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use estafette_trace_reader::{
+    TraceLine, WallMs, WritingProcess, line_fixtures::MEMBER_RUN, parse_trace_lines,
+};
 use iroh::SecretKey;
 use serde_json::{Value, json};
 
@@ -19,8 +22,6 @@ use crate::remove_scratch::remove_scratch;
 use crate::spec_bounds::SPEC_DELIVERED_WITHIN_OF_NEW_PRESENCE;
 use crate::this_process_directory::fresh_directory_of_this_process_in;
 use crate::time_passing::{is_counters_snapshot_at_or_after, wall_after};
-use estafette_trace_reader::line_fixtures::MEMBER_RUN;
-use estafette_trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
 
 /// How many seeded cases each judge's fixture draws.
 const CASES: u64 = 6;

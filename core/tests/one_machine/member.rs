@@ -2,6 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Command;
 use std::time::Duration;
 
+use estafette_trace_reader::{TraceLine, WallMs};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use serde_json::{Value, json};
 
@@ -15,7 +16,6 @@ use crate::scratch_machine::bounded_command::{
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scripted_node::ScriptedNode;
 use crate::time_passing::wait_for_time_to_pass;
-use estafette_trace_reader::{TraceLine, WallMs};
 /// The event a member records for each frame it delivers to its inbox (spec/observability.md decision 9).
 const FRAME_DELIVERED_EVENT: &str = "inbox.frame_delivered";
 /// The tool a member reads its inbox with, the key of its result listing the messages, and the key of a message's body (spec 3.10).

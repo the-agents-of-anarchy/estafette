@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use estafette_trace_reader::{
     TraceLine, WritingProcess, events_files_in, lines_of_files_still_present, timeline_read_as,
 };
+
+use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 
 /// The counters snapshot a running node records at its start, at each rebind and every 60 s (spec/observability.md decision 9).
 pub const COUNTERS_EVENT: &str = "state.counters";
