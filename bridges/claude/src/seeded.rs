@@ -8,7 +8,7 @@ pub fn next_below(state: &mut u64, bound: usize) -> usize {
     let bound_above_zero = u64::try_from(bound).ok().and_then(NonZeroU64::new);
     assert!(
         bound_above_zero.is_some(),
-        "a draw needs a bound above zero that fits in a u64"
+        "a draw needs a bound above zero"
     );
     let drawn = seeded_splitmix::below(state, bound_above_zero.unwrap_or(NonZeroU64::MIN));
     usize::try_from(drawn).unwrap_or_default()
