@@ -117,7 +117,7 @@ fn harness_a_child_that_closes_its_output_and_outlives_the_bound_fails_naming_it
     require_ended_by_the_failure(held_by_the_test);
 }
 
-/// Runs the test that calls it again as the only test of a child test binary, the variable set so that its body runs and the environment as handed in, failing unless it passed.
+/// Runs the test that calls it again as the only test of a child test binary, the variable set so that its body runs and the environment as handed in, failing unless exactly one test ran and passed.
 fn rerun_of_this_test(variable: &str, environment: &[(&str, &str)]) -> io::Result<Output> {
     let this_test = std::thread::current()
         .name()
@@ -135,6 +135,11 @@ fn rerun_of_this_test(variable: &str, environment: &[(&str, &str)]) -> io::Resul
     );
     if !rerun.status.success() {
         return Err(io::Error::other(report));
+    }
+    if !(report.contains("running 1 test") && report.contains("1 passed")) {
+        return Err(io::Error::other(format!(
+            "the rerun did not run exactly the one test: {report}"
+        )));
     }
     Ok(rerun)
 }
