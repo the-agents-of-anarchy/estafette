@@ -176,7 +176,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     const NAMED_UNITS: &[u8] = b"abcdef";
+    const NAMED_POSITIONS: NonZeroUsize = NonZeroUsize::new(NAMED_UNITS.len()).unwrap();
     const NO_UNITS: &[u8] = b"";
+    const DISTINCT_COUNTS_OF_ANY_UNITS: usize = 24;
+    const TWO_SIDES: NonZeroU64 = NonZeroU64::new(2).unwrap();
+    const FIRST_CHARACTER_OF_SEED_ZERO: char = '\u{c4daf}';
 
     fn the_one_position_changed(units: &[u8]) -> Option<usize> {
         let changed: Vec<usize> = NAMED_UNITS
@@ -208,7 +212,72 @@ mod tests {
         for case in 0..CATCH_ALL_CASES {
             let beside = bytes_beside(&[NO_UNITS], &mut Draws::seeded(case));
 
-            assert!(beside.len() < usize::try_from(LONGEST_DRAWN_UNITS.get()).unwrap() + 2);
+            assert!(beside.len() < usize::try_from(LONGEST_DRAWN_UNITS.get()).unwrap());
         }
+    }
+
+    #[test]
+    fn a_unit_changed_beside_a_named_input_draws_its_position_before_its_unit() {
+        for case in 0..CATCH_ALL_CASES {
+            let mut expected_draws = Draws::seeded(case);
+            let position = expected_draws.usize_below(NAMED_POSITIONS);
+            let unit = u8::drawn(&mut expected_draws);
+            let mut expected = NAMED_UNITS.to_vec();
+            expected[position] = unit;
+
+            let changed = with_one_unit_changed(NAMED_UNITS.to_vec(), &mut Draws::seeded(case));
+
+            assert_eq!(changed, expected, "case {case}");
+        }
+    }
+
+    #[test]
+    fn a_unit_changed_beside_no_named_unit_is_one_drawn_unit() {
+        for case in 0..CATCH_ALL_CASES {
+            let drawn = u8::drawn(&mut Draws::seeded(case));
+
+            let changed = with_one_unit_changed::<u8>(Vec::new(), &mut Draws::seeded(case));
+
+            assert_eq!(changed, [drawn], "case {case}");
+        }
+    }
+
+    #[test]
+    fn any_units_come_in_every_count_below_the_longest_and_in_no_other() {
+        let counts: BTreeSet<usize> = (0..CATCH_ALL_CASES)
+            .map(|case| any_units::<u8>(Vec::new(), &mut Draws::seeded(case)).len())
+            .collect();
+
+        assert_eq!(counts, (0..DISTINCT_COUNTS_OF_ANY_UNITS).collect());
+    }
+
+    #[test]
+    fn whitespace_pads_before_the_named_units_where_a_draw_below_two_is_zero() {
+        for case in 0..CATCH_ALL_CASES {
+            let mut expected_draws = Draws::seeded(case);
+            u8::drawn_whitespace(&mut expected_draws);
+            let pads_before = expected_draws.below(TWO_SIDES) == 0;
+
+            let padded = padded_with_whitespace(NAMED_UNITS.to_vec(), &mut Draws::seeded(case));
+
+            assert_eq!(
+                ASCII_WHITESPACE.contains(&padded[0]),
+                pads_before,
+                "case {case}"
+            );
+            assert_eq!(
+                ASCII_WHITESPACE.contains(&padded[NAMED_UNITS.len()]),
+                !pads_before,
+                "case {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_character_drawn_from_seed_zero_skips_the_surrogate_gap() {
+        assert_eq!(
+            char::drawn(&mut Draws::seeded(0)),
+            FIRST_CHARACTER_OF_SEED_ZERO
+        );
     }
 }

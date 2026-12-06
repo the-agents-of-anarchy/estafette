@@ -446,11 +446,11 @@ mod tests {
     }
 
     const PROPERTY_CASES: u64 = 2000;
-    const HANDLE_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789-";
-    const FIRST_CHARACTER_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
-    const SUFFIX_FIRST_DIGITS: &[u8] = b"23456789";
-    const DIGITS: &[u8] = b"0123456789";
-    const FORBIDDEN_CHARACTERS: &[char] = &['A', 'Z', '_', ' ', '.', '/', '\u{e9}'];
+    const HANDLE_ALPHABET: [u8; 37] = *b"abcdefghijklmnopqrstuvwxyz0123456789-";
+    const FIRST_CHARACTER_ALPHABET: [u8; 26] = *b"abcdefghijklmnopqrstuvwxyz";
+    const SUFFIX_FIRST_DIGITS: [u8; 8] = *b"23456789";
+    const DIGITS: [u8; 10] = *b"0123456789";
+    const FORBIDDEN_CHARACTERS: [char; 7] = ['A', 'Z', '_', ' ', '.', '/', '\u{e9}'];
     const TAKEN_ODDS_AGAINST: NonZeroUsize = NonZeroUsize::new(3).unwrap();
     const ASSIGNMENT_CANDIDATE_SUFFIX_LIMIT: usize = 14;
     const HANDLE_LENGTH_CHOICES: NonZeroUsize = NonZeroUsize::new(MAX_HANDLE_LENGTH).unwrap();
@@ -468,15 +468,23 @@ mod tests {
     const FULL_LENGTH_BASE_FIRST_CHARACTER_STREAM: usize = 8;
     const TAKEN_STREAM: usize = 9;
 
-    fn below(case: u64, stream: [usize; 2], bound: NonZeroUsize) -> usize {
+    fn draws_of_stream(case: u64, stream: [usize; 2]) -> Draws {
         let seed = stream.iter().fold(case, |seed, part| {
             Draws::seeded(seed.wrapping_add(u64::try_from(*part).unwrap())).below(NonZeroU64::MAX)
         });
-        Draws::seeded(seed).usize_below(bound)
+        Draws::seeded(seed)
     }
 
-    fn drawn_from<Choice: Copy>(case: u64, stream: [usize; 2], choices: &[Choice]) -> Choice {
-        choices[below(case, stream, NonZeroUsize::new(choices.len()).unwrap())]
+    fn below(case: u64, stream: [usize; 2], bound: NonZeroUsize) -> usize {
+        draws_of_stream(case, stream).usize_below(bound)
+    }
+
+    fn drawn_from<Choice: Copy, const COUNT: usize>(
+        case: u64,
+        stream: [usize; 2],
+        choices: &[Choice; COUNT],
+    ) -> Choice {
+        draws_of_stream(case, stream).pick(choices)
     }
 
     fn generated_handle(case: u64) -> String {
@@ -485,19 +493,19 @@ mod tests {
         let first = drawn_from(
             case,
             [HANDLE_FIRST_CHARACTER_STREAM, 0],
-            FIRST_CHARACTER_ALPHABET,
+            &FIRST_CHARACTER_ALPHABET,
         );
         let rest = (1..length)
-            .map(|position| drawn_from(case, [HANDLE_REST_STREAM, position], HANDLE_ALPHABET));
+            .map(|position| drawn_from(case, [HANDLE_REST_STREAM, position], &HANDLE_ALPHABET));
         std::iter::once(first).chain(rest).map(char::from).collect()
     }
 
     fn generated_valid_suffix(case: u64) -> String {
         let digit_count =
             below(case, [SUFFIX_LENGTH_STREAM, 0], SUFFIX_DIGIT_COUNT_CHOICES).saturating_add(1);
-        let first = drawn_from(case, [SUFFIX_FIRST_DIGIT_STREAM, 0], SUFFIX_FIRST_DIGITS);
+        let first = drawn_from(case, [SUFFIX_FIRST_DIGIT_STREAM, 0], &SUFFIX_FIRST_DIGITS);
         let rest = (1..digit_count)
-            .map(|position| drawn_from(case, [SUFFIX_REST_STREAM, position], DIGITS));
+            .map(|position| drawn_from(case, [SUFFIX_REST_STREAM, position], &DIGITS));
         std::iter::once(first).chain(rest).map(char::from).collect()
     }
 
@@ -515,12 +523,10 @@ mod tests {
     fn a_forbidden_character_anywhere_refuses_all_three_forms_spec_3_1() {
         for case in 0..PROPERTY_CASES {
             let text = generated_handle(case);
-            let forbidden = drawn_from(case, [FORBIDDEN_CHARACTER_STREAM, 0], FORBIDDEN_CHARACTERS);
-            let at = below(
-                case,
-                [FORBIDDEN_POSITION_STREAM, 0],
-                NonZeroUsize::MIN.saturating_add(text.len()),
-            );
+            let forbidden =
+                drawn_from(case, [FORBIDDEN_CHARACTER_STREAM, 0], &FORBIDDEN_CHARACTERS);
+            let at =
+                draws_of_stream(case, [FORBIDDEN_POSITION_STREAM, 0]).usize_through(text.len());
             let mut spoiled = text.clone();
             spoiled.insert(at, forbidden);
             assert_eq!(spoiled.parse::<Handle>(), Err(HandleError::NotAHandle));
@@ -543,7 +549,7 @@ mod tests {
                 char::from(drawn_from(
                     case,
                     [FULL_LENGTH_BASE_FIRST_CHARACTER_STREAM, 0],
-                    FIRST_CHARACTER_ALPHABET
+                    &FIRST_CHARACTER_ALPHABET
                 )),
                 "x".repeat(MAX_HANDLE_LENGTH - 1)
             );
