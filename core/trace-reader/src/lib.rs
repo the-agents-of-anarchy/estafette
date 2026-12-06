@@ -91,7 +91,7 @@ impl fmt::Display for MonotonicMs {
 pub struct WallMs(pub u64);
 
 impl WallMs {
-    /// How many milliseconds this reading stands after the earlier one, none when it stands before.
+    /// How many milliseconds this reading stands after the earlier one, zero when it stands before.
     #[must_use]
     pub const fn milliseconds_after(self, earlier: Self) -> u64 {
         self.0.saturating_sub(earlier.0)
