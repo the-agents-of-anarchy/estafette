@@ -1256,6 +1256,19 @@ pub(super) mod tests {
     const DEPARTURE_KIND: &str = "departure";
     const OLDER_THAN_MAX_AGE_RULE: &str = "older_than_max_age";
     const AHEAD_OF_MAX_AGE_RULE: &str = "ahead_of_max_age";
+    const PINNED_TEXT_CASES: u64 = 64;
+    const RULES: [&str; 6] = [
+        NOT_NEWER_THAN_HELD_RULE,
+        NOT_NEWER_THAN_DEPARTURE_RULE,
+        FROM_OWN_CARD_RULE,
+        NOT_ABOVE_REQUESTER_SEQ_RULE,
+        OLDER_THAN_MAX_AGE_RULE,
+        AHEAD_OF_MAX_AGE_RULE,
+    ];
+    const KINDS: [&str; 2] = [PRESENCE_KIND, DEPARTURE_KIND];
+    const SEQ_VALUES: NonZeroU64 = NonZeroU64::new(1 << 32).unwrap();
+    /// One past the largest signer seed, so a drawn seq never equals a drawn seed.
+    const FIRST_SEQ_ABOVE_EVERY_SIGNER_SEED: u64 = 256;
     pub(in crate::node) const PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
     /// The span after a request or report that a test waits out to show that no answer comes.
     const ANSWER_WINDOW: Duration = Duration::from_millis(1000);
@@ -2845,20 +2858,12 @@ pub(super) mod tests {
             .expect("the wait panicked without formatted text")
     }
 
-    const PINNED_TEXT_CASES: u64 = 64;
-    const RULES: [&str; 3] = [
-        NOT_NEWER_THAN_HELD_RULE,
-        NOT_NEWER_THAN_DEPARTURE_RULE,
-        FROM_OWN_CARD_RULE,
-    ];
-    const KINDS: [&str; 2] = [PRESENCE_KIND, DEPARTURE_KIND];
-    const SIGNER_SEED_VALUES: NonZeroU64 = NonZeroU64::new(256).unwrap();
-    const SEQ_VALUES: NonZeroU64 = NonZeroU64::new(1 << 32).unwrap();
-
     /// A signer seed and a seq that differ, both drawn from the case's draws.
     fn drawn_signer_seed_and_seq(draws: &mut Draws) -> (u8, u64) {
-        let signer_seed = u8::try_from(draws.below(SIGNER_SEED_VALUES)).unwrap();
-        let seq = draws.below(SEQ_VALUES).saturating_add(256);
+        let signer_seed = draws.byte();
+        let seq = draws
+            .below(SEQ_VALUES)
+            .saturating_add(FIRST_SEQ_ABOVE_EVERY_SIGNER_SEED);
         (signer_seed, seq)
     }
 
