@@ -989,7 +989,7 @@ mod tests {
         assert_ended_at_the_shutdown_bound, router_whose_shutdown_never_ends,
     };
     use crate::net::endpoint::{NodeEndpoint, SHUTDOWN_BOUND};
-    use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
+    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
@@ -1033,9 +1033,13 @@ mod tests {
     const PEER_JOIN_WAIT: Duration = Duration::from_secs(8);
     const RECORD_AT_JOIN_WAIT: Duration = Duration::from_millis(4000);
     const SPEC_RECORD_INTERVAL: Duration = Duration::from_secs(5);
-    const CLOCK_MOVED_OFF_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(2500);
+    const SPAN_LEFT_BEFORE_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(2500);
+    const CLOCK_MOVED_OFF_THE_JOIN_TIMEOUT: Duration =
+        SPEC_JOIN_TIMEOUT.saturating_sub(SPAN_LEFT_BEFORE_THE_JOIN_TIMEOUT);
     const SPEC_RECORD_INTERVAL_LATEST: Duration = Duration::from_millis(6500);
-    const SPEC_JOIN_TIMEOUT_PAST: Duration = Duration::from_millis(6000);
+    const SPAN_PAST_THE_JOIN_TIMEOUT: Duration = Duration::from_secs(1);
+    const SPEC_JOIN_TIMEOUT_PAST: Duration =
+        SPEC_JOIN_TIMEOUT.saturating_add(SPAN_PAST_THE_JOIN_TIMEOUT);
     const MESSAGE_ID: wire::MessageId = [5; 16];
     const PEER_HANDLE: &str = "pat";
     const PEER_PUBLIC: &[u8] = br#"{"role":"peer"}"#;
