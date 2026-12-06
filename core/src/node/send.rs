@@ -232,9 +232,9 @@ mod tests {
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
-    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        PROBE_NONCE, found_within, next_recorded_meeting, recorded_events, wall_clock_ms,
+        OrFailTheTest, PROBE_NONCE, found_within, next_recorded_meeting, recorded_events,
+        wall_clock_ms,
     };
     use crate::wire::{
         Addr, Departure, Introduce, IntroduceAck, Payload, ProbeAck, Request, Response,

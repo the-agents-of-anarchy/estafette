@@ -738,8 +738,9 @@ pub(crate) mod tests {
     use crate::net::direct::tests::dropping_transport;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
-    use crate::test_waits::OrFailTheTest;
-    use crate::test_waits::{LOOPBACK_ANY_PORT, found_within, unexpectedly_found_within};
+    use crate::test_waits::{
+        LOOPBACK_ANY_PORT, OrFailTheTest, found_within, unexpectedly_found_within,
+    };
 
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.

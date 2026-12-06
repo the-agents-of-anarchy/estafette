@@ -1161,11 +1161,9 @@ pub(super) mod tests {
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
-    use crate::test_waits::OrFailTheTest;
-    use crate::test_waits::TOPIC_JOINED;
     use crate::test_waits::{
-        PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
-        next_recorded_described, next_recorded_meeting, record_dropping_every_event,
+        OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed, answered_within,
+        found_within, next_recorded_described, next_recorded_meeting, record_dropping_every_event,
         recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};

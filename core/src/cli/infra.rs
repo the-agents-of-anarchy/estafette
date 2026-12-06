@@ -993,10 +993,9 @@ mod tests {
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
-    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        KeptEvent, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED, WaitMissed,
-        answered_within, events_kept, found_within, gossip_events_recorded_until,
+        KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED,
+        WaitMissed, answered_within, events_kept, found_within, gossip_events_recorded_until,
         next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
     };
     use crate::wire::{HostAddr, Version};

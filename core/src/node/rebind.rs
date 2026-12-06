@@ -505,10 +505,9 @@ mod tests {
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
-    use crate::test_waits::OrFailTheTest;
     use crate::test_waits::{
-        KeptEvent, LOOPBACK_ANY_PORT, RecordedEvent, WaitMissed, events_kept, found_within,
-        next_recorded, recorded_events, recorded_until, secret_key, wall_clock_ms,
+        KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, events_kept,
+        found_within, next_recorded, recorded_events, recorded_until, secret_key, wall_clock_ms,
     };
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
 

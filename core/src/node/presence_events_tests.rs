@@ -38,11 +38,10 @@ use crate::node::direct_requests::DirectContact;
 use crate::payload::tests::sealed_by_any_key;
 use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response};
 use crate::test_clocks::StandingClock;
-use crate::test_waits::OrFailTheTest;
 use crate::test_waits::{
-    RecordedEvent, TOPIC_FAILED, TOPIC_JOINED, found_within, next_recorded, next_recorded_among,
-    next_recorded_meeting, next_recorded_within, recorded_events, recorded_until, secret_key,
-    wall_clock_ms,
+    OrFailTheTest, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED, found_within, next_recorded,
+    next_recorded_among, next_recorded_meeting, next_recorded_within, recorded_events,
+    recorded_until, secret_key, wall_clock_ms,
 };
 use crate::wire::{
     Addr, Departure, Introduce, IntroduceAck, Payload, Presence, PresenceRequest, ProbeAck,
