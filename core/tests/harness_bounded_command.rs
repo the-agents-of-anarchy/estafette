@@ -36,6 +36,13 @@ const RUNS_OUT_AT_ONCE: Duration = Duration::from_millis(1);
 const WRITES_ONE_LINE_THEN_EXITS_WITH_THREE: &str = "echo one; exit 3";
 /// How many budgets, from none up by a nanosecond each, a child that has exited is waited on.
 const BUDGETS: u64 = 40;
+/// The variable that makes the test of the missing signal command run its body instead of starting itself.
+const RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH: &str =
+    "ESTAFETTE_TEST_RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH";
+/// A search path that holds no command.
+const EMPTY_SEARCH_PATH: &str = "/nonexistent";
+/// A command that copies a standard input the test holds open, by its absolute path since the search path holds nothing, so the child outlives any bound.
+const COPIES_INPUT: &str = "/bin/cat";
 
 /// A shell running the script with the read end of a pipe as its standard input, and the write end only the test holds.
 fn shell_reading_a_held_input(script: &str) -> io::Result<(Child, io::PipeWriter)> {
@@ -126,6 +133,36 @@ fn harness_a_child_that_has_exited_is_never_a_failure_whatever_budget_the_wait_h
             "wait with {budget} ns"
         );
     }
+}
+
+#[test]
+fn harness_a_wait_that_runs_out_ends_the_child_with_no_signal_command_on_the_path() {
+    if std::env::var_os(RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH).is_some() {
+        let mut child = Command::new(COPIES_INPUT)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let ended = reaped_within(&mut child, RUNS_OUT_AT_ONCE);
+
+        assert!(matches!(ended, Ok(None)), "{ended:?}");
+        return;
+    }
+
+    let this_test = std::thread::current().name().unwrap().to_owned();
+    let rerun = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &this_test])
+        .env(RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH, "1")
+        .env("PATH", EMPTY_SEARCH_PATH)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert!(
+        rerun.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&rerun.stdout),
+        String::from_utf8_lossy(&rerun.stderr)
+    );
 }
 
 #[test]

@@ -9,6 +9,8 @@ pub const COMMAND_ENDS_WITHIN: Duration = Duration::from_secs(60);
 
 /// The system command that sends a signal to a process.
 pub const SIGNAL_COMMAND: &str = "kill";
+/// The system shell by its absolute path, whose own signal command needs no search path.
+const KILL_SHELL: &str = "/bin/sh";
 /// The flag of the signal command that names the signal no handler can refuse.
 const KILL_SIGNAL_FLAG: &str = "-KILL";
 /// The number of the signal no handler can refuse.
@@ -102,16 +104,16 @@ fn ended_after_the_bound(
     Ok((!killed).then_some(exit))
 }
 
-/// Sends SIGKILL to the process through the system's kill command, or why it could not be sent.
+/// Sends SIGKILL to the process through the system shell's own signal command, so no search path decides whether it can be sent, or why it could not be sent.
 fn sent_kill_signal(process_id: u32) -> io::Result<()> {
-    let status = Command::new(SIGNAL_COMMAND)
-        .args([KILL_SIGNAL_FLAG, &process_id.to_string()])
+    let script = format!("{SIGNAL_COMMAND} {KILL_SIGNAL_FLAG} \"$0\"");
+    let status = Command::new(KILL_SHELL)
+        .args(["-c", &script, &process_id.to_string()])
         .status()?;
-    status.success().then_some(()).ok_or_else(|| {
-        io::Error::other(format!(
-            "{SIGNAL_COMMAND} {KILL_SIGNAL_FLAG} {process_id}: {status}"
-        ))
-    })
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| io::Error::other(format!("{KILL_SHELL} -c {script} {process_id}: {status}")))
 }
 
 /// The exit the waiting thread reports once the child ended, or why it could not be taken.
