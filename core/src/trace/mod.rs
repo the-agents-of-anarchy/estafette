@@ -167,7 +167,7 @@ pub(crate) mod tests {
     const LINES_WRITTEN: u64 = 5;
     const LINES_PER_FILE: u64 = 2;
     const NOW_MS: u64 = 2_000_000_000_000;
-    const NOW_RUN_NAME: &str = "20330518T033320Z-a1b2c3d4e5f60718-estafette";
+    const NOW_RUN_STAMP: &str = "20330518T033320Z";
     const SMALL_FRESHNESS_MS: u64 = 10_000;
     const SMALL_DIRECTORY_BYTES: u64 = 1000;
     const CLOCK_EVENT: &str = "process.clock_before_unix_epoch";
@@ -292,6 +292,11 @@ pub(crate) mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<Vec<_>>()
             .concat()
+    }
+
+    /// The name of the run that starts at `NOW_MS`.
+    fn now_run_name() -> String {
+        format!("{NOW_RUN_STAMP}-{}-estafette", run_hex())
     }
 
     /// The events line numbered `n` of a clock event, naming `node` when there is one.
@@ -530,7 +535,7 @@ pub(crate) mod tests {
     fn observability_decision_3_a_trace_file_that_cannot_be_created_refuses_the_start_naming_its_path_and_no_debug()
      {
         let (root, directory) = scratch_trace_directory("refused-file");
-        let events = directory.files_of(NOW_RUN_NAME).events;
+        let events = directory.files_of(&now_run_name()).events;
 
         let refusal = refusal_of(
             &directory,
@@ -558,7 +563,7 @@ pub(crate) mod tests {
     fn observability_decision_3_a_writer_thread_that_cannot_start_refuses_the_start_naming_its_file()
      {
         let (root, directory) = scratch_trace_directory("refused-thread");
-        let events = directory.files_of(NOW_RUN_NAME).events;
+        let events = directory.files_of(&now_run_name()).events;
 
         let refusal = refusal_of(
             &directory,

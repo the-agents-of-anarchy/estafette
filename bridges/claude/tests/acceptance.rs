@@ -281,14 +281,19 @@ fn spec_3_12_a_staging_file_left_by_an_earlier_bridge_never_fails_the_count_writ
 }
 
 const WINDOW_ENDS_WALL_MS: u64 = 1_763_400_000_123;
-const BRIDGE_RUN: &str = "20251117T172000Z-a1b2c3d4e5f60718-bridge";
+const BRIDGE_RUN_STAMP: &str = "20251117T172000Z";
+const BRIDGE_RUN_HEX: &str = "a1b2c3d4e5f60718";
 const MEMBER_RUN: &str = "20251117T172000Z-0718a1b2c3d4e5f6-estafette";
 const SIZED_AHEAD_ZEROS: [u8; 64] = [0; 64];
 const LATER_BY_MS: u64 = 1000;
 
+fn bridge_run() -> String {
+    format!("{BRIDGE_RUN_STAMP}-{BRIDGE_RUN_HEX}-bridge")
+}
+
 fn events_line(event: &str, wall_ms: u64) -> String {
     format!(
-        "{{\"v\":2,\"run\":\"a1b2c3d4e5f60718\",\"n\":0,\"mono_ms\":0,\"wall_ms\":{wall_ms},\"event\":\"{event}\"}}\n"
+        "{{\"v\":2,\"run\":\"{BRIDGE_RUN_HEX}\",\"n\":0,\"mono_ms\":0,\"wall_ms\":{wall_ms},\"event\":\"{event}\"}}\n"
     )
 }
 
@@ -310,7 +315,7 @@ fn observability_decision_13_the_bridge_lab_window_ends_on_a_bridge_alive_line_s
         .unwrap();
     let after_the_end = WINDOW_ENDS_WALL_MS.checked_add(LATER_BY_MS).unwrap();
     let before_the_end = WINDOW_ENDS_WALL_MS.checked_sub(1).unwrap();
-    let bridge_events = traces.join(events_trace_file_name(BRIDGE_RUN));
+    let bridge_events = traces.join(events_trace_file_name(&bridge_run()));
     let lines_before_the_end = [
         events_line("process.started", before_the_end),
         events_line(BRIDGE_ALIVE_EVENT, before_the_end),
@@ -393,7 +398,7 @@ fn observability_decision_13_the_bridge_lab_window_ends_exactly_when_the_bridge_
         )],
     )
     .unwrap();
-    let bridge_events = traces.join(events_trace_file_name(BRIDGE_RUN));
+    let bridge_events = traces.join(events_trace_file_name(&bridge_run()));
     let mut seeds_that_ended_the_window = 0;
     for seed in 0..GENERATED_WINDOW_CASES {
         let lines = generated_lines_around_the_window_end(seed);
