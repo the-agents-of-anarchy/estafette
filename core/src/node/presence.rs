@@ -4638,7 +4638,8 @@ pub(super) mod tests {
      {
         for case in 0..RELAY_REMOVAL_CASES {
             let mut draws = crate::seeded_draws::Draws::seeded(case);
-            let host_count = 2 + draws.below(RELAY_REMOVAL_EXTRA_HOSTS);
+            let host_count =
+                RELAY_REMOVAL_FEWEST_HOSTS + draws.below(RELAY_REMOVAL_HOST_COUNT_CHOICES);
             let first_removed = draws.below(NonZeroU64::new(host_count).unwrap());
             let owned: Vec<(u8, String)> = (0..host_count)
                 .map(|index| {
@@ -4711,7 +4712,9 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     const RELAY_REMOVAL_CASES: u64 = 8;
     #[cfg(feature = "relay")]
-    const RELAY_REMOVAL_EXTRA_HOSTS: NonZeroU64 = NonZeroU64::new(3).unwrap();
+    const RELAY_REMOVAL_FEWEST_HOSTS: u64 = 2;
+    #[cfg(feature = "relay")]
+    const RELAY_REMOVAL_HOST_COUNT_CHOICES: NonZeroU64 = NonZeroU64::new(3).unwrap();
     #[cfg(feature = "relay")]
     const RELAY_REMOVAL_FIRST_HOST_SEED: u8 = 100;
     #[cfg(feature = "relay")]
