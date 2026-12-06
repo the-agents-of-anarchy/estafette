@@ -1179,7 +1179,8 @@ pub(super) mod tests {
     pub(in crate::node) const FIRST_PUBLIC: &[u8] = br#"{"role":"first"}"#;
     pub(in crate::node) const SECOND_PUBLIC: &[u8] = br#"{"role":"second"}"#;
     const UNREACHABLE_RELAY: &str = "https://relay.estafette.invalid/";
-    const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration = Duration::from_millis(8000);
+    const SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT: Duration =
+        SPEC_JOIN_TIMEOUT.saturating_add(SPEC_OBSERVER_WAIT);
     pub(in crate::node) const NETWORK_FILE_NAME: &str = "network.toml";
     const NOT_A_KEY: &str = "not a key";
     /// A third of the observer wait, the span in which a handle is assigned once the handed clock reads the wait.
