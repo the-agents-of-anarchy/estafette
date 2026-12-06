@@ -997,7 +997,7 @@ pub(crate) mod tests {
     }
 
     async fn accept_next_of(acceptor: &BoundEndpoint) -> Result<Connection, ConnectingError> {
-        acceptor.accept().await.unwrap().await
+        accept_next(&acceptor.iroh).await
     }
 
     async fn dial_bound(
