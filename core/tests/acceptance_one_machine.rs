@@ -87,7 +87,7 @@ fn send(from: &mut member::Member, to: &str) -> serde_json::Value {
 const BUILT_RUN: &str = "fixture-run";
 /// The format version every built line carries, which the trace reader knows.
 #[cfg(test)]
-const BUILT_FORMAT_VERSION: u64 = 2;
+const BUILT_FORMAT_VERSION: u64 = estafette::trace::FORMAT_VERSION;
 /// The node every built line names.
 #[cfg(test)]
 const BUILT_NODE: &str = "fixture";
