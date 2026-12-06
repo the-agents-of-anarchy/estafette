@@ -158,8 +158,8 @@ fn closed_by(
 /// The failure naming the process and what it had not done by the bound, after the child is killed and reaped, saying so too when it cannot be ended.
 fn ended_after_outliving_the_bound(child: &mut Child, outlived: &str) -> io::Error {
     let failure = format!("process {} {outlived}", child.id());
-    match child.kill().and_then(|()| child.wait()) {
-        Ok(_status) => io::Error::other(failure),
+    match reaped_within(child, Duration::ZERO) {
+        Ok(_ended) => io::Error::other(failure),
         Err(unended) => {
             io::Error::other(format!("{failure}, and it could not be ended: {unended}"))
         }
