@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::fs::File;
 use std::net::SocketAddr;
 use std::process::{Command, ExitStatus, Stdio};
@@ -115,10 +115,60 @@ pub fn presence_line_of(presence: &PrintedPresence, mac: &str, signature: &str) 
     .join(&COLUMN_SEPARATOR.to_string())
 }
 
+/// Why a line is no presence line of `tail`: the column at fault, what it holds and why.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PresenceLineRefusal {
+    /// The line does not open with the presence kind.
+    NotPresenceKind { line: String },
+    /// The line does not have the ten columns of spec 3.13.
+    WrongColumnCount { columns: usize, line: String },
+    /// The column holds what a presence line never prints there.
+    ColumnNotAsPrinted { column: &'static str, text: String },
+    /// The column holds text that does not parse as what the column prints.
+    ColumnUnparsed {
+        column: &'static str,
+        text: String,
+        failure: String,
+    },
+}
+
+impl fmt::Display for PresenceLineRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotPresenceKind { line } => {
+                write!(
+                    formatter,
+                    "the kind column is not {PRESENCE_LINE_KIND}: {line}"
+                )
+            }
+            Self::WrongColumnCount { columns, line } => write!(
+                formatter,
+                "a presence line has {PRESENCE_COLUMN_COUNT} columns, this one has {columns}: {line}"
+            ),
+            Self::ColumnNotAsPrinted { column, text } => write!(
+                formatter,
+                "the {column} column holds {text:?}, which is not what a presence line prints there"
+            ),
+            Self::ColumnUnparsed {
+                column,
+                text,
+                failure,
+            } => write!(formatter, "the {column} column holds {text:?}: {failure}"),
+        }
+    }
+}
+
 /// The presence a `tail` line prints, refused with the column at fault unless the line has exactly the ten columns of spec 3.13 and each holds what its name says.
-pub fn printed_presence(line: &str) -> Result<PrintedPresence, String> {
-    let columns = columns_of_kind(line, PRESENCE_LINE_KIND)
-        .ok_or_else(|| format!("the kind column is not {PRESENCE_LINE_KIND}: {line}"))?;
+///
+/// # Errors
+///
+/// Returns the [`PresenceLineRefusal`] naming the column at fault.
+pub fn printed_presence(line: &str) -> Result<PrintedPresence, PresenceLineRefusal> {
+    let columns = columns_of_kind(line, PRESENCE_LINE_KIND).ok_or_else(|| {
+        PresenceLineRefusal::NotPresenceKind {
+            line: line.to_owned(),
+        }
+    })?;
     let [
         _kind,
         version,
@@ -132,10 +182,10 @@ pub fn printed_presence(line: &str) -> Result<PrintedPresence, String> {
         signature,
     ] = columns[..]
     else {
-        return Err(format!(
-            "a presence line has {PRESENCE_COLUMN_COUNT} columns, this one has {}: {line}",
-            columns.len()
-        ));
+        return Err(PresenceLineRefusal::WrongColumnCount {
+            columns: columns.len(),
+            line: line.to_owned(),
+        });
     };
     require_column(VERSION_NAME, version == WIRE_VERSION_TEXT, version)?;
     lowercase_hex_column(CARD_NAME, card, KEY_HEX_LENGTH)?;
@@ -153,27 +203,33 @@ pub fn printed_presence(line: &str) -> Result<PrintedPresence, String> {
 
 /// The parsed column, the refusal naming the column, what it holds and why it does not parse when it does not.
 fn parsed_column<Parsed, Failure: Display>(
-    name: &str,
+    name: &'static str,
     text: &str,
     parsed: Result<Parsed, Failure>,
-) -> Result<Parsed, String> {
-    parsed.map_err(|failure| format!("the {name} column holds {text:?}: {failure}"))
-}
-
-/// The refusal naming the column and what it holds.
-fn column_refusal(name: &str, text: &str) -> String {
-    format!("the {name} column holds {text:?}, which is not what a presence line prints there")
+) -> Result<Parsed, PresenceLineRefusal> {
+    parsed.map_err(|failure| PresenceLineRefusal::ColumnUnparsed {
+        column: name,
+        text: text.to_owned(),
+        failure: failure.to_string(),
+    })
 }
 
 /// Whether the column holds what the check says, the refusal naming the column when it does not.
-fn require_column(name: &str, holds: bool, text: &str) -> Result<(), String> {
+fn require_column(name: &'static str, holds: bool, text: &str) -> Result<(), PresenceLineRefusal> {
     holds
         .then_some(())
-        .ok_or_else(|| column_refusal(name, text))
+        .ok_or_else(|| PresenceLineRefusal::ColumnNotAsPrinted {
+            column: name,
+            text: text.to_owned(),
+        })
 }
 
 /// Whether the column holds exactly that many lowercase hexadecimal characters, the refusal naming the column when it does not.
-fn lowercase_hex_column(name: &str, text: &str, length: usize) -> Result<(), String> {
+fn lowercase_hex_column(
+    name: &'static str,
+    text: &str,
+    length: usize,
+) -> Result<(), PresenceLineRefusal> {
     let hexadecimal = text
         .bytes()
         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
@@ -332,9 +388,9 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::{
-        COLUMN_SEPARATOR, INFRASTRUCTURE_KIND, PRESENCE_LINE_KIND, PrintedAddr, PrintedPresence,
-        announced_relays, columns_of_kind, columns_of_presence_of, online_peer_line_of,
-        peer_lines_fault, presence_line_of, printed_presence,
+        COLUMN_SEPARATOR, INFRASTRUCTURE_KIND, PRESENCE_LINE_KIND, PresenceLineRefusal,
+        PrintedAddr, PrintedPresence, announced_relays, columns_of_kind, columns_of_presence_of,
+        online_peer_line_of, peer_lines_fault, presence_line_of, printed_presence,
     };
 
     const AMY_LINE: &str = "amy\tonline\tfalse\t{}";
@@ -384,40 +440,64 @@ mod tests {
         columns.join("\t")
     }
 
-    fn refusal_of_column(column: usize, text: &str) -> String {
+    fn refusal_of_column(column: usize, text: &str) -> PresenceLineRefusal {
         printed_presence(&presence_line_with(column, text)).unwrap_err()
     }
 
+    fn column_refused(refusal: &PresenceLineRefusal) -> Option<&'static str> {
+        match refusal {
+            PresenceLineRefusal::ColumnNotAsPrinted { column, .. }
+            | PresenceLineRefusal::ColumnUnparsed { column, .. } => Some(column),
+            PresenceLineRefusal::NotPresenceKind { .. }
+            | PresenceLineRefusal::WrongColumnCount { .. } => None,
+        }
+    }
+
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_with_all_ten_columns_yields_what_each_holds() {
+    fn lab_support_a_presence_line_with_all_ten_columns_yields_what_each_holds() {
         let line = presence_columns().join("\t");
 
         assert_eq!(printed_presence(&line), Ok(sample_presence()));
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_missing_a_column_or_holding_one_more_is_refused() {
+    fn lab_support_a_presence_line_missing_a_column_or_holding_one_more_is_refused() {
         let mut columns = presence_columns();
         let extra = format!("{}\textra", columns.join("\t"));
         columns.pop();
 
-        assert!(
-            printed_presence(&columns.join("\t"))
-                .unwrap_err()
-                .contains("10 columns")
+        assert_eq!(
+            printed_presence(&columns.join("\t")),
+            Err(PresenceLineRefusal::WrongColumnCount {
+                columns: NAMES.len() - 1,
+                line: columns.join("\t"),
+            })
         );
-        assert!(printed_presence(&extra).unwrap_err().contains("10 columns"));
+        assert_eq!(
+            printed_presence(&extra),
+            Err(PresenceLineRefusal::WrongColumnCount {
+                columns: NAMES.len() + 1,
+                line: extra,
+            })
+        );
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_line_of_another_kind_is_no_presence_line() {
-        assert!(
-            refusal_of_column(0, INFRASTRUCTURE_KIND).contains(&format!("{} column", NAMES[0]))
+    fn lab_support_a_line_of_another_kind_is_no_presence_line() {
+        assert_eq!(
+            refusal_of_column(0, INFRASTRUCTURE_KIND),
+            PresenceLineRefusal::NotPresenceKind {
+                line: presence_line_with(0, INFRASTRUCTURE_KIND),
+            }
         );
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_names_each_column_it_is_refused_on() {
+    fn lab_support_a_presence_line_names_each_column_it_is_refused_on() {
         let refused: [(usize, String); 10] = [
             (1, "2".to_owned()),
             (2, CARD.to_uppercase()),
@@ -432,15 +512,17 @@ mod tests {
         ];
 
         for (column, text) in refused {
-            assert!(
-                refusal_of_column(column, &text).contains(&format!("{} column", NAMES[column])),
+            assert_eq!(
+                column_refused(&refusal_of_column(column, &text)),
+                Some(NAMES[column]),
                 "column {column} holding {text:?}"
             );
         }
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_the_line_of_an_online_peer_has_its_handle_status_attached_and_public_in_order() {
+    fn lab_support_the_line_of_an_online_peer_has_its_handle_status_attached_and_public_in_order() {
         let listed = serde_json::json!({
             "handle": "amy",
             "status": "online",
@@ -455,8 +537,9 @@ mod tests {
         );
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_the_line_of_an_unattached_peer_with_an_empty_public_says_false_and_an_empty_mapping()
+    fn lab_support_the_line_of_an_unattached_peer_with_an_empty_public_says_false_and_an_empty_mapping()
      {
         let listed = serde_json::json!({
             "handle": "bob",
@@ -469,43 +552,49 @@ mod tests {
         assert_eq!(online_peer_line_of(&listed), "bob\tonline\tfalse\t{}");
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_peer_lines_that_are_the_scenes_lines_in_any_order_have_no_fault() {
+    fn lab_support_peer_lines_that_are_the_scenes_lines_in_any_order_have_no_fault() {
         let printed = format!("{BOB_LINE}\n{AMY_LINE}\n");
 
         assert_eq!(peer_lines_fault(&printed, &scene_lines()), Ok(()));
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_missing_peer_line_is_a_fault() {
+    fn lab_support_a_missing_peer_line_is_a_fault() {
         let printed = format!("{AMY_LINE}\n");
 
         assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_second_peer_line_is_a_fault() {
+    fn lab_support_a_second_peer_line_is_a_fault() {
         let printed = format!("{AMY_LINE}\n{BOB_LINE}\ncat\tonline\tfalse\t{{}}\n");
 
         assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_repeated_peer_line_is_a_fault() {
+    fn lab_support_a_repeated_peer_line_is_a_fault() {
         let printed = format!("{AMY_LINE}\n{BOB_LINE}\n{AMY_LINE}\n");
 
         assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_an_altered_peer_line_is_a_fault() {
+    fn lab_support_an_altered_peer_line_is_a_fault() {
         let printed = format!("{AMY_LINE}\n{}\n", BOB_LINE.replace("true", "false"));
 
         assert!(peer_lines_fault(&printed, &scene_lines()).is_err());
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_line_opening_with_the_kind_word_yields_its_columns_in_order() {
+    fn lab_support_a_line_opening_with_the_kind_word_yields_its_columns_in_order() {
         let line = format!("{PRESENCE_LINE_KIND}\t1\tcard\thandle");
 
         assert_eq!(
@@ -514,15 +603,17 @@ mod tests {
         );
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_line_opening_with_another_kind_word_yields_no_columns() {
+    fn lab_support_a_line_opening_with_another_kind_word_yields_no_columns() {
         let line = format!("{INFRASTRUCTURE_KIND}\t1\thost");
 
         assert_eq!(columns_of_kind(&line, PRESENCE_LINE_KIND), None);
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_of_the_card_yields_its_columns_and_that_of_another_card_none() {
+    fn lab_support_a_presence_line_of_the_card_yields_its_columns_and_that_of_another_card_none() {
         let line = format!("{PRESENCE_LINE_KIND}\t1\tcard\thandle");
 
         assert_eq!(
@@ -541,8 +632,9 @@ mod tests {
     /// The exclusive bound of the columns after the kind and of the relays a generated line holds.
     const MOST_GENERATED_PARTS: usize = 7;
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_every_line_opening_with_the_kind_word_yields_each_column_in_order_and_no_other_line_does()
+    fn lab_support_every_line_opening_with_the_kind_word_yields_each_column_in_order_and_no_other_line_does()
      {
         for case in 0..GENERATED_CASES {
             let later_columns: Vec<String> = (0..case % MOST_GENERATED_PARTS)
@@ -578,8 +670,9 @@ mod tests {
         }
     }
 
+    /// Proves a fixture of spec 3.7.
     #[test]
-    fn spec_3_7_every_printed_addr_yields_its_relays_in_order() {
+    fn lab_support_every_printed_addr_yields_its_relays_in_order() {
         for case in 0..GENERATED_CASES {
             let relays: Vec<String> = (0..case % MOST_GENERATED_PARTS)
                 .map(|place| format!("https://relay-{case}-{place}.example/"))
@@ -594,8 +687,9 @@ mod tests {
         }
     }
 
+    /// Proves a fixture of spec 3.7.
     #[test]
-    fn spec_3_7_a_printed_addr_listing_relays_yields_them_in_order() {
+    fn lab_support_a_printed_addr_listing_relays_yields_them_in_order() {
         let addr = r#"{"relays":["https://first.example/","https://second.example/"],"direct":[]}"#;
 
         assert_eq!(
@@ -607,29 +701,33 @@ mod tests {
         );
     }
 
+    /// Proves a fixture of spec 3.7.
     #[test]
-    fn spec_3_7_a_printed_addr_whose_relays_are_not_all_strings_yields_none() {
+    fn lab_support_a_printed_addr_whose_relays_are_not_all_strings_yields_none() {
         let addr = r#"{"relays":["https://first.example/",7],"direct":[]}"#;
 
         assert_eq!(announced_relays(addr), None);
     }
 
+    /// Proves a fixture of spec 3.7.
     #[test]
-    fn spec_3_7_a_printed_addr_without_direct_addresses_yields_none() {
+    fn lab_support_a_printed_addr_without_direct_addresses_yields_none() {
         let addr = r#"{"relays":["https://first.example/"]}"#;
 
         assert_eq!(announced_relays(addr), None);
     }
 
+    /// Proves a fixture of spec 3.7.
     #[test]
-    fn spec_3_7_a_printed_addr_whose_direct_entry_is_no_socket_address_yields_none() {
+    fn lab_support_a_printed_addr_whose_direct_entry_is_no_socket_address_yields_none() {
         let addr = r#"{"relays":["https://first.example/"],"direct":["not a socket address"]}"#;
 
         assert_eq!(announced_relays(addr), None);
     }
 
+    /// Proves a fixture of spec 3.7.
     #[test]
-    fn spec_3_7_a_printed_addr_without_relays_or_without_json_yields_none() {
+    fn lab_support_a_printed_addr_without_relays_or_without_json_yields_none() {
         assert_eq!(announced_relays(r#"{"direct":[]}"#), None);
         assert_eq!(announced_relays("not json"), None);
     }
