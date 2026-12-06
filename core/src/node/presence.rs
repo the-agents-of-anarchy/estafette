@@ -3611,13 +3611,13 @@ pub(super) mod tests {
                 presence_of(MARKER_SEED, MARKER_HANDLE, MARKER_PUBLIC, wall_clock_ms()),
             )
             .await;
-        let recorded = tokio::time::timeout(
+        let recorded = answered_within(
             SPEC_NEIGHBOR_DOWN_AND_PROBE_TIMEOUT + PAYLOAD_WAIT,
+            "contact failure recorded for the Introduce to the unreachable marker",
             failures.recv(),
         )
         .await
-        .ok()
-        .flatten();
+        .or_fail_the_test();
 
         assert_eq!(
             recorded,
@@ -3652,13 +3652,13 @@ pub(super) mod tests {
 
         neighbors.until_recorded(WITNESS_SEED).await;
         closed_within_the_documented_latency(witness.close()).await;
-        let recorded = tokio::time::timeout(
+        let recorded = answered_within(
             SPEC_NEIGHBOR_DOWN_AND_PROBE_TIMEOUT + PAYLOAD_WAIT,
+            "contact failure recorded for the Probe to the closed witness",
             failures.recv(),
         )
         .await
-        .ok()
-        .flatten()
+        .or_fail_the_test()
         .map(|(peer, _reason)| peer);
 
         assert_eq!(recorded, Some(secret_key(WITNESS_SEED).public()));
