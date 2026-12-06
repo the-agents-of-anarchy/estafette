@@ -3,11 +3,13 @@ mod bounded_command;
 #[path = "common/bounded_lines.rs"]
 mod bounded_lines;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
+use bounded_command::{
+    COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within, wait_with_output_within,
+};
 use bounded_lines::first_lines_within;
 
 /// The shell the tests' commands run in.
@@ -30,6 +32,10 @@ const WRITES_ONE_LINE_THEN_READS_INPUT: &str = "echo one; read -r line";
 const LINE_BOUND: Duration = Duration::from_secs(2);
 /// A bound a process that never exits runs out of at once.
 const RUNS_OUT_AT_ONCE: Duration = Duration::from_millis(1);
+/// A script that writes one line and exits with a status the test tells from success.
+const WRITES_ONE_LINE_THEN_EXITS_WITH_THREE: &str = "echo one; exit 3";
+/// How many budgets, from none up by a nanosecond each, a child that has exited is waited on.
+const BUDGETS: u64 = 40;
 
 /// A shell running the script with the read end of a pipe as its standard input, and the write end only the test holds.
 fn shell_reading_a_held_input(script: &str) -> io::Result<(Child, io::PipeWriter)> {
@@ -95,6 +101,31 @@ fn harness_a_child_that_closes_its_output_and_outlives_the_bound_fails_naming_it
         format!("process {child_id} had not exited within {EXIT_BOUND:?}")
     );
     require_ended_by_the_failure(held_by_the_test);
+}
+
+#[test]
+fn harness_a_child_that_has_exited_is_never_a_failure_whatever_budget_the_wait_has_left() {
+    for budget in 0..BUDGETS {
+        let mut child = Command::new(SHELL)
+            .args(["-c", WRITES_ONE_LINE_THEN_EXITS_WITH_THREE])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_end(&mut Vec::new())
+            .unwrap();
+
+        let ended = reaped_within(&mut child, Duration::from_nanos(budget)).unwrap();
+
+        assert_eq!(
+            ended.and_then(|status| status.code()),
+            Some(THREE),
+            "wait with {budget} ns"
+        );
+    }
 }
 
 #[test]
