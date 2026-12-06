@@ -413,7 +413,7 @@ fn create_network(
     .map_err(Failure::Output)
 }
 
-/// The failure of a configuration write, naming the owner key file when it cannot be removed afterwards.
+/// Removes the owner key file after a failed configuration write, and fails with the write's failure, naming the file when it cannot be removed.
 fn remove_owner_key_after(
     filesystem: &impl NetworkFilesystem,
     owner_key_file: &Path,
