@@ -987,6 +987,7 @@ mod tests {
         INTERVAL_MOMENT, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
         counters_snapshot_one_interval_on, was_taken_at,
     };
+    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::node::RuntimeShutdown;
     use crate::seeded_draws::Draws;
     use crate::sidecar;
@@ -1029,8 +1030,7 @@ mod tests {
     const THIRD_HOST_RELAY: &str = "https://relay.third.invalid/";
     const LOOSE_SIDECAR_MODE: u32 = 0o644;
     const UNREADABLE_SIDECAR_MODE: u32 = 0o000;
-    const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
-    const JOIN_TIMEOUT_SLACK: Duration = Duration::from_millis(3000);
+    const INIT_SLACK_PAST_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(3000);
     const NODE_TESTS_AT_ONCE: usize = 1;
     const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
 
@@ -2322,7 +2322,9 @@ mod tests {
             )
             .await;
 
-        assert!(started.elapsed() < SPEC_JOIN_TIMEOUT.saturating_add(JOIN_TIMEOUT_SLACK));
+        assert!(
+            started.elapsed() < SPEC_JOIN_TIMEOUT.saturating_add(INIT_SLACK_PAST_THE_JOIN_TIMEOUT)
+        );
         let inbox_path = machine.directories().inbox_socket_file(FIRST_PROCESS_ID);
         assert_eq!(
             claimed,
