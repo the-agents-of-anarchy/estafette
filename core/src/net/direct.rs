@@ -3993,7 +3993,7 @@ pub(crate) mod tests {
             }
         }
         panic!(
-            "setup: the member's dial left the introduce's connection open in each of {RESTART_ATTEMPTS} attempts, as iroh selecting the restarted process's path again before the dial does"
+            "setup: iroh selected the restarted process's path after the test read it, shown by the introduce's connection left open or a selected path reported when the dial ended, in each of {RESTART_ATTEMPTS} attempts"
         )
     }
 
