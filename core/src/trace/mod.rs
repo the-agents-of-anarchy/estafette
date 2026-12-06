@@ -125,6 +125,9 @@ impl Trace {
 #[cfg(test)]
 #[path = "../../tests/common/held_back_trace_file.rs"]
 mod held_back_trace_file;
+#[cfg(test)]
+#[path = "../../tests/common/run_hex.rs"]
+mod run_hex;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -144,6 +147,7 @@ pub(crate) mod tests {
     use super::held_back_trace_file::{
         HeldBackEnds, SMALL_QUEUE_LINES, effects_holding_back, small_queue_bounds, within_bound,
     };
+    use super::run_hex::run_hex;
     use super::*;
     use crate::dirs::TraceFileKind;
     use crate::dirs::scratch::private_directory_creator_of_this_process;
@@ -240,7 +244,7 @@ pub(crate) mod tests {
             [TraceStop::Drained, TraceStop::Drained]
         ));
 
-        let run_name = format!("20000229T235959Z-{}-estafette", run_hex());
+        let run_name = format!("20000229T235959Z-{}-estafette", run_hex(&RUN_BYTES));
         let traces = directory.path();
         assert_eq!(
             names_in(&traces),
@@ -262,7 +266,7 @@ pub(crate) mod tests {
             fs::read_to_string(traces.join(format!("{run_name}.raw.jsonl"))).unwrap(),
             format!(
                 "{{\"v\":2,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{LEAP_DAY_LAST_SECOND_MS}{}",
-                run_hex(),
+                run_hex(&RUN_BYTES),
                 raw_first_line_after_header()
             )
         );
@@ -285,18 +289,9 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// The run's id as the file names and lines spell it: `RUN_BYTES` in lowercase hex.
-    fn run_hex() -> String {
-        RUN_BYTES
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .concat()
-    }
-
     /// The name of the run that starts at `NOW_MS`.
     fn now_run_name() -> String {
-        format!("{NOW_RUN_STAMP}-{}-estafette", run_hex())
+        format!("{NOW_RUN_STAMP}-{}-estafette", run_hex(&RUN_BYTES))
     }
 
     /// The events line numbered `n` of a clock event, naming `node` when there is one.
@@ -304,7 +299,7 @@ pub(crate) mod tests {
         let node = node.map_or_else(String::new, |node| format!(",\"node\":\"{node}\""));
         format!(
             "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{node},\"event\":\"process.clock_before_unix_epoch\"}}\n",
-            run_hex()
+            run_hex(&RUN_BYTES)
         )
     }
 
@@ -322,7 +317,7 @@ pub(crate) mod tests {
 
         let names = names_in(&directory.path());
         for (wall_ms, stamp) in STAMPED_STARTS {
-            let events = format!("{stamp}-{}-estafette.events.jsonl", run_hex());
+            let events = format!("{stamp}-{}-estafette.events.jsonl", run_hex(&RUN_BYTES));
             assert!(names.contains(&events), "{wall_ms}: {events} in {names:?}");
         }
         assert_eq!(names.len(), STAMPED_STARTS.len() * 2, "{names:?}");
@@ -350,7 +345,7 @@ pub(crate) mod tests {
         let header = |n: u64| {
             format!(
                 "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}",
-                run_hex()
+                run_hex(&RUN_BYTES)
             )
         };
         assert_eq!(
@@ -403,7 +398,7 @@ pub(crate) mod tests {
     fn raw_line(n: u64) -> String {
         format!(
             "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS},\"event\":\"{}\"}}\n",
-            run_hex(),
+            run_hex(&RUN_BYTES),
             iroh_line_event()
         )
     }
@@ -437,7 +432,7 @@ pub(crate) mod tests {
         const EXACT_FILL_SLACK_BYTES: u64 = 0;
         let not_safe_to_post = format!(
             "{{\"v\":2,\"run\":\"{}\",\"n\":0,\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{NOW_MS}{}",
-            run_hex(),
+            run_hex(&RUN_BYTES),
             raw_first_line_after_header()
         );
         let line_bytes = u64::try_from(raw_line(1).len()).unwrap();
@@ -1257,7 +1252,7 @@ pub(crate) mod tests {
 
         let kept: Vec<String> = names_in(&traces)
             .into_iter()
-            .filter(|name| !name.contains(&run_hex()))
+            .filter(|name| !name.contains(&run_hex(&RUN_BYTES)))
             .collect();
         assert_eq!(
             kept,

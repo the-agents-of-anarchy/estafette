@@ -5,7 +5,7 @@ mod fresh_directory;
 #[path = "../../tests/common/remove_scratch.rs"]
 mod remove_scratch;
 #[cfg(test)]
-#[path = "support/run_hex.rs"]
+#[path = "../../tests/common/run_hex.rs"]
 mod run_hex;
 #[path = "../../tests/common/this_process_directory.rs"]
 mod this_process_directory;
@@ -126,12 +126,15 @@ mod observability {
 
         assert_eq!(
             names_in(&directory.path()),
-            [format!("{START_STAMP}-{}-bridge.events.jsonl", run_hex())]
+            [format!(
+                "{START_STAMP}-{}-bridge.events.jsonl",
+                run_hex(&RUN_BYTES)
+            )]
         );
         assert_eq!(
             run.events_file(),
             directory
-                .files_of(&format!("{START_STAMP}-{}-bridge", run_hex()))
+                .files_of(&format!("{START_STAMP}-{}-bridge", run_hex(&RUN_BYTES)))
                 .events
         );
         remove_scratch(&root).unwrap();
@@ -141,7 +144,7 @@ mod observability {
     fn one_event_line(n: u64) -> String {
         format!(
             "{{\"v\":2,\"run\":\"{}\",\"n\":{n},\"mono_ms\":{FROZEN_MONOTONIC_MS},\"wall_ms\":{START_WALL_MS},\"event\":\"{ONE_EVENT}\"}}\n",
-            run_hex()
+            run_hex(&RUN_BYTES)
         )
     }
 
@@ -231,7 +234,7 @@ mod observability {
 
         let kept: Vec<String> = names_in(&traces)
             .into_iter()
-            .filter(|name| !name.contains(&run_hex()))
+            .filter(|name| !name.contains(&run_hex(&RUN_BYTES)))
             .collect();
         assert_eq!(
             kept,
