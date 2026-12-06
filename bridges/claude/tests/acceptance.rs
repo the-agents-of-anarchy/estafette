@@ -451,8 +451,7 @@ impl LiveHarness {
 
 impl Drop for LiveHarness {
     fn drop(&mut self) {
-        drop(self.0.kill());
-        drop(self.0.wait());
+        end_and_reap(&mut self.0);
     }
 }
 
@@ -574,16 +573,10 @@ const NO_ROOM_FOR_A_PIPE: &str = "4";
 /// Closes the descriptors a test runner may leave open, such as the heavy gate's lock, which a process under so low a limit aborts on.
 const CLOSE_INHERITED_DESCRIPTORS: &str = "exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-";
 
-/// A bridge process that is killed when dropped.
-struct ServingBridge(Option<Child>);
-
-impl Drop for ServingBridge {
-    fn drop(&mut self) {
-        if let Some(bridge) = self.0.as_mut() {
-            drop(bridge.kill());
-            drop(bridge.wait());
-        }
-    }
+/// Ends a child process and reaps it, whether or not it had already ended.
+fn end_and_reap(child: &mut Child) {
+    drop(child.kill());
+    drop(child.wait());
 }
 
 /// Starts a bridge serving a live harness with the given temporary directory, waits for it to say that it cannot write its dropped-frame count, ends the harness, and says that line and the status the bridge then exits with.
@@ -592,26 +585,22 @@ fn dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
     temporary_directory: &Path,
 ) -> io::Result<(String, ExitStatus)> {
     let harness = LiveHarness::start()?;
-    let mut child = fixture
+    let mut bridge = fixture
         .bridge()
         .env("TMPDIR", temporary_directory)
         .args(["run", &harness.0.id().to_string(), "--no-debug"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    let standard_error = child
+    let standard_error = bridge
         .stderr
         .take()
         .ok_or_else(|| io::Error::other("the bridge has no standard error"))?;
-    let mut bridge = ServingBridge(Some(child));
     let lines = lines_forwarded(standard_error);
-    let line = first_line_starting_with(&lines, DROPPED_FRAME_COUNT_NOT_WRITTEN)?;
+    let line = first_line_starting_with(&lines, DROPPED_FRAME_COUNT_NOT_WRITTEN)
+        .inspect_err(|_| end_and_reap(&mut bridge))?;
     drop(harness);
-    let ending_bridge = bridge
-        .0
-        .take()
-        .ok_or_else(|| io::Error::other("the bridge was already taken"))?;
-    let status = exit_status_of_a_bridge_that_must_end_by_itself(ending_bridge)?;
+    let status = exit_status_of_a_bridge_that_must_end_by_itself(bridge)?;
     Ok((line, status))
 }
 
