@@ -1005,7 +1005,6 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::LazyLock;
 
-    use super::bounded_command::reaped_within;
     use super::owned_process::{
         FAILED_TEST_EXIT_CODE, FIXTURE_ENDED_WITHIN, FIXTURE_STANDARD_ERROR, FIXTURE_VARIABLE,
         fixture_run_within,
@@ -1256,7 +1255,8 @@ mod tests {
 
         let mut member = machine.spawn_mcp_server();
         drop(member.child_mut().stdin.take());
-        reaped_within(member.child_mut(), MEMBER_ENDED_WITHIN)
+        member
+            .reaped_within(MEMBER_ENDED_WITHIN)
             .unwrap()
             .unwrap_or_else(|| {
                 panic!(

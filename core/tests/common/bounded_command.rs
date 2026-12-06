@@ -15,6 +15,8 @@ const KILL_SHELL: &str = "/bin/sh";
 const KILL_SIGNAL_FLAG: &str = "-KILL";
 /// The number of the signal no handler can refuse.
 const KILL_SIGNAL_NUMBER: i32 = 9;
+/// How long the thread that owns a child may take to report its end once the kill signal was sent or refused: chosen, not measured, far above the instant a killed or already ended child reports in.
+const REPORT_AFTER_THE_SIGNAL_WITHIN: Duration = Duration::from_secs(1);
 /// What an exit wait fails with when the thread waiting for the child ended without reporting.
 const WAITER_ENDED_UNANSWERED: &str = "the thread waiting for the child ended without an answer";
 
@@ -41,17 +43,24 @@ impl OutputWithinBound for Command {
 /// Every byte the child wrote to its piped streams and its exit, all within the bound, failing naming the process, the stream or the exit and the bound, and ending the child, when one outlives it.
 pub fn wait_with_output_within(mut child: Child, within: Duration) -> io::Result<Output> {
     let asked = Instant::now();
+    let process_id = child.id();
     let standard_output = read_on_a_thread(child.stdout.take());
     let standard_error = read_on_a_thread(child.stderr.take());
-    let stdout = closed_by(
+    let stdout = match closed_by(
         &standard_output,
         "standard output",
-        &mut child,
+        process_id,
         asked,
         within,
-    )?;
-    let stderr = closed_by(&standard_error, "standard error", &mut child, asked, within)?;
-    let status = exited_by(&mut child, asked, within)?;
+    ) {
+        Ok(read) => read?,
+        Err(outlived) => return Err(ended_after_outliving_the_bound(child, &outlived)),
+    };
+    let stderr = match closed_by(&standard_error, "standard error", process_id, asked, within) {
+        Ok(read) => read?,
+        Err(outlived) => return Err(ended_after_outliving_the_bound(child, &outlived)),
+    };
+    let status = exited_by(child, asked, within)?;
     Ok(Output {
         status,
         stdout,
@@ -60,7 +69,7 @@ pub fn wait_with_output_within(mut child: Child, within: Duration) -> io::Result
 }
 
 /// The child's exit once it reaps within the bound counted from the start of the wait, failing naming the process and the bound, and ending the child, when it outlives it.
-fn exited_by(child: &mut Child, asked: Instant, within: Duration) -> io::Result<ExitStatus> {
+fn exited_by(child: Child, asked: Instant, within: Duration) -> io::Result<ExitStatus> {
     let process_id = child.id();
     reaped_within(child, within.saturating_sub(asked.elapsed()))?.ok_or_else(|| {
         io::Error::other(format!(
@@ -69,43 +78,66 @@ fn exited_by(child: &mut Child, asked: Instant, within: Duration) -> io::Result<
     })
 }
 
-/// The child's exit once its handle reaps it within the bound, a child that has exited never failing the wait, none when the bound runs out first and the child was killed so that the wait ends, its standard input held open meanwhile.
-pub fn reaped_within(child: &mut Child, within: Duration) -> io::Result<Option<ExitStatus>> {
+/// The child's exit once the thread that owns the child reaps it within the bound, a child that has exited never failing the wait, none when the bound runs out first and the kill signal ended the child, failing naming the process and the bound when the signal cannot be sent to a child that runs on, its standard input held open meanwhile.
+pub fn reaped_within(child: Child, within: Duration) -> io::Result<Option<ExitStatus>> {
+    reaped_within_ending_by(child, within, sent_kill_signal)
+}
+
+/// The wait of `reaped_within`, the child that outlives the bound ended by the signal handed in, which is given the child's process id.
+pub fn reaped_within_ending_by(
+    mut child: Child,
+    within: Duration,
+    end_child: impl FnOnce(u32) -> io::Result<()>,
+) -> io::Result<Option<ExitStatus>> {
     if let Some(exited) = child.try_wait()? {
         return Ok(Some(exited));
     }
     let process_id = child.id();
     let held_standard_input = child.stdin.take();
-    let waited_on = &mut *child;
     let (reaped, reaping) = mpsc::channel();
-    let exit = std::thread::scope(|waiting| {
-        waiting.spawn(move || drop(reaped.send(waited_on.wait())));
-        match reaping.recv_timeout(within) {
-            Ok(exit) => exit.map(Some),
-            Err(RecvTimeoutError::Timeout) => ended_after_the_bound(process_id, &reaping),
-            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(WAITER_ENDED_UNANSWERED)),
+    std::thread::spawn(move || drop(reaped.send(child.wait())));
+    let exit = match reaping.recv_timeout(within) {
+        Ok(exit) => exit.map(Some),
+        Err(RecvTimeoutError::Timeout) => {
+            ended_after_the_bound(process_id, within, &reaping, end_child)
         }
-    });
-    child.stdin = held_standard_input;
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(WAITER_ENDED_UNANSWERED)),
+    };
+    drop(held_standard_input);
     exit
 }
 
-/// The exit of a child the bound ran out on, none when the kill signal ended it and its own exit when it ended before the signal reached it.
+/// The exit of a child the bound ran out on, none when the kill signal ended it and its own exit when it ended before the signal reached it, failing naming the process and the bound when it runs on.
 fn ended_after_the_bound(
     process_id: u32,
+    within: Duration,
     reaping: &Receiver<io::Result<ExitStatus>>,
+    end_child: impl FnOnce(u32) -> io::Result<()>,
 ) -> io::Result<Option<ExitStatus>> {
     if let Ok(exit) = reaping.try_recv() {
         return exit.map(Some);
     }
-    let signal_sent = sent_kill_signal(process_id);
-    let exit = exit_after_kill_signal(reaping)?;
-    let killed = signal_sent.is_ok() && exit.signal() == Some(KILL_SIGNAL_NUMBER);
-    Ok((!killed).then_some(exit))
+    let signal_sent = end_child(process_id);
+    match reaping.recv_timeout(REPORT_AFTER_THE_SIGNAL_WITHIN) {
+        Ok(exit) => {
+            let exit = exit?;
+            let killed = signal_sent.is_ok() && exit.signal() == Some(KILL_SIGNAL_NUMBER);
+            Ok((!killed).then_some(exit))
+        }
+        Err(RecvTimeoutError::Timeout) => Err(io::Error::other(match signal_sent {
+            Err(unsent) => format!(
+                "process {process_id} had not exited within {within:?}, and it could not be ended: {unsent}"
+            ),
+            Ok(()) => format!(
+                "process {process_id} had not exited within {within:?}, and it had not ended {REPORT_AFTER_THE_SIGNAL_WITHIN:?} after the kill signal"
+            ),
+        })),
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(WAITER_ENDED_UNANSWERED)),
+    }
 }
 
 /// Sends SIGKILL to the process through the system shell's own signal command, so no search path decides whether it can be sent, or why it could not be sent.
-fn sent_kill_signal(process_id: u32) -> io::Result<()> {
+pub fn sent_kill_signal(process_id: u32) -> io::Result<()> {
     let script = format!("{SIGNAL_COMMAND} {KILL_SIGNAL_FLAG} \"$0\"");
     let status = Command::new(KILL_SHELL)
         .args(["-c", &script, &process_id.to_string()])
@@ -114,13 +146,6 @@ fn sent_kill_signal(process_id: u32) -> io::Result<()> {
         .success()
         .then_some(())
         .ok_or_else(|| io::Error::other(format!("{KILL_SHELL} -c {script} {process_id}: {status}")))
-}
-
-/// The exit the waiting thread reports once the child ended, or why it could not be taken.
-fn exit_after_kill_signal(reaping: &Receiver<io::Result<ExitStatus>>) -> io::Result<ExitStatus> {
-    reaping
-        .recv()
-        .unwrap_or_else(|_unanswered| Err(io::Error::other(WAITER_ENDED_UNANSWERED)))
 }
 
 /// A thread that reads the pipe to its close, none standing for a stream the child was not given a pipe for.
@@ -134,34 +159,30 @@ fn read_on_a_thread(pipe: Option<impl Read + Send + 'static>) -> Receiver<Stream
     close_seen
 }
 
-/// Every byte the stream held once its pipe closed, within the bound counted from the start of the wait, failing naming the stream and the bound, and ending the child, when it stays open.
+/// Every byte the stream held once its pipe closed within the bound counted from the start of the wait, or what the stream had not done by the bound when it stays open.
 fn closed_by(
     stream: &Receiver<StreamRead>,
     named: &str,
-    child: &mut Child,
+    process_id: u32,
     asked: Instant,
     within: Duration,
-) -> io::Result<Vec<u8>> {
+) -> Result<StreamRead, String> {
     match stream.recv_timeout(within.saturating_sub(asked.elapsed())) {
-        Ok(read) => read,
-        Err(RecvTimeoutError::Timeout) => Err(ended_after_outliving_the_bound(
-            child,
-            &format!("had not closed its {named} within {within:?}"),
-        )),
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(format!(
-            "the thread reading the {named} of process {} ended without an answer",
-            child.id()
-        ))),
+        Ok(read) => Ok(read),
+        Err(RecvTimeoutError::Timeout) => {
+            Err(format!("had not closed its {named} within {within:?}"))
+        }
+        Err(RecvTimeoutError::Disconnected) => Ok(Err(io::Error::other(format!(
+            "the thread reading the {named} of process {process_id} ended without an answer"
+        )))),
     }
 }
 
 /// The failure naming the process and what it had not done by the bound, after the child is killed and reaped, saying so too when it cannot be ended.
-fn ended_after_outliving_the_bound(child: &mut Child, outlived: &str) -> io::Error {
+fn ended_after_outliving_the_bound(child: Child, outlived: &str) -> io::Error {
     let failure = format!("process {} {outlived}", child.id());
     match reaped_within(child, Duration::ZERO) {
         Ok(_ended) => io::Error::other(failure),
-        Err(unended) => {
-            io::Error::other(format!("{failure}, and it could not be ended: {unended}"))
-        }
+        Err(unended) => io::Error::other(format!("{failure}; {unended}")),
     }
 }

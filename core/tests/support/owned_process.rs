@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use super::bounded_command::reaped_within;
+use super::bounded_command::{reaped_within, reaped_within_ending_by, sent_kill_signal};
 use super::print_to_standard_error;
 
 /// The extension of the file that marks a process whose kill or wait failed, beside the run records its machine keeps.
@@ -25,10 +25,13 @@ pub const FIXTURE_STANDARD_ERROR: &str = "fixture.stderr";
 pub const FAILED_TEST_EXIT_CODE: i32 = 101;
 /// What a test is failed with when a child it runs closed its standard output and outlived the bound on its exit.
 const OUTLIVED_ITS_OUTPUT: &str = "closed its standard output and had not exited";
+/// What a test is failed with when it asks for a process whose exit the wait already took.
+const EXIT_TAKEN: &str = "the exit of the process was already taken, and the child with it";
 
 /// A spawned process owned from its spawn and ended when dropped, killed and waited for, so no failure after its spawn leaves it running unmarked.
 pub struct OwnedProcess {
-    child: Child,
+    child: Option<Child>,
+    process_id: u32,
     label: String,
     end_marks: EndMarks,
 }
@@ -90,30 +93,57 @@ impl FailedEnd {
 }
 
 impl OwnedProcess {
-    /// The child process owned.
-    pub const fn child(&self) -> &Child {
-        &self.child
+    /// The child process owned, failing the test once the wait for its exit took it.
+    #[track_caller]
+    pub fn child(&self) -> &Child {
+        self.child.as_ref().expect(EXIT_TAKEN)
     }
 
-    /// The child process owned, for the calls that change it.
-    pub const fn child_mut(&mut self) -> &mut Child {
-        &mut self.child
+    /// The child process owned, for the calls that change it, failing the test once the wait for its exit took it.
+    #[track_caller]
+    pub fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect(EXIT_TAKEN)
     }
 
     /// Spawns the command, owning the process in the value it returns, a failed end of it to be held and marked by the end marks under the label.
     #[track_caller]
     pub fn spawned(command: &mut Command, end_marks: &EndMarks, label: &str) -> Self {
+        let child = command.spawn().unwrap();
         Self {
-            child: command.spawn().unwrap(),
+            process_id: child.id(),
+            child: Some(child),
             label: label.to_owned(),
             end_marks: end_marks.clone(),
         }
     }
 
+    /// The process's exit once it reaps within the bound, none when it ran on and was killed, the child handed to the wait, so a wait that fails is held, written to standard error and marked by the end marks.
+    pub fn reaped_within(&mut self, within: Duration) -> io::Result<Option<ExitStatus>> {
+        self.reaped_within_ending_by(within, sent_kill_signal)
+    }
+
+    /// The wait of `reaped_within`, the child that outlives the bound ended by the signal handed in.
+    pub fn reaped_within_ending_by(
+        &mut self,
+        within: Duration,
+        end_child: impl FnOnce(u32) -> io::Result<()>,
+    ) -> io::Result<Option<ExitStatus>> {
+        let child = self.child.take().expect(EXIT_TAKEN);
+        let reaped = reaped_within_ending_by(child, within, end_child);
+        if let Err(failure) = &reaped {
+            let failed = FailedEnd {
+                label: self.label.clone(),
+                process_id: self.process_id,
+            };
+            self.end_marks.mark(failed, failure);
+        }
+        reaped
+    }
+
     /// The process's exit once it reaps within the bound, failing the test naming the process and the bound when it runs on or cannot be waited for.
     #[track_caller]
     pub fn exit_within(&mut self, within: Duration) -> ExitStatus {
-        match reaped_within(&mut self.child, within) {
+        match self.reaped_within(within) {
             Ok(Some(status)) => status,
             Ok(None) => panic!("{} had not exited within {within:?}", self.label),
             Err(unwaited) => panic!(
@@ -128,15 +158,18 @@ impl OwnedProcess {
         self.end_through(|process| process.kill().and_then(|()| process.wait()));
     }
 
-    /// Ends the process through the kill and wait handed in, never panicking: one that fails is held, written to standard error and marked by its end marks.
+    /// Ends the process through the kill and wait handed in, never panicking: one that fails is held, written to standard error and marked by its end marks, and a process whose exit was taken is already ended.
     pub fn end_through(
         &mut self,
         kill_then_wait: impl FnOnce(&mut Child) -> io::Result<ExitStatus>,
     ) {
-        if let Err(failure) = kill_then_wait(&mut self.child) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        if let Err(failure) = kill_then_wait(child) {
             let failed = FailedEnd {
                 label: self.label.clone(),
-                process_id: self.child.id(),
+                process_id: self.process_id,
             };
             self.end_marks.mark(failed, &failure);
         }
@@ -197,16 +230,14 @@ fn ran_within(mut command: Command, named: &str, within: Duration) -> FixtureRun
 
 /// How the child exited, its exit taken through the handle that owns it within the bound, failing the test when its exit cannot be taken, or when it outlives the bound and is killed.
 #[track_caller]
-fn exited_within(mut child: Child, named: &str, within: Duration) -> ExitStatus {
-    match reaped_within(&mut child, within) {
+fn exited_within(child: Child, named: &str, within: Duration) -> ExitStatus {
+    let process_id = child.id();
+    match reaped_within(child, within) {
         Ok(Some(status)) => status,
         Ok(None) => panic!("{named} {OUTLIVED_ITS_OUTPUT} {within:?} later"),
         Err(unwaited) => {
-            print_unended(named, child.id(), &unwaited);
-            panic!(
-                "the exit of {named}, process {}, could not be waited for: {unwaited}",
-                child.id()
-            )
+            print_unended(named, process_id, &unwaited);
+            panic!("the exit of {named}, process {process_id}, could not be waited for: {unwaited}")
         }
     }
 }
@@ -262,12 +293,8 @@ fn written_until_the_stand_in_ended_within(
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::os::unix::process::ExitStatusExt;
 
     use super::*;
-
-    /// The number of the signal that ends a process no handler can refuse.
-    const KILL_SIGNAL_NUMBER: i32 = 9;
 
     /// The shell a test's outliving child runs in.
     const SHELL: &str = "sh";
@@ -285,6 +312,10 @@ mod tests {
     const RUNS_OUT_AT_ONCE: Duration = Duration::from_millis(1);
     /// What the test calls the processes it waits for.
     const WAITED_FOR: &str = "the waited-for process";
+    /// What the planted signal failure says.
+    const PLANTED_REFUSAL: &str = "the signal was refused";
+    /// A directory no mark can be written in, so a failed end the test plants leaves no file.
+    const UNWRITABLE_DIRECTORY: &str = "/dev/null";
 
     fn waited_for(script: &str, input: Stdio) -> OwnedProcess {
         OwnedProcess::spawned(
@@ -322,29 +353,50 @@ mod tests {
     }
 
     #[test]
-    fn harness_a_wait_leaves_the_childs_standard_input_open() {
-        let mut exiting = waited_for(EXIT_WITH_THREE, Stdio::piped());
-
-        reaped_within(exiting.child_mut(), EXIT_BOUND).unwrap();
-
-        assert!(exiting.child().stdin.is_some());
-    }
-
-    #[test]
     fn harness_a_wait_that_runs_out_leaves_no_process_running() {
-        let (child_input, only_the_test_writes) = io::pipe().unwrap();
+        let (child_input, mut only_the_test_writes) = io::pipe().unwrap();
         let mut outliving = waited_for(CLOSE_OUTPUT_THEN_READ_INPUT, Stdio::from(child_input));
 
-        let reaped = reaped_within(outliving.child_mut(), RUNS_OUT_AT_ONCE).unwrap();
+        let reaped = outliving.reaped_within(RUNS_OUT_AT_ONCE).unwrap();
 
         assert_eq!(reaped, None);
         assert_eq!(
-            outliving
-                .child_mut()
-                .try_wait()
-                .unwrap()
-                .and_then(|status| status.signal()),
-            Some(KILL_SIGNAL_NUMBER)
+            only_the_test_writes
+                .write_all(b"\n")
+                .map_err(|unwritten| unwritten.kind()),
+            Err(io::ErrorKind::BrokenPipe),
+            "{WAITED_FOR} still reads its standard input"
+        );
+    }
+
+    #[test]
+    fn harness_a_wait_whose_signal_cannot_be_sent_holds_and_marks_the_failed_end() {
+        let (child_input, only_the_test_writes) = io::pipe().unwrap();
+        let end_marks = EndMarks::in_directory(Path::new(UNWRITABLE_DIRECTORY));
+        let mut outliving = OwnedProcess::spawned(
+            Command::new(SHELL)
+                .args(["-c", CLOSE_OUTPUT_THEN_READ_INPUT])
+                .stdin(Stdio::from(child_input))
+                .stderr(Stdio::null()),
+            &end_marks,
+            WAITED_FOR,
+        );
+        let process_id = outliving.child().id();
+
+        let failure = outliving
+            .reaped_within_ending_by(RUNS_OUT_AT_ONCE, |_process_id| {
+                Err(io::Error::other(PLANTED_REFUSAL))
+            })
+            .unwrap_err();
+
+        assert!(failure.to_string().contains(PLANTED_REFUSAL), "{failure}");
+        assert_eq!(
+            end_marks
+                .failed()
+                .iter()
+                .map(|failed| (failed.label.as_str(), failed.process_id))
+                .collect::<Vec<_>>(),
+            [(WAITED_FOR, process_id)]
         );
         drop(only_the_test_writes);
     }

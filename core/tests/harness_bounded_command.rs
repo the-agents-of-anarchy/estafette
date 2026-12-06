@@ -4,11 +4,12 @@ mod bounded_command;
 mod bounded_lines;
 
 use std::io::{self, Read, Write};
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use bounded_command::{
-    COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within, wait_with_output_within,
+    COMMAND_ENDS_WITHIN, OutputWithinBound, reaped_within, reaped_within_ending_by,
+    wait_with_output_within,
 };
 use bounded_lines::first_lines_within;
 
@@ -43,6 +44,12 @@ const RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH: &str =
 const EMPTY_SEARCH_PATH: &str = "/nonexistent";
 /// A command that copies a standard input the test holds open, by its absolute path since the search path holds nothing, so the child outlives any bound.
 const COPIES_INPUT: &str = "/bin/cat";
+/// What the planted signal failure says.
+const PLANTED_REFUSAL: &str = "the signal was refused";
+/// A bound within which a signal that cannot be sent must end the wait: chosen, not measured, far above the signal's own wait for the child's report and far below a child that never ends.
+const SIGNAL_REFUSED_WITHIN: Duration = Duration::from_secs(10);
+/// A bound a child reading a standard input the wait holds open runs out of, far above the instant a closed input would end it.
+const INPUT_HELD_BOUND: Duration = Duration::from_millis(200);
 
 /// A shell running the script with the read end of a pipe as its standard input, and the write end only the test holds.
 fn shell_reading_a_held_input(script: &str) -> io::Result<(Child, io::PipeWriter)> {
@@ -110,6 +117,28 @@ fn harness_a_child_that_closes_its_output_and_outlives_the_bound_fails_naming_it
     require_ended_by_the_failure(held_by_the_test);
 }
 
+/// Runs the test that calls it again as the only test of a child test binary, the variable set so that its body runs and the environment as handed in, failing unless it passed.
+fn rerun_of_this_test(variable: &str, environment: &[(&str, &str)]) -> io::Result<Output> {
+    let this_test = std::thread::current()
+        .name()
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("the thread of this test has no name"))?;
+    let rerun = Command::new(std::env::current_exe()?)
+        .args(["--exact", &this_test])
+        .env(variable, "1")
+        .envs(environment.iter().copied())
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&rerun.stdout),
+        String::from_utf8_lossy(&rerun.stderr)
+    );
+    if !rerun.status.success() {
+        return Err(io::Error::other(report));
+    }
+    Ok(rerun)
+}
+
 #[test]
 fn harness_a_child_that_has_exited_is_never_a_failure_whatever_budget_the_wait_has_left() {
     for budget in 0..BUDGETS {
@@ -125,7 +154,7 @@ fn harness_a_child_that_has_exited_is_never_a_failure_whatever_budget_the_wait_h
             .read_to_end(&mut Vec::new())
             .unwrap();
 
-        let ended = reaped_within(&mut child, Duration::from_nanos(budget)).unwrap();
+        let ended = reaped_within(child, Duration::from_nanos(budget)).unwrap();
 
         assert_eq!(
             ended.and_then(|status| status.code()),
@@ -138,31 +167,61 @@ fn harness_a_child_that_has_exited_is_never_a_failure_whatever_budget_the_wait_h
 #[test]
 fn harness_a_wait_that_runs_out_ends_the_child_with_no_signal_command_on_the_path() {
     if std::env::var_os(RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH).is_some() {
-        let mut child = Command::new(COPIES_INPUT)
+        let child = Command::new(COPIES_INPUT)
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
 
-        let ended = reaped_within(&mut child, RUNS_OUT_AT_ONCE);
+        let ended = reaped_within(child, RUNS_OUT_AT_ONCE);
 
         assert!(matches!(ended, Ok(None)), "{ended:?}");
         return;
     }
 
-    let this_test = std::thread::current().name().unwrap().to_owned();
-    let rerun = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &this_test])
-        .env(RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH, "1")
-        .env("PATH", EMPTY_SEARCH_PATH)
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    rerun_of_this_test(
+        RUNS_WITH_NO_SIGNAL_COMMAND_ON_THE_PATH,
+        &[("PATH", EMPTY_SEARCH_PATH)],
+    )
+    .unwrap();
+}
+
+#[test]
+fn harness_a_signal_that_cannot_be_sent_to_a_running_child_fails_naming_the_process_and_the_bound_at_once()
+ {
+    let (child, held_by_the_test) = shell_reading_a_held_input(READ_INPUT).unwrap();
+    let child_id = child.id();
+    let asked = Instant::now();
+
+    let failure = reaped_within_ending_by(child, RUNS_OUT_AT_ONCE, |_process_id| {
+        Err(io::Error::other(PLANTED_REFUSAL))
+    })
+    .unwrap_err();
 
     assert!(
-        rerun.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&rerun.stdout),
-        String::from_utf8_lossy(&rerun.stderr)
+        asked.elapsed() < SIGNAL_REFUSED_WITHIN,
+        "the wait took {:?}",
+        asked.elapsed()
     );
+    assert_eq!(
+        failure.to_string(),
+        format!(
+            "process {child_id} had not exited within {RUNS_OUT_AT_ONCE:?}, and it could not be ended: {PLANTED_REFUSAL}"
+        )
+    );
+    drop(held_by_the_test);
+}
+
+#[test]
+fn harness_a_wait_holds_the_childs_standard_input_open_until_the_bound_runs_out() {
+    let child = Command::new(SHELL)
+        .args(["-c", READ_INPUT])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let ended = reaped_within(child, INPUT_HELD_BOUND).unwrap();
+
+    assert_eq!(ended, None);
 }
 
 #[test]
