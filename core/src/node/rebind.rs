@@ -481,7 +481,7 @@ mod tests {
     };
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer};
     use crate::net::endpoint::tests::{
-        ROUTER_SHUTDOWN_FAILED_EVENT, ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE,
+        ROUTER_SHUTDOWN_FAILED_EVENT, router_shutdown_left_at_its_bound_line,
         router_whose_shutdown_never_ends,
     };
     use crate::net::endpoint::{
@@ -1333,7 +1333,7 @@ mod tests {
             vec![(
                 ROUTER_SHUTDOWN_FAILED_EVENT,
                 Vec::new(),
-                Some(ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE.to_owned())
+                Some(router_shutdown_left_at_its_bound_line())
             )]
         );
         assert!(counters_at_rebound, "no counters at moment rebound");

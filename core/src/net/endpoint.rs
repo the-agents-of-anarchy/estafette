@@ -874,13 +874,12 @@ pub(crate) mod tests {
     pub const ROUTER_SHUTDOWN_FAILED_EVENT: &str = "transport.router_shutdown_failed";
 
     /// The standard error line of a router shutdown still running at its bound, which a rebind or a host's stop records.
-    pub static ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| {
-            format!(
-                "the old endpoint's listeners did not shut down cleanly before the rebind: the shutdown was still running at its bound of {} ms",
-                SHUTDOWN_BOUND.as_millis()
-            )
-        });
+    pub fn router_shutdown_left_at_its_bound_line() -> String {
+        format!(
+            "the old endpoint's listeners did not shut down cleanly before the rebind: the shutdown was still running at its bound of {} ms",
+            SHUTDOWN_BOUND.as_millis()
+        )
+    }
 
     /// How far past a deadline set on the paused clock tokio's timer may fire, which rounds a deadline up to its next millisecond.
     const TIMER_TICK: Duration = Duration::from_millis(1);
