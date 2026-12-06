@@ -2355,18 +2355,16 @@ mod kept_run_records {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::ExitStatus;
-    use std::time::Duration;
 
     use serde_json::json;
 
     use crate::local_network::{BOB_HANDLE, LocalNetwork, MetPair, NETWORK};
+    use crate::mcp_server::SERVER_EXITS_WITHIN;
     use crate::scratch_machine::remove_scratch::remove_scratch;
     use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
     use crate::scratch_machine::{KeptFilesPolicy, REDACTED, ScratchMachine};
     use crate::send;
 
-    /// How long the refused member may take to exit: chosen, not measured, far above the exit of a process that refuses at its start.
-    const REFUSED_SERVER_EXITS_WITHIN: Duration = Duration::from_secs(30);
     /// The members the real-record test starts: amy, bob and the refused one.
     const MEMBERS_STARTED: usize = 3;
     /// The field the refused member's configuration lacks, as the binary's refusal names it.
@@ -2412,7 +2410,7 @@ mod kept_run_records {
         assert!(
             !machine
                 .spawn_mcp_server()
-                .exit_within(REFUSED_SERVER_EXITS_WITHIN)
+                .exit_within(SERVER_EXITS_WITHIN)
                 .success()
         );
     }
