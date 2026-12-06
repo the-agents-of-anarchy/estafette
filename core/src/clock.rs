@@ -74,6 +74,7 @@ mod tests {
     use super::*;
 
     const PAUSE_CASES: u64 = 64;
+    const PAUSE_SPAN_STEP_MS: u64 = 7;
 
     /// A clock frozen at one instant that records the deadline it was asked to wake at and wakes at once.
     struct ClockRecordingTheDeadlineAsked {
@@ -99,7 +100,7 @@ mod tests {
                 frozen_at: Instant::now(),
                 deadline_asked: Mutex::new(None),
             };
-            let span = Duration::from_millis(1 + case * 7);
+            let span = Duration::from_millis(1 + case * PAUSE_SPAN_STEP_MS);
 
             paused_for(&clock, span).await;
 
