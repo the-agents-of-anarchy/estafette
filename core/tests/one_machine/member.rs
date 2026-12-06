@@ -32,8 +32,6 @@ const LSOF_NAME_FIELD: char = 'n';
 const PORT_SEPARATOR: char = ':';
 /// The address of this machine that its members reach one another on.
 pub const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-/// The first line an inbox client writes to read every frame from the first (spec 3.11).
-pub const SPEC_SINCE_EVERY_FRAME: &str = "{\"since\": 0}\n";
 
 /// A running `estafette mcp` process driven as an MCP client, with the process id its UDP sockets are listed by and the events it records awaited in its trace directory.
 pub struct Member {
