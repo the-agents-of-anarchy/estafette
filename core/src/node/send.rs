@@ -263,6 +263,13 @@ mod tests {
         ChangedNothing,
     }
 
+    /// What the first member is awaited to show after the Introduce, the answers it had settled before the Introduce being those an answer beyond them is told from.
+    enum AwaitedAfterTheIntroduce {
+        LookupRefreshed,
+        PeerSetUnreachable,
+        AnswerBeyond { settled_answers: usize },
+    }
+
     impl PeerPhase {
         /// What a member shows once it has applied the answer of a peer in this phase to its Introduce: a serving peer's refreshes the lookup, a stopping one's refusal sets the peer unreachable.
         fn introduce_applied(self) -> IntroduceApplied {
@@ -417,11 +424,17 @@ mod tests {
             crate::net::direct::tests::unrecorded_register(),
         );
         let introduction = message_to(FIRST_SEED, WITNESS_HANDLE);
-        let settled_answers_to_awaited_introduce = match introduce_applied {
-            IntroduceApplied::ChangedNothing => {
-                Some(settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await)
-            }
-            IntroduceApplied::LookupRefreshed | IntroduceApplied::PeerSetUnreachable => None,
+        let awaited_after_the_introduce = match introduce_applied {
+            IntroduceApplied::LookupRefreshed => AwaitedAfterTheIntroduce::LookupRefreshed,
+            IntroduceApplied::PeerSetUnreachable => AwaitedAfterTheIntroduce::PeerSetUnreachable,
+            IntroduceApplied::ChangedNothing => AwaitedAfterTheIntroduce::AnswerBeyond {
+                settled_answers: settled_direct_answers(
+                    &member,
+                    WITNESS_SEED,
+                    DirectContact::Introduce,
+                )
+                .await,
+            },
         };
         assert!(
             introducing
@@ -436,8 +449,8 @@ mod tests {
             _router: router,
         };
         peer.connections_after_first().await;
-        match introduce_applied {
-            IntroduceApplied::LookupRefreshed => {
+        match awaited_after_the_introduce {
+            AwaitedAfterTheIntroduce::LookupRefreshed => {
                 next_recorded_meeting(
                     &mut recorded,
                     LOOKUP_REPLACED,
@@ -447,7 +460,7 @@ mod tests {
                 .await
                 .or_fail_the_test();
             }
-            IntroduceApplied::PeerSetUnreachable => {
+            AwaitedAfterTheIntroduce::PeerSetUnreachable => {
                 status_within(
                     &member,
                     WITNESS_SEED,
@@ -458,12 +471,12 @@ mod tests {
                 .await
                 .or_fail_the_test();
             }
-            IntroduceApplied::ChangedNothing => {
+            AwaitedAfterTheIntroduce::AnswerBeyond { settled_answers } => {
                 direct_answer_after(
                     &member,
                     WITNESS_SEED,
                     DirectContact::Introduce,
-                    settled_answers_to_awaited_introduce.unwrap(),
+                    settled_answers,
                     DirectOutcome::Acknowledged,
                     INTRODUCE_ROUND_TRIP,
                 )
