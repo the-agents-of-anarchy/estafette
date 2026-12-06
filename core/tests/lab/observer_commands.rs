@@ -1,3 +1,4 @@
+use std::fmt;
 use std::fs::{self, File};
 use std::path::Path;
 use std::process::ExitStatus;
@@ -14,7 +15,8 @@ use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments};
 use crate::scratch_machine::Card;
 use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
 use crate::tail::{
-    PrintedAddr, PrintedPresence, Tail, columns_of_presence_of, presence_line_of, printed_presence,
+    PresenceLineRefusal, PrintedAddr, PrintedPresence, Tail, columns_of_presence_of,
+    presence_line_of, printed_presence,
 };
 use crate::timed_step::timed;
 
@@ -104,28 +106,72 @@ fn assert_presence_whole(line: &str, member: &DescribedMember) {
     );
 }
 
-/// Whether the presence line is well formed and holds the card, handle, public and attached flag given, the refusal naming what differs when it does not.
+/// The card, handle, public and attached flag of a presence, in the order a presence line prints them.
+type PresenceColumns = (String, String, String, bool);
+
+/// Why a presence line `tail` printed is not the presence of the member it should hold.
+#[derive(Debug, PartialEq, Eq)]
+enum PresenceFault {
+    /// The line is no well formed presence line.
+    Malformed(PresenceLineRefusal),
+    /// The line holds other values than the member's.
+    Differs {
+        printed: Box<PresenceColumns>,
+        expected: Box<PresenceColumns>,
+        line: String,
+    },
+}
+
+impl fmt::Display for PresenceFault {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed(refusal) => fmt::Display::fmt(refusal, formatter),
+            Self::Differs {
+                printed,
+                expected,
+                line,
+            } => write!(
+                formatter,
+                "the presence line holds (card, handle, public, attached) {printed:?} where the member's are {expected:?}: {line}"
+            ),
+        }
+    }
+}
+
+/// The values a presence line holds, owned.
+fn presence_columns(card: &str, handle: &str, public: &str, attached: bool) -> PresenceColumns {
+    (
+        card.to_owned(),
+        handle.to_owned(),
+        public.to_owned(),
+        attached,
+    )
+}
+
+/// Whether the presence line is well formed and holds the card, handle, public and attached flag given, the fault naming what differs when it does not.
 fn presence_fault(
     line: &str,
     card: &str,
     handle: &str,
     public: &str,
     attached: bool,
-) -> Result<(), String> {
-    let presence = printed_presence(line)?;
-    let printed = (
-        presence.card.as_str(),
-        presence.handle.as_str(),
-        presence.public.as_str(),
+) -> Result<(), PresenceFault> {
+    let presence = printed_presence(line).map_err(PresenceFault::Malformed)?;
+    let printed = presence_columns(
+        &presence.card,
+        &presence.handle,
+        &presence.public,
         presence.attached,
     );
-    let expected = (card, handle, public, attached);
+    let expected = presence_columns(card, handle, public, attached);
     if printed == expected {
         Ok(())
     } else {
-        Err(format!(
-            "the presence line holds (card, handle, public, attached) {printed:?} where the member's are {expected:?}: {line}"
-        ))
+        Err(PresenceFault::Differs {
+            printed: Box::new(printed),
+            expected: Box::new(expected),
+            line: line.to_owned(),
+        })
     }
 }
 
@@ -268,56 +314,78 @@ mod fixtures {
     fn assert_faults_printing(line: &str, printed: (&str, &str, &str, bool)) {
         let fault = presence_fault(line, CARD, HANDLE, PUBLIC, false).unwrap_err();
 
-        assert!(fault.contains(&format!("{printed:?} where")), "{fault}");
+        assert_eq!(
+            fault,
+            PresenceFault::Differs {
+                printed: Box::new(presence_columns(printed.0, printed.1, printed.2, printed.3)),
+                expected: Box::new(presence_columns(CARD, HANDLE, PUBLIC, false)),
+                line: line.to_owned(),
+            }
+        );
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_holding_the_members_card_handle_public_and_attached_has_no_fault()
-    {
+    fn lab_support_a_presence_line_holding_the_members_card_handle_public_and_attached_has_no_fault()
+     {
         let line = presence_line(CARD, HANDLE, PUBLIC, false);
 
         assert_eq!(presence_fault(&line, CARD, HANDLE, PUBLIC, false), Ok(()));
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_of_another_card_is_a_fault() {
+    fn lab_support_a_presence_line_of_another_card_is_a_fault() {
         let other = "babababababababababababababababababababababababababababababababa";
         let line = presence_line(other, HANDLE, PUBLIC, false);
 
         assert_faults_printing(&line, (other, HANDLE, PUBLIC, false));
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_of_another_handle_is_a_fault() {
+    fn lab_support_a_presence_line_of_another_handle_is_a_fault() {
         let line = presence_line(CARD, "bob7", PUBLIC, false);
 
         assert_faults_printing(&line, (CARD, "bob7", PUBLIC, false));
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_of_another_public_is_a_fault() {
+    fn lab_support_a_presence_line_of_another_public_is_a_fault() {
         let line = presence_line(CARD, HANDLE, "{}", false);
 
         assert_faults_printing(&line, (CARD, HANDLE, "{}", false));
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_presence_line_with_the_other_attached_flag_is_a_fault() {
+    fn lab_support_a_presence_line_with_the_other_attached_flag_is_a_fault() {
         let line = presence_line(CARD, HANDLE, PUBLIC, true);
 
         assert_faults_printing(&line, (CARD, HANDLE, PUBLIC, true));
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_line_that_is_no_presence_line_is_a_fault() {
-        let fault = presence_fault("presence\t1\tabab", CARD, HANDLE, PUBLIC, false).unwrap_err();
+    fn lab_support_a_line_that_is_no_presence_line_is_a_fault() {
+        let line = "presence\t1\tabab";
 
-        assert!(fault.contains("10 columns"), "{fault}");
+        let fault = presence_fault(line, CARD, HANDLE, PUBLIC, false).unwrap_err();
+
+        assert_eq!(
+            fault,
+            PresenceFault::Malformed(PresenceLineRefusal::WrongColumnCount {
+                columns: 3,
+                line: line.to_owned(),
+            })
+        );
     }
 
+    /// Proves a fixture of observability decision 3.
     #[test]
-    fn observability_decision_3_a_standard_output_line_naming_the_trace_directory_or_the_announcement_is_found()
-     {
+    fn lab_support_a_standard_output_line_naming_the_trace_directory_or_the_announcement_is_found()
+    {
         let text = format!(
             "presence\t1\n{TRACE_ANNOUNCEMENT_START} a and b\ninfrastructure\t/d/estafette/traces/x\n"
         );
@@ -331,9 +399,9 @@ mod fixtures {
         );
     }
 
+    /// Proves a fixture of observability decision 3.
     #[test]
-    fn observability_decision_3_a_correct_host_line_with_the_letters_of_trace_in_a_column_is_not_found()
-     {
+    fn lab_support_a_correct_host_line_with_the_letters_of_trace_in_a_column_is_not_found() {
         let line = "infrastructure\t1\thost\thttps://traceroute.example/\t{}\t7";
 
         assert_eq!(
@@ -342,24 +410,27 @@ mod fixtures {
         );
     }
 
+    /// Proves a fixture of observability decision 3.
     #[test]
-    fn observability_decision_3_a_standard_error_line_with_the_word_trace_is_found() {
+    fn lab_support_a_standard_error_line_with_the_word_trace_is_found() {
         assert_eq!(
             lines_naming_any("first\nwriting the debug trace: a\n", &[TRACE_WORD]),
             vec!["writing the debug trace: a"]
         );
     }
 
+    /// Proves a fixture of spec 3.13.
     #[test]
-    fn spec_3_13_a_text_naming_none_of_the_markers_yields_no_line() {
+    fn lab_support_a_text_naming_none_of_the_markers_yields_no_line() {
         assert_eq!(
             lines_naming_any("presence\t1\nthe tail ended\n", &[TRACE_WORD]),
             Vec::<&str>::new()
         );
     }
 
+    /// Proves a fixture of observability decision 3.
     #[test]
-    fn observability_decision_3_a_trace_directory_that_stands_is_a_fault_naming_it() {
+    fn lab_support_a_trace_directory_that_stands_is_a_fault_naming_it() {
         let directory =
             fresh_directory_of_this_process_in(&std::env::temp_dir(), "trace-fixture").unwrap();
 
@@ -368,8 +439,9 @@ mod fixtures {
         assert!(fault.contains(&directory.display().to_string()), "{fault}");
     }
 
+    /// Proves a fixture of observability decision 3.
     #[test]
-    fn observability_decision_3_a_trace_directory_that_does_not_stand_is_no_fault() {
+    fn lab_support_a_trace_directory_that_does_not_stand_is_no_fault() {
         let held =
             fresh_directory_of_this_process_in(&std::env::temp_dir(), "trace-fixture").unwrap();
 
