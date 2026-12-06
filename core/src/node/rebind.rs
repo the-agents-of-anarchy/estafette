@@ -477,7 +477,7 @@ mod tests {
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
         SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
         closed_within_the_documented_latency, counters_snapshot_one_interval_on,
-        deadline_of_the_gossip_join_timeout, test_salt, was_taken_at,
+        deadline_of_the_gossip_join_timeout, field, test_salt, was_taken_at,
     };
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer};
     use crate::net::endpoint::tests::{
@@ -2058,12 +2058,9 @@ mod tests {
             .map(|(_name, fields)| fields)
             .collect();
         assert_eq!(replaced.len(), 1, "{between_the_snapshots:?}");
+        assert_eq!(field(replaced[0], "peer"), Some(&short_peer_id(PEER_SEED)));
         assert_eq!(
-            value_of_field(replaced[0], "peer"),
-            Some(&short_peer_id(PEER_SEED))
-        );
-        assert_eq!(
-            value_of_field(replaced[0], "relay"),
+            field(replaced[0], "relay"),
             Some(&serde_json::Value::from(false))
         );
         drop(scratch);
@@ -2111,14 +2108,6 @@ mod tests {
 
     /// The longest the member takes to ask to join the members once its handed clock reads the member join wait past its rebind's join, which the runtime's timer would never reach on a clock an hour ahead.
     const MEMBER_JOIN_ASKED_ONCE_THE_CLOCK_READS_IT_WITHIN: Duration = Duration::from_secs(5);
-    /// The value the event's fields hold under the key, if any.
-    fn value_of_field<'a>(fields: &'a EventFields, key: &str) -> Option<&'a serde_json::Value> {
-        fields
-            .iter()
-            .find(|(field, _value)| *field == key)
-            .map(|(_field, value)| value)
-    }
-
     /// Whether the event's fields name the peer of the test.
     fn event_names_the_peer(fields: &EventFields) -> bool {
         fields.contains(&(PEER, short_peer_id(PEER_SEED)))
