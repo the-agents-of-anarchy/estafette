@@ -985,8 +985,8 @@ mod tests {
     };
     use crate::net::direct::{ClientTimeouts, DirectClient};
     use crate::net::endpoint::tests::{
-        ROUTER_SHUTDOWN_FAILED_EVENT, ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE,
-        assert_ended_at_the_shutdown_bound, router_whose_shutdown_never_ends,
+        ROUTER_SHUTDOWN_FAILED_EVENT, assert_ended_at_the_shutdown_bound,
+        router_shutdown_left_at_its_bound_line, router_whose_shutdown_never_ends,
     };
     use crate::net::endpoint::{NodeEndpoint, SHUTDOWN_BOUND};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
@@ -2770,7 +2770,7 @@ mod tests {
             vec![(
                 ROUTER_SHUTDOWN_FAILED_EVENT,
                 Vec::new(),
-                Some(ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND_LINE.to_owned())
+                Some(router_shutdown_left_at_its_bound_line())
             )]
         );
     }
