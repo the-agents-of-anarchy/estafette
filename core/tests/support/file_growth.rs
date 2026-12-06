@@ -290,26 +290,37 @@ mod tests {
     /// The number of the clock reading that comes after the bound once the second look has found.
     const READING_AFTER_THE_FIND: usize = 3;
 
-    /// What a wait finds whose first look finds nothing, whose one notice wakes it, and whose second look finds, none when it ran out, the clock reading past the bound at the reading numbered and at no other.
-    fn found_with_the_clock_past_the_bound_at(late_reading: usize) -> Option<u8> {
+    /// A watch with one notice waiting to be read, and the notifier that keeps its watcher from ending.
+    fn watch_with_one_notice_waiting() -> (GrowthWatch, mpsc::Sender<Notice>) {
         let (notifier, notices) = mpsc::channel::<Notice>();
-        notifier.send(Ok(Event::new(EventKind::Any))).ok()?;
-        let mut watch = GrowthWatch {
-            watcher: notify::recommended_watcher(|_notice: Notice| {}).ok()?,
+        notifier.send(Ok(Event::new(EventKind::Any))).unwrap();
+        let watch = GrowthWatch {
+            watcher: notify::recommended_watcher(|_notice: Notice| {}).unwrap(),
             notices,
             watched_files: BTreeSet::new(),
         };
+        (watch, notifier)
+    }
+
+    /// A clock whose readings stand at its start but for the one numbered, which stands past the wait's bound.
+    fn clock_past_the_bound_at(late_reading: usize) -> impl FnMut() -> Instant {
         let started = Instant::now();
-        let past_the_bound = started.checked_add(WITHIN.saturating_mul(2))?;
+        let past_the_bound = started.checked_add(WITHIN.saturating_mul(2)).unwrap();
         let mut readings = std::iter::repeat_n(started, late_reading)
             .chain(std::iter::once(past_the_bound))
             .chain(std::iter::repeat(started));
+        move || readings.next().unwrap_or(started)
+    }
+
+    /// How a wait ends whose first look finds nothing, whose one notice wakes it, and whose second look finds, the clock reading past the bound at the reading numbered and at no other.
+    fn wait_with_the_clock_past_the_bound_at(late_reading: usize) -> Result<u8, WaitEnded> {
+        let (mut watch, _notifier) = watch_with_one_notice_waiting();
         let mut looked_before = false;
 
         first_found_as_files_grow(
             &mut watch,
             WITHIN,
-            || readings.next().unwrap_or(started),
+            clock_past_the_bound_at(late_reading),
             || {},
             |_watch| {
                 let found = looked_before.then_some(FOUND);
@@ -317,32 +328,31 @@ mod tests {
                 found
             },
         )
-        .ok()
     }
 
     #[test]
     fn observability_decision_14_a_value_found_within_the_bound_after_a_notice_is_the_wait_result()
     {
-        assert_eq!(
-            found_with_the_clock_past_the_bound_at(usize::MAX),
-            Some(FOUND)
-        );
+        assert!(matches!(
+            wait_with_the_clock_past_the_bound_at(usize::MAX),
+            Ok(FOUND)
+        ));
     }
 
     #[test]
     fn observability_decision_14_a_value_found_after_the_bound_ran_out_is_no_result() {
-        assert_eq!(
-            found_with_the_clock_past_the_bound_at(READING_AFTER_THE_FIND),
-            None
-        );
+        assert!(matches!(
+            wait_with_the_clock_past_the_bound_at(READING_AFTER_THE_FIND),
+            Err(WaitEnded::RanOut)
+        ));
     }
 
     #[test]
     fn observability_decision_14_a_notice_that_wakes_the_wait_after_the_bound_ran_out_ends_it() {
-        assert_eq!(
-            found_with_the_clock_past_the_bound_at(READING_AFTER_THE_NOTICE),
-            None
-        );
+        assert!(matches!(
+            wait_with_the_clock_past_the_bound_at(READING_AFTER_THE_NOTICE),
+            Err(WaitEnded::RanOut)
+        ));
     }
 
     #[test]
@@ -418,18 +428,23 @@ mod tests {
         }
     }
 
-    /// How the watcher's ending is worded for a wait whose watcher sent the notice, or only went away when there is none.
-    fn watcher_ending_worded_after(notice: Option<Notice>) -> Option<String> {
+    /// A watch whose watcher sent the notice, when there is one, and then went away.
+    fn watch_whose_watcher_sent(notice: Option<Notice>) -> GrowthWatch {
         let (notifier, notices) = mpsc::channel::<Notice>();
         if let Some(notice) = notice {
-            notifier.send(notice).ok()?;
+            notifier.send(notice).unwrap();
         }
         drop(notifier);
-        let mut watch = GrowthWatch {
-            watcher: notify::recommended_watcher(|_notice: Notice| {}).ok()?,
+        GrowthWatch {
+            watcher: notify::recommended_watcher(|_notice: Notice| {}).unwrap(),
             notices,
             watched_files: BTreeSet::new(),
-        };
+        }
+    }
+
+    /// How the watcher's ending is worded for a wait whose watcher sent the notice, or only went away when there is none.
+    fn watcher_ending_worded_after(notice: Option<Notice>) -> Option<String> {
+        let mut watch = watch_whose_watcher_sent(notice);
 
         match first_found_as_files_grow(
             &mut watch,
