@@ -5515,15 +5515,19 @@ pub(super) mod tests {
             entry_held_now(member, seed).filter(|peer| condition(peer))
         })
         .await
-        .map_err(|_missed| {
-            WaitMissed::new(
-                &format!(
-                    "{awaited}, the entry held being {:?},",
-                    entry_held_now(member, seed)
-                ),
-                within,
-            )
-        })
+        .map_err(|_missed| entry_wait_missed(awaited, &entry_held_now(member, seed), within))
+    }
+
+    /// The miss of a wait for a card's entry, naming what was awaited, the entry the member held instead and the bound.
+    pub(in crate::node) fn entry_wait_missed(
+        awaited: &str,
+        entry_held: &impl std::fmt::Debug,
+        within: Duration,
+    ) -> WaitMissed {
+        WaitMissed::new(
+            &format!("{awaited}, the entry held being {entry_held:?},"),
+            within,
+        )
     }
 
     /// The member's entry for the card of the seed as it stands, or none when the member holds none.

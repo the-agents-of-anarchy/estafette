@@ -496,9 +496,10 @@ mod tests {
         Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_WAIT, PEER,
         PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SEQ,
         SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, bind, card, config_with_hosts,
-        entry_meeting_within, frozen_clock, idle_presence_loop, joined_and_asked_for_presence,
-        keys, lookup_entry, presence_from, presence_request_by, relay_url, short_peer_id,
-        spawn_member, start_members, start_members_reaching, status_within, unreachable_about,
+        entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop,
+        joined_and_asked_for_presence, keys, lookup_entry, presence_from, presence_request_by,
+        relay_url, short_peer_id, spawn_member, start_members, start_members_reaching,
+        status_within, unreachable_about,
     };
     use crate::payload::ZERO_MAC;
     use crate::peers::Status;
@@ -873,11 +874,9 @@ mod tests {
         .await;
         match found {
             Ok(entry) => Ok(entry),
-            Err(_missed) => Err(WaitMissed::new(
-                &format!(
-                    "{awaited}, the entry held being {:?},",
-                    lookup_entry(&member.node.client.endpoint(), seed).await
-                ),
+            Err(_missed) => Err(entry_wait_missed(
+                awaited,
+                &lookup_entry(&member.node.client.endpoint(), seed).await,
                 within,
             )),
         }
