@@ -41,7 +41,6 @@ impl NamedEntry {
 }
 
 /// The word the events file gives a peer's status, which only a status can make.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusWord(&'static str);
 
 impl StatusWord {
@@ -52,7 +51,6 @@ impl StatusWord {
 }
 
 /// The word the events file gives a table cause, which only a cause can make.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CauseWord(&'static str);
 
 impl CauseWord {
