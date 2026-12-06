@@ -25,6 +25,8 @@ mod member_events;
 mod node_start;
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
+#[path = "common/since_every_frame.rs"]
+mod since_every_frame;
 #[cfg(test)]
 #[path = "support/trace_files.rs"]
 mod trace_files;
@@ -35,6 +37,7 @@ use bounded_command::{
 use common::this_process_directory;
 use member_events::{COUNTERS_EVENT, MemberEvents};
 use node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
+use since_every_frame::SPEC_SINCE_EVERY_FRAME;
 
 const SHORT_SCRATCH_PARENT: &str = "/tmp";
 const SCRATCH_PREFIX: &str = "estafette-binary-observer";
@@ -534,8 +537,6 @@ fn binary_doctor_interrupted_by_sigint_ends_at_once_by_that_signal_of_spec_3_13(
 const CLIENT_CONNECTED_EVENT: &str = "inbox.client_connected";
 /// The event the server records when a card is claimed (spec/observability.md decision 9).
 const CLAIMED_EVENT: &str = "process.claimed";
-/// The first line an inbox client writes to read every frame from the first (spec 3.11).
-const SPEC_SINCE_EVERY_FRAME: &str = "{\"since\": 0}\n";
 /// How long the server may take to bind its inbox socket once it starts.
 const INBOX_SOCKET_BOUND_WITHIN: Duration = Duration::from_secs(10);
 /// How long a server with no card claimed may take to end once its standard input ends.

@@ -53,6 +53,9 @@ mod scratch_machine;
 #[path = "one_machine/scripted_node.rs"]
 mod scripted_node;
 #[cfg(test)]
+#[path = "common/since_every_frame.rs"]
+mod since_every_frame;
+#[cfg(test)]
 #[path = "support/spec_bounds.rs"]
 mod spec_bounds;
 #[cfg(test)]
@@ -2556,9 +2559,10 @@ mod observability_decision_6_on_one_machine {
 
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, online};
-    use crate::member::{LOOPBACK, SPEC_SINCE_EVERY_FRAME};
+    use crate::member::LOOPBACK;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::scripted_node::ScriptedNode;
+    use crate::since_every_frame::SPEC_SINCE_EVERY_FRAME;
 
     /// The macs of the Presences the host's topic received, each as its bytes.
     fn macs_of_presences_received_by(host: &ScriptedNode) -> BTreeSet<[u8; MAC_LEN]> {
@@ -3181,8 +3185,9 @@ mod observability_decision_9_on_one_machine {
 
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork};
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
-    use crate::member::{Member, SPEC_SINCE_EVERY_FRAME};
+    use crate::member::Member;
     use crate::scratch_machine::KeptFilesPolicy;
+    use crate::since_every_frame::SPEC_SINCE_EVERY_FRAME;
     use estafette_trace_reader::{TraceLine, events_lines_in};
 
     /// The body amy sends bob before bob's inbox client attaches.
