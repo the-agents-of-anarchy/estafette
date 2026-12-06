@@ -475,7 +475,7 @@ fn start_trace(
     }
 }
 
-/// Sets the panic hook that records each panic's source location, never its message, before the panic goes on to the hook it replaced.
+/// Sets the panic hook that records each panic's source location, never its message, flushes and drains the trace and reports each stop that left it unfinished on standard error, then goes on to the hook it replaced.
 fn record_panic_locations(trace: Arc<Trace>, standard_error: RunRecord) {
     let replaced = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
