@@ -976,7 +976,7 @@ mod tests {
 
     use super::*;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
-    use crate::clock::{MonotonicTime, RuntimeClock, later_by};
+    use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
@@ -993,9 +993,8 @@ mod tests {
     use crate::sidecar;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, LOOPBACK_ANY_PORT,
-        OrFailTheTest, RecordedEvent, answered_within, found_within, record_dropping_every_event,
-        recorded_events, wall_clock_ms,
+        LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, answered_within, found_within,
+        record_dropping_every_event, recorded_events, wall_clock_ms,
     };
     use crate::trace::Clock;
 
@@ -1087,21 +1086,23 @@ mod tests {
                 .move_forward(deadline.saturating_duration_since(self.standing.now()));
         }
 
-        /// Drives the clock through every wait the two inits make on it, never ending: each of the loser's claim pauses, then the winner's join timeout, each by name.
+        /// Drives the clock through every wait the two inits make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout.
         async fn moved_through_the_waits_of_the_two_inits(&self) -> Infallible {
-            for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
-                let pause_ends_at = later_by(self.standing.now(), BUILT_LOCK_RETRY_INTERVAL);
-                self.standing
-                    .asked_to_wake("a claim's pause between lock tries", pause_ends_at)
-                    .await;
-                self.standing.move_forward(BUILT_LOCK_RETRY_INTERVAL);
-            }
+            self.standing.moved_through_the_claim_pauses().await;
             self.moved_to_the_wake_asked_a_span_past_a_reading(
                 "the winner's join timeout",
                 SPEC_JOIN_TIMEOUT,
             )
             .await;
-            std::future::pending().await
+            let deadlines_through_the_join_timeout = self.standing.asked_deadlines();
+            self.asks
+                .subscribe()
+                .wait_for(|()| {
+                    self.standing.asked_deadlines() != deadlines_through_the_join_timeout
+                })
+                .await
+                .expect("the clock holds the sender of its asks");
+            panic!("a wake was asked of the clock after the winner's join timeout")
         }
     }
 
@@ -2502,15 +2503,20 @@ mod tests {
         first.initialize().await;
         second.initialize().await;
 
-        let (first_answer, second_answer) = tokio::select! {
-            answers = async {
-                tokio::join!(
-                    first.envelope("init", json!({ "card": "amy-card" })),
-                    second.envelope("init", json!({ "card": "amy-card" })),
-                )
-            } => answers,
-            never = clock.moved_through_the_waits_of_the_two_inits() => match never {},
-        };
+        let (first_answer, second_answer) =
+            answered_within(RESPONSE_WAIT, "answers of the two inits", async {
+                tokio::select! {
+                    answers = async {
+                        tokio::join!(
+                            first.envelope("init", json!({ "card": "amy-card" })),
+                            second.envelope("init", json!({ "card": "amy-card" })),
+                        )
+                    } => answers,
+                    never = clock.moved_through_the_waits_of_the_two_inits() => match never {},
+                }
+            })
+            .await
+            .or_fail_the_test();
 
         let mut outcomes = [&first_answer, &second_answer]
             .map(|answer| {

@@ -440,9 +440,8 @@ mod tests {
     use crate::sidecar::{SEED_BYTES, create_card};
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest,
-        PROBE_NONCE, RecordedEvent, TOPIC_JOINED, next_recorded_among, record_dropping_every_event,
-        recorded_events, secret_key, wall_clock_ms,
+        OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, next_recorded_among,
+        record_dropping_every_event, recorded_events, secret_key, wall_clock_ms,
     };
     use crate::wire::Nonce;
 
@@ -941,7 +940,7 @@ mod tests {
         effects.report = record;
 
         let ((status, lines), ()) = tokio::join!(lab.diagnose_with(effects, probe_relay), async {
-            moved_through_the_claim_pauses(&clock).await;
+            clock.moved_through_the_claim_pauses().await;
             moved_past_the_observer_wait(&clock, &mut recorded).await;
         });
         drop(lab);
@@ -952,17 +951,7 @@ mod tests {
 
     /// The deadline the doctor gives each relay's answer as built, which spec:450 leaves to the implementer.
     const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
-    const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
     const OBSERVER_WAIT_WAITER: &str = "the doctor's observer wait";
-
-    /// Moves the clock by one pause each time a claim has asked it to wake it a pause past its reading, through every pause of the lock retry window.
-    async fn moved_through_the_claim_pauses(clock: &StandingClock) {
-        for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
-            clock
-                .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
-                .await;
-        }
-    }
 
     /// Moves the clock by the observer wait once the doctor's observer has joined the topic and listed its first peer, so the wait ends with the peer counted.
     async fn moved_past_the_observer_wait(
