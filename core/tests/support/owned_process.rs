@@ -145,11 +145,7 @@ impl OwnedProcess {
         let child = self.child.take().expect(EXIT_TAKEN);
         let reaped = reaped_within_ending_by(child, within, end_child);
         if let Err(failure) = &reaped {
-            let failed = FailedEnd {
-                label: self.label.clone(),
-                process_id: self.process_id,
-            };
-            self.end_marks.mark(failed, failure);
+            self.marked_failed_end(failure);
         }
         reaped
     }
@@ -181,12 +177,17 @@ impl OwnedProcess {
             return;
         };
         if let Err(failure) = kill_then_wait(child) {
-            let failed = FailedEnd {
-                label: self.label.clone(),
-                process_id: self.process_id,
-            };
-            self.end_marks.mark(failed, &failure);
+            self.marked_failed_end(&failure);
         }
+    }
+
+    /// Holds the failed end of this process, writes it to standard error and marks it by the end marks under the process's label.
+    fn marked_failed_end(&self, failure: &io::Error) {
+        let failed = FailedEnd {
+            label: self.label.clone(),
+            process_id: self.process_id,
+        };
+        self.end_marks.mark(failed, failure);
     }
 }
 
