@@ -295,12 +295,12 @@ why     Session crons die and recurring ones expire in seven days; an 8-hour dor
 ground  owner ruling 2026-10-23
 
 ### agent-messaging
-when    sending to an agent or receiving a teammate's agent notification
-do      address an agent by its name from `ListAgents`, read in the sending turn; relay a teammate's background agent's notification to the teammate by SendMessage
-never   address an agent by a six-hex ref or a name read earlier
-why     Names change on rename; a bare ref is refused.
-ground  owner ruling 2026-10-23
-except  an agent launched without a name, addressed by the id its launch returned
+when    messaging a peer session or an agent, or receiving a teammate's agent notification
+do      claim your card by estafette `init` each session; reach peers over estafette, else by SendMessage; tell sessions on your account your login, and any big agent wave beforehand; name an agent as `ListAgents` gives it that turn; relay a teammate's agent's notification to it
+never   a six-hex ref; a name read earlier; a subagent on the lead's card
+why     Names change; bare refs fail; claims end with sessions.
+ground  owner rulings 2026-10-23, 2026-12-22 and 2026-12-23
+except  unnamed agents, addressed by launch id
 
 ### subagent-binding
 when    dispatching any agent, or receiving its first message
@@ -349,7 +349,7 @@ when    choosing the next act while any unit is open, a unit being open from its
 do      take startable steps in order of distance to merge: integrate a passed unit; route a verdict or report that has arrived; continue a fix round; launch the reviews of a reported unit; only then start a new unit; start a new unit only when every open unit has an agent working on it or waits on a wake the lead set, and the usage window carries the new unit's first attempt and its check to their reports; route each open unit's next step inside its agents' cache TTL (the span an idle cache survives); start an integrator's or an acceptance gate pair when no other gate is due beside it, or name to it the gate that may overlap and order a test that fails on a time bound rerun alone; journal at each launch the number of open units and the cold-start dollars the launch causes
 never   a new implementer while an open unit waits on the lead; a unit left past its agents' cache TTL without a journaled reason and its cost; a cap by number before a measurement supplies one
 why     A unit took about 2.6 implementer attempts and 2.6 review pairs to merge (62 units counted 2026-11-12); a round resumed past the cache TTL pays the agent's whole context again (2.4 to 3.2 dollars of each 4.4 to 4.9 dollar review on 2026-11-12); tests failed under load when gates ran together.
-ground  owner word 2026-11-13 ("refine the WIP directive."; "figure things out, will you?"); text by the lead; for this project it replaces the dev-cycle rule to launch in one turn every unit whose dependencies are integrated
+ground  owner word 2026-11-13 ("refine the WIP directive."; "figure things out, will you?"); text by the lead
 except  a unit blocked on what no agent can do now (a window reset, a lab run, an act only the owner can perform) does not hold back a new unit
 
 ### no-round-counts-to-agents
