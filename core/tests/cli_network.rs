@@ -254,63 +254,127 @@ mod network_commands {
         assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
     }
 
-    const LINE_AS_AN_ARGUMENT_REFUSAL: &str = "error: an argument holds a setup line, which makes whoever reads it the host: put it in ESTAFETTE_HOST_SETUP on the machine that runs `estafette run-prepared-host <bind IP>`, never on a command line";
+    const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
     const LINE_PART_SEARCHED_FOR: usize = 16;
 
-    fn holds_no_part_of_the_line(text: &str, line: &str) -> bool {
-        let past_the_prefix = line.strip_prefix(SETUP_LINE_PREFIX).unwrap();
-        past_the_prefix
-            .as_bytes()
-            .windows(LINE_PART_SEARCHED_FOR)
-            .all(|part| !text.contains(std::str::from_utf8(part).unwrap()))
+    struct PreparedLine {
+        machine: Machine,
+        line: String,
+        invitation: String,
     }
 
-    fn assert_the_line_given_as_an_argument_is_refused_unprinted(
-        test_name: &str,
-        command: &[&str],
-    ) {
-        let machine = Machine::fresh(test_name);
-        stdout_of(&machine.run(&["network", "create", NETWORK]));
-        let printed =
-            stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
-        let line = printed.trim_end();
+    impl PreparedLine {
+        fn on_a_fresh_machine(test_name: &str) -> Self {
+            let machine = Machine::fresh(test_name);
+            stdout_of(&machine.run(&["network", "create", NETWORK]));
+            let printed =
+                stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
+            let invitation = stdout_of(&machine.run(&["network", "show-invitation", NETWORK]));
+            Self {
+                machine,
+                line: printed.trim_end().to_owned(),
+                invitation: invitation.trim_end().to_owned(),
+            }
+        }
 
-        let refused = machine.run(&[command, &[line]].concat());
+        fn hexadecimal(&self) -> &str {
+            self.line.strip_prefix(SETUP_LINE_PREFIX).unwrap()
+        }
 
-        assert_eq!(refused.status.code(), Some(2), "{command:?}");
-        assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
-        let standard_error = String::from_utf8(refused.stderr).unwrap();
-        assert!(
-            holds_no_part_of_the_line(&standard_error, line),
-            "{command:?}: {standard_error}"
-        );
-        assert_eq!(
-            standard_error.lines().next(),
-            Some(LINE_AS_AN_ARGUMENT_REFUSAL)
-        );
+        fn standard_error_of_the_refusal(&self, arguments: &[&str]) -> String {
+            let refused = self.machine.run(arguments);
+            assert_eq!(refused.status.code(), Some(2), "{arguments:?}");
+            assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+            let standard_error = String::from_utf8(refused.stderr).unwrap();
+            for secret in [self.hexadecimal(), &self.invitation] {
+                assert!(
+                    secret
+                        .as_bytes()
+                        .windows(LINE_PART_SEARCHED_FOR)
+                        .skip(SETUP_LINE_PREFIX.len())
+                        .all(|part| !standard_error.contains(std::str::from_utf8(part).unwrap())),
+                    "{arguments:?}: {standard_error}"
+                );
+            }
+            assert!(
+                standard_error.contains(ARGUMENT_NOT_SHOWN),
+                "{arguments:?}: {standard_error}"
+            );
+            standard_error
+        }
     }
 
     #[test]
     fn host_from_one_line_decision_3_the_line_given_to_run_prepared_host_as_an_argument_is_not_printed()
      {
-        assert_the_line_given_as_an_argument_is_refused_unprinted(
-            "line-to-run-prepared-host",
-            &["run-prepared-host"],
-        );
+        let prepared = PreparedLine::on_a_fresh_machine("line-to-run-prepared-host");
+
+        prepared.standard_error_of_the_refusal(&["run-prepared-host", &prepared.line]);
     }
 
     #[test]
     fn host_from_one_line_decision_3_the_line_given_to_mcp_as_an_argument_is_not_printed() {
-        assert_the_line_given_as_an_argument_is_refused_unprinted("line-to-mcp", &["mcp"]);
+        let prepared = PreparedLine::on_a_fresh_machine("line-to-mcp");
+
+        prepared.standard_error_of_the_refusal(&["mcp", &prepared.line]);
     }
 
     #[test]
     fn host_from_one_line_decision_3_the_line_given_to_network_join_as_an_argument_is_not_printed()
     {
-        assert_the_line_given_as_an_argument_is_refused_unprinted(
-            "line-to-network-join",
-            &["network", "join"],
+        let prepared = PreparedLine::on_a_fresh_machine("line-to-network-join");
+
+        let standard_error =
+            prepared.standard_error_of_the_refusal(&["network", "join", &prepared.line]);
+
+        assert_eq!(
+            standard_error,
+            format!(
+                "error: invalid value '{ARGUMENT_NOT_SHOWN}' for '<INVITATION>': the text must start with `estafette-invite-1:`\n\nFor more information, try '--help'.\n"
+            )
         );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_3_no_argument_that_holds_a_secret_is_repeated_wherever_the_secret_stands_in_it()
+     {
+        let prepared = PreparedLine::on_a_fresh_machine("line-in-an-argument");
+        let line = prepared.line.as_str();
+        let hexadecimal = prepared.hexadecimal();
+        let (first_half, second_half) = line.split_at(line.len() / 2);
+        let behind_the_variable = format!("ESTAFETTE_HOST_SETUP={line}");
+        let behind_an_option = format!("--behind-proxy={line}");
+        let an_unknown_option = format!("--{hexadecimal}");
+        let cut = line.split_at(line.len() / 3).0;
+        let in_quotes = format!("'{line}'");
+        let behind_an_escape = format!("\u{1b}[0m{hexadecimal}");
+        let cases: [&[&str]; 10] = [
+            &["run-prepared-host", "127.0.0.1", &behind_the_variable],
+            &["run-prepared-host", "127.0.0.1", &behind_an_option],
+            &["run-prepared-host", hexadecimal],
+            &["network", "join", cut],
+            &["network", "join", first_half, second_half],
+            &["mcp", "acme", &in_quotes],
+            &["mcp", &an_unknown_option],
+            &[line],
+            &["network", "create", &prepared.invitation],
+            &["network", "join", &behind_an_escape],
+        ];
+
+        for arguments in cases {
+            prepared.standard_error_of_the_refusal(arguments);
+        }
+    }
+
+    #[test]
+    fn host_from_one_line_decision_3_a_command_that_is_right_is_not_refused_for_a_word_in_it() {
+        let prepared = PreparedLine::on_a_fresh_machine("line-in-a-body");
+
+        let sent = prepared
+            .machine
+            .run(&["test-send", NETWORK, "nobody", &prepared.line]);
+
+        assert_eq!(sent.status.code(), Some(1), "{sent:?}");
     }
 
     fn files_beneath(directory: &Path) -> Vec<PathBuf> {
@@ -365,6 +429,8 @@ mod network_commands {
      {
         let machine = Machine::fresh("prepare-host-unprinted");
         stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let other = host_address(7, "https://other.example/");
+        stdout_of(&machine.run(&["network", "add-host", NETWORK, &host_line(&other)]));
         let before = fs::read(machine.config_file(NETWORK)).unwrap();
 
         let unprinted = machine.run_with_standard_output_closed(&[

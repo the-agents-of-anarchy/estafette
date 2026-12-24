@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
 use std::net::IpAddr;
@@ -54,20 +54,6 @@ pub enum PreparedHostCommand {
         #[command(flatten)]
         debug: DebugArgs,
     },
-}
-
-/// Whether the argument of a command line holds a setup line, or the start of one.
-#[must_use]
-pub fn holds_a_setup_line(argument: &OsStr) -> bool {
-    argument.to_string_lossy().contains(SETUP_LINE_PREFIX)
-}
-
-/// What the command line says of an argument that holds a setup line, never repeating it.
-#[must_use]
-pub fn refusal_of_a_setup_line_argument() -> String {
-    format!(
-        "an argument holds a setup line, which makes whoever reads it the host: put it in {HOST_SETUP_VARIABLE} on the machine that runs `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, never on a command line"
-    )
 }
 
 /// The long help of the run-prepared-host command.
