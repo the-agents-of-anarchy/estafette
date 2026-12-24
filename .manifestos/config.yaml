@@ -57,6 +57,9 @@ you:
     - name: ontology
       purpose: peer society terms
       source: skill peers:ontology
+    - name: transport-estafette
+      purpose: reaching peers over estafette
+      source: skill transport-estafette:transport
   blocks:
     identity:
       file: .manifestos/identity.md
