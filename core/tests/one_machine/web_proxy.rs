@@ -1,4 +1,5 @@
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use data_encoding::BASE64;
@@ -23,6 +24,8 @@ const TUNNEL_OPENED: &str = "HTTP/1.1 200 OK\r\n\r\n";
 /// The answer to a request that gives no password, or another.
 const PASSWORD_WANTED: &str =
     "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n";
+/// The answer to every request while the proxy opens no tunnel.
+const NO_TUNNEL_OPENED: &str = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
 /// The longest request head the proxy reads.
 const LONGEST_REQUEST_HEAD: u64 = 16_384;
 
@@ -36,6 +39,7 @@ pub struct ProxyAuthority {
 pub struct WebProxy {
     address: SocketAddr,
     tunnels: Arc<Mutex<Vec<String>>>,
+    opens_tunnels: Arc<AtomicBool>,
     _runtime: DrivenRuntime,
 }
 
@@ -73,9 +77,15 @@ impl WebProxy {
         let address = listener.local_addr().unwrap();
         let tunnels = Arc::new(Mutex::new(Vec::new()));
         let tunnels_noted = Arc::clone(&tunnels);
+        let opens_tunnels = Arc::new(AtomicBool::new(true));
+        let opens_tunnels_now = Arc::clone(&opens_tunnels);
         let acceptor = authority.acceptor.clone();
         runtime.handle().spawn(async move {
-            while let Ok((client, _from)) = listener.accept().await {
+            while let Ok((mut client, _from)) = listener.accept().await {
+                if !opens_tunnels_now.load(Ordering::SeqCst) {
+                    drop(client.write_all(NO_TUNNEL_OPENED.as_bytes()).await);
+                    continue;
+                }
                 tokio::spawn(serve(
                     client,
                     server,
@@ -87,8 +97,14 @@ impl WebProxy {
         Self {
             address,
             tunnels,
+            opens_tunnels,
             _runtime: runtime,
         }
+    }
+
+    /// Has the proxy open tunnels from now on, or none, each one open staying open.
+    pub fn open_tunnels(&self, opens: bool) {
+        self.opens_tunnels.store(opens, Ordering::SeqCst);
     }
 
     /// The proxy's address as an environment names it, its user name and password in it.

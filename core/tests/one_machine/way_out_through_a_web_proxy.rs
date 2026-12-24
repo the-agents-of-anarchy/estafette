@@ -1,11 +1,14 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::process::Output;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::{EndpointAddr, RelayUrl, TransportAddr};
-use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+use estafette_trace_reader::TraceLine;
+use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
+use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
 use serde_json::json;
 
 use crate::driven_runtime::DrivenRuntime;
@@ -39,6 +42,13 @@ const PATH_SELECTED_EVENT: &str = "transport.path_selected";
 const DIRECT_PATH_KIND: &str = "direct";
 /// The event a member records for each relay it probes at a rebind (spec/observability.md decision 9).
 const RELAY_PROBED_EVENT: &str = "transport.relay_probed";
+/// The event a member records when it rebinds, and the one it records when it begins to hold a rebind back (spec/members-without-a-host.md decision 4).
+const REBINDING_EVENT: &str = "transport.rebinding";
+const REBIND_HELD_EVENT: &str = "transport.rebind_held";
+/// The deaf timeout of spec 3.14 (15 s) and the relay probe (1000 ms), with slack.
+const LOOKED_ONCE_DEAF_WITHIN: Duration = Duration::from_secs(40);
+/// The time between two looks at a rebind held back (5000 ms), the relay probe (1000 ms) and the close of the old endpoint (at most 5000 ms), with slack.
+const REBOUND_AFTER_A_LOOK_WITHIN: Duration = Duration::from_secs(30);
 /// The field of an events line saying whether a probed relay answered.
 const ANSWERED_FIELD: &str = "answered";
 /// How long a member may take to select a direct path to a node it met through a relay: chosen, not measured.
@@ -53,18 +63,34 @@ const SSL_CERT_FILE: &str = "SSL_CERT_FILE";
 /// A relay on this machine that serves plain HTTP, as one behind a reverse proxy does.
 struct RunningRelay {
     address: SocketAddr,
+    clients: Clients,
     _server: Server,
     _runtime: DrivenRuntime,
 }
 
+/// The id of every client a relay took, in order.
+#[derive(Debug, Clone, Default)]
+struct Clients(Arc<Mutex<Vec<EndpointId>>>);
+
+impl AccessControl for Clients {
+    fn on_connect(&self, request: &ClientRequest) -> impl Future<Output = Access> + Send {
+        self.0.lock().unwrap().push(request.endpoint_id());
+        std::future::ready(Access::Allow)
+    }
+}
+
 impl RunningRelay {
     fn start() -> Self {
+        let clients = Clients::default();
         let runtime = DrivenRuntime::start();
         let mut config = ServerConfig::default();
-        config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
+        let mut relay = RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
+        relay.access = Arc::new(clients.clone());
+        config.relay = Some(relay);
         let server = runtime.handle().block_on(Server::spawn(config)).unwrap();
         Self {
             address: server.http_addr().unwrap(),
+            clients,
             _server: server,
             _runtime: runtime,
         }
@@ -407,6 +433,77 @@ fn session_from_what_it_is_handed_decision_8_the_rebinds_relay_probe_finds_a_rel
     assert!(call_succeeded(&claim), "{claim}");
     let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
     assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
+}
+
+/// Whether each relay probe among the lines answered, in order.
+fn probes_answered(lines: &[TraceLine]) -> Vec<bool> {
+    lines
+        .iter()
+        .filter(|line| line.event == RELAY_PROBED_EVENT)
+        .map(|line| line.value(ANSWERED_FIELD) == Some(&json!(true)))
+        .collect()
+}
+
+/// The lines from the first that names the event, once a relay probe is among them.
+fn once_probed_from(event: &'static str) -> impl FnMut(Vec<TraceLine>) -> Option<Vec<TraceLine>> {
+    move |mut lines| {
+        let first = lines.iter().position(|line| line.event == event)?;
+        let from_the_event = lines.split_off(first);
+        (!probes_answered(&from_the_event).is_empty()).then_some(from_the_event)
+    }
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_the_look_a_deaf_member_with_a_neighbor_takes_before_it_closes_goes_through_the_proxy_under_a_key_of_its_own()
+ {
+    let network = NetworkBehindAWebProxy::start("wp13").with_the_proxy_named();
+    let (amy, _bob) = network.amy_and_bob_met();
+    let members_and_host: BTreeSet<EndpointId> = network
+        .relay
+        .clients
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .collect();
+
+    let looked = amy.wait_until("look at the relay", LOOKED_ONCE_DEAF_WITHIN, |lines| {
+        lines
+            .iter()
+            .any(|line| [REBINDING_EVENT, REBIND_HELD_EVENT].contains(&line.event.as_str()))
+            .then_some(lines)
+    });
+
+    assert!(
+        !looked.iter().any(|line| line.event == REBIND_HELD_EVENT),
+        "the member held its rebind back though the proxy reaches the relay"
+    );
+    let clients = network.relay.clients.0.lock().unwrap().clone();
+    assert!(
+        clients
+            .iter()
+            .any(|client| !members_and_host.contains(client)),
+        "{clients:?}"
+    );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_rebind_held_back_goes_ahead_at_the_later_look_that_finds_the_relay_through_the_proxy()
+ {
+    let network = NetworkBehindAWebProxy::start("wp14").with_the_proxy_named();
+    let (amy, _bob) = network.amy_and_bob_met();
+    network.proxy.open_tunnels(false);
+    amy.wait_for_event(REBIND_HELD_EVENT, LOOKED_ONCE_DEAF_WITHIN);
+
+    network.proxy.open_tunnels(true);
+
+    let since_held = amy.wait_until(
+        "relay probed after the rebind was held back",
+        REBOUND_AFTER_A_LOOK_WITHIN,
+        once_probed_from(REBIND_HELD_EVENT),
+    );
+    assert_eq!(probes_answered(&since_held), [true]);
 }
 
 #[test]
