@@ -532,7 +532,6 @@ mod tests {
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
-    use crate::free_udp_port::free_udp_port;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
         SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
@@ -570,6 +569,7 @@ mod tests {
         KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, events_kept,
         found_within, next_recorded, recorded_events, recorded_until, secret_key, wall_clock_ms,
     };
+    use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
@@ -1495,7 +1495,7 @@ mod tests {
     async fn rebound_once_its_port_was_held_for(scratch: &Scratch, tries: u32) -> ReboundOnItsPort {
         let clock = StandingClock::standing_now();
         let (report, kept) = events_kept();
-        let port = free_udp_port();
+        let port = udp_port_for_one_test();
         let presence_loop = idle_presence_loop(
             scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)

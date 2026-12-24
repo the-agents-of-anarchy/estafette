@@ -14,9 +14,6 @@ mod events_lines;
 #[path = "support/file_growth.rs"]
 mod file_growth;
 #[cfg(test)]
-#[path = "common/free_udp_port.rs"]
-mod free_udp_port;
-#[cfg(test)]
 #[path = "support/held_connections_of_a_dialer.rs"]
 mod held_connections_of_a_dialer;
 #[cfg(test)]
@@ -80,6 +77,9 @@ mod timed_step;
 #[cfg(test)]
 #[path = "one_machine/trace_events.rs"]
 mod trace_events;
+#[cfg(test)]
+#[path = "common/udp_port_for_one_test.rs"]
+mod udp_port_for_one_test;
 #[cfg(test)]
 use scratch_machine::{remove_scratch, this_process_directory};
 

@@ -11,9 +11,6 @@ mod each_arm;
 mod errors;
 pub mod event;
 #[cfg(test)]
-#[path = "../tests/common/free_udp_port.rs"]
-mod free_udp_port;
-#[cfg(test)]
 #[path = "../tests/common/fresh_directory.rs"]
 mod fresh_directory;
 pub mod handle;
@@ -44,6 +41,9 @@ mod test_waits;
 #[path = "../tests/common/this_process_directory.rs"]
 mod this_process_directory;
 pub mod trace;
+#[cfg(test)]
+#[path = "../tests/common/udp_port_for_one_test.rs"]
+mod udp_port_for_one_test;
 #[cfg(test)]
 #[path = "../tests/common/wall_clock.rs"]
 mod wall_clock;
