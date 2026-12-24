@@ -3,6 +3,8 @@ use std::fmt;
 use std::str::FromStr;
 
 const MAX_HANDLE_LENGTH: usize = 32;
+/// The name of the network a session serves when it names none, made when the machine has none.
+pub(crate) const LOCAL_NETWORK: &str = "local";
 const SUFFIX_DIGITS_AFTER_FULL_LENGTH_BASE: usize = 20;
 const FIRST_ASSIGNED_SUFFIX: u64 = 2;
 const HANDLE_HYPHEN: char = '-';
@@ -61,6 +63,11 @@ impl FromStr for Handle {
 }
 
 impl Handle {
+    /// The handle of the network a session serves when it names none.
+    pub(crate) fn local_network() -> Self {
+        Self(LOCAL_NETWORK.to_owned())
+    }
+
     /// Returns the handle text.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -192,6 +199,13 @@ mod tests {
                 Ok(accepted)
             );
         }
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_8_the_local_network_name_is_a_handle() {
+        let local = Handle::local_network();
+
+        assert_eq!(local.as_str().parse(), Ok(local));
     }
 
     /// Spec 3.1: a handle is an announced handle with the same text.
