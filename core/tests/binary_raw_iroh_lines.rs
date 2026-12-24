@@ -50,8 +50,7 @@ mod raw_iroh_lines {
     const CONFIG_HOME: &str = "config";
     const DATA_HOME: &str = "data";
     const RUNTIME_DIRECTORY: &str = "runtime";
-    const BASE_TEST_SEND_FAILURE: &str =
-        "the message was not delivered: No present member has that handle.\n";
+    const BASE_TEST_SEND_FAILURE: &str = "the message was not delivered: No present member has that handle, so nothing was sent. `peers` lists who is here now.\n";
     const A_WHOLE_LINE_OF_IROH: &str = "whole line of iroh";
     const SPEC_IROH_EVENTS_TARGET: &str = "iroh::_events";
     const SPEC_IROH_TARGETS: [&str; 4] = [
