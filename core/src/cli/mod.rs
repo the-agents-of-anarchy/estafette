@@ -1,6 +1,7 @@
 pub mod cards;
 pub mod debug;
 pub mod doctor;
+pub mod host_setup;
 pub mod infra;
 mod lines;
 pub mod network;

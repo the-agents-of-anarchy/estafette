@@ -20,23 +20,23 @@ use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::time_passing::wait_for_time_to_pass;
 
 /// The option of `run-infrastructure` that has a proxy hold the certificate, before the TCP port the relay takes for it.
-const BEHIND_PROXY_OPTION: &str = "--behind-proxy";
+pub const BEHIND_PROXY_OPTION: &str = "--behind-proxy";
 /// The domain of every host here, which no resolver answers, so no proxy ever answers either.
-const DOMAIN_LEADING_NOWHERE: &str = "relay.estafette.invalid";
+pub const DOMAIN_LEADING_NOWHERE: &str = "relay.estafette.invalid";
 /// The port no proxy could be told to go to.
 const PORT_ZERO: &str = "0";
 /// The path the relay says it is healthy at.
-const HEALTH_PATH: &str = "/healthz";
+pub const HEALTH_PATH: &str = "/healthz";
 /// The path a member measures the relay's latency at.
 const LATENCY_PROBE_PATH: &str = "/ping";
 /// The path iroh always connects to a relay at.
 const RELAY_PATH: &str = "/relay";
 /// The exit code of a command line the binary refuses to run (spec 3.13).
-const USAGE_ERROR_EXIT_CODE: i32 = 2;
+pub const USAGE_ERROR_EXIT_CODE: i32 = 2;
 /// The exit code of a command that failed (spec 3.13).
-const FAILURE_EXIT_CODE: i32 = 1;
+pub const FAILURE_EXIT_CODE: i32 = 1;
 /// How long a host may take to print its address line: chosen, not measured, far above a start.
-const ADDRESS_LINE_WITHIN: Duration = Duration::from_secs(30);
+pub const ADDRESS_LINE_WITHIN: Duration = Duration::from_secs(30);
 /// How long a host may take from its address line to its relay's answer, and an answer to a request: chosen, not measured, far above a start.
 const RELAY_ANSWERS_WITHIN: Duration = Duration::from_secs(30);
 /// How long a host may take from its relay's first answer to its own endpoint's socket: chosen, not measured, far above a bind.
@@ -54,30 +54,30 @@ const FIRST_PORT_OF_OUTGOING_CONNECTIONS: u16 = 32_768;
 /// How many ports the first ports of test processes are spread over.
 const FIRST_PORTS_SPREAD_OVER: u32 = 10_000;
 /// How a failing test names the host's process.
-const HOST_LABEL: &str = "host";
+pub const HOST_LABEL: &str = "host";
 /// The status line of a request the relay answers.
-const HTTP_OK: &str = "HTTP/1.1 200 OK\r\n";
+pub const HTTP_OK: &str = "HTTP/1.1 200 OK\r\n";
 /// The status line of a request the relay takes over as a WebSocket.
 const HTTP_SWITCHING_PROTOCOLS: &str = "HTTP/1.1 101 Switching Protocols\r\n";
 /// The headers a member's iroh asks the relay for a WebSocket with, its key the sample of RFC 6455.
 const RELAY_UPGRADE_HEADERS: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n";
 
 /// A machine whose host the network's owner certified, with the address line that host prints without the option.
-struct CertifiedHost {
+pub struct CertifiedHost {
     network: LocalNetwork,
     address_line: String,
 }
 
 /// A certified host running behind a proxy, with the lines it prints.
-struct RunningHost {
-    process: OwnedProcess,
-    printed: Receiver<(Instant, String)>,
+pub struct RunningHost {
+    pub process: OwnedProcess,
+    pub printed: Receiver<(Instant, String)>,
 }
 
 impl CertifiedHost {
     /// Runs the host once without the option to its missing certificate, then certifies the address line it printed by the binary's own command.
     #[track_caller]
-    fn on_a_fresh_machine(test_tag: &str) -> Self {
+    pub fn on_a_fresh_machine(test_tag: &str) -> Self {
         let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
         let machine = network.machine();
         let uncertified = machine
@@ -126,7 +126,7 @@ impl CertifiedHost {
 
     /// Starts this host behind a proxy and waits for the line it prints at its start.
     #[track_caller]
-    fn started_behind_a_proxy(&self, bind_address: IpAddr, port: u16) -> RunningHost {
+    pub fn started_behind_a_proxy(&self, bind_address: IpAddr, port: u16) -> RunningHost {
         let (process, printed) = self.network.machine().start_printing_lines(
             &mut self.command_behind_a_proxy(bind_address, port),
             HOST_LABEL,
@@ -139,7 +139,7 @@ impl CertifiedHost {
 impl RunningHost {
     /// The IPv4 UDP ports the host holds once its own endpoint is bound, the last socket its start opens.
     #[track_caller]
-    fn udp_ports_once_its_endpoint_is_bound(&self) -> Vec<u16> {
+    pub fn udp_ports_once_its_endpoint_is_bound(&self) -> Vec<u16> {
         let asked = Instant::now();
         loop {
             let held = ipv4_udp_ports_of(self.process.child().id());
@@ -194,7 +194,7 @@ static PORTS_TO_GIVE: LazyLock<Mutex<Range<u16>>> = LazyLock::new(|| {
 
 /// A TCP port nothing listens on, given to no other test of this process and to no outgoing connection by the system.
 #[track_caller]
-fn free_tcp_port() -> u16 {
+pub fn free_tcp_port() -> u16 {
     PORTS_TO_GIVE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -204,7 +204,7 @@ fn free_tcp_port() -> u16 {
 
 /// The connection the relay takes at the port once it listens, failing naming the port and the bound when it does not listen by then.
 #[track_caller]
-fn connected_to_the_relay_at(port: u16) -> TcpStream {
+pub fn connected_to_the_relay_at(port: u16) -> TcpStream {
     let relay = SocketAddr::new(LOOPBACK, port);
     let asked = Instant::now();
     loop {
@@ -221,7 +221,7 @@ fn connected_to_the_relay_at(port: u16) -> TcpStream {
 
 /// The status line the relay at the port answers a plain HTTP request for the path with, the headers given added to it.
 #[track_caller]
-fn status_line_of(port: u16, path: &str, headers: &str) -> String {
+pub fn status_line_of(port: u16, path: &str, headers: &str) -> String {
     let mut connection = connected_to_the_relay_at(port);
     connection
         .set_read_timeout(Some(RELAY_ANSWERS_WITHIN))

@@ -128,6 +128,126 @@ mod network_commands {
         String::from_utf8(output.stdout.clone()).unwrap()
     }
 
+    const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
+    const HOST_CERTIFICATE_PREFIX: &[u8] = b"estafette-host-cert-v1";
+    const PREPARED_DOMAIN: &str = "relay.example";
+    const PREPARED_RELAY: &str = "https://relay.example/";
+    const BYTES_AFTER_THE_HOST_KEY: usize = 64;
+
+    fn length_prefixed(text: &str) -> Vec<u8> {
+        let mut bytes = vec![u8::try_from(text.len()).unwrap()];
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn host_from_one_line_decisions_1_and_2_prepare_host_prints_one_line_that_is_byte_for_byte_the_hosts_setup()
+     {
+        let machine = Machine::fresh("prepare-host");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let other = host_address(7, "https://other.example/");
+        stdout_of(&machine.run(&["network", "add-host", NETWORK, &host_line(&other)]));
+        let before = NetworkConfig::load(&machine.config_file(NETWORK)).unwrap();
+        let owner = parse_secret_key(&fs::read_to_string(machine.owner_key_file(NETWORK)).unwrap())
+            .unwrap();
+
+        let printed =
+            stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
+
+        let line = printed.strip_suffix('\n').unwrap();
+        let hexadecimal = line.strip_prefix(SETUP_LINE_PREFIX).unwrap();
+        let bytes = HEXLOWER.decode(hexadecimal.as_bytes()).unwrap();
+        let key_end = bytes.len() - BYTES_AFTER_THE_HOST_KEY;
+        let key: [u8; 32] = bytes[key_end - 32..key_end].try_into().unwrap();
+        let host = SecretKey::from_bytes(&key).public();
+        let certificate = owner.sign(&[HOST_CERTIFICATE_PREFIX, host.as_bytes()].concat());
+        let expected: Vec<u8> = [
+            vec![1],
+            length_prefixed(NETWORK),
+            HEXLOWER.decode(before.secret.as_bytes()).unwrap(),
+            owner.public().as_bytes().to_vec(),
+            vec![1, 1],
+            other.id.as_bytes().to_vec(),
+            length_prefixed(other.relay.as_str()),
+            length_prefixed(PREPARED_DOMAIN),
+            key.to_vec(),
+            certificate.to_bytes().to_vec(),
+        ]
+        .concat();
+        assert_eq!(bytes, expected);
+        let added = NetworkConfig::load(&machine.config_file(NETWORK))
+            .unwrap()
+            .hosts
+            .into_iter()
+            .find(|configured| configured.id == wire::WirePublicKey::from(host))
+            .unwrap();
+        assert_eq!(added.relay, PREPARED_RELAY);
+        assert_eq!(added.origin, HostOrigin::Configured);
+        let invitation = stdout_of(&machine.run(&["network", "show-invitation", NETWORK]));
+        let invited = parse_invitation(invitation.trim_end()).unwrap();
+        assert!(invited.hosts.contains(&HostAddr {
+            v: Version::CURRENT,
+            id: wire::WirePublicKey::from(host),
+            relay: WireRelayUrl::try_from(PREPARED_RELAY.to_owned()).unwrap(),
+        }));
+        assert!(!machine.root.join("data/estafette/infra").exists());
+    }
+
+    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. Set it as ESTAFETTE_HOST_SETUP on the machine that is to run `estafette run-prepared-host <bind IP>`, and keep it nowhere else.\n";
+
+    #[test]
+    fn host_from_one_line_decision_3_prepare_host_says_on_standard_error_what_the_line_is_and_where_it_goes()
+     {
+        let machine = Machine::fresh("prepare-host-warning");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+
+        let prepared = machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]);
+
+        assert_eq!(
+            String::from_utf8(prepared.stderr).unwrap(),
+            SETUP_LINE_WARNING
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_3_the_help_of_prepare_host_says_what_the_line_is_and_where_it_goes()
+     {
+        let machine = Machine::fresh("prepare-host-help");
+
+        let help = stdout_of(&machine.run(&["network", "prepare-host", "--help"]));
+
+        for statement in [
+            "Whoever reads the line is the host and holds the network's secret",
+            "It is shown once",
+            "ESTAFETTE_HOST_SETUP",
+            "estafette run-prepared-host <bind IP>",
+            "owner key file",
+            "Refuses:",
+        ] {
+            assert!(help.contains(statement), "{statement}: {help}");
+        }
+    }
+
+    #[test]
+    fn host_from_one_line_decision_4_a_domain_whose_relay_the_network_already_names_is_refused_with_nothing_written()
+     {
+        let machine = Machine::fresh("prepare-host-twice");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let named = host_address(7, "https://Relay.Example");
+        stdout_of(&machine.run(&["network", "add-host", NETWORK, &host_line(&named)]));
+        let before = fs::read(machine.config_file(NETWORK)).unwrap();
+
+        let refused = machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]);
+
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            "network home-lab already names a host with the relay https://relay.example/: two hosts of one domain would take each other's members, so prepare a host of another domain\n"
+        );
+        assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
+    }
+
     #[test]
     fn spec_3_13_create_network_writes_owner_only_config_and_owner_key_that_agree() {
         let machine = Machine::fresh("create");

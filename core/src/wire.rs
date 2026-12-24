@@ -7,7 +7,7 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::ser::SerializeTuple;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::crypto::{Mac, NetworkSecret};
+use crate::crypto::{HostKeySeed, Mac, NetworkSecret};
 
 pub const WIRE_LIMIT_BYTES: usize = 1_114_112;
 pub const MESSAGE_BODY_LIMIT_BYTES: usize = 1_048_576;
@@ -158,6 +158,7 @@ checked_as_decoded!(
     Vec<u8>,
     Mac,
     NetworkSecret,
+    HostKeySeed,
     WirePublicKey,
     Nonce
 );
@@ -600,6 +601,22 @@ wire_struct_deriving! {
         pub hosts: Vec<HostAddr>,
     }
 }
+
+wire_struct! {
+    /// What the setup line hands the machine that is to be a host: the network, its other hosts, and this host's domain, key and certificate.
+    pub struct HostSetup {
+        pub v: Version,
+        pub network: String,
+        pub secret: NetworkSecret,
+        pub owner: WirePublicKey,
+        pub hosts: Vec<HostAddr>,
+        pub domain: String,
+        pub key: HostKeySeed,
+        pub certificate: SignatureBytes,
+    }
+}
+
+impl Wire for HostSetup {}
 
 /// A top-level wire structure: one that crosses the network as a whole.
 pub trait Wire: Serialize + Checked {}
