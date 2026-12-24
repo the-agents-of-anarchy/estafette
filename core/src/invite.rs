@@ -84,13 +84,19 @@ const fn ensure_one_host(invitation: &Invitation) -> Result<(), InviteError> {
 }
 
 /// Renders the structure as the prefix followed by its lowercase hexadecimal wire bytes.
-fn render_with_prefix<T: Wire>(prefix: &str, structure: &T) -> Result<String, InviteError> {
+pub(crate) fn render_with_prefix<T: Wire>(
+    prefix: &str,
+    structure: &T,
+) -> Result<String, InviteError> {
     let bytes = wire::encode(structure).map_err(InviteError::Encode)?;
     Ok(format!("{prefix}{}", HEXLOWER.encode(&bytes)))
 }
 
 /// Parses the structure from the prefix followed by lowercase hexadecimal wire bytes.
-fn parse_with_prefix<T: Wire>(prefix: &'static str, text: &str) -> Result<T, InviteError> {
+pub(crate) fn parse_with_prefix<T: Wire>(
+    prefix: &'static str,
+    text: &str,
+) -> Result<T, InviteError> {
     let hex = text
         .strip_prefix(prefix)
         .ok_or(InviteError::WrongPrefix { expected: prefix })?;

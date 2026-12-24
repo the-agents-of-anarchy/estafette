@@ -21,6 +21,10 @@ mod held_connections_of_a_dialer;
 #[path = "one_machine/host_behind_a_proxy.rs"]
 mod host_behind_a_proxy;
 #[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/host_from_one_line.rs"]
+mod host_from_one_line;
+#[cfg(test)]
 #[path = "support/inbox_client.rs"]
 mod inbox_client;
 #[cfg(test)]

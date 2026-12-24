@@ -68,10 +68,10 @@ const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const NETWORK_PLACEHOLDER: &str = "<network>";
 const CERTIFYING_MACHINE: &str = "on the machine that made the network";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
-const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
+pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
 /// The long help of `--behind-proxy`: what the host then does, and what the proxy must do.
-fn behind_proxy_long_help() -> String {
+pub(super) fn behind_proxy_long_help() -> String {
     format!(
         "{BEHIND_PROXY_SUMMARY}.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay."
     )
@@ -80,6 +80,13 @@ fn behind_proxy_long_help() -> String {
 /// The command that certifies the host of that address line for the network, as it is typed.
 fn certify_command(network: &str, host_line: &str) -> String {
     format!("`estafette network certify {network} '{host_line}'`")
+}
+
+/// Reads the port a proxy is told to send to, which is never 0.
+pub(super) fn proxy_port_parser() -> impl TypedValueParser<Value = NonZeroU16> {
+    clap::value_parser!(u16)
+        .range(1..)
+        .try_map(NonZeroU16::try_from)
 }
 
 /// The long help of the run command.
@@ -130,7 +137,7 @@ pub enum InfrastructureCommand {
         /// The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces
         #[arg(value_parser = parse_relay_domain)]
         domain: RelayDomain,
-        #[arg(long, value_name = "PORT", help = BEHIND_PROXY_SUMMARY, long_help = behind_proxy_long_help(), value_parser = clap::value_parser!(u16).range(1..).try_map(NonZeroU16::try_from))]
+        #[arg(long, value_name = "PORT", help = BEHIND_PROXY_SUMMARY, long_help = behind_proxy_long_help(), value_parser = proxy_port_parser())]
         behind_proxy: Option<NonZeroU16>,
         #[command(flatten)]
         debug: DebugArgs,
@@ -149,14 +156,14 @@ impl InfrastructureCommand {
 /// The domain name of this host's relay and the relay URL `https://<domain>/` it gives, within the wire's relay URL limit.
 #[derive(Debug, Clone)]
 pub struct RelayDomain {
-    name: String,
-    url: RelayUrl,
-    wire_url: wire::WireRelayUrl,
+    pub(super) name: String,
+    pub(super) url: RelayUrl,
+    pub(super) wire_url: wire::WireRelayUrl,
 }
 
 /// A domain name refused because it is not the whole host of its relay URL or that URL is over the wire's limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RelayDomainRefused;
+pub(super) struct RelayDomainRefused;
 
 impl fmt::Display for RelayDomainRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -503,7 +510,7 @@ async fn start_bootstrap_node(
 }
 
 /// Reads a domain name that is the whole host of its relay URL `https://<domain>/`, which fits the wire's relay URL limit.
-fn parse_relay_domain(text: &str) -> Result<RelayDomain, RelayDomainRefused> {
+pub(super) fn parse_relay_domain(text: &str) -> Result<RelayDomain, RelayDomainRefused> {
     let written = format!("{RELAY_URL_SCHEME_PREFIX}{text}{RELAY_URL_ROOT_PATH}");
     let url: RelayUrl = written.parse().map_err(|_unparsed| RelayDomainRefused)?;
     if url.domain() != Some(text) {

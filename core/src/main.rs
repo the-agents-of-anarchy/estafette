@@ -16,6 +16,8 @@ use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryA
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
 #[cfg(feature = "relay")]
+use estafette::cli::host_setup::{self, PreparedHostCommand, SetupLineRefused};
+#[cfg(feature = "relay")]
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
 };
@@ -112,6 +114,9 @@ enum Command {
     #[cfg(feature = "relay")]
     #[command(flatten)]
     Infrastructure(InfrastructureCommand),
+    #[cfg(feature = "relay")]
+    #[command(flatten)]
+    PreparedHost(PreparedHostCommand),
     /// Create or join a network, add a host to it, print its invitation, or certify a host
     Network {
         #[command(subcommand)]
@@ -161,6 +166,8 @@ enum CommandLineFailure {
     },
     #[cfg(feature = "relay")]
     Infrastructure(InfrastructureCommandError),
+    #[cfg(feature = "relay")]
+    SetupLine(SetupLineRefused),
     Doctor(DoctorError),
     RelayTrust(io::Error),
     Trace(TraceRefused),
@@ -191,6 +198,8 @@ impl fmt::Display for CommandLineFailure {
                 formatter,
                 "cannot set up TLS for the relays check: {source}"
             ),
+            #[cfg(feature = "relay")]
+            Self::SetupLine(source) => write!(formatter, "{source}"),
             Self::Doctor(source) => write!(formatter, "{source}"),
             Self::Trace(source) => write!(formatter, "{source}"),
             Self::IrohLines(source) => write!(formatter, "{source}"),
@@ -206,7 +215,7 @@ impl CommandLineFailure {
         match self {
             Self::NetworkToServe(NetworkToServeError::NameNeeded { .. }) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
-            Self::Infrastructure(_) => ExitStatus::Failure,
+            Self::Infrastructure(_) | Self::SetupLine(_) => ExitStatus::Failure,
             Self::NetworkToServe(NetworkToServeError::Failed(_))
             | Self::Directories(_)
             | Self::ProcessUser(_)
@@ -275,6 +284,14 @@ fn run_command(
         #[cfg(feature = "relay")]
         Command::Infrastructure(command) => run_infrastructure_command(
             command,
+            &environment,
+            &mut io::stdout(),
+            io::stderr(),
+            setup,
+        ),
+        #[cfg(feature = "relay")]
+        Command::PreparedHost(command) => run_prepared_host_command(
+            &command,
             &environment,
             &mut io::stdout(),
             io::stderr(),
@@ -1048,6 +1065,53 @@ fn run_infrastructure_command(
     )
 }
 
+/// Takes the setup line from the environment, writes the host's files where none stand, and serves the host as `run-infrastructure` does.
+#[cfg(feature = "relay")]
+fn run_prepared_host_command(
+    command: &PreparedHostCommand,
+    environment: impl Fn(&str) -> Option<OsString>,
+    result: &mut (impl Write + Send),
+    stderr: impl Write + Send + 'static,
+    setup: ProcessSetup<'_>,
+) -> ExitStatus {
+    let PreparedHostCommand::RunPreparedHost {
+        bind_address,
+        behind_proxy,
+        debug,
+    } = command;
+    let prepared = match host_setup::prepared_host_in(environment(host_setup::HOST_SETUP_VARIABLE))
+    {
+        Ok(prepared) => prepared,
+        Err(refusal) => {
+            return exit_status_after(
+                Err(CommandLineFailure::SetupLine(refusal)),
+                run_record_on(&Arc::new(Mutex::new(stderr)), None).as_ref(),
+            );
+        }
+    };
+    let filesystem = setup.filesystem;
+    run_traced(
+        host_setup::RUN_PREPARED_HOST_COMMAND,
+        debug.tracing(),
+        environment,
+        CardsDirectoryOverride::NotOffered,
+        stderr,
+        setup,
+        |directories, process| {
+            host_setup::write_host_files(&prepared, &directories, &filesystem)
+                .map_err(CommandLineFailure::Network)?;
+            serve_infrastructure(
+                prepared.into_infrastructure_command(*bind_address, *behind_proxy, *debug),
+                &directories,
+                process,
+                filesystem,
+                result,
+            )
+            .map(|()| ExitStatus::Success)
+        },
+    )
+}
+
 /// Refuses a clock before the Unix epoch and serves the host until a stop signal.
 #[cfg(feature = "relay")]
 fn serve_infrastructure(
@@ -1285,6 +1349,8 @@ mod tests {
         "doctor",
         #[cfg(feature = "relay")]
         "run-infrastructure",
+        #[cfg(feature = "relay")]
+        "run-prepared-host",
     ];
     const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 3] = ["create-card", "list-cards", "network"];
     const DEBUG_FLAG: &str = "debug";

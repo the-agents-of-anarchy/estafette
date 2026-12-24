@@ -1,0 +1,299 @@
+use std::ffi::OsString;
+use std::fmt;
+use std::io::Write;
+use std::net::IpAddr;
+use std::num::NonZeroU16;
+use std::path::Path;
+
+use clap::Subcommand;
+use iroh::{PublicKey, SecretKey, Signature};
+
+use super::debug::DebugArgs;
+use super::infra::{
+    BEHIND_PROXY_SUMMARY, InfrastructureCommand, RelayDomain, RelayDomainRefused,
+    behind_proxy_long_help, parse_relay_domain, proxy_port_parser,
+};
+use super::network::{
+    Failure, NetworkCommandError, NetworkFilesystem, configured_host, create_parent_directory,
+    invitation_naming_every_host, io_failure, load_configured_network, owner_key,
+    rewrite_network_config,
+};
+use crate::config::{NetworkConfig, host_relay_url};
+use crate::crypto::{
+    HostKeySeed, KEY_LEN, render_host_certificate, sign_host_certificate, verify_host_certificate,
+};
+use crate::dirs::Directories;
+use crate::event::{ProcessEvent, write_run_record};
+use crate::handle::Handle;
+use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
+use crate::keys::{
+    generate_secret_key, render_network_secret, render_public_key, render_secret_key,
+};
+use crate::wire::{HostAddr, HostSetup, SignatureBytes, Version, WirePublicKey};
+
+/// The text a setup line starts with.
+const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
+/// The environment variable the new host takes its setup line from.
+pub const HOST_SETUP_VARIABLE: &str = "ESTAFETTE_HOST_SETUP";
+/// The name the command line parses the new host's command by and its trace writes.
+pub const RUN_PREPARED_HOST_COMMAND: &str = "run-prepared-host";
+
+const RUN_PREPARED_HOST_ABOUT: &str = "Run the host that prepare-host made, from its setup line";
+
+/// The new host's command of the operator command line.
+#[derive(Debug, Clone, Subcommand)]
+pub enum PreparedHostCommand {
+    #[command(name = RUN_PREPARED_HOST_COMMAND, about = RUN_PREPARED_HOST_ABOUT, long_about = run_prepared_host_long_about())]
+    RunPreparedHost {
+        /// The IP address the embedded relay binds, as run-infrastructure takes it
+        bind_address: IpAddr,
+        #[arg(long, value_name = "PORT", help = BEHIND_PROXY_SUMMARY, long_help = behind_proxy_long_help(), value_parser = proxy_port_parser())]
+        behind_proxy: Option<NonZeroU16>,
+        #[command(flatten)]
+        debug: DebugArgs,
+    },
+}
+
+/// The long help of the run-prepared-host command.
+fn run_prepared_host_long_about() -> String {
+    format!(
+        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and belongs in {HOST_SETUP_VARIABLE} on this machine alone.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, writing nothing."
+    )
+}
+
+/// The long help of the prepare-host command.
+pub(super) fn prepare_host_long_about() -> String {
+    format!(
+        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file.\nProduces: the configuration file rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Set it as {HOST_SETUP_VARIABLE} on the machine that is to run `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, and keep it nowhere else.\nRefuses: a network with no configuration file here; a network with no owner key file on this machine; a domain whose relay the network's file already names; a domain that {RelayDomainRefused}."
+    )
+}
+
+/// Writes the setup line to `result`, and to the run record who it makes a host and where it goes.
+pub(super) fn print_setup_line(
+    setup: &HostSetup,
+    network: &Handle,
+    domain: &RelayDomain,
+    result: &mut impl Write,
+    record: &mut impl Write,
+) -> Result<(), Failure> {
+    let line = render_with_prefix(SETUP_LINE_PREFIX, setup).map_err(Failure::Invitation)?;
+    writeln!(result, "{line}").map_err(Failure::Output)?;
+    write_run_record(
+        record,
+        &ProcessEvent::HostPrepared {
+            network: network.clone(),
+            relay: domain.url.clone(),
+            variable: HOST_SETUP_VARIABLE,
+            command: RUN_PREPARED_HOST_COMMAND,
+        }
+        .into(),
+    )
+    .map_err(Failure::Output)
+}
+
+/// Makes a key for a new host of the domain, certifies it with the owner key and adds the host to the network's file, returning what the host starts from.
+pub(super) fn add_prepared_host(
+    network: &Handle,
+    domain: &RelayDomain,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+    now_unix_seconds: u64,
+) -> Result<HostSetup, Failure> {
+    let (config_file, mut config) = load_configured_network(network, directories, filesystem)?;
+    refuse_named_relay(network, &config, domain)?;
+    let owner = owner_key(network, directories, filesystem)?;
+    let others = invitation_naming_every_host(network, &config, &config_file)?;
+    let key = generate_secret_key(fill_from_secure_source);
+    config.hosts.push(configured_host(&HostAddr {
+        v: Version::CURRENT,
+        id: WirePublicKey::from(key.public()),
+        relay: domain.wire_url.clone(),
+    })?);
+    rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
+    Ok(HostSetup {
+        v: others.v,
+        network: others.network,
+        secret: others.secret,
+        owner: others.owner,
+        hosts: others.hosts,
+        domain: domain.name.clone(),
+        key: HostKeySeed::from_bytes(key.to_bytes()),
+        certificate: SignatureBytes(sign_host_certificate(&owner, &key.public()).to_bytes()),
+    })
+}
+
+/// Refuses a domain whose relay a host of the network already has.
+fn refuse_named_relay(
+    network: &Handle,
+    config: &NetworkConfig,
+    domain: &RelayDomain,
+) -> Result<(), Failure> {
+    let is_named = config
+        .hosts
+        .iter()
+        .any(|host| host_relay_url(&host.relay).as_ref() == Some(&domain.url));
+    if is_named {
+        Err(Failure::RelayAlreadyNamed {
+            network: network.clone(),
+            relay: domain.url.clone(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// What a setup line gives the machine that is to be a host.
+pub struct PreparedHost {
+    network: Handle,
+    domain: RelayDomain,
+    config: NetworkConfig,
+    key: SecretKey,
+    certificate: Signature,
+}
+
+impl PreparedHost {
+    /// The command that runs this host once its files stand.
+    #[must_use]
+    pub fn into_infrastructure_command(
+        self,
+        bind_address: IpAddr,
+        behind_proxy: Option<NonZeroU16>,
+        debug: DebugArgs,
+    ) -> InfrastructureCommand {
+        InfrastructureCommand::RunInfrastructure {
+            network: self.network,
+            bind_address,
+            domain: self.domain,
+            behind_proxy,
+            debug,
+        }
+    }
+}
+
+/// Why the value of the setup line's variable makes no host, saying how to make a line that does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupLineRefused {
+    NotSet,
+    NotDecoded(InviteError),
+    UnusableField(&'static str),
+    CertificateNotVerified,
+}
+
+impl fmt::Display for SetupLineRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSet => write!(formatter, "{HOST_SETUP_VARIABLE} is not set")?,
+            Self::NotDecoded(source) => write!(
+                formatter,
+                "{HOST_SETUP_VARIABLE} holds no setup line: {source}"
+            )?,
+            Self::UnusableField(field) => write!(
+                formatter,
+                "{HOST_SETUP_VARIABLE} holds a setup line whose {field} is not usable"
+            )?,
+            Self::CertificateNotVerified => write!(
+                formatter,
+                "{HOST_SETUP_VARIABLE} holds a setup line whose certificate does not verify"
+            )?,
+        }
+        write!(
+            formatter,
+            ": make a line with `estafette network prepare-host <network> <domain>` on the machine that holds the network's owner key, and put it in {HOST_SETUP_VARIABLE}"
+        )
+    }
+}
+
+impl std::error::Error for SetupLineRefused {}
+
+/// The host the setup line in the variable's value makes of this machine.
+///
+/// # Errors
+///
+/// Returns [`SetupLineRefused`] for no value, a value that is no setup line of this version, and a certificate the line's owner did not sign for its key.
+pub fn prepared_host_in(value: Option<OsString>) -> Result<PreparedHost, SetupLineRefused> {
+    let value = value.ok_or(SetupLineRefused::NotSet)?;
+    let line = value
+        .to_str()
+        .ok_or(SetupLineRefused::NotDecoded(InviteError::NotHexadecimal))?;
+    let setup: HostSetup =
+        parse_with_prefix(SETUP_LINE_PREFIX, line).map_err(SetupLineRefused::NotDecoded)?;
+    let network = setup
+        .network
+        .parse()
+        .map_err(|_refusal| SetupLineRefused::UnusableField("network name"))?;
+    let domain = parse_relay_domain(&setup.domain)
+        .map_err(|_refusal| SetupLineRefused::UnusableField("domain"))?;
+    let owner = PublicKey::from_bytes(setup.owner.as_bytes())
+        .map_err(|_refusal| SetupLineRefused::UnusableField("owner key"))?;
+    let hosts = setup
+        .hosts
+        .iter()
+        .map(|host| {
+            configured_host(host)
+                .ok()
+                .filter(|host| host_relay_url(&host.relay).is_some())
+        })
+        .collect::<Option<_>>()
+        .ok_or(SetupLineRefused::UnusableField("list of other hosts"))?;
+    let key = SecretKey::from_bytes(setup.key.as_bytes());
+    let certificate = Signature::from_bytes(&setup.certificate.0);
+    verify_host_certificate(&owner, &key.public(), &certificate)
+        .map_err(|_mismatch| SetupLineRefused::CertificateNotVerified)?;
+    Ok(PreparedHost {
+        network,
+        domain,
+        config: NetworkConfig {
+            secret: render_network_secret(&setup.secret),
+            owner: render_public_key(&owner),
+            hosts,
+        },
+        key,
+        certificate,
+    })
+}
+
+/// Writes the network's file, the host key and the certificate at their places where none stand.
+///
+/// # Errors
+///
+/// Returns [`NetworkCommandError`] naming the file that could not be written.
+pub fn write_host_files(
+    prepared: &PreparedHost,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<(), NetworkCommandError> {
+    let network = &prepared.network;
+    let config_file = directories.network_config_file(network);
+    let config = prepared
+        .config
+        .validated_text(&config_file)
+        .map_err(|refusal| NetworkCommandError(refusal.into()))?;
+    let certificate = format!("{}\n", render_host_certificate(&prepared.certificate));
+    for (path, contents) in [
+        (config_file, config),
+        (
+            directories.infrastructure_key_file(network),
+            render_secret_key(&prepared.key),
+        ),
+        (
+            directories.infrastructure_certificate_file(network),
+            certificate,
+        ),
+    ] {
+        write_private_file(filesystem, &path, &contents).map_err(NetworkCommandError)?;
+    }
+    Ok(())
+}
+
+/// Writes a new file readable by its owner alone, in a private directory.
+fn write_private_file(
+    filesystem: &impl NetworkFilesystem,
+    path: &Path,
+    contents: &str,
+) -> Result<(), Failure> {
+    create_parent_directory(filesystem, path)?;
+    filesystem
+        .create_new_owner_only_file(path, contents)
+        .map_err(io_failure(path))
+}

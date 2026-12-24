@@ -148,6 +148,24 @@ impl NetworkSecret {
     }
 }
 
+/// The secret half of a host's key as the setup line carries it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKeySeed([u8; KEY_LEN]);
+
+impl HostKeySeed {
+    /// The seed made of these bytes.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes of the seed.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
+}
+
 /// The key under which structures of the network are macked.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MacKey([u8; KEY_LEN]);
@@ -205,7 +223,7 @@ macro_rules! debug_without_key_bytes {
     )*};
 }
 
-debug_without_key_bytes!(NetworkSecret, MacKey, GateKey, NetworkKeys);
+debug_without_key_bytes!(NetworkSecret, HostKeySeed, MacKey, GateKey, NetworkKeys);
 
 /// The topic id, mac key and gate key derived from one network secret.
 #[derive(Clone, PartialEq, Eq)]

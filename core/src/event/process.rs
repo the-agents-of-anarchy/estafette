@@ -4,6 +4,7 @@ use std::panic::Location;
 use std::time::Duration;
 
 use estafette_trace::VERSION_FIELD;
+use iroh::RelayUrl;
 use serde_json::Value;
 use tokio::task::JoinError;
 
@@ -53,6 +54,7 @@ super::event_names! {
     ProcessEventName {
         CommandFailed => "process.command_failed",
         NetworkCreated => "process.network_created",
+        HostPrepared => "process.host_prepared",
         ClockBeforeUnixEpoch => "process.clock_before_unix_epoch",
         ClaimLockTaskFailed => "process.claim_lock_task_failed",
         ClaimNetworkRefused => "process.claim_network_refused",
@@ -82,6 +84,13 @@ pub enum ProcessEvent {
     CommandFailed(Box<dyn std::error::Error + Send + Sync>),
     /// `network create`, or a session on a machine with no network, made the network, which names no host yet.
     NetworkCreated { network: Handle },
+    /// `network prepare-host` added a host of that relay, whose setup line the named command takes from the variable.
+    HostPrepared {
+        network: Handle,
+        relay: RelayUrl,
+        variable: &'static str,
+        command: &'static str,
+    },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
     /// Init answered with the failure's own code.
@@ -232,6 +241,7 @@ impl AreaEvent for ProcessEvent {
         match self {
             Self::CommandFailed(_) => ProcessEventName::CommandFailed,
             Self::NetworkCreated { .. } => ProcessEventName::NetworkCreated,
+            Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
             Self::ClaimFailed(ClaimFailure::LockTaskFailed(_)) => {
                 ProcessEventName::ClaimLockTaskFailed
@@ -282,6 +292,15 @@ impl AreaEvent for ProcessEvent {
                 "created network {network}: it names no host yet, so it has no invitation until a host is added",
                 network = network.as_str()
             )),
+            Self::HostPrepared {
+                network,
+                relay,
+                variable,
+                command,
+            } => Some(format!(
+                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. Set it as {variable} on the machine that is to run `estafette {command} <bind IP>`, and keep it nowhere else.",
+                network = network.as_str()
+            )),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
                 let code = failure.answered_code();
@@ -320,6 +339,7 @@ impl AreaEvent for ProcessEvent {
         match self {
             Self::CommandFailed(_)
             | Self::NetworkCreated { .. }
+            | Self::HostPrepared { .. }
             | Self::ClockBeforeUnixEpoch
             | Self::TraceNotDrained { .. }
             | Self::TraceNotCut { .. }
