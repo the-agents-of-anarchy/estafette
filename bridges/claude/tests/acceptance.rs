@@ -180,13 +180,16 @@ fn observability_decision_3_the_binary_prints_the_help_of_run_with_the_trace_it_
 fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_every_form() {
     let fixture = Fixture::new().unwrap();
 
-    let output = run_bridge(&fixture, &["run", "--no-debug", "4242"]).unwrap();
+    for refused in [&["run", "--no-debug", "4242"][..], &["--version", "extra"]] {
+        let output = run_bridge(&fixture, refused).unwrap();
 
-    assert_eq!(output.status.code(), Some(USAGE_EXIT_CODE));
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "usage: estafette-bridge-claude run <harness-pid> [--debug | --no-debug] | run --help | doctor | --version\n"
-    );
+        assert_eq!(output.status.code(), Some(USAGE_EXIT_CODE), "{refused:?}");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            "usage: estafette-bridge-claude run <harness-pid> [--debug | --no-debug] | run --help | doctor | --version\n",
+            "{refused:?}"
+        );
+    }
     assert!(!fixture.data_home().exists());
 }
 
