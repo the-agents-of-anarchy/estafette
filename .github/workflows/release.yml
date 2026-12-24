@@ -1,0 +1,173 @@
+name: Release
+
+on:
+    push:
+        tags:
+            - v*
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+defaults:
+    run:
+        shell: bash
+
+env:
+    TAGGED: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+
+jobs:
+    refuse:
+        runs-on: ubuntu-latest
+        outputs:
+            version: ${{ steps.version.outputs.version }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 0
+            - id: version
+              name: Read the workspace version
+              run: |
+                  version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+            - name: Refuse a tag that differs from the workspace version
+              if: env.TAGGED == 'true'
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+                      echo "::error::tag $GITHUB_REF_NAME is not v$VERSION, the workspace version"
+                      exit 1
+                  fi
+            - name: Refuse a commit that main does not contain
+              if: env.TAGGED == 'true'
+              run: |
+                  if ! git merge-base --is-ancestor HEAD origin/main; then
+                      echo "::error::tagged commit $(git rev-parse HEAD) is not contained in origin/main"
+                      exit 1
+                  fi
+            - name: Refuse a changelog with no section for the version
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  awk -v version="$VERSION" '/^## / { inside = ($2 == version); next } inside' CHANGELOG.md > notes.md
+                  if ! grep -q '[^[:space:]]' notes.md; then
+                      echo "::error::CHANGELOG.md has no section for version $VERSION"
+                      exit 1
+                  fi
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: notes
+                  path: notes.md
+
+    build:
+        needs: refuse
+        strategy:
+            matrix:
+                include:
+                    - runner: macos-15
+                      target: aarch64-apple-darwin
+                    - runner: ubuntu-22.04
+                      target: x86_64-unknown-linux-gnu
+                    - runner: ubuntu-22.04-arm
+                      target: aarch64-unknown-linux-gnu
+        runs-on: ${{ matrix.runner }}
+        env:
+            VERSION: ${{ needs.refuse.outputs.version }}
+            TARGET: ${{ matrix.target }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - run: rustup toolchain install
+            - run: cargo build --release --locked
+            - if: runner.os == 'Linux'
+              run: cargo build --release --locked -p estafette --features relay --target-dir target/relay
+            - name: Run every built binary
+              run: |
+                  check() { # directory, binary, arguments that print its help
+                      "$1/$2" "${@:3}" > /dev/null
+                      "$1/$2" --version > printed-version
+                      if ! echo "$2 $VERSION" | diff - printed-version; then
+                          echo "::error::$1/$2 --version did not print '$2 $VERSION'"
+                          exit 1
+                      fi
+                  }
+                  check target/release estafette --help
+                  check target/release estafette-bridge-claude run --help
+                  if [ "$RUNNER_OS" = Linux ]; then
+                      check target/relay/release estafette --help
+                  fi
+            - name: Pack
+              env:
+                  COPYFILE_DISABLE: "1" # keeps macOS tar from adding ._ files
+              run: |
+                  shopt -s nullglob
+                  licenses=(LICENSE*)
+                  files=(CHANGELOG.md "${licenses[@]}")
+                  missing=()
+                  if [ -f README.md ]; then files+=(README.md); else missing+=(README.md); fi
+                  if [ ${#licenses[@]} -eq 0 ]; then missing+=('LICENSE*'); fi
+                  level=warning
+                  if [ "$TAGGED" = true ]; then level=error; fi
+                  for file in "${missing[@]}"; do echo "::$level::$file is missing"; done
+                  if [ $level = error ] && [ ${#missing[@]} -gt 0 ]; then exit 1; fi
+
+                  pack() { # archive name without .tar.gz, estafette binary
+                      mkdir -p "stage/$1" dist
+                      cp "$2" target/release/estafette-bridge-claude "${files[@]}" "stage/$1/"
+                      tar -czf "dist/$1.tar.gz" -C stage "$1"
+                  }
+                  pack "estafette-$VERSION-$TARGET" target/release/estafette
+                  if [ "$RUNNER_OS" = Linux ]; then
+                      pack "estafette-infrastructure-$VERSION-$TARGET" target/relay/release/estafette
+                  fi
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: archives-${{ matrix.target }}
+                  path: dist/
+
+    publish:
+        needs: [refuse, build]
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            VERSION: ${{ needs.refuse.outputs.version }}
+            TAG: v${{ needs.refuse.outputs.version }}
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: notes
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  pattern: archives-*
+                  merge-multiple: true
+                  path: dist
+            - name: Check all five archives are there and sum them
+              working-directory: dist
+              run: |
+                  for name in \
+                      "estafette-$VERSION-aarch64-apple-darwin" \
+                      "estafette-$VERSION-x86_64-unknown-linux-gnu" \
+                      "estafette-$VERSION-aarch64-unknown-linux-gnu" \
+                      "estafette-infrastructure-$VERSION-x86_64-unknown-linux-gnu" \
+                      "estafette-infrastructure-$VERSION-aarch64-unknown-linux-gnu"; do
+                      if [ ! -f "$name.tar.gz" ]; then
+                          echo "::error::$name.tar.gz is missing"
+                          exit 1
+                      fi
+                  done
+                  sha256sum -- *.tar.gz > SHA256SUMS
+                  cat SHA256SUMS
+            - name: Refuse to touch an existing release
+              run: |
+                  existing=$(gh api --paginate 'repos/{owner}/{repo}/releases' \
+                      --jq '.[] | select(.name == env.TAG or .tag_name == env.TAG) | .html_url')
+                  if [ -n "$existing" ]; then
+                      echo "::error::a release of $TAG already exists: $existing"
+                      exit 1
+                  fi
+            - name: Create the release
+              run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md dist/*
