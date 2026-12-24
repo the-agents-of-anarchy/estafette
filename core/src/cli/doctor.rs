@@ -1157,7 +1157,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doctor_says_a_port_with_nothing_listening_does_not_answer() {
+    async fn host_behind_a_proxy_decision_9_doctor_says_a_port_with_nothing_listening_does_not_answer()
+     {
         let vacated = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
         let relay = https_url_at(vacated.local_addr().unwrap());
         drop(vacated);
@@ -1175,7 +1176,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doctor_says_a_certificate_for_another_name_is_not_valid_for_the_relays_name() {
+    async fn host_behind_a_proxy_decision_9_doctor_says_a_certificate_for_another_name_is_not_valid_for_the_relays_name()
+     {
         let (relay, certificate) = web_server_certified_for(ANOTHER_NAME).await;
 
         let (status, verdict, detail) =
@@ -1192,7 +1194,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doctor_says_a_web_server_with_a_valid_certificate_is_no_relay() {
+    async fn host_behind_a_proxy_decision_9_doctor_says_a_web_server_with_a_valid_certificate_is_no_relay()
+     {
         let (relay, certificate) = web_server_certified_for(LOOPBACK_NAME).await;
 
         let (status, verdict, detail) =
@@ -1208,7 +1211,8 @@ mod tests {
 
     #[cfg(feature = "relay")]
     #[tokio::test]
-    async fn doctor_passes_a_relay_that_answers_over_https_with_a_certificate_for_its_name() {
+    async fn host_behind_a_proxy_decision_9_doctor_passes_a_relay_that_answers_over_https_with_a_certificate_for_its_name()
+     {
         let (certificate, server_config) = certificate_for(LOOPBACK_NAME);
         let mut relay_config = RelayConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
         relay_config.tls = Some(TlsConfig::new(

@@ -420,7 +420,8 @@ mod network_commands {
     }
 
     #[test]
-    fn add_host_replaces_the_relay_of_a_named_host_that_was_heard_and_says_to_end_every_session() {
+    fn host_behind_a_proxy_decision_8_add_host_replaces_the_relay_of_a_named_host_that_was_heard_and_says_to_end_every_session()
+     {
         let machine =
             machine_holding_the_host_at_the_old_relay("add-host-moved", Some(HEARD_TS_SECONDS));
 
@@ -440,7 +441,8 @@ mod network_commands {
     const TS_AHEAD_OF_THE_ADD_SECONDS: u64 = ADDED_AT_SECONDS + 200;
 
     #[test]
-    fn a_session_holding_the_old_relay_does_not_write_it_back_after_add_host() {
+    fn host_behind_a_proxy_decision_8_a_session_holding_the_old_relay_does_not_write_it_back_after_add_host()
+     {
         for (case, heard, stamped) in [
             ("never-heard", None, ADDED_AT_SECONDS),
             ("heard-before", Some(HEARD_TS_SECONDS), ADDED_AT_SECONDS),
@@ -478,7 +480,8 @@ mod network_commands {
     }
 
     #[test]
-    fn add_host_of_the_line_the_file_already_holds_changes_nothing_and_says_nothing() {
+    fn host_behind_a_proxy_decision_8_add_host_of_the_line_the_file_already_holds_changes_nothing_and_says_nothing()
+     {
         let machine =
             machine_holding_the_host_at_the_old_relay("add-host-equal", Some(HEARD_TS_SECONDS));
         let config_file = machine.config_file(NETWORK);
