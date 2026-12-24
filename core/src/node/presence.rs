@@ -139,7 +139,7 @@ pub struct NodeEffects {
     pub report: RunRecord,
     /// The inbox socket that started with the process.
     pub inbox: Arc<InboxSocket>,
-    /// Whether a TCP connect to a relay's host and port succeeds, `relay_answers` in production; the node gives it the relay probe timeout.
+    /// Whether a TCP connect to a relay's host and port succeeds, `relay_answers` in production, asked of the relays the node reaches past every web proxy; the node gives it the relay probe timeout.
     pub probe_relay: RelayProbe,
 }
 

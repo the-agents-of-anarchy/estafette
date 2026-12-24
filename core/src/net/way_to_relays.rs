@@ -5,8 +5,10 @@ use std::fmt;
 use std::net::IpAddr;
 use std::ops::Deref;
 
-use iroh::RelayUrl;
+use iroh::dns::DnsResolver;
 use iroh::endpoint::Builder;
+use iroh::{RelayUrl, SecretKey};
+use iroh_relay::client::ClientBuilder;
 use iroh_relay::tls::CaTlsConfig;
 use rustls_native_certs::CertificateResult;
 
@@ -156,6 +158,22 @@ impl WebProxy {
             .filter(|address| address.scheme() == WEB_PROXY_SCHEME && address.has_host())
             .map(|address| Self { address, variable })
             .ok_or(NotAWebProxy { variable })
+    }
+}
+
+/// A client of the relay under the key, trusting what the TLS configuration trusts, through the web proxy when there is one.
+#[must_use]
+pub fn relay_client(
+    relay: RelayUrl,
+    key: SecretKey,
+    resolver: DnsResolver,
+    trust: rustls::ClientConfig,
+    web_proxy: Option<&WebProxy>,
+) -> ClientBuilder {
+    let client = ClientBuilder::new(relay, key, resolver).tls_client_config(trust);
+    match web_proxy {
+        Some(web_proxy) => client.proxy_url(web_proxy.address.clone()),
+        None => client,
     }
 }
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
+use iroh::dns::DnsResolver;
 use iroh::endpoint::{
     Builder, ConnectError, Connection, ConnectionError, QuicTransportConfig, RelayStatus, Side,
     VarInt, presets,
@@ -27,6 +28,7 @@ use super::gate::{
 use super::placement::{
     AnnouncedAddresses, EndpointNotBound, EndpointPlacement, PortsHad, bind_any_ipv6_port,
 };
+use super::way_to_relays::{WebProxy, relay_client};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
@@ -173,6 +175,35 @@ impl NodeEndpoint {
             self.endpoint.iroh.remove_relay(relay).await;
             self.record_relay_map_edit(RelayMapEdit::Removed, host, relay);
         }
+    }
+
+    /// The web proxy the endpoint a rebind binds next reaches its relays through, if any.
+    #[must_use]
+    pub(crate) fn web_proxy(&self) -> Option<WebProxy> {
+        let relays: Vec<RelayUrl> = self.binding.relay_map.urls();
+        self.binding
+            .placement
+            .way_to_relays
+            .web_proxy_to(&relays)
+            .cloned()
+    }
+
+    /// Whether the relay takes a relay client of this node that comes through the web proxy, whether or not the endpoint is closed.
+    pub(crate) async fn relay_answers_through(
+        &self,
+        web_proxy: &WebProxy,
+        relay: RelayUrl,
+    ) -> bool {
+        relay_client(
+            relay,
+            self.binding.secret_key.clone(),
+            DnsResolver::new(),
+            self.endpoint.iroh.tls_config().clone(),
+            Some(web_proxy),
+        )
+        .connect()
+        .await
+        .is_ok()
     }
 
     /// Records an edit of the relay map: what it did, the known host the relay belongs to, and where the relay is.
