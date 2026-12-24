@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
 use estafette::dirs::TraceDirectory;
 
-use crate::local_network::{LocalNetwork, NETWORK};
+use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
+use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
 use crate::member::{LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate};
 use crate::member_events::MemberEvents;
 use crate::payload_placeholders::wall_clock_reading;
@@ -18,6 +19,7 @@ use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::time_passing::wait_for_time_to_pass;
+use crate::web_proxy::{ProxyAuthority, WebProxy};
 
 /// The option of `run-infrastructure` that has a proxy hold the certificate, before the TCP port the relay takes for it.
 pub const BEHIND_PROXY_OPTION: &str = "--behind-proxy";
@@ -393,4 +395,38 @@ fn host_behind_a_proxy_decision_5_a_host_whose_proxy_never_answers_goes_on_servi
     );
     let exit = running.stopped();
     assert!(exit.success(), "{exit}");
+}
+
+/// The event a member records for each gossip neighbor it gains (spec/observability.md decision 9).
+const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
+/// How long a member may take to gain the host as its neighbor, one rebind of a host that was late to its relay included: chosen, not measured.
+const NEIGHBOR_GAINED_WITHIN: Duration = Duration::from_secs(60);
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_relay_through_the_web_proxy_too()
+ {
+    let host = CertifiedHost::on_a_fresh_machine("p10");
+    let machine = host.network.machine();
+    machine.run(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
+    let port = free_tcp_port();
+    let authority = ProxyAuthority::certifying(DOMAIN_LEADING_NOWHERE);
+    let proxy = WebProxy::started_before(SocketAddr::new(LOOPBACK, port), &authority);
+    let authorities = machine.root.join("authorities.pem");
+    fs::write(&authorities, &authority.pem).unwrap();
+    host.network
+        .set_variable("SSL_CERT_FILE", authorities.into_os_string());
+    host.network
+        .set_variable("ALL_PROXY", proxy.url_with_password().into());
+    let _running = host.started_behind_a_proxy(LOOPBACK, port);
+    let card = host.network.create_card(AMY_CARD, AMY_HANDLE);
+    let mut amy = host.network.start_member();
+    let claim = amy
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&card.name));
+    assert!(call_succeeded(&claim), "{claim}");
+    amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+
+    let listed = machine.run(&["show-peers", NETWORK]);
+
+    assert!(listed.starts_with(&format!("{AMY_HANDLE}\t")), "{listed}");
 }

@@ -157,7 +157,20 @@ pub struct ScriptedNode {
 impl ScriptedNode {
     /// Starts the node under the key on the topic, behind the gate of the gate key, accepting gossip only from the nodes it admits.
     pub fn start(key: SecretKey, gate_key: GateKey, topic: TopicId) -> Self {
-        Self::start_gated(key, gate_key, topic, |_endpoint| |router| router)
+        Self::start_gated(key, gate_key, topic, None, |_endpoint| |router| router)
+    }
+
+    /// Starts the node as `start` does, homed on the relay.
+    #[cfg(feature = "relay")]
+    pub fn start_at_relay(
+        key: SecretKey,
+        gate_key: GateKey,
+        topic: TopicId,
+        relay: RelayUrl,
+    ) -> Self {
+        Self::start_gated(key, gate_key, topic, Some(relay), |_endpoint| {
+            |router| router
+        })
     }
 
     /// Starts the node as `start` does, also answering the direct protocol with the handler it builds on the node's endpoint.
@@ -167,7 +180,7 @@ impl ScriptedNode {
         topic: TopicId,
         direct: impl FnOnce(&NodeEndpoint) -> P,
     ) -> Self {
-        Self::start_gated(key, gate_key, topic, |endpoint| {
+        Self::start_gated(key, gate_key, topic, None, |endpoint| {
             let handler = direct(endpoint);
             move |router: RouterBuilder| router.accept(DIRECT_ALPN, handler)
         })
@@ -199,11 +212,12 @@ impl ScriptedNode {
         )
     }
 
-    /// Binds the node behind the gate and starts it with the protocols the extension, built on its endpoint, adds beside gossip.
+    /// Binds the node behind the gate, homed on the relay when there is one, and starts it with the protocols the extension, built on its endpoint, adds beside gossip.
     fn start_gated<Extension: FnOnce(RouterBuilder) -> RouterBuilder>(
         key: SecretKey,
         gate_key: GateKey,
         topic: TopicId,
+        relay: Option<RelayUrl>,
         extension_on: impl FnOnce(&NodeEndpoint) -> Extension,
     ) -> Self {
         let driven = DrivenRuntime::start();
@@ -212,7 +226,7 @@ impl ScriptedNode {
             &runtime,
             key,
             gate_key,
-            Vec::<RelayUrl>::new(),
+            relay,
             |_closing: GateFailure| {},
             unrecorded_connections(),
         );

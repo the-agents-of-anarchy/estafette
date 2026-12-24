@@ -369,13 +369,16 @@ impl Binding {
             Arc::clone(&self.report_gate_closing),
             self.connections.clone(),
         );
-        let builder = Endpoint::builder(presets::Minimal)
-            .secret_key(self.secret_key.clone())
-            .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
-            .relay_mode(RelayMode::Custom(self.relay_map.clone()))
-            .transport_config(quic_transport_config())
-            .address_lookup(self.address_lookup.clone())
-            .hooks(gate);
+        let builder = self.placement.way_to_relays.taken_by(
+            Endpoint::builder(presets::Minimal)
+                .secret_key(self.secret_key.clone())
+                .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
+                .relay_mode(RelayMode::Custom(self.relay_map.clone()))
+                .transport_config(quic_transport_config())
+                .address_lookup(self.address_lookup.clone())
+                .hooks(gate),
+            &self.relay_map.urls::<Vec<_>>(),
+        );
         let bound = on_ports(self.placement.place(builder, bind_any_ipv6_port)?)?
             .bind()
             .await

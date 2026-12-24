@@ -1,0 +1,269 @@
+use std::ffi::OsString;
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::process::Output;
+use std::time::Duration;
+
+use iroh::{EndpointAddr, RelayUrl, TransportAddr};
+use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+use serde_json::json;
+
+use crate::driven_runtime::DrivenRuntime;
+use crate::events_lines::KIND_FIELD;
+use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
+use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
+use crate::member::Member;
+use crate::message_body::BODY;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::{Card, KeptFilesPolicy};
+use crate::scripted_node::ScriptedNode;
+use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, WebProxy, password_as_sent};
+
+/// The name of the stand-in host's relay, which no resolver answers, so that a member reaches it through the web proxy alone.
+const RELAY_NAME: &str = "relay.estafette.invalid";
+/// The variable that names the web proxy for HTTPS.
+const HTTPS_PROXY: &str = "HTTPS_PROXY";
+/// The host and port a tunnel to the relay is asked to.
+const RELAY_TARGET: &str = "relay.estafette.invalid:443";
+/// The event a member records for each path it selects (spec/observability.md decision 9).
+const PATH_SELECTED_EVENT: &str = "transport.path_selected";
+/// The kind of a path that goes through no relay, as an events line names it.
+const DIRECT_PATH_KIND: &str = "direct";
+/// How long a member may take to select a direct path to a node it met through a relay: chosen, not measured.
+const DIRECT_PATH_WITHIN: Duration = Duration::from_secs(20);
+/// The exit code of a usage error (spec 3.13).
+const USAGE_ERROR_EXIT_CODE: i32 = 2;
+/// The variable that names a file of certificate authorities.
+const SSL_CERT_FILE: &str = "SSL_CERT_FILE";
+
+/// A relay on this machine that serves plain HTTP, as one behind a reverse proxy does.
+struct RunningRelay {
+    address: SocketAddr,
+    _server: Server,
+    _runtime: DrivenRuntime,
+}
+
+impl RunningRelay {
+    fn start() -> Self {
+        let runtime = DrivenRuntime::start();
+        let mut config = ServerConfig::default();
+        config.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
+        let server = runtime.handle().block_on(Server::spawn(config)).unwrap();
+        Self {
+            address: server.http_addr().unwrap(),
+            _server: server,
+            _runtime: runtime,
+        }
+    }
+
+    /// The URL a node beside the relay reaches it at, with no proxy between.
+    fn url_beside_it(&self) -> RelayUrl {
+        format!("http://{}/", self.address).parse().unwrap()
+    }
+}
+
+/// A network whose one host is reached at its relay alone, and that relay through a web proxy alone, by its name.
+struct NetworkBehindAWebProxy {
+    host: ScriptedNode,
+    network: LocalNetwork,
+    proxy: WebProxy,
+    relay: RunningRelay,
+}
+
+impl NetworkBehindAWebProxy {
+    /// Starts the relay, the host, the web proxy, and a machine whose environment trusts the proxy's authority and names no proxy yet.
+    fn start(test_tag: &str) -> Self {
+        let relay = RunningRelay::start();
+        let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
+        let host = network.stand_in_host_at_relay(relay.url_beside_it());
+        network.add_stand_in_host_to_the_configuration(&host);
+        let authority = ProxyAuthority::certifying(RELAY_NAME);
+        let proxy = WebProxy::started_before(relay.address, &authority);
+        let authorities = network.machine().root.join("authorities.pem");
+        fs::write(&authorities, &authority.pem).unwrap();
+        network.set_variable(SSL_CERT_FILE, authorities.into_os_string());
+        Self {
+            host,
+            network,
+            proxy,
+            relay,
+        }
+    }
+
+    /// Names the proxy, with its password, in the machine's environment.
+    fn with_the_proxy_named(self) -> Self {
+        self.network
+            .set_variable(HTTPS_PROXY, self.proxy.url_with_password().into());
+        self
+    }
+
+    /// Runs the doctor on the machine and returns what it wrote.
+    fn diagnosed(&self) -> Output {
+        self.network
+            .machine()
+            .command()
+            .args(["doctor", NETWORK])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap()
+    }
+
+    /// Requires no file under the machine's scratch root to hold the proxy's password, as it is or as it is sent.
+    #[track_caller]
+    fn assert_no_file_holds_the_password(&self) {
+        let root = fs::read_dir(&self.network.machine().root).unwrap();
+        let run_records = root
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file());
+        let files: Vec<_> = run_records
+            .chain(self.network.base_directory_files())
+            .collect();
+        assert_ne!(files.len(), 0);
+        for file in files {
+            if file.is_file() {
+                assert_holds_no_password(&fs::read(&file).unwrap(), &file.display().to_string());
+            }
+        }
+    }
+
+    /// Starts a member that claims the card, the host taking it in at its relay.
+    #[track_caller]
+    fn member_claiming(&self, card: &Card) -> Member {
+        let mut member = self.network.start_member();
+        let init = member
+            .server_mut()
+            .start_call(INIT_TOOL, &init_arguments(&card.name));
+        self.host.admit(EndpointAddr::from_parts(
+            card.id,
+            [TransportAddr::Relay(self.relay.url_beside_it())],
+        ));
+        let claim = member.server().answer(&init);
+        assert!(call_succeeded(&claim), "{claim}");
+        member
+    }
+
+    /// Starts amy and bob and waits until each lists the other online.
+    #[track_caller]
+    fn amy_and_bob_met(&self) -> (Member, Member) {
+        let mut amy = self.member_claiming(&self.network.create_card(AMY_CARD, AMY_HANDLE));
+        let mut bob = self.member_claiming(&self.network.create_card(BOB_CARD, BOB_HANDLE));
+        amy.server_mut()
+            .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
+        bob.server_mut()
+            .peer_within(AMY_HANDLE, PRESENCE_WAIT, online);
+        (amy, bob)
+    }
+}
+
+#[test]
+fn session_from_what_it_is_handed_decisions_8_and_9_members_whose_only_way_to_the_host_is_a_web_proxy_with_an_authority_of_its_own_meet_and_deliver()
+ {
+    let network = NetworkBehindAWebProxy::start("wp1").with_the_proxy_named();
+
+    let (mut amy, mut bob) = network.amy_and_bob_met();
+    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+
+    assert!(call_succeeded(&sent), "{sent}");
+    assert_eq!(bob.inbox_bodies(), [BODY]);
+    let tunnels = network.proxy.tunnels();
+    assert!(
+        tunnels.iter().any(|target| target == RELAY_TARGET),
+        "{tunnels:?}"
+    );
+}
+
+/// Requires the bytes to hold the proxy's password neither as it is nor as it is sent.
+#[track_caller]
+fn assert_holds_no_password(written: &[u8], origin: &str) {
+    let text = String::from_utf8_lossy(written);
+    for password in [PROXY_PASSWORD, &password_as_sent()] {
+        assert!(!text.contains(password), "{origin} holds the password");
+    }
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_11_a_member_with_a_proxy_named_still_takes_a_direct_path_where_udp_passes()
+ {
+    let network = NetworkBehindAWebProxy::start("wp2").with_the_proxy_named();
+
+    let (amy, _bob) = network.amy_and_bob_met();
+
+    amy.wait_until("a direct path selected", DIRECT_PATH_WITHIN, |lines| {
+        lines
+            .iter()
+            .any(|line| {
+                line.event == PATH_SELECTED_EVENT
+                    && line.value(KIND_FIELD) == Some(&json!(DIRECT_PATH_KIND))
+            })
+            .then_some(())
+    });
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_proxys_password_stands_in_no_output_and_no_file_of_a_member_or_a_doctor()
+ {
+    let network = NetworkBehindAWebProxy::start("wp3").with_the_proxy_named();
+    let (mut amy, mut bob) = network.amy_and_bob_met();
+
+    let diagnosed = network.diagnosed();
+    amy.server_mut().end();
+    bob.server_mut().end();
+
+    assert_holds_no_password(&diagnosed.stdout, "the doctor's standard output");
+    assert_holds_no_password(&diagnosed.stderr, "the doctor's standard error");
+    network.assert_no_file_holds_the_password();
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_no_http_address_is_a_usage_error_of_every_command_that_starts_an_endpoint_and_writes_nothing()
+ {
+    let network = LocalNetwork::create("wp4", &KeptFilesPolicy::from_environment());
+    network.set_variable(
+        HTTPS_PROXY,
+        OsString::from(format!("socks5://session:{PROXY_PASSWORD}@127.0.0.1:1080")),
+    );
+    let files_before = network.base_directory_files();
+    let commands: [&[&str]; 6] = [
+        &["mcp", NETWORK],
+        &["doctor", NETWORK],
+        &["show-peers", NETWORK],
+        &["tail", NETWORK],
+        &["test-send", NETWORK, AMY_HANDLE, BODY],
+        &["run-infrastructure", NETWORK, "127.0.0.1", RELAY_NAME],
+    ];
+    for command in commands {
+        let refused = network
+            .machine()
+            .command()
+            .args(command)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+
+        assert_eq!(
+            refused.status.code(),
+            Some(USAGE_ERROR_EXIT_CODE),
+            "{command:?}"
+        );
+        assert_eq!(
+            String::from_utf8(refused.stdout).unwrap(),
+            "",
+            "{command:?}"
+        );
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            "the environment variable HTTPS_PROXY must be the address of a web proxy, such as http://proxy.example.com:3128, and is something else, not shown here since it may hold a password\n",
+            "{command:?}"
+        );
+    }
+    assert_eq!(network.base_directory_files(), files_before);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_command_that_starts_no_endpoint_runs_whatever_the_proxy_variable_holds()
+ {
+    let network = LocalNetwork::create("wp5", &KeptFilesPolicy::from_environment());
+    network.set_variable(HTTPS_PROXY, "socks5://127.0.0.1:1080".into());
+
+    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+
+    assert_eq!(card.name, AMY_CARD);
+}

@@ -22,6 +22,7 @@ impl From<PlacementArgs> for EndpointPlacement {
         Self {
             udp_port: arguments.udp_port,
             announced: arguments.announced,
+            ..Self::default()
         }
     }
 }
