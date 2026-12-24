@@ -65,11 +65,12 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
+const BEHIND_PROXY_LONG_HELP: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay.";
 
 /// The long help of the run command.
 fn run_long_about() -> String {
     format!(
-        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of certify host; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of certify host; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
         INFRASTRUCTURE_RECORD_INTERVAL.as_secs()
     )
 }
@@ -108,13 +109,13 @@ pub enum InfrastructureCommand {
     RunInfrastructure {
         /// The network whose configuration file this host reads and joins
         network: Handle,
-        /// The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery
+        /// The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery, or for plain HTTP alone with --behind-proxy
         bind_address: IpAddr,
-        /// The domain name of the relay, whose Let's Encrypt certificate it obtains and whose URL https://<domain>/ it announces
+        /// The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces
         #[arg(value_parser = parse_relay_domain)]
         domain: RelayDomain,
         /// Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate
-        #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..).try_map(NonZeroU16::try_from))]
+        #[arg(long, value_name = "PORT", long_help = BEHIND_PROXY_LONG_HELP, value_parser = clap::value_parser!(u16).range(1..).try_map(NonZeroU16::try_from))]
         behind_proxy: Option<NonZeroU16>,
         #[command(flatten)]
         debug: DebugArgs,
@@ -1124,8 +1125,19 @@ mod tests {
     const FROZEN_CLOCK_MS: u64 = 1_800_000_000_000;
     const NETWORK_INPUT_HELP: &str =
         "The network whose configuration file this host reads and joins";
-    const BIND_ADDRESS_INPUT_HELP: &str = "The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery";
-    const DOMAIN_INPUT_HELP: &str = "The domain name of the relay, whose Let's Encrypt certificate it obtains and whose URL https://<domain>/ it announces";
+    const BIND_ADDRESS_INPUT_HELP: &str = "The IP address the embedded relay binds for HTTPS (which also answers the ACME challenge) and QUIC address discovery, or for plain HTTP alone with --behind-proxy";
+    const DOMAIN_INPUT_HELP: &str = "The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces";
+    /// What decision 7 of `spec/host-behind-a-proxy.md` has the help say of the option and of the proxy.
+    const SPEC_BEHIND_PROXY_HELP_STATEMENTS: [&str; 8] = [
+        "or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered",
+        "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate",
+        "orders no certificate and serves no QUIC address discovery",
+        "Port 0 is refused",
+        "hold the certificate of the domain",
+        "pass every path at the root of that domain to this port",
+        "pass WebSocket upgrades",
+        "A path below the root cannot work, since iroh always connects to /relay",
+    ];
 
     struct Scratch {
         root: PathBuf,
@@ -3133,5 +3145,24 @@ mod tests {
                 ("domain".to_owned(), DOMAIN_INPUT_HELP.to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn host_behind_a_proxy_decision_7_the_help_says_what_the_option_does_and_what_the_proxy_must_do()
+     {
+        use clap::CommandFactory;
+        let mut arguments = InfrastructureArguments::command();
+
+        let help = arguments
+            .find_subcommand_mut(SPEC_COMMAND_NAME)
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        let unsaid: Vec<&str> = SPEC_BEHIND_PROXY_HELP_STATEMENTS
+            .into_iter()
+            .filter(|statement| !help.contains(statement))
+            .collect();
+        assert_eq!(unsaid, Vec::<&str>::new(), "{help}");
     }
 }
