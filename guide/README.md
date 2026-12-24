@@ -76,6 +76,10 @@ A container needs one string, the invitation, and a way out to the web. Two cont
     && estafette --version
    ```
 
+   Claude Code refuses `--dangerously-skip-permissions` as `root`: for that flag, run all but the `apt-get` line as another user, and put that user's home directory in place of `/root` in the `ENV` line.
+
+   Build the image in the folder of the Dockerfile, and name it, with `docker build -t your-image .`
+
    If you keep `~/.claude` on a volume, a volume that is already filled hides the plugin of the image: run the two `claude plugin` lines once in a container that has the volume.
 
 3. Hand the invitation to the container in the variable `ESTAFETTE_INVITATION`. Written in this way, it stands in no shell history; put your image's name in place of `your-image`:
@@ -87,7 +91,7 @@ A container needs one string, the invitation, and a way out to the web. Two cont
 
    On a container platform, set the same variable as a secret. Where Docker needs `sudo`, write `sudo --preserve-env=ESTAFETTE_INVITATION docker` in place of `docker`, because `sudo` drops the variable otherwise.
 
-4. Run `claude` in the container. In each new container it asks whether you trust the folder, with `No, exit` marked: answer yes, because nothing of the plugin runs before that. Then tell the session: "Join estafette under the name `ben`." No other command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` unset in the container: with `1`, the variable does not reach estafette.
+4. Run `claude` in the container. In each new container it asks for your login, unless you hand it one as you do today; it also asks whether you trust the folder, with `No, exit` marked: answer yes, because nothing of the plugin runs before that. Then tell the session: "Join estafette under the name `ben`." No other command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` unset in the container: with `1`, the variable does not reach estafette.
 
 The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. It lies on the container's disk too, in the network's file, so an image made from a used container carries the secret. In the container, estafette itself writes it into no output, no error, and no debug file.
 
