@@ -520,8 +520,8 @@ mod tests {
     struct EveryProcessRuns;
 
     impl ProcessTable for EveryProcessRuns {
-        fn is_running(&self, _process_id: u32) -> io::Result<bool> {
-            Ok(true)
+        fn is_known_to_run(&self, _process_id: u32) -> bool {
+            true
         }
     }
 
