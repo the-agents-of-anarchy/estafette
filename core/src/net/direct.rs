@@ -994,9 +994,15 @@ fn judge_message(
 
 type PeerSlot = Arc<AsyncMutex<Option<Connection>>>;
 
+/// The endpoint a client dials from, or none between the close of a rebind's old endpoint and the bind of its fresh one, with the address the old one was reached at.
+enum ClientEndpoint {
+    Bound(BoundEndpoint),
+    Released { last_address: wire::Addr },
+}
+
 /// The client half of the direct protocol, holding one connection per peer in that peer's slot, which a dial fills under the slot's lock, over the node's current endpoint.
 pub struct DirectClient {
-    endpoint: Mutex<BoundEndpoint>,
+    endpoint: Mutex<ClientEndpoint>,
     keys: NetworkKeys,
     timeouts: ClientTimeouts,
     slots: Mutex<HashMap<EndpointId, PeerSlot>>,
@@ -1013,7 +1019,7 @@ impl DirectClient {
         register: HeldConnections,
     ) -> Self {
         Self {
-            endpoint: Mutex::new(endpoint),
+            endpoint: Mutex::new(ClientEndpoint::Bound(endpoint)),
             keys,
             timeouts,
             slots: Mutex::new(HashMap::new()),
@@ -1021,19 +1027,39 @@ impl DirectClient {
         }
     }
 
-    /// The endpoint the client dials from now.
+    /// The endpoint the client dials from now, none while a rebind has bound no fresh one.
     #[must_use]
-    pub(crate) fn endpoint(&self) -> BoundEndpoint {
-        self.endpoint
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    pub(crate) fn endpoint(&self) -> Option<BoundEndpoint> {
+        match &*self.client_endpoint() {
+            ClientEndpoint::Bound(endpoint) => Some(endpoint.clone()),
+            ClientEndpoint::Released { .. } => None,
+        }
     }
 
-    /// Dials from the endpoint a rebind bound from here on, and drops every connection held on the one before it (spec 3.8, Rebind).
-    pub(crate) async fn follow(&self, endpoint: BoundEndpoint) {
-        *self.endpoint.lock().unwrap_or_else(PoisonError::into_inner) = endpoint;
+    /// The address the client's endpoint is reached at now, or was reached at last while a rebind has bound no fresh one.
+    #[must_use]
+    pub(crate) fn own_address(&self) -> wire::Addr {
+        match &*self.client_endpoint() {
+            ClientEndpoint::Bound(endpoint) => endpoint.wire_addr(),
+            ClientEndpoint::Released { last_address } => last_address.clone(),
+        }
+    }
+
+    /// Lets go of the endpoint a rebind closes and of every connection held on it, so nothing here keeps its sockets, and reaches no peer until it follows the fresh one (spec 3.8, Rebind).
+    pub(crate) async fn release_endpoint(&self) {
+        let last_address = self.own_address();
+        *self.client_endpoint() = ClientEndpoint::Released { last_address };
         self.drop_all_held_connections().await;
+    }
+
+    /// Dials from the endpoint a rebind bound from here on (spec 3.8, Rebind).
+    pub(crate) fn follow(&self, endpoint: BoundEndpoint) {
+        *self.client_endpoint() = ClientEndpoint::Bound(endpoint);
+    }
+
+    /// The endpoint the client holds, locked.
+    fn client_endpoint(&self) -> MutexGuard<'_, ClientEndpoint> {
+        self.endpoint.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Sends the message to the peer and returns its acknowledgement of that message id, accepted or not.
@@ -1245,6 +1271,7 @@ impl DirectClient {
             .await;
         let dialed = self
             .endpoint()
+            .ok_or(DirectError::Unreachable)?
             .connect(to, DIRECT_ALPN)
             .await
             .map_err(|_failure| DirectError::Unreachable)?;
@@ -5147,17 +5174,34 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn spec_3_8_after_a_rebind_the_client_dials_afresh_from_the_new_endpoint() {
         let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
-        let mut link = link_to(server.clone(), ClientTimeouts::SPEC).await;
+        let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
         link.client.probe(peer, PROBE_NONCE).await.unwrap();
 
-        link.client_node.rebind().await.unwrap();
-        link.client
-            .follow(link.client_node.endpoint().clone())
-            .await;
+        link.client.release_endpoint().await;
+        let client_node = link.client_node.released().await.bind().await.unwrap();
+        link.client.follow(client_node.endpoint().clone());
 
         link.client.probe(peer, PROBE_NONCE).await.unwrap();
         assert_eq!(server.connections(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_client_whose_endpoint_a_rebind_let_go_reaches_no_peer_and_keeps_the_address_it_was_reached_at_last()
+     {
+        let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
+        let link = link_to(server, ClientTimeouts::SPEC).await;
+        let peer = link.server_node.endpoint().id();
+        let address = link.client.own_address();
+
+        link.client.release_endpoint().await;
+
+        assert_eq!(
+            link.client.probe(peer, PROBE_NONCE).await,
+            Err(DirectError::Unreachable)
+        );
+        assert_ne!(address.direct(), []);
+        assert_eq!(link.client.own_address(), address);
     }
 
     #[tokio::test]

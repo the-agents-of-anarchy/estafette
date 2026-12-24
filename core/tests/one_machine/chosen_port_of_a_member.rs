@@ -1,17 +1,40 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+use std::num::NonZeroU16;
+use std::time::Duration;
 
 use serde_json::json;
 
 use crate::free_udp_port::{free_udp_port, machine_has_ipv6};
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
-use crate::mcp_server::{INIT_TOOL, UNREACHABLE_CODE, init_arguments};
+use crate::mcp_server::{INIT_TOOL, UNREACHABLE_CODE, call_succeeded, init_arguments};
+use crate::member::Member;
 use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 
 /// The flag of `estafette mcp` that names the UDP port the member's endpoint binds.
 const UDP_PORT_FLAG: &str = "--udp-port";
+/// The moment of the counters a member records once its rebind's fresh endpoint is bound (spec/observability.md decision 9).
+const REBOUND_MOMENT: &str = "rebound";
+/// The close of the old endpoint (at most 5000 ms), the relay probe (1000 ms) and the tries a second apart of spec/member-wishes.md decision 8, with slack.
+const REBOUND_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error.
 const USAGE_ERROR_CODE: i32 = 2;
+
+/// Requires the member to hold a UDP socket on the port on IPv4 and, where the machine has it, on IPv6, whatever other sockets its name lookups hold meanwhile.
+#[track_caller]
+fn assert_holds_the_port(member: &Member, port: NonZeroU16) {
+    let on_ipv4 = member.ipv4_udp_ports();
+    assert!(
+        on_ipv4.contains(&port.get()),
+        "IPv4 {on_ipv4:?}, not {port}"
+    );
+    let on_ipv6 = member.ipv6_udp_ports();
+    assert_eq!(
+        on_ipv6.contains(&port.get()),
+        machine_has_ipv6(),
+        "IPv6 {on_ipv6:?}, wanted {port} where the machine has IPv6"
+    );
+}
 
 #[test]
 fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_where_the_machine_has_it()
@@ -24,15 +47,7 @@ fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_w
 
     amy.init_through(&card, &host);
 
-    assert_eq!(amy.ipv4_udp_ports(), vec![port.get()]);
-    assert_eq!(
-        amy.ipv6_udp_ports(),
-        if machine_has_ipv6() {
-            vec![port.get()]
-        } else {
-            Vec::new()
-        }
-    );
+    assert_holds_the_port(&amy, port);
 }
 
 #[test]
@@ -84,4 +99,22 @@ fn member_wishes_decision_6_port_0_is_a_usage_error_naming_the_flag() {
         printed.starts_with("error: invalid value '0' for '--udp-port <PORT>'"),
         "{printed}"
     );
+}
+
+#[test]
+fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the_port_it_was_given()
+{
+    let network = LocalNetwork::create("p8", &KeptFilesPolicy::from_environment());
+    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    network.add_host_that_never_answers();
+    let port = free_udp_port();
+    let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
+    let claim = amy
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&card.name));
+    assert!(call_succeeded(&claim), "{claim}");
+
+    amy.counters_snapshot_of_moment(REBOUND_MOMENT, REBOUND_WITHIN);
+
+    assert_holds_the_port(&amy, port);
 }

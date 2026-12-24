@@ -33,7 +33,6 @@ use crate::net::endpoint::{
 };
 use crate::net::gossip::tests::{flood_received_by, presence_flood_below};
 use crate::net::gossip::{GossipEvent, NetworkTopic};
-use crate::node::addresses::wire_addr;
 use crate::node::direct_requests::DirectContact;
 use crate::payload::tests::sealed_by_any_key;
 use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, open_request, seal_payload, seal_response};
@@ -1191,7 +1190,7 @@ async fn observability_decision_9_a_member_records_entries_an_introduce_and_a_me
             handle: Some(THIRD_HANDLE.to_owned()),
             public: THIRD_PUBLIC.to_vec(),
             attached: true,
-            addr: wire_addr(&introducer.endpoint().addr()),
+            addr: introducer.endpoint().wire_addr(),
             mac: ZERO_MAC,
         },
     )
@@ -1723,7 +1722,7 @@ impl ScriptedWitness {
         let node_endpoint = bind(WITNESS_SEED).await;
         node_endpoint.replace_address(through.addr());
         let gossip = node_endpoint.endpoint().spawn_gossip();
-        let own_address = wire_addr(&node_endpoint.endpoint().addr());
+        let own_address = node_endpoint.endpoint().wire_addr();
         let router = node_endpoint.endpoint().start_router(|protocols| {
             protocols
                 .accept(DIRECT_ALPN, ScriptedDirectHost(answers(own_address)))

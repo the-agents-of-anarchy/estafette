@@ -219,7 +219,6 @@ mod tests {
     use crate::net::direct::tests::closed_within_the_documented_latency;
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, StartedRouter};
-    use crate::node::addresses::wire_addr;
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::tests::{
         DUPLICATE_KEY_PUBLIC, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, INTEGER_PAST_64_BITS_PUBLIC,
@@ -412,7 +411,7 @@ mod tests {
             protocols.accept(
                 DIRECT_ALPN,
                 CountedConnections {
-                    server: server_at(wire_addr(&endpoint.endpoint().addr()), &endpoint),
+                    server: server_at(endpoint.endpoint().wire_addr(), &endpoint),
                     connections: Arc::clone(&connections),
                 },
             )
