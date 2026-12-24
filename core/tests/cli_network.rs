@@ -348,7 +348,10 @@ mod network_commands {
         let cut = line.split_at(line.len() / 3).0;
         let in_quotes = format!("'{line}'");
         let behind_an_escape = format!("\u{1b}[0m{hexadecimal}");
-        let cases: [&[&str]; 10] = [
+        let in_upper_case = line.to_uppercase();
+        let network_file = fs::read_to_string(prepared.machine.config_file(NETWORK)).unwrap();
+        let network_secret = network_file.split('"').nth(1).unwrap();
+        let cases: [&[&str]; 12] = [
             &["run-prepared-host", "127.0.0.1", &behind_the_variable],
             &["run-prepared-host", "127.0.0.1", &behind_an_option],
             &["run-prepared-host", hexadecimal],
@@ -359,6 +362,8 @@ mod network_commands {
             &[line],
             &["network", "create", &prepared.invitation],
             &["network", "join", &behind_an_escape],
+            &["network", "join", network_secret],
+            &["network", "join", &in_upper_case],
         ];
 
         for arguments in cases {
