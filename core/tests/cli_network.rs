@@ -223,6 +223,8 @@ mod network_commands {
             "estafette run-prepared-host <bind IP>",
             "owner key file",
             "Refuses:",
+            "a domain whose relay the network's file already names",
+            "A domain must be a lowercase host name",
         ] {
             assert!(help.contains(statement), "{statement}: {help}");
         }
