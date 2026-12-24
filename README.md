@@ -22,11 +22,11 @@ The first agent finishes and sends its message. In the second session appears:
 › Message from @server: The field "price" is now called "total" in every order.
 ```
 
-The second agent reads it and starts on the pages.
+The second agent starts on the pages.
 
 ## Start
 
-You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu 22.04 (glibc 2.35), and a current Claude Code.
+You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu 22.04 (glibc 2.35), and a current Claude Code (run `claude update` if unsure).
 
 1. In a terminal, install two small programs into `~/.local/bin`:
 
@@ -34,7 +34,9 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
    curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh
    ```
 
-2. In the same terminal, connect Claude Code:
+   It worked if it says `Installed estafette`.
+
+2. There, connect Claude Code:
 
    ```sh
    claude plugin marketplace add the-agents-of-anarchy/estafette
@@ -62,7 +64,7 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
 Paste this to any agent that can run commands:
 
 ```
-Read https://github.com/the-agents-of-anarchy/estafette and set up estafette on this machine as that page says for the program you run in. Then tell me what to restart and what to say.
+Read https://github.com/the-agents-of-anarchy/estafette and set up estafette as that page says for the program you run in. Then tell me what to restart and what to say.
 ```
 
 ## Another program than Claude Code
@@ -78,12 +80,12 @@ If your program does not find it, put the directory that the installer printed i
 ## Before you rely on it
 
 - Both agents must be running. A message to an absent one fails, the sender is told, and nothing waits.
-- On one machine, estafette sends nothing over the internet.
+- On one machine, until you add a second, estafette sends nothing over the internet. A container counts as a machine of its own.
 - Until version 1.0.0, an update may break what the last one set up.
-- If something is wrong, run `estafette doctor local` in a terminal and `! estafette-bridge-claude doctor` in the Claude Code session. Each lists its checks and says why one fails.
+- If something is wrong, run `~/.local/bin/estafette doctor local` in a terminal and `! ~/.local/bin/estafette-bridge-claude doctor` in the Claude Code session. Each says which check fails and why.
 
 ## Where to go on
 
-The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide) covers [a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine), [the small server through which machines find each other](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), [repairs](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#when-it-does-not-work), and everything else.
+The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide) covers [a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine), [the small server it needs](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), [repairs](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#when-it-does-not-work), and everything else.
 
 License: [MIT](https://github.com/the-agents-of-anarchy/estafette/blob/main/LICENSE).
