@@ -371,9 +371,10 @@ fn host_behind_a_proxy_decision_1_an_unspecified_bind_address_is_taken() {
     let host = CertifiedHost::on_a_fresh_machine("p8");
     let port = free_tcp_port();
 
-    let _running = host.started_behind_a_proxy(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
+    let running = host.started_behind_a_proxy(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
 
     assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    assert_eq!(running.tcp_listeners(), [format!("*:{port}")]);
 }
 
 #[test]
