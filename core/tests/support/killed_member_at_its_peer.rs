@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use estafette::net::endpoint::QUIC_KEEP_ALIVE_INTERVAL;
 use serde_json::json;
 
-use crate::mcp_server::{McpServer, UNREACHABLE_CODE, unreachable};
+use crate::mcp_server::{McpServer, UNREACHABLE_CODE, UNREACHABLE_MESSAGE, unreachable};
 use crate::message_body::BODY;
 
 /// The QUIC idle timeout of spec 3.14, after which a killed peer's gossip neighbor-down event comes (spec 3.15 test 5).
@@ -28,5 +28,9 @@ pub fn assert_killed_member_is_unreachable_then_unsendable(
     let sent = amy.send(bob_handle, BODY);
 
     assert!(unreachable_after <= within, "{unreachable_after:?}");
-    assert_eq!(sent["error"]["code"], json!(UNREACHABLE_CODE), "{sent}");
+    assert_eq!(
+        sent["error"],
+        json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
+        "{sent}"
+    );
 }

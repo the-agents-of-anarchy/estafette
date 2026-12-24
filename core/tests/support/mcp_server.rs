@@ -54,6 +54,8 @@ const GONE: &str = "gone";
 pub const UNREACHABLE_STATUS: &str = "unreachable";
 /// The code of a send to a member that is no longer there (spec 3.10).
 pub const UNREACHABLE_CODE: &str = "unreachable";
+/// The message of a send to a member that is no longer there (spec/member-wishes.md decision 2).
+pub const UNREACHABLE_MESSAGE: &str = "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.";
 
 /// A running `estafette mcp` process driven as an MCP client over its standard streams, with the events it records, stopped when dropped.
 pub struct McpServer {
