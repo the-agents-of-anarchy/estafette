@@ -55,6 +55,26 @@ jobs:
                       echo "::error::CHANGELOG.md has no section for version $VERSION"
                       exit 1
                   fi
+            - name: Refuse a file that names another version
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  files=(README.md)
+                  status=0
+                  for file in "${files[@]}"; do
+                      if ! lines=$(grep -n '^[[:space:]]*V=' "$file"); then
+                          echo "::error file=$file::$file has no line V=$VERSION, the workspace version"
+                          status=1
+                          continue
+                      fi
+                      while IFS=: read -r number line; do
+                          if [ "${line#*V=}" != "$VERSION" ]; then
+                              echo "::error file=$file,line=$number::$file line $number names version ${line#*V=}, the workspace version is $VERSION"
+                              status=1
+                          fi
+                      done <<< "$lines"
+                  done
+                  exit $status
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: notes
