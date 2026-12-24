@@ -32,14 +32,14 @@ use crate::event::{
 };
 use crate::handle::{AnnouncedHandle, Handle, MAX_LOCAL_LENGTH};
 use crate::inbox::buffer::InboxFrame;
-use crate::net::endpoint::{CounterSnapshot, EndpointBinding, SnapshotMoment};
+use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
     ShutdownSignal, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::Peer;
 use crate::sidecar::{self, HeldSidecar, SidecarError};
-use crate::wire::message_id_text;
+use crate::wire::{WirePublicKey, message_id_text};
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -230,7 +230,10 @@ impl Server {
             ToolName::Init => self.init(input_of(arguments)?).await,
             ToolName::Peers => {
                 input_of::<NoInput>(arguments)?;
-                Ok(present_peers(&self.session.node()?.peers()))
+                let node = self.session.node()?;
+                Ok(present_peers(&node.peers(), |card| {
+                    node.held_path_kind(card)
+                }))
             }
             ToolName::Send => self.send(input_of(arguments)?).await,
             ToolName::Broadcast => self.broadcast(input_of(arguments)?).await,
@@ -699,11 +702,12 @@ struct PresentPeer {
     attached: bool,
     public: JsonObject,
     last_seen: u64,
+    path: Option<&'static str>,
 }
 
 impl PresentPeer {
     /// The peer as the peers tool lists it, with an empty `public` until a valid mapping arrives.
-    fn of(peer: &Peer) -> Self {
+    fn of(peer: &Peer, path_kind: Option<LocationKind>) -> Self {
         Self {
             handle: peer.effective_handle.as_str().to_owned(),
             status: peer.status.wire_word(),
@@ -714,6 +718,7 @@ impl PresentPeer {
                 .and_then(|bytes| serde_json::from_slice(bytes).ok())
                 .unwrap_or_default(),
             last_seen: peer.last_seen,
+            path: path_kind.and_then(listed_path),
         }
     }
 }
@@ -806,10 +811,24 @@ impl BroadcastOutcome {
     }
 }
 
-/// The peers result listing every other member this node knows.
-fn present_peers(peers: &[Peer]) -> ToolResult {
+/// The word the peers tool lists a path kind by, none for a kind it does not tell.
+const fn listed_path(kind: LocationKind) -> Option<&'static str> {
+    match kind {
+        LocationKind::Direct | LocationKind::Relay => Some(kind.word()),
+        LocationKind::Other => None,
+    }
+}
+
+/// The peers result listing every other member this node knows, with the path to each as read now.
+fn present_peers(
+    peers: &[Peer],
+    path_kind_of: impl Fn(&WirePublicKey) -> Option<LocationKind>,
+) -> ToolResult {
     ToolResult::Peers {
-        peers: peers.iter().map(PresentPeer::of).collect(),
+        peers: peers
+            .iter()
+            .map(|peer| PresentPeer::of(peer, path_kind_of(&peer.card)))
+            .collect(),
     }
 }
 
@@ -1016,6 +1035,7 @@ mod tests {
     const BOB_DESCRIPTION: &str = "reviews the parser";
     const MESSAGE_BODY: &str = "the parser review is ready";
     const PEER_LISTED_WITHIN: Duration = Duration::from_millis(3000);
+    const PATH_LISTED_WITHIN: Duration = Duration::from_secs(10);
     const AMY_SEED: u8 = 51;
     const BOB_SEED: u8 = 52;
     const ZED_SEED: u8 = 53;
@@ -1571,6 +1591,24 @@ mod tests {
                     .iter()
                     .find(|peer| peer["handle"] == handle)
                     .cloned()
+            })
+            .await;
+            found.unwrap_or_else(|missed| panic!("{missed}; last listed: {listed}"))
+        }
+
+        /// The first answer of `peers` that lists a path to its one peer, each asked right after a delivered send to the handle.
+        async fn peers_listed_with_a_path_after_a_send(&mut self, handle: &str) -> Value {
+            let mut listed = Value::Null;
+            let awaited = format!("a path to {handle} listed after a send");
+            let found = found_within(PATH_LISTED_WITHIN, &awaited, async || {
+                let sent = self
+                    .envelope("send", json!({ "to": handle, "body": MESSAGE_BODY }))
+                    .await;
+                assert_eq!(sent["ok"], json!(true), "{sent}");
+                listed = self.envelope("peers", json!({})).await;
+                listed["result"]["peers"][0]["path"]
+                    .is_string()
+                    .then(|| listed.clone())
             })
             .await;
             found.unwrap_or_else(|missed| panic!("{missed}; last listed: {listed}"))
@@ -2636,13 +2674,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_peers_lists_the_other_member_with_its_status_public_mapping_and_last_seen() {
+    async fn spec_3_10_peers_lists_the_other_member_with_its_status_public_mapping_last_seen_and_direct_path()
+     {
         let _slot = node_slot().await;
         let machine = Machine::new("peers");
         let started_ms = wall_clock_ms();
         let (mut amy, _bob) = claimed_pair(&machine).await;
 
-        let listed = amy.envelope("peers", json!({})).await;
+        let listed = amy.peers_listed_with_a_path_after_a_send("bob").await;
 
         let peers = listed["result"]["peers"].as_array().unwrap();
         assert_eq!(peers.len(), 1, "{listed}");
@@ -2655,7 +2694,8 @@ mod tests {
                 "status": "online",
                 "attached": false,
                 "public": { "description": BOB_DESCRIPTION },
-                "last_seen": last_seen
+                "last_seen": last_seen,
+                "path": "direct"
             })
         );
     }
