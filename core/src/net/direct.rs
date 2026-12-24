@@ -2746,8 +2746,9 @@ pub(crate) mod tests {
         _router: StartedRouter,
     }
 
+    /// A relay server on a local port, and its URL.
     #[cfg(feature = "relay")]
-    async fn dialed_over_a_loopback_relay_alone() -> RelayDialedLink {
+    pub async fn local_relay() -> (iroh_relay::server::Server, iroh::RelayUrl) {
         use iroh_relay::server::{RelayConfig, Server, ServerConfig};
 
         let mut relay_config = ServerConfig::default();
@@ -2756,9 +2757,15 @@ pub(crate) mod tests {
             0,
         ))));
         let relay = Server::spawn(relay_config).await.unwrap();
-        let relay_address: iroh::RelayUrl = format!("http://{}/", relay.http_addr().unwrap())
+        let relay_address = format!("http://{}/", relay.http_addr().unwrap())
             .parse()
             .unwrap();
+        (relay, relay_address)
+    }
+
+    #[cfg(feature = "relay")]
+    async fn dialed_over_a_loopback_relay_alone() -> RelayDialedLink {
+        let (relay, relay_address) = local_relay().await;
         let (this_record, this_side) = recorded_events();
         let this_node = NodeEndpoint::bind(
             SecretKey::from_bytes(&[SERVER_SEED; KEY_LEN]),

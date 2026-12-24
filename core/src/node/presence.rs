@@ -1155,6 +1155,8 @@ pub(super) mod tests {
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
+    #[cfg(feature = "relay")]
+    use crate::net::direct::tests::local_relay;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_DEAF_TIMEOUT,
         SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, closed_within_the_documented_latency,
@@ -4727,21 +4729,6 @@ pub(super) mod tests {
     /// The longest a member takes to announce once its handed clock reads the end of the reannounce interval.
     #[cfg(feature = "relay")]
     const ANNOUNCED_ONCE_THE_CLOCK_READS_IT_WITHIN: Duration = Duration::from_secs(5);
-
-    /// A relay server on a local port, and its URL.
-    #[cfg(feature = "relay")]
-    async fn local_relay() -> (iroh_relay::server::Server, RelayUrl) {
-        use iroh_relay::server::{RelayConfig, Server, ServerConfig};
-
-        let mut relay_config = ServerConfig::default();
-        relay_config.relay = Some(RelayConfig::new(std::net::SocketAddr::from((
-            std::net::Ipv4Addr::LOCALHOST,
-            0,
-        ))));
-        let relay = Server::spawn(relay_config).await.unwrap();
-        let relay_address = relay_url(&format!("http://{}/", relay.http_addr().unwrap()));
-        (relay, relay_address)
-    }
 
     /// The first seed's endpoint on the relays, its register on the runtime's clock handing its transport events to the record.
     #[cfg(feature = "relay")]
