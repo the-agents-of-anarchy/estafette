@@ -23,6 +23,7 @@ use tokio::time::Instant;
 
 use super::debug::DebugArgs;
 use super::network::{NetworkFilesystem, read_network_config};
+use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, deadline_reached, later_by};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::{
@@ -65,7 +66,6 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const NETWORK_PLACEHOLDER: &str = "<network>";
-const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
 const CERTIFYING_MACHINE: &str = "on the machine that made the network";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
