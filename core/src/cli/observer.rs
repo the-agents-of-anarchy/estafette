@@ -41,7 +41,7 @@ use crate::node::{
     RelayProbe, Session, broadcast_recorded, known_host_addresses, next_recorded_gossip_event,
     observer_wait_over_at, presence_request, record_counters, replace_lookup_entry,
     seed_lookup_with_known_hosts, send_in_background, serve, snapshot_due_after,
-    taken_without_a_row_record, wire_addr,
+    taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer};
@@ -665,13 +665,12 @@ impl DirectRequester for Arc<ObserverHost> {
 
     /// This observer's introduction: no handle, an empty public mapping, not attached, and its current address.
     fn introduction(&self) -> Introduce {
-        let own_address = self.endpoint.addr();
         Introduce {
             v: Version::CURRENT,
             handle: None,
             public: OBSERVER_PUBLIC.to_vec(),
             attached: false,
-            addr: wire_addr(&own_address),
+            addr: self.endpoint.wire_addr(),
             mac: ZERO_MAC,
         }
     }

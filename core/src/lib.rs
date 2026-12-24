@@ -11,6 +11,9 @@ mod each_arm;
 mod errors;
 pub mod event;
 #[cfg(test)]
+#[path = "../tests/common/free_udp_port.rs"]
+mod free_udp_port;
+#[cfg(test)]
 #[path = "../tests/common/fresh_directory.rs"]
 mod fresh_directory;
 pub mod handle;

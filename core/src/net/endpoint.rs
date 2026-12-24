@@ -27,6 +27,7 @@ use super::placement::{EndpointNotBound, EndpointPlacement};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
+use crate::wire::Addr;
 
 pub use super::gate::{GateFailure, GateFailureReason};
 
@@ -44,18 +45,19 @@ pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 pub(crate) type EndpointBinding =
     Pin<Box<dyn Future<Output = Result<NodeEndpoint, EndpointNotBound>> + Send>>;
 
-/// The node's iroh endpoint, gated on the network secret for every gossip connection, with the address lookup the node feeds and the relay map it edits, both kept across rebinds.
+/// The node's iroh endpoint, gated on the network secret for every gossip connection, with everything a rebind binds the next one with.
 pub struct NodeEndpoint {
     endpoint: BoundEndpoint,
-    address_lookup: MemoryLookup,
-    relay_map: RelayMap,
     binding: Binding,
 }
 
-/// What every endpoint of the node is bound with: the card key, where it is placed, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
-struct Binding {
+/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the address lookup the node feeds, the relay map it edits, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
+#[derive(Clone)]
+pub(crate) struct Binding {
     secret_key: SecretKey,
     placement: EndpointPlacement,
+    address_lookup: MemoryLookup,
+    relay_map: RelayMap,
     gate_key: GateKey,
     fill_nonce: FillGateNonce,
     report_gate_closing: ReportGateClosing,
@@ -76,36 +78,24 @@ impl NodeEndpoint {
         connections: HeldConnections,
         placement: EndpointPlacement,
     ) -> Result<Self, EndpointNotBound> {
-        let relay_map: RelayMap = relays.into_iter().collect();
-        let address_lookup = MemoryLookup::new();
-        let binding = Binding {
+        Binding {
             secret_key,
             placement,
+            address_lookup: MemoryLookup::new(),
+            relay_map: relays.into_iter().collect(),
             gate_key,
             fill_nonce: Arc::new(fill_nonce),
             report_gate_closing: Arc::new(report_gate_closing),
             connections,
-        };
-        let endpoint =
-            BoundEndpoint::of(bind_endpoint(&binding, &relay_map, &address_lookup).await?);
-        Ok(Self {
-            endpoint,
-            address_lookup,
-            relay_map,
-            binding,
-        })
+        }
+        .bind()
+        .await
     }
 
-    /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and binds a fresh one in its place under the same key, relay map, lookup and gate (spec 3.8, Rebind).
-    ///
-    /// # Errors
-    /// `EndpointNotBound` when no socket can be bound; the closed endpoint then stays in place.
-    pub(crate) async fn rebind(&mut self) -> Result<(), EndpointNotBound> {
+    /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and lets its sockets go once no one else holds it, keeping what the next one is bound with (spec 3.8, Rebind).
+    pub(crate) async fn released(self) -> Binding {
         within_the_bound(self.endpoint.iroh.close()).await;
-        self.endpoint = BoundEndpoint::of(
-            bind_endpoint(&self.binding, &self.relay_map, &self.address_lookup).await?,
-        );
-        Ok(())
+        self.binding
     }
 
     /// The register holding every connection this endpoint and each endpoint it rebinds to lets through, of any protocol, dialed or accepted.
@@ -140,20 +130,21 @@ impl NodeEndpoint {
 
     /// Replaces, never merges, the lookup entry of the address's card, so a dial by card id goes there alone.
     pub fn replace_address(&self, address: EndpointAddr) {
-        self.address_lookup.set_endpoint_info(address);
+        self.binding.address_lookup.set_endpoint_info(address);
     }
 
     /// The address the lookup holds for the node, if any.
     #[must_use]
     pub(crate) fn address_of(&self, id: EndpointId) -> Option<EndpointAddr> {
-        self.address_lookup
+        self.binding
+            .address_lookup
             .get_endpoint_info(id)
             .map(EndpointAddr::from)
     }
 
     /// Adds the relay of the known host to the relay map unless the map already holds it, so a held relay keeps its entry, recording an addition.
     pub async fn add_relay(&self, relay: RelayUrl, host: ShortId) {
-        if !self.relay_map.contains(&relay) {
+        if !self.binding.relay_map.contains(&relay) {
             let entry = Arc::new(RelayConfig::from(relay.clone()));
             self.endpoint.iroh.insert_relay(relay.clone(), entry).await;
             self.record_relay_map_edit(RelayMapEdit::Added, Some(host), &relay);
@@ -162,7 +153,7 @@ impl NodeEndpoint {
 
     /// Removes the relay from the relay map, recording a removal when the map held it and naming the known host it belongs to, if any.
     pub async fn remove_relay(&self, relay: &RelayUrl, host: Option<ShortId>) {
-        if self.relay_map.contains(relay) {
+        if self.binding.relay_map.contains(relay) {
             self.endpoint.iroh.remove_relay(relay).await;
             self.record_relay_map_edit(RelayMapEdit::Removed, host, relay);
         }
@@ -200,6 +191,16 @@ impl BoundEndpoint {
     #[must_use]
     pub fn addr(&self) -> EndpointAddr {
         self.iroh.addr()
+    }
+
+    /// The wire form of the address the endpoint is reached at now, within the caps of spec 3.6.
+    #[must_use]
+    pub(crate) fn wire_addr(&self) -> Addr {
+        let address = self.addr();
+        Addr::from_endpoint_report(
+            address.relay_urls().map(ToString::to_string),
+            address.ip_addrs().copied(),
+        )
     }
 
     /// Dials the address under the ALPN, as the endpoint's own connect does.
@@ -307,32 +308,37 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Binds an endpoint with the binding's key, placement and gate, the relay map, and the lookup as its only address source.
-async fn bind_endpoint(
-    binding: &Binding,
-    relay_map: &RelayMap,
-    address_lookup: &MemoryLookup,
-) -> Result<Endpoint, EndpointNotBound> {
-    let gate = NetworkSecretGate::new(
-        binding.gate_key,
-        binding.secret_key.public(),
-        Arc::clone(&binding.fill_nonce),
-        Arc::clone(&binding.report_gate_closing),
-        binding.connections.clone(),
-    );
-    let builder = Endpoint::builder(presets::Minimal)
-        .secret_key(binding.secret_key.clone())
-        .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
-        .relay_mode(RelayMode::Custom(relay_map.clone()))
-        .transport_config(quic_transport_config())
-        .address_lookup(address_lookup.clone())
-        .hooks(gate);
-    binding
-        .placement
-        .place(builder)?
-        .bind()
-        .await
-        .map_err(|refusal| binding.placement.not_bound(refusal))
+impl Binding {
+    /// Binds an endpoint with the key, placement, gate and relay map, and the lookup as its only address source.
+    ///
+    /// # Errors
+    /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
+    pub(crate) async fn bind(&self) -> Result<NodeEndpoint, EndpointNotBound> {
+        let gate = NetworkSecretGate::new(
+            self.gate_key,
+            self.secret_key.public(),
+            Arc::clone(&self.fill_nonce),
+            Arc::clone(&self.report_gate_closing),
+            self.connections.clone(),
+        );
+        let builder = Endpoint::builder(presets::Minimal)
+            .secret_key(self.secret_key.clone())
+            .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
+            .relay_mode(RelayMode::Custom(self.relay_map.clone()))
+            .transport_config(quic_transport_config())
+            .address_lookup(self.address_lookup.clone())
+            .hooks(gate);
+        let bound = self
+            .placement
+            .place(builder)?
+            .bind()
+            .await
+            .map_err(|refusal| self.placement.not_bound(refusal))?;
+        Ok(NodeEndpoint {
+            endpoint: BoundEndpoint::of(bound),
+            binding: self.clone(),
+        })
+    }
 }
 
 /// The QUIC transport config with the idle timeout of spec 3.14 and the keep-alive interval.
@@ -736,7 +742,7 @@ impl CounterSnapshot {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::num::{NonZeroU32, NonZeroU64};
+    use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use std::time::{Duration, Instant};
@@ -759,6 +765,7 @@ pub(crate) mod tests {
         RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
     };
     use crate::net::direct::tests::dropping_transport;
+    use crate::net::placement::HeldPort;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
@@ -768,7 +775,7 @@ pub(crate) mod tests {
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
         pub(crate) fn relay_map(&self) -> RelayMap {
-            self.relay_map.clone()
+            self.binding.relay_map.clone()
         }
     }
 
@@ -783,6 +790,11 @@ pub(crate) mod tests {
         /// Whether the endpoint has been closed.
         pub(crate) fn is_closed(&self) -> bool {
             self.iroh.is_closed()
+        }
+
+        /// The addresses the endpoint's sockets are bound to.
+        pub(crate) fn bound_sockets(&self) -> Vec<std::net::SocketAddr> {
+            self.iroh.bound_sockets()
         }
 
         /// Waits for the next connection attempt a peer makes to the endpoint.
@@ -828,6 +840,8 @@ pub(crate) mod tests {
         }
     }
 
+    const TESTED_PORT: u16 = 4242;
+    const PORT_RETRIED_EVERY: Duration = Duration::from_millis(1000);
     const SPEC_DIRECT_ALPN: &[u8] = b"estafette/direct/1";
     const SPEC_GATE_KEY_CONTEXT: &str = "messaging gate v1";
     const SPEC_GATE_TIMEOUT: Duration = Duration::from_millis(3000);
@@ -1624,7 +1638,7 @@ pub(crate) mod tests {
     async fn spec_3_8_a_rebound_endpoint_keeps_its_key_lookup_relay_map_and_gate_and_the_old_one_closes()
      {
         let added_relay = relay_url(SECOND_HOST_RELAY);
-        let (mut member, recorded) =
+        let (member, recorded) =
             bind_node_recording_gate_closings(MEMBER_SEED, MEMBER_SECRET).await;
         let peer = bind_node(SECOND_MEMBER_SEED, MEMBER_SECRET).await;
         let outsider = bind_plain_endpoint(OUTSIDER_SEED).await;
@@ -1634,7 +1648,7 @@ pub(crate) mod tests {
             .await;
         let before = member.endpoint.clone();
 
-        member.rebind().await.unwrap();
+        let member = member.released().await.bind().await.unwrap();
 
         assert!(before.is_closed());
         assert!(!member.endpoint.is_closed());
@@ -2414,6 +2428,14 @@ pub(crate) mod tests {
             (
                 TransportEvent::RebindFailed(bind_failure).into(),
                 "transport.rebind_failed",
+            ),
+            (
+                TransportEvent::PortAwaited {
+                    held: HeldPort(NonZeroU16::new(TESTED_PORT).unwrap()),
+                    retried_every: PORT_RETRIED_EVERY,
+                }
+                .into(),
+                "transport.port_awaited",
             ),
             (
                 TransportEvent::GateClosed(tested_gate_failure(GateFailureReason::WrongProof))

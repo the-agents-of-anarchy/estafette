@@ -263,7 +263,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 72] = [
+    const PINNED_EVENT_NAMES: [&str; 73] = [
         "process.command_failed",
         "process.network_created",
         "process.clock_before_unix_epoch",
@@ -309,6 +309,7 @@ mod tests {
         "transport.router_shutdown_failed",
         "transport.router_shutdown_left_at_its_bound",
         "transport.rebind_failed",
+        "transport.port_awaited",
         "transport.gate_closed",
         "transport.connection_opened",
         "transport.connection_closing",

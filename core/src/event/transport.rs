@@ -9,7 +9,7 @@ use crate::net::endpoint::{
     Close, CloseReason, ConnectionId, Direction, GateFailure, GateFailureReason, Location,
     PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
 };
-use crate::net::placement::EndpointNotBound;
+use crate::net::placement::{EndpointNotBound, HeldPort};
 use crate::node::{HostUnparsed, SkippedHost};
 
 const EDIT_FIELD: &str = "edit";
@@ -48,6 +48,7 @@ super::event_names! {
         RouterShutdownFailed => "transport.router_shutdown_failed",
         RouterShutdownLeftAtItsBound => "transport.router_shutdown_left_at_its_bound",
         RebindFailed => "transport.rebind_failed",
+        PortAwaited => "transport.port_awaited",
         GateClosed => "transport.gate_closed",
     }
 }
@@ -106,6 +107,11 @@ pub enum TransportEvent {
     RouterShutdownLeftAtItsBound { bound: Duration },
     /// The endpoint was not bound again, so the node announces nothing more.
     RebindFailed(EndpointNotBound),
+    /// The port chosen for the member is still held at a rebind, by its own closing endpoint or by another process, so the member tries again at each interval until it is free.
+    PortAwaited {
+        held: HeldPort,
+        retried_every: Duration,
+    },
     /// A gossip connection was closed at the network secret gate: which connection, its peer, the side that opened it, and why.
     GateClosed(GateFailure),
 }
@@ -134,6 +140,7 @@ impl AreaEvent for TransportEvent {
                 TransportEventName::RouterShutdownLeftAtItsBound
             }
             Self::RebindFailed(_) => TransportEventName::RebindFailed,
+            Self::PortAwaited { .. } => TransportEventName::PortAwaited,
             Self::GateClosed(_) => TransportEventName::GateClosed,
         }
     }
@@ -156,6 +163,13 @@ impl AreaEvent for TransportEvent {
             Self::RebindFailed(source) => format!(
                 "the endpoint was not bound again, so this node announces nothing more: {source}"
             ),
+            Self::PortAwaited {
+                held: HeldPort(port),
+                retried_every,
+            } => format!(
+                "UDP port {port} is still held, so this member tries to bind it again every {} ms",
+                retried_every.as_millis()
+            ),
             Self::RouterShutdownLeftAtItsBound { bound } => format!(
                 "the router did not finish shutting down within {} ms",
                 bound.as_millis()
@@ -172,6 +186,7 @@ impl AreaEvent for TransportEvent {
             Self::Rebinding(cause) => vec![(CAUSE_FIELD, Value::from(cause_text(*cause)))],
             Self::RouterShutdownFailed(_) | Self::RebindFailed(_) => Vec::new(),
             Self::RouterShutdownLeftAtItsBound { bound } => bound_fields(*bound),
+            Self::PortAwaited { held, .. } => vec![(PORT_FIELD, Value::from(held.0.get()))],
             Self::GateClosed(failure) => vec![
                 connection_field(failure.connection),
                 failure.peer.field(),

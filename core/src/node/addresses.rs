@@ -37,14 +37,6 @@ pub fn endpoint_id(card: &wire::WirePublicKey) -> Option<EndpointId> {
     EndpointId::from_bytes(card.as_bytes()).ok()
 }
 
-/// The wire form of an endpoint address, within the caps of spec 3.6.
-pub fn wire_addr(addr: &EndpointAddr) -> Addr {
-    Addr::from_endpoint_report(
-        addr.relay_urls().map(ToString::to_string),
-        addr.ip_addrs().copied(),
-    )
-}
-
 /// The endpoint address of the node at a carried wire address, leaving out relay URLs that do not parse.
 fn endpoint_addr(id: EndpointId, addr: &Addr) -> EndpointAddr {
     let relays = addr

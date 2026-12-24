@@ -1026,6 +1026,7 @@ mod tests {
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
+    use crate::free_udp_port::free_udp_port;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
@@ -1034,15 +1035,15 @@ mod tests {
     };
     use crate::net::endpoint::DIRECT_ALPN;
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
+    use crate::net::placement::EndpointPlacement;
     use crate::node::RuntimeShutdown;
-    use crate::node::wire_addr;
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::seeded_draws::Draws;
     use crate::sidecar;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         OrFailTheTest, RecordedEvent, answered_within, found_within, record_dropping_every_event,
-        recorded_events, wall_clock_ms,
+        recorded_events, recorded_until, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::wire::{self, Request, Response, WIRE_LIMIT_BYTES};
@@ -1285,7 +1286,12 @@ mod tests {
     }
 
     fn bind_alone() -> BindEndpoint {
-        Arc::new(|card_key, gate_key, _relays, monotonic| {
+        bind_alone_placed(EndpointPlacement::default())
+    }
+
+    /// Binds the server's endpoint where the placement says, reaching no other node.
+    fn bind_alone_placed(placement: EndpointPlacement) -> BindEndpoint {
+        Arc::new(move |card_key, gate_key, _relays, monotonic| {
             Box::pin(NodeEndpoint::bind(
                 card_key,
                 gate_key,
@@ -1296,8 +1302,24 @@ mod tests {
                     monotonic,
                     crate::net::direct::tests::dropping_transport(),
                 ),
-                crate::net::placement::EndpointPlacement::default(),
+                placement.clone(),
             ))
+        })
+    }
+
+    /// Binds as `bind` does and hands a second holder of each endpoint it binds to the test, whose sockets stay open for as long as the test keeps it.
+    fn bind_handing_a_second_holder_to(
+        holders: mpsc::UnboundedSender<crate::net::endpoint::BoundEndpoint>,
+        bind: BindEndpoint,
+    ) -> BindEndpoint {
+        Arc::new(move |card_key, gate_key, relays, monotonic| {
+            let holders = holders.clone();
+            let binding = bind(card_key, gate_key, relays, monotonic);
+            Box::pin(async move {
+                let endpoint = binding.await?;
+                holders.send(endpoint.endpoint().clone()).unwrap();
+                Ok(endpoint)
+            })
         })
     }
 
@@ -1382,7 +1404,7 @@ mod tests {
                             crate::net::direct::tests::test_salt(),
                         ),
                     ),
-                    crate::net::placement::EndpointPlacement::default(),
+                    EndpointPlacement::default(),
                 )
                 .await?;
                 meeting
@@ -2777,12 +2799,16 @@ mod tests {
     }
 
     fn played_introduction(endpoint: &iroh::Endpoint) -> wire::Introduce {
+        let address = endpoint.addr();
         wire::Introduce {
             v: wire::Version::CURRENT,
             handle: Some("zed".to_owned()),
             public: b"{}".to_vec(),
             attached: false,
-            addr: wire_addr(&endpoint.addr()),
+            addr: wire::Addr::from_endpoint_report(
+                address.relay_urls().map(ToString::to_string),
+                address.ip_addrs().copied(),
+            ),
             mac: ZERO_MAC,
         }
     }
@@ -3186,6 +3212,63 @@ mod tests {
                 vec![("code", Value::from("unreachable"))]
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn member_wishes_decision_8_a_member_waiting_for_its_port_takes_every_stopping_step_at_once_and_exits_after_the_departure_wait()
+     {
+        const PORT_AWAITED: &str = "transport.port_awaited";
+        const LAST_STOPPING_STEP: &str = "process.held_connections_dropped";
+        const STEPS_TAKEN_WITHIN: Duration = Duration::from_millis(1000);
+        const EXIT_SLACK: Duration = Duration::from_millis(1000);
+        let _slot = node_slot().await;
+        let machine = Machine::new("port-stop");
+        machine.create_card("amy-card", "amy", AMY_SEED);
+        let (record, mut recorded) = recorded_events();
+        let (holders, mut held) = mpsc::unbounded_channel();
+        let placement = EndpointPlacement {
+            udp_port: Some(free_udp_port()),
+        };
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                report: record,
+                bind_endpoint: bind_handing_a_second_holder_to(
+                    holders,
+                    bind_alone_placed(placement),
+                ),
+                ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &Meeting::of(1))
+            },
+        );
+        client.initialize().await;
+        let claimed = client.envelope("init", json!({ "card": "amy-card" })).await;
+        assert_eq!(claimed["ok"], json!(true), "{claimed}");
+        let _holder_of_the_port = held.recv().await.unwrap();
+        recorded_until(&mut recorded, PORT_AWAITED, |_fields| true, RESPONSE_WAIT)
+            .await
+            .or_fail_the_test();
+
+        let stopped_at = Instant::now();
+        client.to_server.shutdown().await.unwrap();
+        recorded_until(
+            &mut recorded,
+            LAST_STOPPING_STEP,
+            |_fields| true,
+            STEPS_TAKEN_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        let exit = answered_within(
+            DEPARTURE_WAIT.saturating_add(EXIT_SLACK),
+            "exit of the member waiting for its port",
+            &mut client.exit,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(exit, Exit::Stopped(RuntimeShutdown::Awaited));
+        assert!(stopped_at.elapsed() >= DEPARTURE_WAIT);
     }
 
     /// The text of the named field, none when the event has no such field or it holds no string.

@@ -306,7 +306,6 @@ mod tests {
     use crate::net::direct::{ClientTimeouts, DirectClient};
     use crate::net::endpoint::BoundEndpoint;
     use crate::node::RelayProbe;
-    use crate::node::addresses::wire_addr;
     use crate::node::presence::tests::{
         ENTRY_CREATED, FIRST_SEED, HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member,
         MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT, SECOND_HANDLE,
@@ -993,7 +992,7 @@ mod tests {
             handle: None,
             public: Vec::new(),
             attached: false,
-            addr: wire_addr(&caller.endpoint().addr()),
+            addr: caller.endpoint().wire_addr(),
             mac: crate::payload::ZERO_MAC,
         };
         client

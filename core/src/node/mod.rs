@@ -11,7 +11,7 @@ mod presence;
 mod relay_loss;
 mod send;
 
-pub(crate) use addresses::{replace_lookup_entry, wire_addr};
+pub(crate) use addresses::replace_lookup_entry;
 pub(crate) use direct_requests::{
     DirectAnswer, DirectRequest, DirectRequester, send_in_background,
 };

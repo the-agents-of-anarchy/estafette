@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry, wire_addr};
+use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry};
 use super::announcements::{
     Announcer, HeardPresenceRequests, ReannounceStep, RequestSeqs, rumor_admission,
 };
@@ -183,7 +183,7 @@ impl Node {
         )
         .await?;
         let known_hosts = Arc::clone(&presence_loop.known_hosts);
-        let presence_loop = tokio::spawn(presence_loop.run());
+        let presence_loop = tokio::spawn(Box::new(presence_loop).run());
         let own_handle = own_handle
             .await
             .map_err(|_closed| NodeError::TopicClosedBeforeHandle)?;
@@ -393,9 +393,9 @@ impl NodeState {
         self.hand_to_loop(LoopEvent::PeerReached);
     }
 
-    /// The full current address of this node's endpoint, within the caps of spec 3.6.
+    /// The full current address of this node's endpoint, or its last while a rebind has bound no fresh one, within the caps of spec 3.6.
     fn own_addr(&self) -> Addr {
-        wire_addr(&self.client.endpoint().addr())
+        self.client.own_address()
     }
 
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
@@ -650,12 +650,13 @@ impl PresenceLoop {
     }
 
     /// Records the counters at start, then handles every wake until the topic closes.
-    async fn run(mut self) {
+    async fn run(mut self: Box<Self>) {
         self.record_state(SnapshotMoment::Start);
         loop {
             let wake = self.next_wake().await;
-            if self.take(wake).await.is_break() {
-                return;
+            match self.take(wake).await {
+                ControlFlow::Continue(presence_loop) => self = presence_loop,
+                ControlFlow::Break(()) => return,
             }
         }
     }
@@ -691,8 +692,8 @@ impl PresenceLoop {
         }
     }
 
-    /// Acts on one wake, stopping once the topic has closed or a rebind left no endpoint or topic.
-    async fn take(&mut self, wake: Wake) -> ControlFlow<()> {
+    /// Acts on one wake and goes on as the loop it leaves, stopping once the topic has closed or a rebind left no endpoint or topic.
+    async fn take(mut self: Box<Self>, wake: Wake) -> ControlFlow<(), Box<Self>> {
         match wake {
             Wake::Topic(None) => {
                 (self.report)(crate::event::GossipEvent::TopicClosed.into());
@@ -726,7 +727,7 @@ impl PresenceLoop {
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
         }
-        ControlFlow::Continue(())
+        ControlFlow::Continue(self)
     }
 
     /// Applies the rows of spec 3.8 a topic event triggers: join, join timeout, neighbor up or down, payload.
@@ -1165,6 +1166,7 @@ pub(super) mod tests {
     use crate::net::direct::{DirectError, GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::NodeEndpoint;
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
+    use crate::net::placement::EndpointPlacement;
     use crate::node::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
@@ -1434,13 +1436,19 @@ pub(super) mod tests {
     }
 
     pub(in crate::node) async fn bind(seed: u8) -> NodeEndpoint {
-        bind_holding(seed, crate::net::direct::tests::unrecorded_register()).await
+        bind_holding(
+            seed,
+            crate::net::direct::tests::unrecorded_register(),
+            EndpointPlacement::default(),
+        )
+        .await
     }
 
-    /// Binds the endpoint of the seed, holding every connection its gate lets through in the register.
+    /// Binds the endpoint of the seed where the placement says, holding every connection its gate lets through in the register.
     pub(in crate::node) async fn bind_holding(
         seed: u8,
         connections: crate::net::direct::HeldConnections,
+        placement: EndpointPlacement,
     ) -> NodeEndpoint {
         NodeEndpoint::bind(
             secret_key(seed),
@@ -1449,7 +1457,7 @@ pub(super) mod tests {
             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
             |_ignored| {},
             connections,
-            crate::net::placement::EndpointPlacement::default(),
+            placement,
         )
         .await
         .unwrap()
@@ -1485,6 +1493,7 @@ pub(super) mod tests {
         inbox: Option<Arc<InboxSocket>>,
         probe_relay: RelayProbe,
         register: HeldConnections,
+        placement: EndpointPlacement,
     }
 
     impl MemberPlan {
@@ -1505,11 +1514,16 @@ pub(super) mod tests {
                     Arc::new(RuntimeClock),
                     crate::net::direct::tests::dropping_transport(),
                 ),
+                placement: EndpointPlacement::default(),
             }
         }
 
         pub(in crate::node) fn with_register(self, register: HeldConnections) -> Self {
             Self { register, ..self }
+        }
+
+        pub(in crate::node) fn placed(self, placement: EndpointPlacement) -> Self {
+            Self { placement, ..self }
         }
 
         pub(in crate::node) fn with_host_relays(self, hosts: &[(u8, &str)]) -> Self {
@@ -1577,7 +1591,8 @@ pub(super) mod tests {
     ) -> Vec<Member> {
         let mut endpoints = Vec::new();
         for plan in &plans {
-            endpoints.push(bind_holding(plan.seed, plan.register.clone()).await);
+            endpoints
+                .push(bind_holding(plan.seed, plan.register.clone(), plan.placement.clone()).await);
         }
         let addresses: Vec<(u8, iroh::EndpointAddr)> = plans
             .iter()
@@ -1678,8 +1693,12 @@ pub(super) mod tests {
     }
 
     /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and the network file of its seed with no host.
-    pub(super) async fn idle_presence_loop(scratch: &Scratch, plan: MemberPlan) -> PresenceLoop {
-        let node_endpoint = bind_holding(plan.seed, plan.register.clone()).await;
+    pub(super) async fn idle_presence_loop(
+        scratch: &Scratch,
+        plan: MemberPlan,
+    ) -> Box<PresenceLoop> {
+        let node_endpoint =
+            bind_holding(plan.seed, plan.register.clone(), plan.placement.clone()).await;
         idle_presence_loop_on(scratch, plan, node_endpoint).await
     }
 
@@ -1688,7 +1707,7 @@ pub(super) mod tests {
         scratch: &Scratch,
         plan: MemberPlan,
         node_endpoint: NodeEndpoint,
-    ) -> PresenceLoop {
+    ) -> Box<PresenceLoop> {
         let network = Network::new(
             config_with_hosts(Vec::new()),
             scratch.network_file(plan.seed),
@@ -1723,7 +1742,7 @@ pub(super) mod tests {
         )
         .await
         .unwrap();
-        presence_loop
+        Box::new(presence_loop)
     }
 
     pub(in crate::node) async fn start_pair(scratch: &Scratch) -> (Member, Member) {
@@ -1971,7 +1990,7 @@ pub(super) mod tests {
             let host = WitnessHost {
                 own_card: card(seed),
                 handle,
-                addr: wire_addr(&node_endpoint.endpoint().addr()),
+                addr: node_endpoint.endpoint().wire_addr(),
                 probes_answered: Arc::clone(&probes_answered),
                 introductions: Arc::clone(&introductions),
             };
@@ -2084,7 +2103,7 @@ pub(super) mod tests {
                     handle: handle.to_owned(),
                     public: WITNESS_PUBLIC.to_vec(),
                     attached: false,
-                    addr: wire_addr(&self.address()),
+                    addr: self.endpoint.wire_addr(),
                     seq: wall_clock_ms(),
                     mac: ZERO_MAC,
                     sig: ZERO_SIGNATURE,
@@ -2432,7 +2451,8 @@ pub(super) mod tests {
         scratch: &Scratch,
         plan: MemberPlan,
     ) -> (BoundEndpoint, JoinHandle<Member>) {
-        let node_endpoint = bind_holding(plan.seed, plan.register.clone()).await;
+        let node_endpoint =
+            bind_holding(plan.seed, plan.register.clone(), plan.placement.clone()).await;
         let endpoint = node_endpoint.endpoint().clone();
         let inbox = plan
             .inbox
@@ -3808,7 +3828,7 @@ pub(super) mod tests {
             handle: WITNESS_HANDLE.to_owned(),
             public: WITNESS_PUBLIC.to_vec(),
             attached: false,
-            addr: wire_addr(&witness_address),
+            addr: witness.endpoint.wire_addr(),
             seq: wall_clock_ms(),
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
@@ -4187,7 +4207,7 @@ pub(super) mod tests {
                         handle: Some(SECOND_HANDLE.to_owned()),
                         public: public.to_vec(),
                         attached: true,
-                        addr: wire_addr(&second.endpoint.addr()),
+                        addr: second.endpoint.wire_addr(),
                         mac: ZERO_MAC,
                     },
                 )
@@ -4233,7 +4253,7 @@ pub(super) mod tests {
             handle: Some(SECOND_HANDLE.to_owned()),
             public,
             attached: true,
-            addr: wire_addr(&second.endpoint.addr()),
+            addr: second.endpoint.wire_addr(),
             mac: ZERO_MAC,
         };
         let at_bound = format!(
@@ -5686,6 +5706,7 @@ pub(super) mod tests {
                 register_clock.monotonic(),
                 crate::net::direct::tests::dropping_transport(),
             ),
+            EndpointPlacement::default(),
         )
         .await;
         let first = start_members_reaching(
@@ -5703,7 +5724,7 @@ pub(super) mod tests {
                 DirectServer::new(
                     keys(),
                     ClosingAtTheFirstMessage {
-                        addr: wire_addr(&endpoint.endpoint().addr()),
+                        addr: endpoint.endpoint().wire_addr(),
                         register: endpoint.held_connections(),
                         register_clock,
                         closed_once: AtomicBool::new(false),

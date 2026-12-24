@@ -11,15 +11,17 @@ use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use crate::clock::{before_deadline, later_by};
-use crate::event::{GossipEvent, TransportEvent};
+use crate::clock::{MonotonicTime, before_deadline, later_by, paused_for};
+use crate::event::{Event, GossipEvent, StateEvent, TransportEvent};
 use crate::net::direct::DirectHost;
-use crate::net::endpoint::{RebindCause, SnapshotMoment};
+use crate::net::endpoint::{Binding, CounterSnapshot, NodeEndpoint, RebindCause, SnapshotMoment};
 use crate::net::gossip::NetworkTopic;
+use crate::net::placement::EndpointNotBound;
 use crate::node::addresses::endpoint_id;
 use crate::node::known_hosts::{KnownHostAddress, seed_lookup_with_known_hosts};
 use crate::node::presence::{
     PresenceLoop, home_relay_changes, own_address_changes, record_counters, serve,
+    snapshot_due_after,
 };
 use crate::node::relay_loss::RelayLossWatch;
 use crate::peers::Status;
@@ -38,6 +40,8 @@ const MEMBER_JOIN_WAIT: Duration = Duration::from_millis(1500);
 const MEMBER_JOIN_INTERVAL: Duration = Duration::from_millis(3000);
 /// The most asks to join the members after one rebind (spec:782, spec:1012).
 const MEMBER_JOIN_TRIES: u32 = 10;
+/// How long a rebind waits before it tries again to bind the port chosen for the member, still held (`spec/member-wishes.md` decision 8).
+const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// Whether a relay answers the probe of spec 3.8, as the composition root hands it to the node.
 pub type RelayProbe =
@@ -248,8 +252,11 @@ impl PresenceLoop {
             && (!self.known_hosts.is_empty() || !self.peers_with_status(Status::Online).is_empty())
     }
 
-    /// Rebinds by spec 3.8, stopping the loop when no endpoint or topic comes of it.
-    pub(super) async fn rebind(&mut self, cause: RebindCause) -> ControlFlow<()> {
+    /// Rebinds by spec 3.8 and goes on as the loop on the fresh endpoint, stopping when no endpoint or topic comes of it.
+    pub(super) async fn rebind(
+        mut self: Box<Self>,
+        cause: RebindCause,
+    ) -> ControlFlow<(), Box<Self>> {
         (self.report)(TransportEvent::Rebinding(cause).into());
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
@@ -257,23 +264,43 @@ impl PresenceLoop {
         self.close_endpoint().await;
         let down = self.relays_found_down().await;
         self.strip_relays_from_members(&down);
-        if let Err(failure) = self.endpoint.rebind().await {
-            (self.report)(TransportEvent::RebindFailed(failure).into());
-            return ControlFlow::Break(());
-        }
-        self.client.follow(self.endpoint.endpoint().clone()).await;
-        let hosts = self.known_hosts.addresses();
-        self.seed_lookup_recording_each_entry(&hosts);
-        let bootstrap = self.bootstrap_nodes(&hosts);
-        self.serve_fresh_endpoint();
+        let mut rebound = self.on_a_fresh_endpoint().await?;
+        let hosts = rebound.known_hosts.addresses();
+        rebound.seed_lookup_recording_each_entry(&hosts);
+        let bootstrap = rebound.bootstrap_nodes(&hosts);
         record_counters(
             SnapshotMoment::Rebound,
-            self.endpoint.endpoint(),
-            &self.gossip,
-            &*self.report,
+            rebound.endpoint.endpoint(),
+            &rebound.gossip,
+            &*rebound.report,
         );
-        self.watch_fresh_endpoint();
-        self.subscribe_through(bootstrap).await
+        rebound.watch_fresh_endpoint();
+        rebound.subscribe_through(bootstrap).await
+    }
+
+    /// Lets go of the closed endpoint with everything here that keeps its sockets, binds a fresh one where the old one was placed, and serves it with a fresh gossip instance, stopping the loop when none is bound.
+    async fn on_a_fresh_endpoint(mut self: Box<Self>) -> ControlFlow<(), Box<Self>> {
+        self.client.release_endpoint().await;
+        drop(self.router);
+        drop(self.gossip);
+        let binding = self.endpoint.released().await;
+        let bound = bound_once_its_port_is_free(
+            &binding,
+            &*self.monotonic,
+            &*self.report,
+            self.snapshot_due,
+        )
+        .await;
+        self.endpoint = match bound {
+            Ok(endpoint) => endpoint,
+            Err(failure) => {
+                (self.report)(TransportEvent::RebindFailed(failure).into());
+                return ControlFlow::Break(());
+            }
+        };
+        self.client.follow(self.endpoint.endpoint().clone());
+        (self.router, self.gossip) = serve(&self.endpoint, &self.keys, &self.state);
+        ControlFlow::Continue(self)
     }
 
     /// Records each configured host this rebind leaves out because its id does not parse or its relay is refused.
@@ -407,13 +434,6 @@ impl PresenceLoop {
         bootstrap
     }
 
-    /// Serves the fresh endpoint with a fresh gossip instance.
-    fn serve_fresh_endpoint(&mut self) {
-        let (router, gossip) = serve(&self.endpoint, &self.keys, &self.state);
-        self.router = router;
-        self.gossip = gossip;
-    }
-
     /// Follows the fresh endpoint's own addresses and home relays, and starts the relay loss watch afresh.
     fn watch_fresh_endpoint(&mut self) {
         self.own_addresses = own_address_changes(self.endpoint.endpoint());
@@ -422,7 +442,10 @@ impl PresenceLoop {
     }
 
     /// Subscribes to the topic through the nodes, stopping the loop when the join fails.
-    async fn subscribe_through(&mut self, bootstrap: Vec<EndpointId>) -> ControlFlow<()> {
+    async fn subscribe_through(
+        mut self: Box<Self>,
+        bootstrap: Vec<EndpointId>,
+    ) -> ControlFlow<(), Box<Self>> {
         match NetworkTopic::join(
             &self.gossip,
             self.keys.clone(),
@@ -434,12 +457,47 @@ impl PresenceLoop {
         {
             Ok(topic) => {
                 self.topic = topic;
-                ControlFlow::Continue(())
+                ControlFlow::Continue(self)
             }
             Err(failure) => {
                 (self.report)(GossipEvent::TopicFailed(failure).into());
                 ControlFlow::Break(())
             }
+        }
+    }
+}
+
+/// Binds the endpoint, trying again every port retry interval for as long as the port chosen for it is held, recording the wait once and a snapshot of no counters whenever one falls due.
+async fn bound_once_its_port_is_free(
+    binding: &Binding,
+    monotonic: &dyn MonotonicTime,
+    report: &(dyn Fn(Event) + Send + Sync),
+    mut snapshot_due: Instant,
+) -> Result<NodeEndpoint, EndpointNotBound> {
+    let mut wait_recorded = false;
+    loop {
+        let held = match binding.bind().await {
+            Err(EndpointNotBound::PortHeld(held)) => held,
+            ended => return ended,
+        };
+        if !wait_recorded {
+            report(
+                TransportEvent::PortAwaited {
+                    held,
+                    retried_every: PORT_RETRY_INTERVAL,
+                }
+                .into(),
+            );
+            wait_recorded = true;
+        }
+        paused_for(monotonic, PORT_RETRY_INTERVAL).await;
+        let now = monotonic.now();
+        if now >= snapshot_due {
+            report(
+                StateEvent::Counters(CounterSnapshot::without_endpoint(SnapshotMoment::Interval))
+                    .into(),
+            );
+            snapshot_due = snapshot_due_after(now);
         }
     }
 }
@@ -459,6 +517,7 @@ fn without_relays(address: EndpointAddr, down: &BTreeSet<RelayUrl>) -> EndpointA
 mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
+    use std::ops::ControlFlow;
     use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
@@ -468,11 +527,12 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, timeout};
 
-    use super::{MemberJoins, RebindSchedule, Rebinding, RelayProbe, relay_answers};
+    use super::{MemberJoins, PresenceLoop, RebindSchedule, Rebinding, RelayProbe, relay_answers};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
+    use crate::free_udp_port::free_udp_port;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
         SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
@@ -490,6 +550,7 @@ mod tests {
     };
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::gossip::{GossipEvent, NetworkTopic};
+    use crate::net::placement::EndpointPlacement;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED,
@@ -858,6 +919,11 @@ mod tests {
         address.relay_urls().map(ToString::to_string).collect()
     }
 
+    /// The entry the lookup of the member's endpoint holds for the seed's card, none for a missing entry or while a rebind has bound no fresh endpoint.
+    async fn lookup_entry_of(member: &Member, seed: u8) -> Option<EndpointAddr> {
+        lookup_entry(&member.node.client.endpoint()?, seed).await
+    }
+
     async fn entry_within(
         member: &Member,
         seed: u8,
@@ -866,7 +932,7 @@ mod tests {
         within: Duration,
     ) -> Result<EndpointAddr, WaitMissed> {
         let found = found_within(within, awaited, async || {
-            lookup_entry(&member.node.client.endpoint(), seed)
+            lookup_entry_of(member, seed)
                 .await
                 .filter(|entry| wanted(entry))
         })
@@ -875,7 +941,7 @@ mod tests {
             Ok(entry) => Ok(entry),
             Err(_missed) => Err(entry_wait_missed(
                 awaited,
-                &lookup_entry(&member.node.client.endpoint(), seed).await,
+                &lookup_entry_of(member, seed).await,
                 within,
             )),
         }
@@ -1224,7 +1290,7 @@ mod tests {
             .await
             .or_fail_the_test();
 
-        assert_eq!(flow, std::ops::ControlFlow::Continue(()));
+        assert!(flow.is_continue());
         assert_eq!(
             first_skipped,
             vec![
@@ -1272,7 +1338,7 @@ mod tests {
             .await
             .or_fail_the_test();
 
-        assert_eq!(flow, std::ops::ControlFlow::Continue(()));
+        assert!(flow.is_continue());
         assert_eq!(
             first_skipped,
             vec![
@@ -1314,7 +1380,9 @@ mod tests {
             });
         tokio::time::resume();
 
-        assert_eq!(flow, std::ops::ControlFlow::Continue(()));
+        let ControlFlow::Continue(presence_loop) = flow else {
+            panic!("the rebind stopped the loop");
+        };
         let (failed_shutdowns, counters_at_rebound) = {
             let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
             (
@@ -1391,6 +1459,127 @@ mod tests {
             counted_in(&at_the_fresh_bind, GOSSIP_REQUESTS_TAKEN)
                 < counted_in(&at_the_rebind, GOSSIP_REQUESTS_TAKEN),
             "the fresh gossip instance counts its requests afresh, below the old instance's: {at_the_fresh_bind:?} after {at_the_rebind:?}"
+        );
+        drop(scratch);
+    }
+
+    /// How often a rebind tries again to bind a port still held (spec/member-wishes.md decision 8).
+    const WISHED_PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
+    const PORT_RETRY_WAITER: &str = "the rebind's next try for its port";
+    const PORT_AWAITED: &str = "transport.port_awaited";
+
+    /// The UDP ports the endpoint's sockets are bound to, each once.
+    fn ports_bound(endpoint: &BoundEndpoint) -> BTreeSet<u16> {
+        endpoint
+            .bound_sockets()
+            .iter()
+            .map(std::net::SocketAddr::port)
+            .collect()
+    }
+
+    /// Moves the clock to a rebind's next try for its port, once it has asked to be woken exactly one retry interval on.
+    async fn moved_to_the_next_try(clock: &StandingClock) {
+        clock
+            .moved_by_the_span_a_waiter_waits(PORT_RETRY_WAITER, WISHED_PORT_RETRY_INTERVAL)
+            .await;
+    }
+
+    /// What became of a rebind on a chosen port that the test held for some tries: the port, the loop on its fresh endpoint and every event recorded.
+    struct ReboundOnItsPort {
+        port: std::num::NonZeroU16,
+        presence_loop: Box<PresenceLoop>,
+        kept: Vec<KeptEvent>,
+    }
+
+    /// Rebinds a member on its chosen port, a second holder of its old endpoint keeping that port for the tries, on a clock moved from each try to the next.
+    async fn rebound_once_its_port_was_held_for(scratch: &Scratch, tries: u32) -> ReboundOnItsPort {
+        let clock = StandingClock::standing_now();
+        let (report, kept) = events_kept();
+        let port = free_udp_port();
+        let presence_loop = idle_presence_loop(
+            scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_report(report)
+                .with_monotonic(clock.monotonic())
+                .placed(EndpointPlacement {
+                    udp_port: Some(port),
+                }),
+        )
+        .await;
+        let old_endpoint_holding_the_port = presence_loop.endpoint.endpoint().clone();
+        let flow = tokio::select! {
+            flow = presence_loop.rebind(RebindCause::Deaf) => flow,
+            () = async {
+                for _ in 0..tries {
+                    moved_to_the_next_try(&clock).await;
+                }
+                drop(old_endpoint_holding_the_port);
+                loop {
+                    moved_to_the_next_try(&clock).await;
+                }
+            } => panic!("the clock stopped moving"),
+        };
+        let ControlFlow::Continue(presence_loop) = flow else {
+            panic!("the rebind stopped the loop while its port was held");
+        };
+        let kept = kept.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        ReboundOnItsPort {
+            port,
+            presence_loop,
+            kept,
+        }
+    }
+
+    #[tokio::test]
+    async fn member_wishes_decision_8_a_rebind_whose_old_endpoint_still_holds_the_port_tries_again_every_1000_ms_and_binds_that_port_once_it_is_free()
+     {
+        const TRIES_WHILE_HELD: u32 = 3;
+        let scratch = Scratch::new("rb-port").await;
+
+        let rebound = rebound_once_its_port_was_held_for(&scratch, TRIES_WHILE_HELD).await;
+
+        let port = rebound.port;
+        assert_eq!(
+            ports_bound(rebound.presence_loop.endpoint.endpoint()),
+            BTreeSet::from([port.get()])
+        );
+        let waits: Vec<KeptEvent> = rebound
+            .kept
+            .into_iter()
+            .filter(|(name, _fields, _line)| *name == PORT_AWAITED)
+            .collect();
+        assert_eq!(
+            waits,
+            vec![(
+                PORT_AWAITED,
+                vec![("port", serde_json::Value::from(port.get()))],
+                Some(format!(
+                    "UDP port {port} is still held, so this member tries to bind it again every 1000 ms"
+                ))
+            )]
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn observability_decision_9_a_member_waiting_a_minute_for_its_port_records_one_snapshot_of_no_counters()
+     {
+        const TRIES_IN_A_MINUTE: u32 = 60;
+        let scratch = Scratch::new("rb-port-minute").await;
+
+        let rebound = rebound_once_its_port_was_held_for(&scratch, TRIES_IN_A_MINUTE).await;
+
+        let interval_snapshots: Vec<EventFields> = rebound
+            .kept
+            .into_iter()
+            .filter(|(name, fields, _line)| {
+                *name == STATE_COUNTERS && was_taken_at(fields, INTERVAL_MOMENT)
+            })
+            .map(|(_name, fields, _line)| fields)
+            .collect();
+        assert_eq!(
+            interval_snapshots,
+            vec![vec![("moment", serde_json::Value::from(INTERVAL_MOMENT))]]
         );
         drop(scratch);
     }
@@ -1986,9 +2175,7 @@ mod tests {
         )
         .await
         .or_fail_the_test();
-        let dead_host = lookup_entry(&member.node.client.endpoint(), DEAD_HOST_SEED)
-            .await
-            .unwrap();
+        let dead_host = lookup_entry_of(&member, DEAD_HOST_SEED).await.unwrap();
 
         rebound.or_fail_the_test();
         assert_eq!(
