@@ -446,7 +446,7 @@ Your configuration, cards, and keys stay where they are.
 
 From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the machine's only network or is named `local`.
 
-If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `estafette` and `estafette-bridge-claude` there on each machine that runs no host: the plugin takes that copy first. The guide of 0.1.0 named the host's service `estafette-<network>`, as in `estafette-mynet`; use that name in place of `estafette-host`.
+If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `estafette` and `estafette-bridge-claude` there on each machine that runs no host. The plugin takes the new copy in `~/.local/bin`, but your terminal, or a server wired by hand, can still take the old one. The guide of 0.1.0 named the host's service `estafette-<network>`, as in `estafette-mynet`; use that name in place of `estafette-host`.
 
 ## What estafette does not do
 
@@ -468,7 +468,7 @@ These limits are known:
 
 ## Download or build it yourself
 
-The installer checks the newest release against its checksum, asks nothing, and needs no root. To put the programs elsewhere than `~/.local/bin`, write `ESTAFETTE_INSTALL_DIR="$HOME/bin"` before `sh`.
+The installer checks the newest release against its checksum, asks nothing, and needs no root. To put the programs elsewhere than `~/.local/bin`, write `ESTAFETTE_INSTALL_DIR="$HOME/bin"` before `sh`. The plugin looks in `~/.local/bin` first and then on the `PATH`. If you install elsewhere, in this way or with Cargo, put that directory on the `PATH`, and delete any old copy in `~/.local/bin`.
 
 To check the archive yourself, take it from the [releases](https://github.com/the-agents-of-anarchy/estafette/releases), with `V` set to the newest version. On Linux, write `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` in place of `aarch64-apple-darwin`, and `sha256sum` in place of `shasum -a 256`.
 
