@@ -180,7 +180,14 @@ pub async fn run(
     )?;
     report.record(
         Check::KnownRelays,
-        &known_relays_verdict(filesystem, &config_path, &check_relay, &*effects.monotonic).await,
+        &known_relays_verdict(
+            network,
+            filesystem,
+            &config_path,
+            &check_relay,
+            &*effects.monotonic,
+        )
+        .await,
     )?;
     let started =
         observer::join_as_the_doctors_observer(directories, network, effects, filesystem).await;
@@ -344,8 +351,9 @@ async fn sidecars_verdict(
     )
 }
 
-/// Fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead.
+/// Fails a network that names no host, or naming each known relay that does not answer as a relay within the relay deadline, with what it did instead.
 async fn known_relays_verdict(
+    network: &Handle,
     filesystem: &(impl FileTextReader + Sync),
     config_path: &Path,
     check_relay: &RelayCheck,
@@ -355,6 +363,12 @@ async fn known_relays_verdict(
         Ok(relays) => relays,
         Err(refusal) => return Verdict::Failed(refusal.to_string()),
     };
+    if relays.is_empty() {
+        return Verdict::Failed(format!(
+            "the network names no host: run `estafette network add-host {} '<host address line>'`",
+            network.as_str()
+        ));
+    }
     let deadline = later_by(clock.now(), RELAY_ANSWER_DEADLINE);
     let answers = join_all(
         relays
@@ -623,8 +637,18 @@ mod tests {
 
         /// Writes the network file anew with one host, at the relay.
         fn name_the_relay_alone(&self, relay: &RelayUrl) {
+            self.name_the_hosts(vec![configured_host(MEMBER_SEED, relay.as_str())]);
+        }
+
+        /// Writes the network file anew with no host.
+        fn name_no_host(&self) {
+            self.name_the_hosts(Vec::new());
+        }
+
+        /// Writes the network file anew with these hosts alone.
+        fn name_the_hosts(&self, hosts: Vec<Host>) {
             let config = NetworkConfig {
-                hosts: vec![configured_host(MEMBER_SEED, relay.as_str())],
+                hosts,
                 ..network_config_with_three_hosts_on_two_relays()
             };
             let text = config.validated_text(&self.config_path()).unwrap();
@@ -1315,6 +1339,29 @@ mod tests {
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict_word_of_check(&lines, "peers"), "fail");
         assert_eq!(verdict_word_of_check(&lines, "config"), "pass");
+    }
+
+    #[tokio::test]
+    async fn host_behind_a_proxy_decision_11_doctor_fails_the_relays_check_of_a_network_that_names_no_host()
+     {
+        let lab = Lab::without_peers("no-host").await;
+        lab.name_no_host();
+
+        let (status, lines) = answered_within(
+            DIAGNOSIS_WITHIN,
+            "end of the doctor's diagnosis of a network with no host",
+            lab.diagnose(),
+        )
+        .await
+        .or_fail_the_test();
+        drop(lab);
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
+        assert_eq!(
+            detail_of_check(&lines, "relays"),
+            "the network names no host: run `estafette network add-host lab '<host address line>'`"
+        );
     }
 
     #[tokio::test]
