@@ -626,7 +626,11 @@ fn event_without_relays(
                 }),
             },
         },
-        LoopEvent::Depart { .. } | LoopEvent::PeerReached | LoopEvent::Answered { .. } => event,
+        LoopEvent::Depart { .. }
+        | LoopEvent::PeerReached
+        | LoopEvent::Answered {
+            answer: DirectAnswer::Introduce { .. } | DirectAnswer::Probe { .. },
+        } => event,
     }
 }
 
