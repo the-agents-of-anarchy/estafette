@@ -1236,7 +1236,7 @@ impl DirectClient {
     ) -> Result<(Connection, ConnectionSource), DirectError> {
         let slot = self.slot_of(to);
         let mut held = slot.lock().await;
-        held.take_if(|connection| connection.close_reason().is_some());
+        held.take_if(|connection| !is_reusable(connection));
         if let Some(connection) = held.as_ref() {
             return Ok((connection.clone(), ConnectionSource::Held));
         }
@@ -1262,7 +1262,7 @@ impl DirectClient {
         let held = slot.try_lock().ok()?;
         selected_kind(
             held.as_ref()
-                .filter(|connection| connection.close_reason().is_none())?
+                .filter(|connection| is_reusable(connection))?
                 .paths()
                 .iter()
                 .map(|path| (path.is_selected(), LocationKind::of(path.remote_addr()))),
@@ -1335,6 +1335,11 @@ impl From<ReadToEndError> for DirectError {
             ) => Self::Unreachable,
         }
     }
+}
+
+/// Whether the next request to a peer goes over the connection held for it, which a closed one never does.
+fn is_reusable(connection: &Connection) -> bool {
+    connection.close_reason().is_none()
 }
 
 /// The kind of the selected one among a connection's paths, each given as whether it is selected and its kind, none while none is selected.
