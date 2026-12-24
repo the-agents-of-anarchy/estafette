@@ -808,6 +808,27 @@ mod tests {
         );
     }
 
+    const COMMAND_NAME_UNITS: [char; 8] = ['(', ')', ' ', '\n', '0', '7', 'S', 'a'];
+    const LONGEST_COMMAND_NAME: usize = 15;
+
+    #[test]
+    fn spec_3_12_step_2_any_command_name_in_a_status_line_leaves_the_parent_pid_readable() {
+        for seed in 0..PROPERTY_CASES {
+            let mut state = seed;
+            let command_name: String = (0..next_below(&mut state, LONGEST_COMMAND_NAME + 1))
+                .map(|_| COMMAND_NAME_UNITS[next_below(&mut state, COMMAND_NAME_UNITS.len())])
+                .collect();
+            let parent_pid = u32::try_from(next_below(&mut state, usize::from(u16::MAX))).unwrap();
+            let status = format!("4 ({command_name}) S {parent_pid} 4 4 0 -1");
+
+            assert_eq!(
+                parent_pid_in_status(status.as_bytes()),
+                Some(Pid(parent_pid)),
+                "seed {seed}: {status:?}"
+            );
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn spec_3_12_step_2_the_first_process_is_listed_whether_or_not_its_executable_may_be_read() {
