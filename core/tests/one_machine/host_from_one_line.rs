@@ -8,6 +8,7 @@ use estafette::cli::host_setup::{HOST_SETUP_VARIABLE, RUN_PREPARED_HOST_COMMAND}
 use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::invite::render_host_line;
+use estafette::keys::render_public_key;
 use estafette::wire::{HostAddr, Version, WireRelayUrl};
 use iroh::{EndpointId, SecretKey};
 use serde_json::Value;
@@ -42,6 +43,10 @@ const SECOND_DOMAIN: &str = "second.estafette.invalid";
 const OTHER_CERTIFICATE: &str = "00\n";
 /// How many directories lie from a host file up to the data base directory: `estafette/infra/` and the file.
 const DIRECTORIES_FROM_A_HOST_FILE_TO_THE_DATA_BASE: usize = 3;
+/// How long a part of the line, past its prefix, a refusal is searched for.
+const LINE_PART_SEARCHED_FOR: usize = 16;
+/// A network secret no network was created with.
+const ANOTHER_SECRET: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 /// The text a setup line starts with.
 const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
 /// What every refusal of a setup line ends with.
@@ -365,6 +370,13 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
             "{reason}: {standard_error}"
         );
         assert_eq!(standard_error.lines().count(), 1, "{reason}");
+        let past_the_prefix = line.strip_prefix(SETUP_LINE_PREFIX).unwrap().as_bytes();
+        assert!(
+            past_the_prefix
+                .windows(LINE_PART_SEARCHED_FOR)
+                .all(|part| !standard_error.contains(std::str::from_utf8(part).unwrap())),
+            "{reason}: {standard_error}"
+        );
         assert_eq!(
             prepared.machine.base_directory_files().unwrap(),
             Vec::<std::path::PathBuf>::new()
@@ -551,4 +563,38 @@ fn host_from_one_line_decision_5_a_second_hosts_machine_starts_with_the_other_ho
             origin: HostOrigin::Configured,
         }]
     );
+}
+
+/// Sets the host up, changes its standing configuration as told, and requires the next start to be refused naming that file and to leave it as it was.
+#[track_caller]
+fn require_a_changed_configuration_refused(
+    test_tag: &str,
+    change: impl FnOnce(&mut NetworkConfig),
+) {
+    let prepared = PreparedHost::of_a_fresh_network(test_tag);
+    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
+    let network = NETWORK.parse().unwrap();
+    let config_file = prepared.machine.directories().network_config_file(&network);
+    let mut config = NetworkConfig::load(&config_file).unwrap();
+    change(&mut config);
+    fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
+    let before = fs::read(&config_file).unwrap();
+
+    require_refused_naming(prepared.command(free_tcp_port()), &config_file);
+
+    assert_eq!(fs::read(&config_file).unwrap(), before);
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_start_that_finds_another_secret_alone_is_refused() {
+    require_a_changed_configuration_refused("od", |config| {
+        ANOTHER_SECRET.clone_into(&mut config.secret);
+    });
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_start_that_finds_another_owner_alone_is_refused() {
+    require_a_changed_configuration_refused("oe", |config| {
+        config.owner = render_public_key(&SecretKey::generate().public());
+    });
 }
