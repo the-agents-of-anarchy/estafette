@@ -1,6 +1,6 @@
 //! The way a node goes out to its relays: through the web proxy its environment names or past it, and which certificate authorities it trusts a relay by.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::net::IpAddr;
 use std::ops::Deref;
@@ -15,12 +15,18 @@ use rustls_native_certs::CertificateResult;
 /// The URL type iroh takes a proxy's address as.
 type Url = <RelayUrl as Deref>::Target;
 
-/// The variables that name the web proxy, the first that is set and not empty deciding.
+/// The variables that name the web proxy, the first that names one of the web proxy scheme deciding.
 const WEB_PROXY_VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
 /// The variables that name the hosts reached without the web proxy, those of both counting.
 const EXEMPT_HOSTS_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 /// The one scheme a web proxy's address may have.
 const WEB_PROXY_SCHEME: &str = "http";
+/// What stands between a proxy's scheme and the rest of its address.
+const SCHEME_SEPARATOR: &str = "://";
+/// What ends the part of an address that names the user, the password, the host and the port.
+const HOST_PART_ENDS: [char; 4] = ['/', '\\', '?', '#'];
+/// What stands between a password and the host of an address.
+const PASSWORD_END: char = '@';
 /// The exempt entry that names every host.
 const EVERY_HOST: &str = "*";
 /// What stands between two names of a domain, and may stand around an exempt entry.
@@ -34,6 +40,7 @@ const IPV6_BRACKETS: [char; 2] = ['[', ']'];
 #[derive(Debug, Clone, Default)]
 pub struct WayToRelays {
     web_proxy: Option<WebProxy>,
+    passed_over: Vec<&'static str>,
     exempt_hosts: Vec<String>,
     authorities: CaTlsConfig,
     authorities_unread: Vec<String>,
@@ -63,40 +70,47 @@ impl fmt::Debug for WebProxy {
     }
 }
 
-/// The variable that names the web proxy by a value that is no address of one.
+/// The variable that names the web proxy by an address that cannot be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotAWebProxy {
+pub struct UnreadableWebProxy {
     variable: &'static str,
 }
 
-impl fmt::Display for NotAWebProxy {
+impl fmt::Display for UnreadableWebProxy {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "the environment variable {} must be the address of a web proxy, such as {WEB_PROXY_SCHEME}://proxy.example.com:3128, and is something else, not shown here since it may hold a password",
+            "the environment variable {} names a web proxy by an address that cannot be read, not shown here since it may hold a password; such an address reads {WEB_PROXY_SCHEME}://proxy.example.com:3128",
             self.variable
         )
     }
 }
 
-impl std::error::Error for NotAWebProxy {}
+impl std::error::Error for UnreadableWebProxy {}
 
 impl WayToRelays {
     /// The way the environment names, trusting the system's certificate authorities, as they were read, beside those compiled in.
     ///
     /// # Errors
-    /// `NotAWebProxy` when the variable that decides the web proxy holds no `http://` address of one.
+    /// `UnreadableWebProxy` when the variable that decides the web proxy holds an address that cannot be read.
     pub fn named_by(
         environment: impl Fn(&str) -> Option<OsString>,
         system_authorities: CertificateResult,
-    ) -> Result<Self, NotAWebProxy> {
-        let web_proxy = WEB_PROXY_VARIABLES
+    ) -> Result<Self, UnreadableWebProxy> {
+        let mut named = WEB_PROXY_VARIABLES
             .into_iter()
-            .find_map(|variable| {
-                environment(variable)
-                    .filter(|value| !value.is_empty())
-                    .map(|value| WebProxy::at(value, variable))
+            .filter_map(|variable| Some((variable, environment(variable)?)))
+            .filter(|(_variable, value)| !value.is_empty());
+        let mut passed_over = Vec::new();
+        let web_proxy = named
+            .find(|(variable, value)| {
+                let is_web_proxy = names_the_web_proxy_scheme(value);
+                if !is_web_proxy {
+                    passed_over.push(*variable);
+                }
+                is_web_proxy
             })
+            .map(|(variable, value)| WebProxy::at(value, variable))
             .transpose()?;
         let exempt_hosts = EXEMPT_HOSTS_VARIABLES
             .into_iter()
@@ -105,6 +119,7 @@ impl WayToRelays {
             .collect();
         Ok(Self {
             web_proxy,
+            passed_over,
             exempt_hosts,
             authorities: CaTlsConfig::embedded().with_extra_roots(system_authorities.certs),
             authorities_unread: system_authorities
@@ -113,6 +128,12 @@ impl WayToRelays {
                 .map(ToString::to_string)
                 .collect(),
         })
+    }
+
+    /// The variables passed over because the proxy each names is of another scheme.
+    #[must_use]
+    pub fn passed_over(&self) -> &[&'static str] {
+        &self.passed_over
     }
 
     /// The certificate authorities a relay is trusted by.
@@ -161,15 +182,22 @@ impl WayToRelays {
 }
 
 impl WebProxy {
-    /// The web proxy at the address the variable holds.
-    fn at(value: OsString, variable: &'static str) -> Result<Self, NotAWebProxy> {
+    /// The web proxy at the address the variable holds, with or without its scheme.
+    fn at(value: OsString, variable: &'static str) -> Result<Self, UnreadableWebProxy> {
         value
             .into_string()
             .ok()
-            .and_then(|text| text.parse::<Url>().ok())
-            .filter(|address| address.scheme() == WEB_PROXY_SCHEME && address.has_host())
+            .and_then(|text| {
+                let after_scheme = text
+                    .split_once(SCHEME_SEPARATOR)
+                    .map_or(text.as_str(), |(_scheme, rest)| rest);
+                format!("{WEB_PROXY_SCHEME}{SCHEME_SEPARATOR}{after_scheme}")
+                    .parse::<Url>()
+                    .ok()
+                    .filter(|_address| !holds_a_cut_password(after_scheme))
+            })
             .map(|address| Self { address, variable })
-            .ok_or(NotAWebProxy { variable })
+            .ok_or(UnreadableWebProxy { variable })
     }
 }
 
@@ -187,6 +215,21 @@ pub fn relay_client(
         Some(web_proxy) => client.proxy_url(web_proxy.address.clone()),
         None => client,
     }
+}
+
+/// Whether a character of the password ends the host's part of the address, so that a piece of the password would be read as the host's port.
+fn holds_a_cut_password(address: &str) -> bool {
+    address
+        .split_once(HOST_PART_ENDS)
+        .is_some_and(|(_host_part, rest)| rest.contains(PASSWORD_END))
+}
+
+/// Whether the address of a proxy is of the web proxy scheme, as one that names no scheme is.
+fn names_the_web_proxy_scheme(address: &OsStr) -> bool {
+    address
+        .to_string_lossy()
+        .split_once(SCHEME_SEPARATOR)
+        .is_none_or(|(scheme, _rest)| scheme.eq_ignore_ascii_case(WEB_PROXY_SCHEME))
 }
 
 /// Every entry of a list of exempt hosts, which commas or blanks separate, in lower case.
@@ -269,7 +312,7 @@ mod tests {
         }
     }
 
-    fn way_named_by(variables: &[(&str, OsString)]) -> Result<WayToRelays, NotAWebProxy> {
+    fn way_named_by(variables: &[(&str, OsString)]) -> Result<WayToRelays, UnreadableWebProxy> {
         WayToRelays::named_by(environment(variables), CertificateResult::default())
     }
 
@@ -278,21 +321,29 @@ mod tests {
     }
 
     #[test]
-    fn session_from_what_it_is_handed_decision_8_the_first_variable_set_to_more_than_nothing_names_the_proxy_and_no_print_of_it_holds_its_user_or_password()
+    fn session_from_what_it_is_handed_decision_8_the_first_variable_of_an_http_address_names_the_proxy_those_of_another_scheme_before_it_are_passed_over_and_no_print_holds_a_user_or_password()
      {
         for case in 0..PROPERTY_CASES {
             let mut draws = Draws::seeded(case);
             let mut variables = Vec::new();
             let mut wanted = None;
+            let mut wanted_passed_over = Vec::new();
             for variable in SPEC_PROXY_VARIABLES {
                 let port = draws.usize_below(PORTS_DRAWN).saturating_add(100);
-                match draws.pick(&["unset", "empty", "set"]) {
+                let address = format!("{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:{port}");
+                match draws.pick(&["unset", "empty", "of another scheme", "http"]) {
                     "unset" => {}
                     "empty" => variables.push((variable, OsString::new())),
+                    "of another scheme" => {
+                        let scheme = draws.pick(&["socks5", "socks5h", "SOCKS4", "https"]);
+                        variables.push((variable, format!("{scheme}://{address}").into()));
+                        if wanted.is_none() {
+                            wanted_passed_over.push(variable);
+                        }
+                    }
                     _ => {
-                        let address =
-                            format!("http://{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:{port}");
-                        variables.push((variable, address.into()));
+                        let scheme = draws.pick(&["http://", "HTTP://", ""]);
+                        variables.push((variable, format!("{scheme}{address}").into()));
                         wanted.get_or_insert_with(|| {
                             format!(
                                 "the web proxy http://proxy.example:{port} that {variable} names"
@@ -308,6 +359,7 @@ mod tests {
                 .web_proxy_to(&[relay_at("relay.example")])
                 .map(ToString::to_string);
             assert_eq!(named, wanted, "case {case}");
+            assert_eq!(way.passed_over(), wanted_passed_over, "case {case}");
             let debugged = format!("{way:?}");
             assert!(!debugged.contains(PROXY_USER), "case {case}: {debugged}");
             assert!(
@@ -318,14 +370,14 @@ mod tests {
     }
 
     #[test]
-    fn session_from_what_it_is_handed_decision_8_a_value_that_is_no_http_address_is_refused_naming_the_variable_alone()
+    fn session_from_what_it_is_handed_decision_8_an_http_address_that_cannot_be_read_is_refused_naming_the_variable_alone()
      {
         for variable in SPEC_PROXY_VARIABLES {
             for value in [
-                format!("https://{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:3128").into(),
-                format!("socks5h://{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:1080").into(),
-                "proxy.example:3128".into(),
-                PROXY_PASSWORD.into(),
+                format!("http://{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:port").into(),
+                format!("{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:65536").into(),
+                format!("http://{PROXY_USER}:12/{PROXY_PASSWORD}@proxy.example:3128").into(),
+                format!("{PROXY_USER}:12#{PROXY_PASSWORD}@proxy.example:3128").into(),
                 "http://".into(),
                 OsString::from_vec(b"http://proxy.example:3128/\xff".to_vec()),
             ] {
@@ -334,7 +386,7 @@ mod tests {
                 assert_eq!(
                     refused.to_string(),
                     format!(
-                        "the environment variable {variable} must be the address of a web proxy, such as http://proxy.example.com:3128, and is something else, not shown here since it may hold a password"
+                        "the environment variable {variable} names a web proxy by an address that cannot be read, not shown here since it may hold a password; such an address reads http://proxy.example.com:3128"
                     )
                 );
             }
