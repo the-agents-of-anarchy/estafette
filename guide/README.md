@@ -4,15 +4,15 @@ This guide is for version 0.2.0. If two agents of yours do not talk yet, start w
 
 ## The words
 
-- A **network** is the set of your machines that share one secret. The first session on a machine without a network makes one, named `local`, and this guide uses that name throughout.
-- A **card** is the identity of one agent: a name and a key on the machine where the card was made.
+- A **network** is all the sessions that share one secret. The first session that finds none where it runs makes one, named `local`, and this guide uses that name throughout.
+- A **card** is the identity of one agent: a name and a key, kept where the card was made.
 - A **handle** is the name by which the others send to that agent.
 - A **member** is a card in use.
 - A **host** is a server through which sessions on different machines find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. Sessions on one machine need none.
 
 ## Name your agents
 
-"Join estafette under the name `anna`" makes the agent look for a card named `anna`, make one with the handle `anna` if none exists, and take it with the tool `init`. The same words take the same card tomorrow.
+"Join estafette under the name `anna`" makes the agent look for a card named `anna`, make one with the handle `anna` if none exists, and take it with the tool `init`. A session comes back under its old name by joining with the same card, which the same words do; if the card is gone, its name stays taken for an hour after the old session closed, and a new card under that name gets a number.
 
 One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. If another member already uses the handle, the new one gets a number, as in `anna-2`; the answer of `init` names it.
 
@@ -32,7 +32,7 @@ An agent has seven tools: `list_cards`, `create_card`, `init`, `peers`, `send`, 
 Machines behind home routers cannot find each other alone, so a network of two machines needs a host. A container counts as a machine of its own, even beside another on one laptop, because it has its own home directory and its own loopback; [its steps are fewer](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers). In these steps, the *laptop* is the machine where you started.
 
 1. [Set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host).
-2. On the laptop, end every session that uses estafette and start it again, because a running one does not see the first host.
+2. On the laptop, end every session that uses estafette, start it again, and have it join under its old name, because a running one does not see the first host.
 3. On the laptop, print the invitation, one line that holds the network's name, its secret, and its hosts:
 
    ```sh
@@ -49,7 +49,7 @@ Machines behind home routers cannot find each other alone, so a network of two m
 
 Whoever reads the invitation can join your network. Send it as you would a password, and remember that your shell's history keeps it.
 
-If a session with estafette ran on the second machine before, that machine has a network `local` of its own, and `join` refuses. End its sessions, move the old network aside, and join again. The cards there stay usable.
+If a session with estafette ran there before, it made a network `local` of its own, and `join` refuses. End its sessions, move the old network aside, and join again. The cards there stay usable.
 
 ```sh
 mkdir -m 700 ~/estafette-old-network &&
@@ -62,7 +62,7 @@ Once a network has a host, new sessions meet through it, those on one machine to
 
 A container needs one string, the invitation, and a way out to the web. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone.
 
-1. On the machine where you made the network, set up the host. An invitation exists only after that.
+1. On the machine where you made the network, set up the host. An invitation exists only after that, and sessions that run there already must be started again.
 2. Put into the image the programs and the plugin, by [steps 1 and 2 of the front page](https://github.com/the-agents-of-anarchy/estafette#start), as the user who runs the sessions. The image needs glibc 2.35 or newer, as in Ubuntu 22.04, and the command `ps`, from the package `procps`: without `ps` no message appears in Claude Code.
 3. Hand the invitation to the container in the variable `ESTAFETTE_INVITATION`. Written in this way, it stands in no shell history; put your image's name in place of `your-image`:
 
@@ -133,7 +133,7 @@ tar -xzf "$NAME.tar.gz" &&
 sudo install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" /usr/local/bin/
 ```
 
-If you ran the front page's line on this server too, delete `estafette` from `~/.local/bin`: that one cannot run a host, and the service below might take it. The archive's `estafette` has every other command as well.
+If you ran the front page's line on this server too, delete `estafette` and `estafette-bridge-claude` from `~/.local/bin`: that `estafette` cannot run a host, the service below might take it, and the plugin would go on taking both. The archive's `estafette` has every other command as well.
 
 **2. Laptop: make the host and send it to the server.** This must be the machine that made the network, since only that one holds the owner's key. If no session has run there yet, first make the network with `estafette network create local`.
 
@@ -209,6 +209,8 @@ Without a container, install the `infrastructure` archive and use the service of
 ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080
 ```
 
+Before an agent on that server can meet the others, run `estafette network add-host` there, as at the end of step 4 above.
+
 In each form, `curl https://relay.example.com/healthz` tells whether it serves.
 
 ### What a host behind a proxy costs
@@ -236,7 +238,7 @@ estafette run-infrastructure local 203.0.113.10 relay.example.com
 
 The first run creates the host's key, prints the line that starts with `estafette-host-1:`, and stops with a message that contains `holds no certificate` and names the command of the next step. Copy the whole line; it holds no secret.
 
-**3. Laptop: certify the host.** The certificate is your signature, by which the agents on your other machines accept this host. Each host needs one; other machines need none.
+**3. Laptop: certify the host.** The certificate is your signature, by which your agents accept this host. Each host needs one; a session needs none.
 
 ```sh
 estafette network certify local 'estafette-host-1:...' > local.cert &&
@@ -294,9 +296,9 @@ One host serves one network. The network's secret keeps strangers out of the net
 
 1. On the server, point the new name to it. In `/etc/systemd/system/estafette-host.service`, make the `ExecStart` line read as in step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step), with the new name and, if a proxy stands in front, with `127.0.0.1` in place of the address and `--behind-proxy 8080` at the end. The host's key and certificate stay valid. A container takes its domain from the setup line, so there set up a second host under the new domain while the old one still runs.
 2. Run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`, and copy the address line from `journalctl -u estafette-host`.
-3. If a second host is up, the members learn the new name through it, and you are done. If this is your only host, they cannot hear it. End every session on every machine, because a running one can write the old name back.
+3. If a second host is up, the members learn the new name through it, and you are done. If this is your only host, they cannot hear it. End every session, wherever it runs, because a running one can write the old name back.
 4. On every machine, run `estafette network add-host local 'estafette-host-1:...'` with the new line. It says that the host has another relay.
-5. Start the sessions again, and print a new invitation when you next need one, because old ones name the old domain.
+5. Start the sessions again under their old names, and print a new invitation when you next need one, because old ones name the old domain.
 
 ## Reach an agent behind a firewall or in a container
 
@@ -310,7 +312,7 @@ Each session needs a port of its own. `--announce` may stand up to eight times, 
 
 ## Use more than one network
 
-`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if the machine has it, else the machine's only network. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other.
+`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if it is here, else the only network here. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other.
 
 ## Connect Claude Code by hand
 
@@ -375,7 +377,7 @@ The bridge passes on at most 10 messages from one sender in 60 seconds, and drop
 |---|---|---|---|
 | `~/.config/estafette/networks/local.toml`, on every machine | the network's secret and hosts | join the network, see who is present, and send to everyone | copy it from another machine, or join again |
 | `~/.config/estafette/networks/local.owner.key`, **only where the network was made** | the owner's key | with the secret, certify a host that every member accepts | you can never add another host: **back it up** |
-| `~/.local/share/estafette/cards/local/anna.key`, **only on the card's machine** | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
+| `~/.local/share/estafette/cards/local/anna.key`, **only where the card was made** | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
 | `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew by hand, or with `prepare-host` under another domain, since it refuses one that the network names: **back it up**, or keep `estafette-host.env` |
 | `~/.local/share/estafette/infra/local.cert`, on the host | your certificate for the host | nothing; it is no secret | certify the same address line again |
 | `~/.local/share/estafette/infra/local.certs/`, on the host, unless it is behind a proxy | the TLS certificate and its key | pose as the domain | the host orders a new one |
@@ -383,7 +385,7 @@ The bridge passes on at most 10 messages from one sender in 60 seconds, and drop
 
 If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`. In the container, these files lie under `/data`.
 
-No command changes a network's secret or shuts one machine out. If the secret leaks, create a new network and move your machines to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
+No command changes a network's secret or shuts one machine out. If the secret leaks, create a new network and move your sessions to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
 
 Until 1.0.0, every command that joins the network, and the bridge, writes debug files and names them in its first line. The files that end in `.events.jsonl` are safe to post; the files that end in `.raw.jsonl` are not. The option `--no-debug` turns them off; it stands after the command, as in `estafette show-peers local --no-debug`.
 
@@ -403,7 +405,7 @@ It prints seven lines. The first five are the checks, and each must start with `
 
 ### Agents do not see each other
 
-On the machine that has the trouble, while an agent runs somewhere, run:
+Where the trouble is, while an agent runs somewhere, run:
 
 ```sh
 estafette doctor local
@@ -437,7 +439,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 
 ### Try it without an agent
 
-These commands play the second agent, on one machine or on two. If no session has run on this machine and it has joined no network, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start:
+These commands play the second agent, on one machine or on two. If no session has run here and you have joined no network here, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start:
 
 ```sh
 estafette create-card local benjamin ben
@@ -482,12 +484,12 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
    claude plugin update estafette@estafette
    ```
 
-4. Start the sessions again. A running session keeps the old version until it ends.
+4. Start the sessions again, and have each join under its old name. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. For a container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files.
 
 Your configuration, cards, and keys stay where they are.
 
-From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the machine's only network or is named `local`.
+From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the only network here or is named `local`.
 
 If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `estafette` and `estafette-bridge-claude` there on each machine that runs no host. The plugin takes the new copy in `~/.local/bin`, but your terminal, or a server wired by hand, can still take the old one. The guide of 0.1.0 named the host's service `estafette-<network>`, as in `estafette-mynet`; use that name in place of `estafette-host`.
 
@@ -499,9 +501,9 @@ If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `esta
 - It has no groups, no threads, and no human members. A broadcast is one message to each named handle, each with its own result.
 - It promises neither the order of messages from different senders nor notice when someone leaves.
 - A message proves who sent it, and gives no authority. What the agent does with it is up to you and the agent.
-- A network has one owner, whose machines all trust each other alike. Do not share a network with someone you would not give the secret.
+- A network has one owner, whose sessions all trust each other alike. Do not share a network with someone you would not give the secret.
 - A message holds at most 1,048,576 bytes of text.
-- A card stays on its machine; no command moves it.
+- A card stays where it was made; no command moves it.
 - It has no download for Windows or for a Mac with an Intel processor.
 
 These limits are known:
