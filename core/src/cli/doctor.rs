@@ -381,6 +381,9 @@ fn relay_failure(relay: &RelayUrl, answer: Option<RelayAnswer>) -> Option<String
         Some(RelayAnswer::CertificateRefused(cause)) => Some(format!(
             "{relay} presents a certificate that is not valid for its name: {cause}"
         )),
+        Some(RelayAnswer::HandshakeRefused(cause)) => Some(format!(
+            "{relay} refuses the TLS handshake, so it likely holds no certificate for its name: {cause}"
+        )),
         Some(RelayAnswer::NotARelay(cause)) => {
             Some(format!("{relay} answers, but not as a relay: {cause}"))
         }
@@ -445,6 +448,7 @@ mod tests {
     use iroh_relay::server::{CertConfig, RelayConfig, Server, ServerConfig, TlsConfig};
     use iroh_relay::tls::{CaTlsConfig, default_provider};
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    use rustls::server::ResolvesServerCertUsingSni;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -1128,6 +1132,43 @@ mod tests {
     /// The HTTPS relay URL of a server listening at the address.
     fn https_url_at(address: SocketAddr) -> RelayUrl {
         format!("https://{address}/").parse().unwrap()
+    }
+
+    /// An HTTPS server on this machine that holds no certificate for any name, and so refuses every handshake by an alert.
+    async fn server_holding_no_certificate() -> RelayUrl {
+        let server = rustls::ServerConfig::builder_with_provider(default_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(ResolvesServerCertUsingSni::new()));
+        let listener = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
+        let url = https_url_at(listener.local_addr().unwrap());
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+        tokio::spawn(async move {
+            while let Ok((stream, _from)) = listener.accept().await {
+                acceptor.accept(stream).await.unwrap_err();
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn host_behind_a_proxy_decision_9_doctor_says_a_server_that_refuses_the_handshake_likely_holds_no_certificate()
+     {
+        let relay = server_holding_no_certificate().await;
+        let (trusted, _server) = certificate_for(LOOPBACK_NAME);
+
+        let (status, verdict, detail) =
+            relays_line_for("no-certificate-held", &relay, trusted).await;
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict, "fail");
+        assert!(
+            detail.starts_with(&format!(
+                "{relay} refuses the TLS handshake, so it likely holds no certificate for its name: received fatal alert: "
+            )),
+            "{detail}"
+        );
     }
 
     /// The relays line of a diagnosis of a network naming the one relay, the relay checked for real while trusting the certificate alone.
