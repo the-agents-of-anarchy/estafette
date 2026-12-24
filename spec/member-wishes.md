@@ -10,7 +10,7 @@ Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no
 
    > estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine. If there is none for you, run `estafette create-card {network} <card> <handle>` in a shell. Then call `init` with the card's name, once.
    >
-   > A message passes from hand to hand, like a baton in a relay race: both members must be present. Nothing waits for a member who is away. When a send fails, you still hold the message; send it again once `peers` lists that member.
+   > Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.
    >
    > `inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails.
 
