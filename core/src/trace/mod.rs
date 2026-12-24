@@ -337,7 +337,13 @@ pub(crate) mod tests {
 
         trace.record(&ProcessEvent::ClockBeforeUnixEpoch.into());
         trace.note_endpoint(id);
-        trace.record(&ClaimFailure::NetworkRefused(NodeError::TopicClosedBeforeHandle).into());
+        trace.record(
+            &ClaimFailure::NetworkRefused(
+                "acme".parse().unwrap(),
+                NodeError::TopicClosedBeforeHandle,
+            )
+            .into(),
+        );
         trace.record(&InboxEvent::AcceptFailed(io::Error::other("a marker")).into());
         assert!(matches!(
             trace.finish(),
