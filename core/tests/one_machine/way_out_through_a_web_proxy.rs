@@ -29,8 +29,14 @@ const RELAY_TARGET: &str = "relay.estafette.invalid:443";
 const PATH_SELECTED_EVENT: &str = "transport.path_selected";
 /// The kind of a path that goes through no relay, as an events line names it.
 const DIRECT_PATH_KIND: &str = "direct";
+/// The event a member records for each relay it probes at a rebind (spec/observability.md decision 9).
+const RELAY_PROBED_EVENT: &str = "transport.relay_probed";
+/// The field of an events line saying whether a probed relay answered.
+const ANSWERED_FIELD: &str = "answered";
 /// How long a member may take to select a direct path to a node it met through a relay: chosen, not measured.
 const DIRECT_PATH_WITHIN: Duration = Duration::from_secs(20);
+/// The join timeout of spec 3.14 (5000 ms), the close of the old endpoint (at most 5000 ms) and the relay probe (1000 ms), with slack.
+const PROBED_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error (spec 3.13).
 const USAGE_ERROR_EXIT_CODE: i32 = 2;
 /// The variable that names a file of certificate authorities.
@@ -266,4 +272,20 @@ fn session_from_what_it_is_handed_decision_8_a_command_that_starts_no_endpoint_r
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
 
     assert_eq!(card.name, AMY_CARD);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_the_rebinds_relay_probe_finds_a_relay_alive_that_only_the_proxy_reaches()
+ {
+    let network = NetworkBehindAWebProxy::start("wp6").with_the_proxy_named();
+    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let mut amy = network.network.start_member();
+
+    let claim = amy
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&card.name));
+
+    assert!(call_succeeded(&claim), "{claim}");
+    let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
+    assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
 }

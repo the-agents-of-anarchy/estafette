@@ -18,6 +18,7 @@ use crate::net::direct::DirectHost;
 use crate::net::endpoint::{Binding, CounterSnapshot, NodeEndpoint, RebindCause, SnapshotMoment};
 use crate::net::gossip::NetworkTopic;
 use crate::net::placement::EndpointNotBound;
+use crate::net::way_to_relays::WebProxy;
 use crate::node::addresses::endpoint_id;
 use crate::node::direct_requests::DirectAnswer;
 use crate::node::known_hosts::{KnownHostAddress, seed_lookup_with_known_hosts};
@@ -51,7 +52,7 @@ const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
 pub type RelayProbe =
     Arc<dyn Fn(RelayUrl) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
-/// Whether a TCP connect to the relay's host and port succeeds, the relay probe the composition root hands the node.
+/// Whether a TCP connect to the relay's host and port succeeds, the relay probe the composition root hands the node for the relays it reaches past every web proxy.
 pub async fn relay_answers(relay: RelayUrl) -> bool {
     let (Some(host), Some(port)) = (relay.host_str(), relay.port_or_known_default()) else {
         return false;
@@ -451,12 +452,13 @@ impl PresenceLoop {
             .into_iter()
             .map(|host| host.relay)
             .collect();
+        let web_proxy = self.endpoint.web_proxy();
         let deadline = later_by(self.monotonic.now(), RELAY_PROBE_TIMEOUT);
         let answers = join_all(relays.iter().map(|relay| {
             before_deadline(
                 &*self.monotonic,
                 Some(deadline),
-                self.rebinding.probe(relay.clone()),
+                self.relay_answers(relay.clone(), web_proxy.as_ref()),
             )
         }))
         .await;
@@ -465,6 +467,14 @@ impl PresenceLoop {
             .zip(answers)
             .map(|(relay, answer)| (relay, matches!(answer, Some(true))))
             .collect()
+    }
+
+    /// Whether the relay answers the way the member goes: a relay client through the web proxy when there is one, else the relay probe.
+    async fn relay_answers(&self, relay: RelayUrl, web_proxy: Option<&WebProxy>) -> bool {
+        match web_proxy {
+            Some(web_proxy) => self.endpoint.relay_answers_through(web_proxy, relay).await,
+            None => self.rebinding.probe(relay).await,
+        }
     }
 
     /// Records whether the relay answered the probe.
