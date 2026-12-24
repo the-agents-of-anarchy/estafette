@@ -96,6 +96,25 @@ fn run_binary(root: &Path, arguments: &[&str]) -> io::Result<Output> {
 }
 
 #[test]
+fn binary_tells_its_version_with_no_environment_and_writes_nothing_of_release_decision_3() {
+    let empty = common::scratch_root(SCRATCH_PREFIX, "version").unwrap();
+    let told = Command::new(BINARY)
+        .arg("--version")
+        .env_clear()
+        .current_dir(&empty)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+    assert_eq!(stderr_text(&told), "");
+    assert_eq!(
+        String::from_utf8(told.stdout).unwrap(),
+        format!("estafette {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(told.status.code(), Some(0));
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    remove_scratch::remove_scratch(&empty).unwrap();
+}
+
+#[test]
 fn binary_create_card_then_list_cards_round_trips_of_spec_3_13() {
     let root = common::scratch_root(SCRATCH_PREFIX, "round_trip").unwrap();
     let created = run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"]).unwrap();
