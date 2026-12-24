@@ -11,14 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
 #[cfg(feature = "relay")]
 use estafette::cli::host_setup::{self, PreparedHostCommand};
-use estafette::cli::host_setup::{holds_a_setup_line, refusal_of_a_setup_line_argument};
 #[cfg(feature = "relay")]
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
@@ -83,6 +81,11 @@ const HANGUP_SIGNAL: &str = "SIGHUP";
 const MCP_COMMAND: &str = "mcp";
 /// The name the command line parses the doctor by and its trace writes.
 const DOCTOR_COMMAND: &str = "doctor";
+
+/// How many hexadecimal digits in a row make an argument one that may hold a secret, as many as a key or a network secret is written with.
+const SECRET_HEXADECIMAL_DIGITS: usize = 64;
+/// What a refused command line shows in place of an argument which may hold a secret.
+const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
 
 /// Sends iroh's own lines into a trace's raw file, done once per process by the composition root.
 type InstallIrohLines = fn(Arc<Trace>) -> Result<(), IrohLinesRefused>;
@@ -245,10 +248,17 @@ fn main() -> ExitCode {
             )));
         }
     };
+    let arguments: Vec<OsString> = std::env::args_os().collect();
+    let command = match EstafetteArguments::try_parse_from(&arguments) {
+        Ok(parsed) => parsed.command,
+        Err(refusal) => {
+            return ExitCode::from(u8::from(end_of_a_refused_command_line(
+                &refusal, &arguments,
+            )));
+        }
+    };
     let status = run_command(
-        parsed_command_line(std::env::args_os().collect())
-            .unwrap_or_else(|refusal| refusal.exit())
-            .command,
+        command,
         |name| std::env::var_os(name),
         ProcessSetup {
             filesystem,
@@ -261,18 +271,50 @@ fn main() -> ExitCode {
     ExitCode::from(u8::from(status))
 }
 
-/// Parses the command line, refusing one that holds a setup line before anything could repeat it.
-fn parsed_command_line(arguments: Vec<OsString>) -> Result<EstafetteArguments, clap::Error> {
-    if arguments
+/// The refusal of a command line with every argument that may hold a secret left out of it, none when no argument may hold one.
+fn refusal_without_secrets(refusal: &str, arguments: &[OsString]) -> Option<String> {
+    let arguments: Vec<_> = arguments
         .iter()
-        .any(|argument| holds_a_setup_line(argument))
-    {
-        return Err(EstafetteArguments::command().error(
-            ErrorKind::ValueValidation,
-            refusal_of_a_setup_line_argument(),
-        ));
+        .map(|argument| argument.to_string_lossy())
+        .collect();
+    let mut quotable: Vec<&str> = arguments
+        .iter()
+        .flat_map(|argument| {
+            let parts = argument.split_once('=').map(<[&str; 2]>::from);
+            std::iter::once(&**argument).chain(parts.into_iter().flatten())
+        })
+        .filter(|text| may_hold_a_secret(text))
+        .collect();
+    if quotable.is_empty() {
+        return None;
     }
-    EstafetteArguments::try_parse_from(arguments)
+    quotable.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    let shown = quotable.iter().fold(refusal.to_owned(), |shown, text| {
+        shown.replace(text, ARGUMENT_NOT_SHOWN)
+    });
+    if may_hold_a_secret(&shown) {
+        return Some(format!("error: {ARGUMENT_NOT_SHOWN}\n"));
+    }
+    Some(shown)
+}
+
+/// Whether the text holds as many hexadecimal digits in a row as a key or a network secret is written with.
+fn may_hold_a_secret(text: &str) -> bool {
+    text.split(|character: char| !character.is_ascii_hexdigit())
+        .any(|digits| digits.len() >= SECRET_HEXADECIMAL_DIGITS)
+}
+
+/// Says on standard error why the command line was refused, or prints the help it asked for, and gives the status the process ends with.
+fn end_of_a_refused_command_line(refusal: &clap::Error, arguments: &[OsString]) -> ExitStatus {
+    if !refusal.use_stderr() {
+        drop(refusal.print());
+        return ExitStatus::Success;
+    }
+    match refusal_without_secrets(&refusal.render().to_string(), arguments) {
+        Some(shown) => drop(write!(io::stderr(), "{shown}")),
+        None => drop(refusal.print()),
+    }
+    ExitStatus::UsageError
 }
 
 /// Runs the command on the process's streams, reading the environment through the given lookup and running on the given setup, and says how the process ends.
