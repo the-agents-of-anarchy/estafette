@@ -15,7 +15,7 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::clock::{MonotonicClock, paused_for};
-use crate::dirs::Directories;
+use crate::dirs::{Directories, RUNTIME_DIRECTORY_VARIABLE};
 use crate::event::InboxEvent;
 use crate::inbox::buffer::{InboxBuffer, InboxFrame, ReceivedMessage};
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, remove_file_if_present, with_cleanup_outcome};
@@ -44,6 +44,7 @@ pub trait ProcessTable {
 pub enum InboxSocketError {
     ClearStaleSockets { path: PathBuf, source: io::Error },
     QueryProcessTable { process_id: u32, source: io::Error },
+    SocketNameHeld { path: PathBuf, directory: PathBuf },
     Bind { path: PathBuf, source: io::Error },
     RestrictPermissions { path: PathBuf, source: io::Error },
 }
@@ -62,6 +63,14 @@ impl fmt::Display for InboxSocketError {
                 write!(
                     formatter,
                     "cannot tell whether process {process_id} is running, so no stale socket was removed: {source}"
+                )
+            }
+            Self::SocketNameHeld { path, directory } => {
+                write!(
+                    formatter,
+                    "another process listens on {}, so this session would take its place: containers that share the runtime directory {} can name their sockets alike, so give each its own through {RUNTIME_DIRECTORY_VARIABLE}",
+                    path.display(),
+                    directory.display()
                 )
             }
             Self::Bind { path, source } => {
@@ -219,7 +228,7 @@ impl InboxSocket {
     ///
     /// # Errors
     ///
-    /// Fails when a stale socket cannot be removed or the socket cannot be bound and restricted to 0600.
+    /// Fails when another process listens on this process's socket, a stale socket cannot be removed, or the socket cannot be bound and restricted to 0600.
     pub fn start(
         directories: &Directories,
         process_id: u32,
@@ -300,7 +309,7 @@ impl Drop for InboxSocket {
     }
 }
 
-/// Removes the sockets of this process and of every process that no longer runs.
+/// Removes the sockets nobody listens on that this process or a process that no longer runs left.
 fn remove_stale_sockets(
     directories: &Directories,
     own_process_id: u32,
@@ -312,7 +321,7 @@ fn remove_stale_sockets(
     Ok(())
 }
 
-/// The sockets in the runtime directory that belong to this process or to a process that no longer runs.
+/// The sockets in the runtime directory that nobody listens on and whose process is this one or no longer runs, refusing when another listens under this process's name.
 fn stale_sockets_in(
     directories: &Directories,
     own_process_id: u32,
@@ -325,9 +334,15 @@ fn stale_sockets_in(
         let Some(process_id) = socket_owner_process_id(directories, &path) else {
             continue;
         };
-        let is_stale = process_id == own_process_id
-            || (!may_be_running(processes, process_id)? && refuses_connections(&path));
-        if is_stale {
+        if process_id == own_process_id && StandardUnixStream::connect(&path).is_ok() {
+            return Err(InboxSocketError::SocketNameHeld {
+                path,
+                directory: directories.runtime_directory().to_path_buf(),
+            });
+        }
+        let is_left_behind =
+            process_id == own_process_id || !may_be_running(processes, process_id)?;
+        if is_left_behind && refuses_connections(&path) {
             stale_sockets.push(path);
         }
     }
@@ -807,6 +822,17 @@ mod tests {
         let _socket = started(&directories);
 
         assert!(closed.exists());
+    }
+
+    #[tokio::test]
+    async fn spec_3_3_start_takes_its_own_name_back_from_a_session_that_was_killed() {
+        let directories = scratch_directories("own-left-behind");
+        let own = directories.inbox_socket_file(OWN_PROCESS_ID);
+        drop(std::os::unix::net::UnixListener::bind(&own).unwrap());
+
+        let _socket = started(&directories);
+
+        UnixStream::connect(&own).await.unwrap();
     }
 
     struct TableWhoseQueryLetsAnotherStartRemoveTheSocket {
