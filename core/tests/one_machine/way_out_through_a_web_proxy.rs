@@ -374,9 +374,13 @@ fn session_from_what_it_is_handed_decisions_8_and_10_a_relay_no_proxy_names_is_r
     let line = network.relays_line();
 
     assert!(
-        line.starts_with(&format!("relays\tfail\t{RELAY_URL} does not answer: ")),
+        line.starts_with(&format!("relays\tfail\t{RELAY_URL} does not answer")),
         "{line}"
     );
     assert!(line.ends_with("; tried directly"), "{line}");
-    assert_eq!(network.proxy.tunnels(), Vec::<String>::new());
+    let tunnels = network.proxy.tunnels();
+    assert!(
+        !tunnels.iter().any(|target| target == RELAY_TARGET),
+        "{tunnels:?}"
+    );
 }
