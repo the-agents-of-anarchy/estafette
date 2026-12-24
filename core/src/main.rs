@@ -11,12 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
 #[cfg(feature = "relay")]
 use estafette::cli::host_setup::{self, PreparedHostCommand};
+use estafette::cli::host_setup::{holds_a_setup_line, refusal_of_a_setup_line_argument};
 #[cfg(feature = "relay")]
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
@@ -244,7 +246,9 @@ fn main() -> ExitCode {
         }
     };
     let status = run_command(
-        EstafetteArguments::parse().command,
+        parsed_command_line(std::env::args_os().collect())
+            .unwrap_or_else(|refusal| refusal.exit())
+            .command,
         |name| std::env::var_os(name),
         ProcessSetup {
             filesystem,
@@ -255,6 +259,20 @@ fn main() -> ExitCode {
         },
     );
     ExitCode::from(u8::from(status))
+}
+
+/// Parses the command line, refusing one that holds a setup line before anything could repeat it.
+fn parsed_command_line(arguments: Vec<OsString>) -> Result<EstafetteArguments, clap::Error> {
+    if arguments
+        .iter()
+        .any(|argument| holds_a_setup_line(argument))
+    {
+        return Err(EstafetteArguments::command().error(
+            ErrorKind::ValueValidation,
+            refusal_of_a_setup_line_argument(),
+        ));
+    }
+    EstafetteArguments::try_parse_from(arguments)
 }
 
 /// Runs the command on the process's streams, reading the environment through the given lookup and running on the given setup, and says how the process ends.
