@@ -661,16 +661,15 @@ struct ListedPlugin {
     source: serde_json::Value,
 }
 
-/// Names the directory Claude Code reads a plugin from: in place for a directory marketplace, or else its installed copy.
+/// Names the directory Claude Code reads a plugin from: in place for a relative path of a local marketplace, which needs no installation, or else its installed copy.
 fn plugin_root(
     plugin: &str,
-    installation: &Installation,
     records: &Path,
+    installed_copy: impl FnOnce() -> Result<Option<PathBuf>, String>,
     read_text_file: &impl Fn(&Path) -> io::Result<String>,
 ) -> Result<Option<PathBuf>, String> {
-    let installed_copy = Some(installation.install_path.clone());
     let Some((name, marketplace_name)) = plugin.split_once(MARKETPLACE_SEPARATOR) else {
-        return Ok(installed_copy);
+        return installed_copy();
     };
     let known: Option<BTreeMap<String, KnownMarketplace>> =
         read_record(&records.join(KNOWN_MARKETPLACES_FILE), read_text_file)?;
@@ -679,29 +678,32 @@ fn plugin_root(
         .and_then(|known| known.get(marketplace_name))
         .filter(|marketplace| marketplace.source.source == DIRECTORY_SOURCE)
     else {
-        return Ok(installed_copy);
+        return installed_copy();
     };
     let listing: Option<MarketplaceListing> = read_record(
         &marketplace.install_location.join(MARKETPLACE_FILE),
         read_text_file,
     )?;
-    let listed = listing.and_then(|listing| {
+    let Some(listed) = listing.and_then(|listing| {
         listing
             .plugins
             .into_iter()
             .find(|listed| listed.name == name)
-    });
-    Ok(listed.and_then(|listed| {
-        listed.source.as_str().map_or(installed_copy, |source| {
-            Some(
+    }) else {
+        return Ok(None);
+    };
+    listed
+        .source
+        .as_str()
+        .map_or_else(installed_copy, |source| {
+            Ok(Some(
                 marketplace
                     .install_location
                     .join(source)
                     .components()
                     .collect(),
-            )
+            ))
         })
-    }))
 }
 
 /// Picks the installation made for this project, or else the one made for every project.
@@ -744,7 +746,7 @@ fn enabled_plugins(documents: impl Iterator<Item = SettingsDocument>) -> BTreeSe
         .collect()
 }
 
-/// Finds an enabled installed plugin whose hooks file starts the bridge, or else the records that kept it from ruling one out.
+/// Finds an enabled plugin whose hooks file starts the bridge, or else the records that kept it from ruling one out.
 fn plugin_starting_the_bridge(
     enabled: &BTreeSet<String>,
     claude_config_directory: &Path,
@@ -755,20 +757,21 @@ fn plugin_starting_the_bridge(
         return Err(Vec::new());
     }
     let records = claude_config_directory.join(PLUGINS_DIRECTORY);
-    let installed: InstalledPlugins =
-        read_record(&records.join(INSTALLED_PLUGINS_FILE), read_text_file)
-            .map_err(|note| vec![note])?
-            .ok_or_else(Vec::new)?;
-    let mut unverified = Vec::new();
+    let installed: Result<Option<InstalledPlugins>, String> =
+        read_record(&records.join(INSTALLED_PLUGINS_FILE), read_text_file);
+    let mut unverified = BTreeSet::new();
     for plugin in enabled {
-        let Some(installation) = installed
-            .plugins
-            .get(plugin)
-            .and_then(|installations| installation_reaching(installations, project_directory))
-        else {
-            continue;
+        let installed_copy = || {
+            installed
+                .as_ref()
+                .map(|installed| {
+                    let installations = installed.as_ref()?.plugins.get(plugin)?;
+                    installation_reaching(installations, project_directory)
+                        .map(|installation| installation.install_path.clone())
+                })
+                .map_err(Clone::clone)
         };
-        match hooks_file_starting_the_bridge(plugin, installation, &records, read_text_file) {
+        match hooks_file_starting_the_bridge(plugin, &records, installed_copy, read_text_file) {
             Ok(Some(hooks_file)) => {
                 return Ok(PluginHook {
                     plugin: plugin.clone(),
@@ -776,10 +779,12 @@ fn plugin_starting_the_bridge(
                 });
             }
             Ok(None) => {}
-            Err(note) => unverified.push(note),
+            Err(note) => {
+                unverified.insert(note);
+            }
         }
     }
-    Err(unverified)
+    Err(unverified.into_iter().collect())
 }
 
 /// Reads a JSON record of Claude Code, giving nothing when there is none and saying why when it cannot be understood.
@@ -796,14 +801,14 @@ fn read_record<Record: DeserializeOwned>(
     }
 }
 
-/// Names the hooks file of an installed plugin when it starts the bridge at session start.
+/// Names the hooks file of a plugin when it starts the bridge at session start.
 fn hooks_file_starting_the_bridge(
     plugin: &str,
-    installation: &Installation,
     records: &Path,
+    installed_copy: impl FnOnce() -> Result<Option<PathBuf>, String>,
     read_text_file: &impl Fn(&Path) -> io::Result<String>,
 ) -> Result<Option<PathBuf>, String> {
-    let Some(root) = plugin_root(plugin, installation, records, read_text_file)? else {
+    let Some(root) = plugin_root(plugin, records, installed_copy, read_text_file)? else {
         return Ok(None);
     };
     let hooks_file = root.join(PLUGIN_HOOKS_FILE);
