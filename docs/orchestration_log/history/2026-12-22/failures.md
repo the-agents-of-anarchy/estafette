@@ -15,3 +15,11 @@ What happened: Between 21:20 and 21:27 on 2026-12-24 the lead wrote the sent sta
 Mechanism: The message was composed in the same step as other calls, so no clock read stood before it, and the lead filled the field from its sense of time, as in the entry of 2026-11-14 in failures-lead-omega.md.
 
 Correction: No stamp is written without a date read earlier in the same turn; without one the field is left out, as the skill tell orders. The next message to each of the two peers says that the stamps ran ahead.
+
+## Two agents stopped before their first change lost their worktrees
+
+What happened: At 21:45 on 2026-12-24 the lead stopped the implementers ac7acf25effd34f94 and a671f1b565828b321, four minutes after their launch, to move their heavy gate to GitHub, and resumed each by message. Both came back BLOCKED: their worktrees and branches were gone from disk and from git worktree list. No code was lost, as both had only read files.
+
+Mechanism: The worktrees were made by the launch and held no change yet; both agents report them gone at the first turn after the stop. That the harness clears an unchanged worktree when its agent stops is inferred from that order, not shown by a run.
+
+Correction: An isolated agent that has not committed is not stopped for a correction that can wait: the correction goes into its brief file, and it is messaged at its report. Both worktrees are made anew at the same paths on e52526c6, and both agents go on from what they have read.

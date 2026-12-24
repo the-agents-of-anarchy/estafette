@@ -330,6 +330,10 @@ products:
     purpose: the interplay condensed to its rules, for the frugal load
   - path: .manifestos/commitments.min.md
     purpose: the commitments condensed to one line per element, for the frugal load
+  - path: README.md
+    purpose: what estafette is and how to install and use it, for a reader who has never met it
+  - path: CHANGELOG.md
+    purpose: what each released version changed, for a person who runs estafette
 
 retired:
   - path: docs/orchestration_log/archive/architecture_log-2026-10-24--2026-10-28.md
