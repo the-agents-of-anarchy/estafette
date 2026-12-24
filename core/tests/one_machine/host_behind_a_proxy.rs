@@ -23,12 +23,16 @@ use crate::time_passing::wait_for_time_to_pass;
 const BEHIND_PROXY_OPTION: &str = "--behind-proxy";
 /// The domain of every host here, which no resolver answers, so no proxy ever answers either.
 const DOMAIN_LEADING_NOWHERE: &str = "relay.estafette.invalid";
+/// The port no proxy could be told to go to.
+const PORT_ZERO: &str = "0";
 /// The path the relay says it is healthy at.
 const HEALTH_PATH: &str = "/healthz";
 /// The path a member measures the relay's latency at.
 const LATENCY_PROBE_PATH: &str = "/ping";
 /// The path iroh always connects to a relay at.
 const RELAY_PATH: &str = "/relay";
+/// The exit code of a command line the binary refuses to run (spec 3.13).
+const USAGE_ERROR_EXIT_CODE: i32 = 2;
 /// The exit code of a command that failed (spec 3.13).
 const FAILURE_EXIT_CODE: i32 = 1;
 /// How long a host may take to print its address line: chosen, not measured, far above a start.
@@ -338,6 +342,27 @@ fn host_behind_a_proxy_decision_4_a_port_already_taken_ends_the_command_naming_t
             .as_str()
         ),
         "{standard_error}"
+    );
+}
+
+#[test]
+fn host_behind_a_proxy_decision_1_port_0_is_a_usage_error_naming_the_ports_taken() {
+    let network = LocalNetwork::create("p7", &KeptFilesPolicy::from_environment());
+
+    let refused = network
+        .machine()
+        .command()
+        .args(host_arguments(LOOPBACK))
+        .args([BEHIND_PROXY_OPTION, PORT_ZERO])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(refused.status.code(), Some(USAGE_ERROR_EXIT_CODE));
+    assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+    let standard_error = String::from_utf8(refused.stderr).unwrap();
+    assert_eq!(
+        standard_error.lines().next(),
+        Some("error: invalid value '0' for '--behind-proxy <PORT>': 0 is not in 1..=65535")
     );
 }
 
