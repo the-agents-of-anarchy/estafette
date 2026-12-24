@@ -26,6 +26,11 @@ const ERROR_KEY: &str = "error";
 /// The number of keys an envelope serializes.
 const ENVELOPE_FIELD_COUNT: usize = 3;
 
+/// The shell command that makes a card on the network, its card and handle left for the reader to choose.
+pub fn create_card_command(network: &Handle) -> String {
+    format!("estafette create-card {} <card> <handle>", network.as_str())
+}
+
 /// Who the caller is as the server knows it: nobody yet, or a claimed card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum You {

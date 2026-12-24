@@ -4,7 +4,7 @@ use serde::{Serialize, Serializer};
 
 use crate::wire::{MessageId, message_id_text};
 
-const INBOX_BUFFER_CAPACITY: usize = 1000;
+pub(crate) const INBOX_BUFFER_CAPACITY: usize = 1000;
 const FIRST_SEQ: u64 = 1;
 
 /// The five fields of a received message, spec D31.
