@@ -959,12 +959,14 @@ pub async fn start_embedded_relay(site: RelaySite) -> Result<RunningRelay, Relay
     }))
 }
 
-/// Starts iroh-relay on the address, serving plain HTTP alone.
+/// Starts iroh-relay on the address, serving plain HTTP alone, with a failure that states the relay library's error and each cause beneath it.
 #[cfg(feature = "relay")]
 async fn spawn_plain_http_relay(address: SocketAddr) -> Result<Server, RelayFailure> {
     let mut config = ServerConfig::default();
     config.relay = Some(RelayConfig::new(address));
-    Ok(Server::spawn(config).await?)
+    Server::spawn(config)
+        .await
+        .map_err(|failure| RelayFailure::from(format!("{failure:#}")))
 }
 
 /// Starts iroh-relay at the site, serving HTTPS alone with a Let's Encrypt certificate for the domain, and QUIC address discovery (spec 3.14, D51).

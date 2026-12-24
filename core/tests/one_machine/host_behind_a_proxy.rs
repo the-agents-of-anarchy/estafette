@@ -315,6 +315,33 @@ fn host_behind_a_proxy_decision_3_a_host_prints_the_address_line_it_prints_witho
 }
 
 #[test]
+fn host_behind_a_proxy_decision_4_a_port_already_taken_ends_the_command_naming_the_address_the_port_and_the_cause()
+ {
+    let host = CertifiedHost::on_a_fresh_machine("p6");
+    let holder = TcpListener::bind((LOOPBACK, 0)).unwrap();
+    let taken = holder.local_addr().unwrap();
+    let cause = TcpListener::bind(taken).unwrap_err();
+
+    let refused = host
+        .command_behind_a_proxy(taken.ip(), taken.port())
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(refused.status.code(), Some(FAILURE_EXIT_CODE));
+    let standard_error = String::from_utf8(refused.stderr).unwrap();
+    assert_eq!(
+        standard_error.lines().last(),
+        Some(
+            format!(
+                "the embedded relay did not start: Failed to bind server socket to {taken}: {cause}"
+            )
+            .as_str()
+        ),
+        "{standard_error}"
+    );
+}
+
+#[test]
 fn host_behind_a_proxy_decision_1_an_unspecified_bind_address_is_taken() {
     let host = CertifiedHost::on_a_fresh_machine("p8");
     let port = free_tcp_port();
