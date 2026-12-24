@@ -19,15 +19,16 @@ use crate::net::endpoint::{Binding, CounterSnapshot, NodeEndpoint, RebindCause, 
 use crate::net::gossip::NetworkTopic;
 use crate::net::placement::EndpointNotBound;
 use crate::node::addresses::endpoint_id;
+use crate::node::direct_requests::DirectAnswer;
 use crate::node::known_hosts::{KnownHostAddress, seed_lookup_with_known_hosts};
 use crate::node::presence::{
-    PresenceLoop, home_relay_changes, own_address_changes, record_counters, serve,
+    LoopEvent, PresenceLoop, home_relay_changes, own_address_changes, record_counters, serve,
     snapshot_due_after,
 };
 use crate::node::relay_loss::RelayLossWatch;
-use crate::peers::Status;
+use crate::peers::{Effect, Status};
 use crate::stream_items::join_all;
-use crate::wire;
+use crate::wire::{self, Addr, IntroduceAck};
 
 /// Silence after which a member that knows another node is deaf and rebinds (spec:781, spec:1016, D46).
 const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
@@ -333,6 +334,7 @@ impl PresenceLoop {
         let down = self.relays_found_down(probed);
         self.strip_relays_from_members(&down);
         let mut rebound = self.on_a_fresh_endpoint().await?;
+        rebound.strip_relays_from_queued_addresses(&down);
         let hosts = rebound.known_hosts.addresses();
         rebound.seed_lookup_recording_each_entry(&hosts);
         let bootstrap = rebound.bootstrap_nodes(&hosts);
@@ -494,6 +496,15 @@ impl PresenceLoop {
         }
     }
 
+    /// Strips the relays found down from every address queued while the old endpoint still served, so no event the loop takes on the fresh one puts such a relay back.
+    fn strip_relays_from_queued_addresses(&mut self, down: &BTreeSet<RelayUrl>) {
+        let queued: Vec<LoopEvent> =
+            std::iter::from_fn(|| self.from_hosts.try_recv().ok()).collect();
+        for event in queued {
+            self.state.hand_to_loop(event_without_relays(event, down));
+        }
+    }
+
     /// Gives each known host whose lookup entry holds no address its relay, recording each entry it seeds.
     fn seed_lookup_recording_each_entry(&self, hosts: &[KnownHostAddress]) {
         for card in seed_lookup_with_known_hosts(&self.endpoint, hosts) {
@@ -580,6 +591,59 @@ async fn bound_once_its_port_is_free(
     }
 }
 
+/// The event with every address it carries less the relays found down, all else as it was.
+fn event_without_relays(event: LoopEvent, down: &BTreeSet<RelayUrl>) -> LoopEvent {
+    match event {
+        LoopEvent::Effects { effects } => LoopEvent::Effects {
+            effects: effects
+                .into_iter()
+                .map(|effect| effect_without_relays(effect, down))
+                .collect(),
+        },
+        LoopEvent::Answered {
+            answer:
+                DirectAnswer::Introduce {
+                    card,
+                    answer: Ok(ack),
+                },
+        } => LoopEvent::Answered {
+            answer: DirectAnswer::Introduce {
+                card,
+                answer: Ok(IntroduceAck {
+                    addr: carried_address_without_relays(&ack.addr, down),
+                    ..ack
+                }),
+            },
+        },
+        LoopEvent::Depart { .. } | LoopEvent::PeerReached | LoopEvent::Answered { .. } => event,
+    }
+}
+
+/// The effect with the address it carries less the relays found down, or as it was when it carries none.
+fn effect_without_relays(effect: Effect, down: &BTreeSet<RelayUrl>) -> Effect {
+    match effect {
+        Effect::ReplaceLookupEntry { card, addr } => Effect::ReplaceLookupEntry {
+            card,
+            addr: carried_address_without_relays(&addr, down),
+        },
+        Effect::SendIntroduce(_)
+        | Effect::DropHeldConnection(_)
+        | Effect::SendProbe(_)
+        | Effect::BroadcastUnreachable(_) => effect,
+    }
+}
+
+/// The carried address less every relay found down.
+fn carried_address_without_relays(addr: &Addr, down: &BTreeSet<RelayUrl>) -> Addr {
+    Addr::from_endpoint_report(
+        addr.relays()
+            .iter()
+            .map(|relay| relay.as_str().to_owned())
+            .filter(|relay| !relay.parse().is_ok_and(|relay| down.contains(&relay))),
+        addr.direct().iter().copied(),
+    )
+}
+
 /// The address less every relay found down.
 fn without_relays(address: EndpointAddr, down: &BTreeSet<RelayUrl>) -> EndpointAddr {
     EndpointAddr::from_parts(
@@ -628,7 +692,9 @@ mod tests {
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::placement::EndpointPlacement;
+    use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
+    use crate::node::presence::LoopEvent;
     use crate::node::presence::tests::{
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED,
         Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_WAIT, PEER,
@@ -2943,6 +3009,117 @@ mod tests {
             first.next_relay_probed_answered().await,
             first.next_relay_probed_answered().await,
             "the probe of one relay was answered and the other's was not"
+        );
+        drop(scratch);
+    }
+
+    /// Introduces the peer to the member and waits until the member has applied the ack of its own Introduce to the peer, so no exchange between them is left in flight.
+    async fn introduced_both_ways(peer: &QuietNode, member: &Member, seed: u8) {
+        peer.introduce_to(&member.endpoint).await;
+        entry_meeting_within(
+            member,
+            seed,
+            "peer's entry showing the ack of the member's own Introduce applied",
+            |listed| listed.attached == ATTACHED_ONLY_IN_THE_PEERS_ACK,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_3_a_relay_found_down_leaves_every_peers_address_though_a_peer_introduces_itself_with_it_during_the_probe()
+     {
+        let scratch = Scratch::new("no-host-strip").await;
+        let (mut first, _second) = two_members_whose_running_host_has_gone(
+            &scratch,
+            &[(HOST_SEED, DEAD_RELAY), (LIVE_HOST_SEED, LIVE_RELAY)],
+            &answering_only(LIVE_RELAY),
+        )
+        .await;
+        let both_relays = [DEAD_RELAY, LIVE_RELAY];
+        let quiet_peer = QuietNode::answering(KEPT_PEER_SEED, &both_relays).await;
+        let introducing_peer = QuietNode::answering(PEER_SEED, &both_relays).await;
+        introduced_both_ways(&quiet_peer, &first.member, KEPT_PEER_SEED).await;
+        introduced_both_ways(&introducing_peer, &first.member, PEER_SEED).await;
+
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        first
+            .waits_for("the answers of the relays", SPEC_RELAY_PROBE_TIMEOUT)
+            .await;
+        introducing_peer.introduce_to(&first.member.endpoint).await;
+        first.clock.move_forward(SPEC_RELAY_PROBE_TIMEOUT);
+        recorded_until(
+            &mut first.events,
+            STATE_COUNTERS,
+            |fields| was_taken_at(fields, REBOUND_MOMENT),
+            SNAPSHOT_AT_THE_REBIND_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        recorded_until_about(&mut first.events, LOOKUP_REPLACED, PEER_SEED).await;
+
+        let fresh_endpoint = first.member.node.client.endpoint().unwrap();
+        for (peer, seed) in [
+            ("that kept quiet", KEPT_PEER_SEED),
+            ("that introduced itself during the probe", PEER_SEED),
+        ] {
+            let entry = lookup_entry(&fresh_endpoint, seed).await.unwrap();
+            assert_eq!(
+                relays_of(&entry),
+                vec![LIVE_RELAY.to_owned()],
+                "the relays of the peer {peer}"
+            );
+        }
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_3_a_relay_found_down_leaves_the_address_of_an_introduce_ack_queued_through_the_rebind()
+     {
+        let scratch = Scratch::new("no-host-ack").await;
+        let mut presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(Arc::new(
+                |relay: RelayUrl| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
+            )),
+        )
+        .await;
+        presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![
+                configured_host_of(card(DEAD_HOST_SEED), DEAD_RELAY),
+                configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY),
+            ]),
+            std::path::PathBuf::new(),
+        ));
+        let direct_address = LOOPBACK_ANY_PORT.parse().unwrap();
+        let both_relays = [DEAD_RELAY.to_owned(), LIVE_RELAY.to_owned()];
+        presence_loop.state.hand_to_loop(LoopEvent::Answered {
+            answer: DirectAnswer::Introduce {
+                card: card(PEER_SEED),
+                answer: Ok(IntroduceAck::from(peer_introduction(
+                    Addr::from_endpoint_report(both_relays, [direct_address]),
+                ))),
+            },
+        });
+
+        let ControlFlow::Continue(mut presence_loop) =
+            presence_loop.rebind(RebindCause::Deaf).await
+        else {
+            panic!("the rebind stopped the loop");
+        };
+        while let Ok(event) = presence_loop.from_hosts.try_recv() {
+            presence_loop.take_loop_event(event).await;
+        }
+
+        let entry = presence_loop
+            .endpoint
+            .address_of(secret_key(PEER_SEED).public())
+            .unwrap();
+        assert_eq!(relays_of(&entry), vec![LIVE_RELAY.to_owned()]);
+        assert_eq!(
+            entry.ip_addrs().copied().collect::<Vec<_>>(),
+            vec![direct_address]
         );
         drop(scratch);
     }
