@@ -1503,6 +1503,7 @@ mod tests {
                 .with_monotonic(clock.monotonic())
                 .placed(EndpointPlacement {
                     udp_port: Some(port),
+                    ..EndpointPlacement::default()
                 }),
         )
         .await;

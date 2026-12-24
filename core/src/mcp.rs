@@ -3228,6 +3228,7 @@ mod tests {
         let (holders, mut held) = mpsc::unbounded_channel();
         let placement = EndpointPlacement {
             udp_port: Some(free_udp_port()),
+            ..EndpointPlacement::default()
         };
         let mut client = start_server(
             &machine,

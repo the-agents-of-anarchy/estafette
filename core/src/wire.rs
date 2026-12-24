@@ -13,7 +13,7 @@ pub const WIRE_LIMIT_BYTES: usize = 1_114_112;
 pub const MESSAGE_BODY_LIMIT_BYTES: usize = 1_048_576;
 const PROTOCOL_VERSION: u8 = 1;
 const MAX_RELAY_URLS_PER_ADDR: usize = 4;
-const MAX_DIRECT_ADDRS_PER_ADDR: usize = 8;
+pub(crate) const MAX_DIRECT_ADDRS_PER_ADDR: usize = 8;
 pub(crate) const MAX_RELAY_URL_BYTES: usize = 128;
 const SIGNATURE_BYTES: usize = 64;
 const PROBE_NONCE_BYTES: usize = 16;
@@ -307,7 +307,7 @@ impl Checked for Addr {
 }
 
 /// Whether the address is an IPv6 link-local unicast address.
-const fn is_link_local_v6(address: &SocketAddr) -> bool {
+pub(crate) const fn is_link_local_v6(address: &SocketAddr) -> bool {
     match address.ip() {
         IpAddr::V4(_) => false,
         IpAddr::V6(ip) => ip.is_unicast_link_local(),
