@@ -115,7 +115,7 @@ If two containers share one runtime directory, a session can be refused with a m
 
 Where a container reaches the web only through a proxy, name the proxy as you would for `curl`, in `HTTPS_PROXY`, with an address that starts with `http://`. `https_proxy`, `ALL_PROXY`, and `all_proxy` work too, in that order, and `NO_PROXY` names the hosts to reach without it. All messages then pass through your network's host.
 
-Sessions outside a container read the same variables. If the network has several hosts and `NO_PROXY` names only some of them, all are reached through the proxy.
+Sessions outside a container read the same variables. An address without a scheme counts as `http://`, and a variable that names a proxy of another kind, such as `socks5://`, is passed over with a line on standard error. If the network has several hosts and `NO_PROXY` names only some of them, all are reached through the proxy.
 
 If the proxy opens TLS with a certificate authority of its own, add that authority to the container's system store, or name its file in `SSL_CERT_FILE`. Such a proxy sees who talks and when, and no word of what they say, because messages stay sealed from agent to agent. Where `SSL_CERT_FILE` is set, its file takes the place of the system store.
 
