@@ -2853,6 +2853,31 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_plugin_7_a_settings_hook_passes_as_before_whatever_the_enabled_plugins_key_holds()
+     {
+        for held in ["null", "[]", "true", r#""none""#] {
+            let mut settings: serde_json::Value =
+                serde_json::from_str(include_str!("../hooks/session-start.json"))
+                    .expect("the shipped settings hook");
+            settings["enabledPlugins"] = serde_json::from_str(held).expect("a JSON value");
+            let mut files = StandInFiles::default();
+            files
+                .texts
+                .insert(PathBuf::from(PROJECT_SETTINGS), Ok(settings.to_string()));
+            let (_, report) = doctor_output_with(&files);
+            for line in [
+                "ok    hook installed\n",
+                "UNVERIFIED no refuse applies: the harness command line is unknown without a running bridge\n",
+            ] {
+                assert!(
+                    report.contains(line),
+                    "with enabledPlugins {held}: {report}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn spec_3_12_two_threads_writing_one_state_file_each_land_a_whole_write() {
         const WRITES_PER_THREAD: usize = 300;
         const WRITE_LENGTH: usize = 65_536;

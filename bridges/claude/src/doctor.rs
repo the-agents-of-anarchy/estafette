@@ -524,7 +524,7 @@ struct SettingsDocument {
     #[serde(rename = "crossSessionInbound")]
     cross_session_inbound: Option<serde_json::Value>,
     #[serde(rename = "enabledPlugins", default)]
-    enabled_plugins: BTreeMap<String, serde_json::Value>,
+    enabled_plugins: serde_json::Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -782,7 +782,11 @@ impl fmt::Display for PluginHook {
 /// Names the plugins that settings documents, in rising order of precedence, leave enabled.
 fn enabled_plugins(documents: impl Iterator<Item = SettingsDocument>) -> BTreeSet<String> {
     documents
-        .flat_map(|document| document.enabled_plugins)
+        .filter_map(|document| match document.enabled_plugins {
+            serde_json::Value::Object(plugins) => Some(plugins),
+            _ => None,
+        })
+        .flatten()
         .collect::<BTreeMap<_, _>>()
         .into_iter()
         .filter(|(_, enabled)| *enabled == serde_json::Value::Bool(true))
