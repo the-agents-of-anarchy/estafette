@@ -1598,9 +1598,16 @@ mod spec_3_15_with_one_member {
 
     /// Spec 3.15 test 6: the two inits are written within this long of each other.
     const SPEC_SIMULTANEOUS_INIT_WINDOW: Duration = Duration::from_millis(100);
-    /// The six MCP tools of spec 3.10, in the order the tool list gives them.
-    const SPEC_TOOL_NAMES: [&str; 6] =
-        ["list_cards", "init", "peers", "send", "broadcast", "inbox"];
+    /// The six MCP tools of spec 3.10 and the seventh of spec/network-on-one-machine.md decision 10, in the order the tool list gives them.
+    const SPEC_TOOL_NAMES: [&str; 7] = [
+        "list_cards",
+        "init",
+        "peers",
+        "send",
+        "broadcast",
+        "inbox",
+        "create_card",
+    ];
     /// The gate timeout of spec 3.14 (3000 ms) with slack: how long a gate closing may take to be recorded.
     const SPEC_GATE_TIMEOUT_WITH_SLACK: Duration = Duration::from_secs(5);
     /// The event a member records for each gossip connection its gate closes (spec/observability.md decision 9).
@@ -1635,8 +1642,8 @@ mod spec_3_15_with_one_member {
         json!({ "card": null, "handle": null, "status": "unclaimed" })
     }
 
-    /// One call of each of the six tools, with arguments that name the card for init.
-    fn every_tool_call(card: &str) -> [(&'static str, Value); 6] {
+    /// One call of each of the seven tools, with arguments that name the card for init.
+    fn every_tool_call(card: &str) -> [(&'static str, Value); 7] {
         [
             ("list_cards", json!({})),
             ("init", json!({ "card": card })),
@@ -1644,6 +1651,10 @@ mod spec_3_15_with_one_member {
             ("send", json!({ "to": "nobody", "body": BODY })),
             ("broadcast", json!({ "to": ["nobody"], "body": BODY })),
             ("inbox", json!({})),
+            (
+                "create_card",
+                json!({ "card": "made-card", "handle": "made" }),
+            ),
         ]
     }
 

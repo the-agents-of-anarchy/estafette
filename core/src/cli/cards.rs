@@ -5,8 +5,10 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use clap::{Args, Subcommand};
+use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
 use crate::cli::lines::tab_separated_line;
@@ -190,7 +192,7 @@ fn execute(
         } => {
             let directories =
                 establish_directories(environment, filesystem, registry.cards_directory.cards_dir)?;
-            create_card_with_fresh_key(
+            let public_key = create_card_with_fresh_key(
                 &directories,
                 filesystem,
                 &registry.network,
@@ -199,7 +201,8 @@ fn execute(
                     handle: &handle,
                 },
                 fill_seed,
-            )?
+            )?;
+            tab_separated_line(&[&render_public_key(&public_key)])
         }
         CardCommand::ListCards { registry } => {
             let directories =
@@ -226,6 +229,9 @@ fn establish_directories(
     .map_err(CardFailure::Directories)
 }
 
+/// Fills the seed of a new key from a secure random source.
+pub type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
+
 /// The name a new card is stored under and the handle its card carries.
 #[derive(Clone, Copy)]
 pub(crate) struct NewCard<'a> {
@@ -233,18 +239,18 @@ pub(crate) struct NewCard<'a> {
     pub(crate) handle: &'a Handle,
 }
 
-/// Creates the card and its key file from a fresh seed in the network's cards directory, returning the public key line.
+/// Creates the card and its key file from a fresh seed in the network's cards directory, returning its public key.
 ///
 /// # Errors
 ///
 /// Fails when the cards directory cannot be created or the card cannot be written.
 pub(crate) fn create_card_with_fresh_key(
     directories: &Directories,
-    filesystem: &impl DirectoryFilesystem,
+    filesystem: &(impl DirectoryFilesystem + ?Sized),
     network: &Handle,
     new_card: NewCard<'_>,
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
-) -> Result<String, CardFailure> {
+) -> Result<PublicKey, CardFailure> {
     let cards_directory = directories.cards_directory(network);
     filesystem
         .create_private_directory(&cards_directory)
@@ -254,14 +260,13 @@ pub(crate) fn create_card_with_fresh_key(
         })?;
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
-    let public_key = create_card(
+    create_card(
         &directories.card_file(network, new_card.file_name),
         &directories.card_sidecar_file(network, new_card.file_name),
         new_card.handle,
         seed,
     )
-    .map_err(CardFailure::Sidecar)?;
-    Ok(tab_separated_line(&[&render_public_key(&public_key)]))
+    .map_err(CardFailure::Sidecar)
 }
 
 /// Returns one line per card of the network, in card name order.

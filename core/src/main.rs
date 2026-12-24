@@ -119,7 +119,7 @@ enum Command {
     },
     #[command(flatten)]
     Observer(ObserverCommand),
-    /// Serve the six MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
+    /// Serve the seven MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
     #[command(name = MCP_COMMAND)]
     Mcp {
         /// The network to serve, which must exist; without a name, the network `local` where this machine has it, else its only network, else a new network `local`, and a machine with several others needs the name
@@ -760,6 +760,10 @@ fn server_effects(
         registry: Arc::new(filesystem),
         is_card_held: Arc::new(|sidecar_path: &Path| {
             sidecar::is_held(sidecar_path).is_ok_and(|held| held)
+        }),
+        card_directories: Arc::new(filesystem),
+        fill_card_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
+            fill_with_secure_random_bytes(seed);
         }),
     }
 }
