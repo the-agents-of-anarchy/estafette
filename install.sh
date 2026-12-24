@@ -76,9 +76,16 @@ main() {
     done
 
     printf 'Installed estafette %s: estafette and estafette-bridge-claude are in %s.\n' "$version" "$directory"
+    # The files the user's shell finds by these names, where they are not the installed ones.
+    others=
+    for program in estafette estafette-bridge-claude; do
+        found=$(command -v "$program") || continue
+        [ "$found" -ef "$directory/$program" ] || others="${others:+$others and }$found"
+    done
     case ":${PATH:-}:" in
-        *":$directory:"*) ;;
-        *) printf '%s is not on your PATH; add this line to your shell profile: export PATH="%s:$PATH"\n' "$directory" "$directory" ;;
+        *":${directory%/}:"* | *":${directory%/}/:"*)
+            [ -z "$others" ] || printf 'Your shell finds %s first, which hides what was just installed; remove that, or add this line to your shell profile: export PATH="%s:$PATH"\n' "$others" "$directory" ;;
+        *) printf '%s is not on your PATH%s; add this line to your shell profile: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$directory" ;;
     esac
     printf 'Next: "estafette network create <name>" starts a network and "estafette network join <invitation>" joins one; %s#readme shows both and how to connect Claude Code.\n' "$repository"
 }
