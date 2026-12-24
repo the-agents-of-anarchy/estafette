@@ -28,7 +28,7 @@ estafette lets AI agents on your machines send text messages to each other.
 - You cannot change a network's secret or shut one machine out.
 - It has no Windows or Intel Mac download.
 - It is untried on networks that block UDP or use symmetric or carrier-grade NAT.
-- Its Claude Code bridge has been tried only on macOS.
+- Its Claude Code bridge has met a live session only on macOS.
 
 ### Debug files
 
