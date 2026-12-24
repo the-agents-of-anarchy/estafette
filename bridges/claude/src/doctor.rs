@@ -40,6 +40,8 @@ const PLUGIN_HOOKS_FILE: &str = "hooks/hooks.json";
 const KNOWN_MARKETPLACES_FILE: &str = "known_marketplaces.json";
 const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
 const DIRECTORY_SOURCE: &str = "directory";
+const FILE_SOURCE: &str = "file";
+const LEVELS_FROM_MARKETPLACE_FILE_TO_ROOT: usize = 2;
 const MARKETPLACE_SEPARATOR: char = '@';
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -661,6 +663,30 @@ struct ListedPlugin {
     source: serde_json::Value,
 }
 
+struct LocalMarketplace {
+    root: PathBuf,
+    listing_file: PathBuf,
+}
+
+/// Locates the root and the listing of a marketplace added from a local path, giving nothing for any other.
+fn local_marketplace(known: &KnownMarketplace) -> Option<LocalMarketplace> {
+    let location = &known.install_location;
+    match known.source.source.as_str() {
+        DIRECTORY_SOURCE => Some(LocalMarketplace {
+            root: location.clone(),
+            listing_file: location.join(MARKETPLACE_FILE),
+        }),
+        FILE_SOURCE => Some(LocalMarketplace {
+            root: location
+                .ancestors()
+                .nth(LEVELS_FROM_MARKETPLACE_FILE_TO_ROOT)?
+                .to_path_buf(),
+            listing_file: location.clone(),
+        }),
+        _ => None,
+    }
+}
+
 /// Names the directory Claude Code reads a plugin from: in place for a relative path of a local marketplace, which needs no installation, or else its installed copy.
 fn plugin_root(
     plugin: &str,
@@ -676,14 +702,12 @@ fn plugin_root(
     let Some(marketplace) = known
         .as_ref()
         .and_then(|known| known.get(marketplace_name))
-        .filter(|marketplace| marketplace.source.source == DIRECTORY_SOURCE)
+        .and_then(local_marketplace)
     else {
         return installed_copy();
     };
-    let listing: Option<MarketplaceListing> = read_record(
-        &marketplace.install_location.join(MARKETPLACE_FILE),
-        read_text_file,
-    )?;
+    let listing: Option<MarketplaceListing> =
+        read_record(&marketplace.listing_file, read_text_file)?;
     let Some(listed) = listing.and_then(|listing| {
         listing
             .plugins
@@ -696,13 +720,7 @@ fn plugin_root(
         .source
         .as_str()
         .map_or_else(installed_copy, |source| {
-            Ok(Some(
-                marketplace
-                    .install_location
-                    .join(source)
-                    .components()
-                    .collect(),
-            ))
+            Ok(Some(marketplace.root.join(source).components().collect()))
         })
 }
 
