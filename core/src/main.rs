@@ -16,7 +16,7 @@ use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryA
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
 #[cfg(feature = "relay")]
-use estafette::cli::host_setup::{self, PreparedHostCommand, SetupLineRefused};
+use estafette::cli::host_setup::{self, PreparedHostCommand};
 #[cfg(feature = "relay")]
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
@@ -166,8 +166,6 @@ enum CommandLineFailure {
     },
     #[cfg(feature = "relay")]
     Infrastructure(InfrastructureCommandError),
-    #[cfg(feature = "relay")]
-    SetupLine(SetupLineRefused),
     Doctor(DoctorError),
     RelayTrust(io::Error),
     Trace(TraceRefused),
@@ -198,8 +196,6 @@ impl fmt::Display for CommandLineFailure {
                 formatter,
                 "cannot set up TLS for the relays check: {source}"
             ),
-            #[cfg(feature = "relay")]
-            Self::SetupLine(source) => write!(formatter, "{source}"),
             Self::Doctor(source) => write!(formatter, "{source}"),
             Self::Trace(source) => write!(formatter, "{source}"),
             Self::IrohLines(source) => write!(formatter, "{source}"),
@@ -215,7 +211,7 @@ impl CommandLineFailure {
         match self {
             Self::NetworkToServe(NetworkToServeError::NameNeeded { .. }) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
-            Self::Infrastructure(_) | Self::SetupLine(_) => ExitStatus::Failure,
+            Self::Infrastructure(_) => ExitStatus::Failure,
             Self::NetworkToServe(NetworkToServeError::Failed(_))
             | Self::Directories(_)
             | Self::ProcessUser(_)
@@ -1083,10 +1079,10 @@ fn run_prepared_host_command(
     {
         Ok(prepared) => prepared,
         Err(refusal) => {
-            return exit_status_after(
-                Err(CommandLineFailure::SetupLine(refusal)),
-                run_record_on(&Arc::new(Mutex::new(stderr)), None).as_ref(),
+            run_record_on(&Arc::new(Mutex::new(stderr)), None)(
+                ProcessEvent::CommandFailed(Box::new(refusal)).into(),
             );
+            return ExitStatus::UsageError;
         }
     };
     let filesystem = setup.filesystem;
