@@ -1995,6 +1995,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn members_without_a_host_4_a_rebind_ends_the_hold_so_a_later_one_is_recorded_as_its_own() {
+        let mut rebinding =
+            Rebinding::new(Instant::now(), Arc::new(|_relay| Box::pin(async { false })));
+        rebinding.held_back(Instant::now());
+        assert!(rebinding.is_holding_back());
+
+        rebinding.rebound(Instant::now());
+
+        assert!(!rebinding.is_holding_back());
+    }
+
     #[tokio::test]
     async fn observability_decision_9_a_stopping_member_records_its_counters_at_the_stop() {
         let scratch = Scratch::new("state-stop").await;
@@ -2561,8 +2573,10 @@ mod tests {
     }
 
     const SPEC_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
-    const LOOKS_AT_ONE_HOLD: u32 = 3;
+    const LATER_LOOKS_AT_ONE_HOLD: u32 = 2;
     const REBIND_HELD: &str = "transport.rebind_held";
+    /// How far into a hold a payload is heard, short of the next look.
+    const HEARD_INTO_THE_HOLD: Duration = Duration::from_millis(1700);
     const CONNECTION_OPENED: &str = "transport.connection_opened";
     const CONNECTION_CLOSED: &str = "transport.connection_closed";
     const CONNECTION: &str = "connection";
@@ -2625,6 +2639,34 @@ mod tests {
                 .collect()
         }
 
+        /// Moves the clock past the deaf timeout and waits until the member holds its rebind back, asking to look again the look interval later.
+        async fn holds_its_rebind_back(&self) {
+            self.clock.move_forward(SPEC_DEAF_TIMEOUT);
+            self.waits_for("the next look at the rebind held back", SPEC_LOOK_INTERVAL)
+                .await;
+        }
+
+        /// Waits until the member records the rebind of a deaf member, and returns every event it recorded before.
+        async fn rebinds_deaf(&mut self) -> Vec<RecordedEvent> {
+            recorded_until(
+                &mut self.events,
+                REBINDING,
+                |fields| fields.contains(&("cause", serde_json::Value::from("deaf"))),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test()
+            .0
+        }
+
+        /// Whether the next relay the member records probed answered.
+        async fn next_relay_probed_answered(&mut self) -> bool {
+            let probed = next_recorded(&mut self.events, RELAY_PROBED)
+                .await
+                .or_fail_the_test();
+            field(&probed, "answered") == Some(&serde_json::Value::from(true))
+        }
+
         /// Every event the member recorded and no wait consumed yet, in order.
         fn events_recorded(&mut self) -> Vec<RecordedEvent> {
             std::iter::from_fn(|| self.events.try_recv().ok()).collect()
@@ -2634,6 +2676,16 @@ mod tests {
     /// Two members, each other's gossip neighbors and listing each other online, whose only host stood until both were joined and has gone since, every probe of its relay answered by the probe given.
     async fn two_members_whose_only_host_has_gone(
         scratch: &Scratch,
+        probe_relay: &RelayProbe,
+    ) -> (MemberOnItsClock, MemberOnItsClock) {
+        two_members_whose_running_host_has_gone(scratch, &[(HOST_SEED, DEAD_RELAY)], probe_relay)
+            .await
+    }
+
+    /// Two members, each other's gossip neighbors and listing each other online, knowing the hosts by their relays, the one of them that ran having stood until both were joined and gone since, every probe of a relay answered by the probe given.
+    async fn two_members_whose_running_host_has_gone(
+        scratch: &Scratch,
+        host_relays: &[(u8, &str)],
         probe_relay: &RelayProbe,
     ) -> (MemberOnItsClock, MemberOnItsClock) {
         let host = QuietNode::start(HOST_SEED).await;
@@ -2646,7 +2698,7 @@ mod tests {
         let (second_record, mut second_events) = recorded_events();
         let plan = |seed, handle, public, other, clock: &StandingClock, record: RunRecord| {
             MemberPlan::new(seed, handle, public)
-                .with_host_relays(&[(HOST_SEED, DEAD_RELAY)])
+                .with_host_relays(host_relays)
                 .reaching(&[other])
                 .with_relay_probe(Arc::clone(probe_relay))
                 .with_monotonic(clock.monotonic())
@@ -2758,6 +2810,186 @@ mod tests {
         drop(scratch);
     }
 
+    /// The probe of a relay that is down until the test brings it up, and the switch that does.
+    fn relay_down_until_switched_on() -> (RelayProbe, Arc<std::sync::atomic::AtomicBool>) {
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let switch = Arc::clone(&up);
+        let probe: RelayProbe = Arc::new(move |_relay| {
+            let answers = up.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { answers })
+        });
+        (probe, switch)
+    }
+
+    /// Whether the events hold a rebind held back.
+    fn holds_a_rebind_held(events: &[RecordedEvent]) -> bool {
+        events.iter().any(|(name, _fields)| *name == REBIND_HELD)
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_2_a_held_rebind_goes_ahead_at_the_look_5000_ms_later_that_finds_a_relay_answering()
+     {
+        let scratch = Scratch::new("no-host-returns").await;
+        let (probe_relay, relay_up) = relay_down_until_switched_on();
+        let (mut first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &probe_relay).await;
+        first.holds_its_rebind_back().await;
+
+        relay_up.store(true, std::sync::atomic::Ordering::SeqCst);
+        first.clock.move_forward(SPEC_LOOK_INTERVAL);
+        let before_the_rebind = first.rebinds_deaf().await;
+
+        assert!(
+            holds_a_rebind_held(&before_the_rebind),
+            "{before_the_rebind:?}"
+        );
+        assert!(first.next_relay_probed_answered().await);
+        first
+            .waits_for("the next rebind", SPEC_REBIND_INTERVAL)
+            .await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_2_a_look_whose_probe_runs_out_its_1000_ms_is_followed_by_the_next_5000_ms_after_it_began()
+     {
+        let scratch = Scratch::new("no-host-silent").await;
+        let (first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &answering_only(LIVE_RELAY)).await;
+
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        first
+            .waits_for("the answer of the relay", SPEC_RELAY_PROBE_TIMEOUT)
+            .await;
+        first.clock.move_forward(SPEC_RELAY_PROBE_TIMEOUT);
+
+        first
+            .waits_for(
+                "the next look at the rebind held back",
+                SPEC_LOOK_INTERVAL.saturating_sub(SPEC_RELAY_PROBE_TIMEOUT),
+            )
+            .await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_2_a_held_rebind_goes_ahead_at_once_when_the_last_member_neighbor_is_gone()
+     {
+        let scratch = Scratch::new("no-host-alone").await;
+        let (mut first, second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+        first.holds_its_rebind_back().await;
+
+        closed_within_the_documented_latency(second.member.endpoint.close()).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_DOWN, SECOND_SEED).await;
+
+        first.rebinds_deaf().await;
+        assert!(!first.next_relay_probed_answered().await);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_2_a_payload_heard_ends_the_hold_and_the_deaf_timeout_after_it_begins_another()
+     {
+        let scratch = Scratch::new("no-host-hears").await;
+        let (mut first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+        let witness = Witness::joined_through(WITNESS_SEED, None, &first.member.endpoint).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_UP, WITNESS_SEED).await;
+        first.holds_its_rebind_back().await;
+        assert!(holds_a_rebind_held(&first.events_recorded()));
+
+        first.clock.move_forward(HEARD_INTO_THE_HOLD);
+        witness
+            .broadcast_as(
+                WITNESS_SEED,
+                unreachable_about(MARKER_SEED, WITNESS_SEED, wall_clock_ms()),
+            )
+            .await;
+        recorded_until_about(&mut first.events, DROPPED_PAYLOAD, WITNESS_SEED).await;
+        first
+            .waits_for("the deaf timeout after the payload", SPEC_DEAF_TIMEOUT)
+            .await;
+        first.holds_its_rebind_back().await;
+
+        assert!(holds_a_rebind_held(&first.events_recorded()));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_3_a_member_that_finds_one_relay_answering_rebinds_after_the_probe_and_closes_nothing_before_it_ends()
+     {
+        let scratch = Scratch::new("no-host-second").await;
+        let (mut first, _second) = two_members_whose_running_host_has_gone(
+            &scratch,
+            &[(HOST_SEED, DEAD_RELAY), (LIVE_HOST_SEED, LIVE_RELAY)],
+            &answering_only(LIVE_RELAY),
+        )
+        .await;
+
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        first
+            .waits_for("the answers of the relays", SPEC_RELAY_PROBE_TIMEOUT)
+            .await;
+        assert_eq!(first.partings_recorded(), Vec::new());
+        first.clock.move_forward(SPEC_RELAY_PROBE_TIMEOUT);
+        let before_the_rebind = first.rebinds_deaf().await;
+
+        assert!(
+            !holds_a_rebind_held(&before_the_rebind),
+            "{before_the_rebind:?}"
+        );
+        assert_ne!(
+            first.next_relay_probed_answered().await,
+            first.next_relay_probed_answered().await,
+            "the probe of one relay was answered and the other's was not"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_3_a_deaf_member_whose_neighbors_are_no_members_rebinds_though_no_relay_answers()
+     {
+        let scratch = Scratch::new("no-member-neighbor").await;
+        let host = QuietNode::start(HOST_SEED).await;
+        let running_host = [(HOST_SEED, host.addr())];
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (record, mut events) = recorded_events();
+        let (_members, ()) = tokio::join!(
+            start_members_reaching(
+                &scratch,
+                vec![
+                    MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                        .with_host_relays(&[(HOST_SEED, DEAD_RELAY)])
+                        .with_relay_probe(no_relay_answers())
+                        .with_monotonic(clock.monotonic())
+                        .with_report(record),
+                ],
+                &running_host,
+            ),
+            async {
+                joined_and_asked_for_presence(&mut events).await;
+                clock
+                    .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+                    .await;
+                recorded_until_about(&mut events, NEIGHBOR_UP, HOST_SEED).await;
+            }
+        );
+
+        clock.move_forward(SPEC_DEAF_TIMEOUT);
+        let (before_the_rebind, cause) =
+            recorded_until(&mut events, REBINDING, |_fields| true, PAYLOAD_WAIT)
+                .await
+                .or_fail_the_test();
+
+        assert!(
+            !holds_a_rebind_held(&before_the_rebind),
+            "{before_the_rebind:?}"
+        );
+        assert_eq!(cause, vec![("cause", serde_json::Value::from("deaf"))]);
+        drop(scratch);
+    }
+
     #[tokio::test]
     async fn members_without_a_host_4_a_rebind_held_back_over_several_looks_is_recorded_once_with_the_count_of_member_neighbors()
      {
@@ -2780,12 +3012,12 @@ mod tests {
         .await
         .or_fail_the_test();
 
-        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
-        for _look in 0..LOOKS_AT_ONE_HOLD {
+        first.holds_its_rebind_back().await;
+        for _look in 0..LATER_LOOKS_AT_ONE_HOLD {
+            first.clock.move_forward(SPEC_LOOK_INTERVAL);
             first
                 .waits_for("the next look at the rebind held back", SPEC_LOOK_INTERVAL)
                 .await;
-            first.clock.move_forward(SPEC_LOOK_INTERVAL);
         }
 
         let recorded: Vec<RecordedEvent> = first
