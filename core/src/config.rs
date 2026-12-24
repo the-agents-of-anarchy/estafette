@@ -55,6 +55,13 @@ pub enum HostOrigin {
     Learned { heard: UnixMillis },
 }
 
+/// Whether adding a host replaced the relay of a host the configuration already named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelayChange {
+    Replaced,
+    NotReplaced,
+}
+
 /// One host of a network: its node id, relay, newest accepted record `ts`, and its origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
@@ -470,6 +477,32 @@ impl NetworkConfig {
             host.validate_relay(index_in_hosts, path)?;
         }
         Ok(())
+    }
+
+    /// Adds the host, stamping it later than every record held of its id when it replaces that host's relay, so that no older copy wins a merge.
+    pub(crate) fn add_host(&mut self, mut added: Host, now_unix_seconds: u64) -> RelayChange {
+        let named: Vec<&Host> = self
+            .hosts
+            .iter()
+            .filter(|held| held.id == added.id)
+            .collect();
+        let relay = host_relay_url(&added.relay);
+        let change = if named
+            .iter()
+            .any(|held| host_relay_url(&held.relay) != relay)
+        {
+            added.ts = named
+                .iter()
+                .filter_map(|held| held.ts)
+                .map(|held| held.saturating_add(1))
+                .chain([now_unix_seconds])
+                .max();
+            RelayChange::Replaced
+        } else {
+            RelayChange::NotReplaced
+        };
+        self.hosts.push(added);
+        change
     }
 
     /// Merges the hosts of the configuration on disk with these hosts, combining each host's two records as `Host::merged_with` does and keeping these hosts' secret and owner.

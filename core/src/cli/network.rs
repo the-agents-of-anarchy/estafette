@@ -8,7 +8,7 @@ use iroh::PublicKey;
 
 use crate::config::{
     AcceptedValue, ConfigError, HOST_ID_FIELD, Host, HostOrigin, NetworkConfig, OWNER_FIELD,
-    SECRET_FIELD,
+    RelayChange, SECRET_FIELD,
 };
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
@@ -54,7 +54,7 @@ fn join_long_about() -> String {
 /// The long help of the add-host command.
 fn add_host_long_about() -> String {
     format!(
-        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
+        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line, and then a line on stderr says that every running session of the network must end first.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
         AcceptedValue::RelayUrl
     )
 }
@@ -364,6 +364,7 @@ fn run_command(
             directories,
             filesystem,
             now_unix_seconds,
+            record,
         ),
         NetworkCommand::ShowInvitation { network } => {
             show_invitation(network, directories, filesystem, result)
@@ -524,18 +525,38 @@ fn join_network(
     write_new_owner_only_file(filesystem, &network, &config_file, &text)
 }
 
-/// Adds the host as configured to the network's configuration and rewrites it.
+/// Adds the host as configured to the network's configuration and rewrites it, saying so when a named host took another relay.
 fn add_host(
     network: &Handle,
     host_line: &HostAddr,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     now_unix_seconds: u64,
+    record: &mut impl Write,
 ) -> Result<(), Failure> {
     let (config_file, mut config) = load_configured_network(network, directories, filesystem)?;
-    config.hosts.push(configured_host(host_line)?);
+    let added = configured_host(host_line)?;
+    let change = config.add_host(added, now_unix_seconds);
     rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
-    Ok(())
+    match change {
+        RelayChange::Replaced => write_relay_replaced_line(record, network, host_line),
+        RelayChange::NotReplaced => Ok(()),
+    }
+}
+
+/// Writes the line telling that the host has another relay and what to do about running sessions.
+fn write_relay_replaced_line(
+    record: &mut impl Write,
+    network: &Handle,
+    host_line: &HostAddr,
+) -> Result<(), Failure> {
+    writeln!(
+        record,
+        "network {}: the host now has relay {}; every running session of the network must end first, since one can write the old relay back",
+        network.as_str(),
+        host_line.relay.as_str()
+    )
+    .map_err(Failure::Output)
 }
 
 /// Writes the invitation of the configured network to `result`.

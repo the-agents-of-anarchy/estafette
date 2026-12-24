@@ -20,7 +20,7 @@ mod network_commands {
 
     use data_encoding::HEXLOWER;
     use estafette::cli::network::{NetworkCommand, NetworkFilesystem, run};
-    use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
+    use estafette::config::{Host, HostOrigin, NetworkConfig};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
     use estafette::dirs::FileTextReader;
     use estafette::dirs::{
@@ -387,50 +387,108 @@ mod network_commands {
         );
     }
 
-    /// Spec 3.13 and 3.4: add-host of a host the file holds with a `ts` keeps the relay of the larger `ts`, the file's, not the relay the operator gave.
-    #[test]
-    fn spec_3_13_add_host_of_a_learned_host_with_another_relay_leaves_the_learned_relay_in_the_file()
-     {
-        const LEARNED_RELAY: &str = "https://learned-relay.example/";
-        const OPERATOR_RELAY: &str = "https://operator-relay.example/";
-        const LEARNED_AT_MILLIS: u64 = 1_700_000_000_000;
-        const NOW_SECONDS: u64 = 1_700_000_100;
-        let machine = Machine::fresh("add-host-learned");
-        let filesystem = OperatingSystemFilesystem::of_this_process().unwrap();
-        let directories = directories_of(&machine);
-        assert!(create_network_through(&machine, &filesystem));
+    const OLD_RELAY: &str = "https://old-relay.example/";
+    const NEW_RELAY: &str = "https://new-relay.example/";
+    const MOVED_HOST_SEED: u8 = 7;
+    const HEARD_TS_SECONDS: u64 = 1_700_000_000;
+    const ADDED_AT_SECONDS: u64 = 1_700_000_100;
+    const RELAY_MOVED_LINE: &str = "network home-lab: the host now has relay https://new-relay.example/; every running session of the network must end first, since one can write the old relay back\n";
+
+    /// A machine whose network file holds the host at the old relay, last heard with the `ts`.
+    fn machine_holding_the_host_at_the_old_relay(test_name: &str, ts: Option<u64>) -> Machine {
+        let machine = Machine::fresh(test_name);
+        assert!(create_network_through(
+            &machine,
+            &OperatingSystemFilesystem::of_this_process().unwrap()
+        ));
         let config_file = machine.config_file(NETWORK);
         let mut config = NetworkConfig::load(&config_file).unwrap();
-        let operator_host = host_address(7, OPERATOR_RELAY);
         config.hosts.push(Host {
-            id: operator_host.id,
-            relay: LEARNED_RELAY.to_owned(),
-            ts: Some(LEARNED_AT_MILLIS),
-            origin: HostOrigin::Learned {
-                heard: UnixMillis(LEARNED_AT_MILLIS),
-            },
+            id: host_address(MOVED_HOST_SEED, OLD_RELAY).id,
+            relay: OLD_RELAY.to_owned(),
+            ts,
+            origin: HostOrigin::Configured,
         });
-        config.rewrite(&config_file, NOW_SECONDS).unwrap();
+        config.rewrite(&config_file, HEARD_TS_SECONDS).unwrap();
+        machine
+    }
 
-        run(
-            &NetworkCommand::AddHost {
-                network: NETWORK.parse().unwrap(),
-                host_line: operator_host,
-            },
-            &directories,
-            &filesystem,
-            |bytes| bytes.fill(5),
-            NOW_SECONDS,
-            &mut Vec::new(),
-            &mut Vec::new(),
-        )
-        .unwrap();
+    fn add_host_of(machine: &Machine, relay: &str) -> Output {
+        let line = host_line(&host_address(MOVED_HOST_SEED, relay));
+        machine.run(&["network", "add-host", NETWORK, &line])
+    }
 
-        let hosts = NetworkConfig::load(&config_file).unwrap().hosts;
+    #[test]
+    fn add_host_replaces_the_relay_of_a_named_host_that_was_heard_and_says_to_end_every_session() {
+        let machine =
+            machine_holding_the_host_at_the_old_relay("add-host-moved", Some(HEARD_TS_SECONDS));
+
+        let output = add_host_of(&machine, NEW_RELAY);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), RELAY_MOVED_LINE);
+        let hosts = NetworkConfig::load(&machine.config_file(NETWORK))
+            .unwrap()
+            .hosts;
         assert_eq!(hosts.len(), 1);
-        assert_eq!(hosts[0].relay, LEARNED_RELAY);
-        assert_eq!(hosts[0].ts, Some(LEARNED_AT_MILLIS));
-        assert_eq!(hosts[0].origin, HostOrigin::Configured);
+        assert_eq!(hosts[0].relay, NEW_RELAY);
+    }
+
+    /// A `ts` a host with a fast clock announced, ahead of the clock the host is added at.
+    const TS_AHEAD_OF_THE_ADD_SECONDS: u64 = ADDED_AT_SECONDS + 200;
+
+    #[test]
+    fn a_session_holding_the_old_relay_does_not_write_it_back_after_add_host() {
+        for (case, heard, stamped) in [
+            ("never-heard", None, ADDED_AT_SECONDS),
+            ("heard-before", Some(HEARD_TS_SECONDS), ADDED_AT_SECONDS),
+            (
+                "heard-ahead",
+                Some(TS_AHEAD_OF_THE_ADD_SECONDS),
+                TS_AHEAD_OF_THE_ADD_SECONDS + 1,
+            ),
+        ] {
+            let machine = machine_holding_the_host_at_the_old_relay(case, heard);
+            let config_file = machine.config_file(NETWORK);
+            let held_by_a_session = NetworkConfig::load(&config_file).unwrap();
+
+            run(
+                &NetworkCommand::AddHost {
+                    network: NETWORK.parse().unwrap(),
+                    host_line: host_address(MOVED_HOST_SEED, NEW_RELAY),
+                },
+                &directories_of(&machine),
+                &OperatingSystemFilesystem::of_this_process().unwrap(),
+                |bytes| bytes.fill(5),
+                ADDED_AT_SECONDS,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            held_by_a_session
+                .rewrite(&config_file, ADDED_AT_SECONDS)
+                .unwrap();
+
+            let hosts = NetworkConfig::load(&config_file).unwrap().hosts;
+            assert_eq!(hosts[0].relay, NEW_RELAY, "{case}");
+            assert_eq!(hosts[0].ts, Some(stamped), "{case}");
+        }
+    }
+
+    #[test]
+    fn add_host_of_the_line_the_file_already_holds_changes_nothing_and_says_nothing() {
+        let machine =
+            machine_holding_the_host_at_the_old_relay("add-host-equal", Some(HEARD_TS_SECONDS));
+        let config_file = machine.config_file(NETWORK);
+        let before = fs::read_to_string(&config_file).unwrap();
+
+        let output = add_host_of(&machine, OLD_RELAY);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+        assert_eq!(fs::read_to_string(&config_file).unwrap(), before);
     }
 
     /// The invitations of the duplicate-host test, each drawn from its index.
