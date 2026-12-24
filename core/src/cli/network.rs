@@ -393,7 +393,7 @@ pub fn network_to_serve(
         return Ok(network);
     }
     let local = Handle::local_network();
-    let configured = configured_networks(&local, directories, filesystem)?;
+    let configured = configured_networks(directories, filesystem)?;
     match configured.as_slice() {
         [only] => Ok(only.clone()),
         several if several.contains(&local) => Ok(local),
@@ -496,20 +496,16 @@ fn new_or_left_owner_key(
     }
 }
 
-/// Every network with a configuration file beside the given network's, in name order, none when their directory does not exist.
+/// Every network with a configuration file, in name order, none when their directory does not exist.
 fn configured_networks(
-    beside: &Handle,
     directories: &Directories,
     filesystem: &impl CardRegistryReader,
 ) -> Result<Vec<Handle>, Failure> {
-    let config_file = directories.network_config_file(beside);
-    let Some(networks_directory) = config_file.parent() else {
-        return Ok(Vec::new());
-    };
-    let entries = match filesystem.read_directory(networks_directory) {
+    let networks_directory = directories.networks_directory();
+    let entries = match filesystem.read_directory(&networks_directory) {
         Ok(entries) => entries,
         Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(source) => return Err(io_failure(networks_directory)(source)),
+        Err(source) => return Err(io_failure(&networks_directory)(source)),
     };
     let mut networks: Vec<Handle> = entries
         .iter()

@@ -203,11 +203,16 @@ impl Directories {
         })
     }
 
+    /// The directory of the network files.
+    #[must_use]
+    pub(crate) fn networks_directory(&self) -> PathBuf {
+        self.config.join(NETWORKS_SUBDIRECTORY)
+    }
+
     /// The network configuration file of a network.
     #[must_use]
     pub fn network_config_file(&self, network: &Handle) -> PathBuf {
-        self.config
-            .join(NETWORKS_SUBDIRECTORY)
+        self.networks_directory()
             .join(format!("{}.{NETWORK_CONFIG_EXTENSION}", network.as_str()))
     }
 
