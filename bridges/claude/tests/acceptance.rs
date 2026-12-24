@@ -5,6 +5,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -30,6 +31,8 @@ const NETWORK: &str = "lab";
 const CARD: &str = "ana-card";
 const HANDLE: &str = "ana";
 const DOCTOR_CHECK_COUNT: usize = 5;
+/// Taken by each test that serves this test process's pid, since a second bridge for one harness ends at once.
+static BRIDGE_TURN: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "macos")]
 const NO_SUCH_FILE_ERROR_NUMBER: i32 = 2;
 const BRIDGE_START_DEADLINE: Duration = Duration::from_secs(30);
@@ -72,6 +75,7 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         "{}",
         member.claimed
     );
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 
     wait_until_the_bridge_has_started(&fixture).unwrap();
@@ -90,11 +94,59 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
 }
 
 /// A directory with nothing in it, standing for a `PATH` on which no program can be found.
-#[cfg(target_os = "macos")]
 fn directory_without_programs(fixture: &Fixture) -> io::Result<PathBuf> {
     let directory = fixture.root.join("no-programs");
     fs::create_dir(&directory)?;
     Ok(directory)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn spec_3_12_doctor_passes_every_check_on_linux_where_no_program_can_be_found() {
+    let fixture = Fixture::new().unwrap();
+    let no_programs = directory_without_programs(&fixture).unwrap();
+    fixture
+        .run_estafette_successfully(&["network", "create", NETWORK])
+        .unwrap();
+    fixture
+        .run_estafette_successfully(&["create-card", NETWORK, CARD, HANDLE])
+        .unwrap();
+    let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
+    let bridge_errors = fixture.root.join(common::BRIDGE_STDERR_FILE);
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _bridge = fixture
+        .bridge()
+        .env("PATH", &no_programs)
+        .args(["run", &std::process::id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&bridge_errors).unwrap())
+        .spawn()
+        .map(common::Spawned)
+        .unwrap();
+
+    wait_until_the_bridge_has_started(&fixture).unwrap_or_else(|failure| {
+        panic!(
+            "{failure}; the bridge said: {}",
+            fs::read_to_string(&bridge_errors).unwrap()
+        )
+    });
+    let doctor = fixture
+        .bridge()
+        .env("PATH", &no_programs)
+        .arg("doctor")
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    let report = String::from_utf8(doctor.stdout).unwrap();
+    let errors = String::from_utf8_lossy(&doctor.stderr);
+    assert_eq!(doctor.status.code(), Some(0), "{report}{errors}");
+    assert_eq!(
+        report.lines().filter(|line| line.starts_with("ok")).count(),
+        DOCTOR_CHECK_COUNT,
+        "{report}"
+    );
 }
 
 #[cfg(target_os = "macos")]
