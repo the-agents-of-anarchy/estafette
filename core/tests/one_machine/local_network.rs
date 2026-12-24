@@ -1,3 +1,5 @@
+#[cfg(feature = "relay")]
+use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -11,6 +13,8 @@ use estafette::net::endpoint::NodeEndpoint;
 use estafette::wire::{
     self, Addr, HostAddr, Introduce, IntroduceAck, Message, Version, WireRelayUrl,
 };
+#[cfg(feature = "relay")]
+use iroh::RelayUrl;
 use iroh::{EndpointId, SecretKey};
 use iroh_gossip::TopicId;
 use serde_json::Value;
@@ -161,6 +165,26 @@ impl LocalNetwork {
     /// Starts a node standing in for a bootstrap host: it holds the network secret and links the members it admits.
     pub fn stand_in_host(&self) -> ScriptedNode {
         ScriptedNode::start(SecretKey::generate(), *self.keys.gate_key(), self.topic())
+    }
+
+    /// Gives every later run of the binary on this machine the variable, over any value a test gave it before.
+    #[cfg(feature = "relay")]
+    pub fn set_variable(&self, name: &'static str, value: OsString) {
+        self.machine
+            .given_variables
+            .borrow_mut()
+            .push((name, value));
+    }
+
+    /// Starts a node standing in for a bootstrap host as `stand_in_host` does, homed on the relay.
+    #[cfg(feature = "relay")]
+    pub fn stand_in_host_at_relay(&self, relay: RelayUrl) -> ScriptedNode {
+        ScriptedNode::start_at_relay(
+            SecretKey::generate(),
+            *self.keys.gate_key(),
+            self.topic(),
+            relay,
+        )
     }
 
     /// Starts amy and bob on cards requesting those handles, each claiming through the host, and waits until each lists the other online.

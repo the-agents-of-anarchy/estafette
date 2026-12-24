@@ -45,6 +45,7 @@ use estafette::mcp::{self, ServedNetwork, ServerEffects};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
+use estafette::net::way_to_relays::WayToRelays;
 use estafette::node::{
     Exit, Network, NodeEffects, NodeError, RuntimeShutdown, ShutdownSignal, relay_answers,
 };
@@ -58,6 +59,7 @@ use estafette::wire::Nonce;
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use iroh_relay::tls::CaTlsConfig;
+use rustls_native_certs::load_native_certs;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
@@ -419,15 +421,16 @@ fn run_command(
     }
 }
 
-/// The run record of one process that starts an endpoint, its debug trace unless `--no-debug` was given, and the salt its events file hashes every network location under.
+/// The run record of one process that starts an endpoint, its debug trace unless `--no-debug` was given, the salt its events file hashes every network location under, and the way its endpoint goes out to its relays.
 #[derive(Clone)]
 struct ProcessRecord {
     record: RunRecord,
     trace: Option<Arc<Trace>>,
     salt: LocationSalt,
+    way_to_relays: Arc<WayToRelays>,
 }
 
-/// Runs the named command that starts an endpoint, traced unless `--no-debug`, and says how the process ends.
+/// Runs the named command that starts an endpoint, traced unless `--no-debug`, and says how the process ends, a usage error before anything is written when the environment names a web proxy by no address of one.
 fn run_traced<StandardError: Write + Send + 'static>(
     command_name: &'static str,
     tracing: Tracing,
@@ -438,6 +441,13 @@ fn run_traced<StandardError: Write + Send + 'static>(
     command: impl FnOnce(Directories, &ProcessRecord) -> Result<ExitStatus, CommandLineFailure>,
 ) -> ExitStatus {
     let stderr = Arc::new(Mutex::new(stderr));
+    let way_to_relays = match WayToRelays::named_by(&environment, load_native_certs()) {
+        Ok(way_to_relays) => Arc::new(way_to_relays),
+        Err(refused) => {
+            run_record_on(&stderr, None)(ProcessEvent::CommandFailed(Box::new(refused)).into());
+            return ExitStatus::UsageError;
+        }
+    };
     let trace = match started_trace(
         tracing,
         &environment,
@@ -452,7 +462,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
     if let Some(trace) = &trace {
         announce_trace(trace, &stderr, setup.record_panics);
     }
-    let process = process_record_of(trace, &stderr);
+    let process = process_record_of(trace, &stderr, way_to_relays);
     (process.record)(
         ProcessEvent::Started {
             command: command_name,
@@ -488,15 +498,17 @@ fn started_trace<StandardError: Write + Send + 'static>(
         .map_err(|failure| exit_status_after(Err(failure), run_record_on(stderr, None).as_ref()))
 }
 
-/// The run record of a process writing to the standard error and the trace, with a salt drawn now.
+/// The run record of a process writing to the standard error and the trace, with a salt drawn now, going that way out to its relays.
 fn process_record_of<StandardError: Write + Send + 'static>(
     trace: Option<Arc<Trace>>,
     stderr: &Arc<Mutex<StandardError>>,
+    way_to_relays: Arc<WayToRelays>,
 ) -> ProcessRecord {
     ProcessRecord {
         record: run_record_on(stderr, trace.clone()),
         trace,
         salt: location_salt_drawn_now(),
+        way_to_relays,
     }
 }
 
@@ -676,7 +688,7 @@ fn run_record_on<StandardError: Write + Send + 'static>(
     })
 }
 
-/// Binds the endpoint under the key where the placement says, with the relays, its gate closings and its transport recorded to the process's run record under its salt, then names it in the process's trace when there is one.
+/// Binds the endpoint under the key where the placement says, with the relays, going out to them the process's way, its gate closings and its transport recorded to the process's run record under its salt, then names it in the process's trace when there is one.
 fn recorded_endpoint(
     key: SecretKey,
     gate_key: GateKey,
@@ -696,7 +708,10 @@ fn recorded_endpoint(
                 monotonic,
                 TransportRecord::new(Arc::clone(&process.record), process.salt),
             ),
-            placement,
+            EndpointPlacement {
+                way_to_relays: Arc::clone(&process.way_to_relays),
+                ..placement
+            },
         ),
         process.trace.clone(),
     ))

@@ -85,6 +85,14 @@ mod trace_events;
 #[path = "common/udp_port_for_one_test.rs"]
 mod udp_port_for_one_test;
 #[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/way_out_through_a_web_proxy.rs"]
+mod way_out_through_a_web_proxy;
+#[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/web_proxy.rs"]
+mod web_proxy;
+#[cfg(test)]
 use scratch_machine::{remove_scratch, this_process_directory};
 
 /// The id of every Message a test builds by hand, which no check of these tests reads.

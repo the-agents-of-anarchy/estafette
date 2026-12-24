@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::env::VarError;
 use std::ffi::OsString;
@@ -118,11 +118,12 @@ const FAILED_END_UNMARKED: &str = "and no mark of it is kept";
 /// The directory a test's records are kept under when the harness gave its thread no name.
 const UNNAMED_TEST: &str = "unnamed-test";
 
-/// One machine's worth of estafette state under a scratch root of its own, short enough for an inbox socket path, configured for one network, counting the MCP servers it started so each keeps its own run record.
+/// One machine's worth of estafette state under a scratch root of its own, short enough for an inbox socket path, configured for one network, counting the MCP servers it started so each keeps its own run record, and giving every run of the binary the variables a test adds.
 pub struct ScratchMachine {
-    root: PathBuf,
+    pub root: PathBuf,
     network: String,
     servers_started: Cell<u32>,
+    pub given_variables: RefCell<Vec<(&'static str, OsString)>>,
     kept_files_policy: KeptFilesPolicy,
     end_marks: EndMarks,
 }
@@ -350,6 +351,7 @@ impl ScratchMachine {
         Self {
             network: network.to_owned(),
             servers_started: Cell::new(0),
+            given_variables: RefCell::default(),
             kept_files_policy: kept_files_policy.clone(),
             end_marks: EndMarks::in_directory(&root),
             root,
@@ -375,7 +377,10 @@ impl ScratchMachine {
     /// The binary with this machine's environment alone.
     pub fn command(&self) -> Command {
         let mut command = Command::new(BINARY);
-        command.env_clear().envs(environment(&self.root));
+        command
+            .env_clear()
+            .envs(environment(&self.root))
+            .envs(self.given_variables.borrow().iter().cloned());
         command
     }
 
@@ -446,7 +451,10 @@ impl ScratchMachine {
     /// The binary with the environment of the member of that number: the machine's, but a data directory of its own and the machine's cards.
     pub fn member_command(&self, number: u32) -> Command {
         let mut command = Command::new(BINARY);
-        command.env_clear().envs(self.member_environment(number));
+        command
+            .env_clear()
+            .envs(self.member_environment(number))
+            .envs(self.given_variables.borrow().iter().cloned());
         command
     }
 
