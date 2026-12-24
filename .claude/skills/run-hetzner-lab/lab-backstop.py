@@ -9,6 +9,7 @@ Managed resources carry two labels: owner=estafette and expires=<unix seconds>.
 
 usage:
   python3 -I lab-backstop.py check [--dry-run]
+  python3 -I lab-backstop.py teardown                            at a run's end
   python3 -I lab-backstop.py label  <kind> <id-or-name>          right after creation
   python3 -I lab-backstop.py extend <kind> <id-or-name> <hours>  deadline = now + hours
 kinds: server, primary-ip, firewall, ssh-key
@@ -18,6 +19,10 @@ servers first, then primary IPs, firewalls, and SSH keys. It deletes nothing tha
 the owner label or a deadline; it names those instead. Owner ruling, 2026-10-21: an
 expired server is kept while its type is not available in its location (scarce types are
 not given back); while one is kept, no IP, firewall or key is deleted either.
+
+teardown deletes every resource with the owner label, whatever its deadline and whatever
+type is available (owner ruling, 2026-11-10: no idle server standby); one it fails to
+delete it marks expired, for the next check to retry.
 """
 import datetime
 import json
@@ -75,7 +80,16 @@ def replaceable(server):
     return any(l["name"] == loc and l.get("available") for l in json.loads(out).get("locations", []))
 
 
-def check(dry):
+def delete(kind, res, head, tally):
+    """Deletes the resource, prints the outcome after head, and returns whether it is gone."""
+    code, _, err = hc(kind, "delete", str(res["id"]))
+    result = "deleted" if code == 0 else f"DELETE FAILED: {err[:200]}"
+    tally["deleted"] += code == 0
+    print(f"{head}, {result}", flush=True)
+    return code == 0
+
+
+def check(dry=False, teardown=False):
     now = int(time.time())
     kept = []
     tally = Counter()
@@ -92,6 +106,9 @@ def check(dry):
             if labels.get("owner") != OWNER:
                 tally["left alone"] += 1
                 print(f"{head} UNMANAGED, left alone", flush=True)
+            elif teardown:
+                if not delete(kind, res, f"{head} TEARDOWN", tally):
+                    hc(kind, "add-label", "--overwrite", str(res["id"]), f"expires={now}")
             elif not expires.isdigit():
                 tally["left alone"] += 1
                 print(f"{head} NO DEADLINE, left alone", flush=True)
@@ -107,17 +124,17 @@ def check(dry):
             elif dry:
                 print(f"{head} EXPIRED {stamp(int(expires))}, would delete (dry run)", flush=True)
             else:
-                code, _, err = hc(kind, "delete", str(res["id"]))
-                result = "deleted" if code == 0 else f"DELETE FAILED: {err[:200]}"
-                tally["deleted"] += code == 0
-                print(f"{head} EXPIRED {stamp(int(expires))}, {result}", flush=True)
+                delete(kind, res, f"{head} EXPIRED {stamp(int(expires))}", tally)
     print(f"{stamp(now)} check of {LAB_CONTEXT}: {tally['seen']} resources seen, {tally['deleted']} deleted, {tally['kept']} kept, {tally['left alone']} left alone", flush=True)
 
 
 def main(argv):
     require_lab_context()
     if len(argv) in (2, 3) and argv[1] == "check":
-        check("--dry-run" in argv)
+        check(dry="--dry-run" in argv)
+        return 0
+    if argv[1:] == ["teardown"]:
+        check(teardown=True)
         return 0
     if len(argv) == 4 and argv[1] == "label" and argv[2] in KINDS:
         created = describe(argv[2], argv[3])["created"].replace("Z", "+00:00")

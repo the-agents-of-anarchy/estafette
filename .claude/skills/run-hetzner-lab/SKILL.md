@@ -70,7 +70,7 @@ Set the deadline at creation with `--label owner=estafette --label expires=<unix
 
 Label a lab resource whose creation took no labels at once with `python3 -I lab-backstop.py label <kind> <id>`, kind being `server`, `primary-ip`, `firewall`, or `ssh-key`; never defer its label.
 
-Know that the backstop keeps an expired server while its type is not available in its location (the owner's scarce-type ruling of 2026-10-21); delete such a server yourself when its run ends.
+Know that the backstop keeps an expired server while its type is not available in its location (the owner's scarce-type ruling of 2026-10-21), and that `just remote::down` deletes it all the same (the owner's ruling of 2026-11-10); never count on the backstop to end such a server.
 </give-each-lab-resource-its-deadline>
 
 <create-the-server-from-this-skills-setup>
@@ -118,7 +118,7 @@ Extend a deadline on the owner's word, or while lab work on that lab resource is
 </extend-a-deadline-while-work-runs>
 
 <tear-down-in-order>
-Start the teardown the moment the run's last command exits, with `just remote::down`: it sets each server, firewall, and SSH key of the lab to expire at once, runs the backstop's check to delete them in order, server first, then the firewall, then the SSH key (the primary IP addresses go with their servers), and ends by printing `just remote::list`; never delete a firewall a server still holds, and never postpone the teardown to a later turn.
+Start the teardown the moment the run's last command exits, with `just remote::down`: it deletes every resource labelled `owner=estafette`, whatever its deadline and whatever types are on sale, server first, then primary IP address, firewall, and SSH key, prints `just remote::list`, and exits non-zero naming on standard error each resource still standing, with the command that deletes it, and each kind it could not list; never take a non-zero exit as a teardown, never delete a firewall a server still holds, and never postpone the teardown to a later turn.
 
 Copy results off the server before deleting it; the server's `~/work/results/` is lost with it.
 
