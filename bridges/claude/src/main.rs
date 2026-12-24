@@ -1010,8 +1010,7 @@ fn run_doctor_command(
         &|path: &Path| files.read_text(path),
         &|path: &Path| files.read_state_text(path).ok(),
         &|path: &Path| files.entry_facts(path),
-    )
-    .map_err(CommandError::ProcessTable)?;
+    );
     writeln!(output, "{report}").map_err(CommandError::ReportUnwritable)?;
     Ok(report.all_passed())
 }
