@@ -1,5 +1,6 @@
 use std::fmt;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use super::direct::{HeldConnections, SUPERSEDED_CONNECTION_CLOSE_REASON};
 use super::gate::{
     FillGateNonce, GATE_REFUSAL_REASON, GateNonce, NetworkSecretGate, ReportGateClosing,
 };
-use super::placement::{EndpointNotBound, EndpointPlacement};
+use super::placement::{AnnouncedAddresses, EndpointNotBound, EndpointPlacement};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
@@ -173,12 +174,13 @@ impl NodeEndpoint {
 #[derive(Clone)]
 pub struct BoundEndpoint {
     iroh: Endpoint,
+    announced: AnnouncedAddresses,
 }
 
 impl BoundEndpoint {
-    /// The endpoint as callers outside the relay guard see it.
-    const fn of(iroh: Endpoint) -> Self {
-        Self { iroh }
+    /// The endpoint as callers outside the relay guard see it, with the addresses its user has it announce.
+    const fn of(iroh: Endpoint, announced: AnnouncedAddresses) -> Self {
+        Self { iroh, announced }
     }
 
     /// The id the endpoint is reached by.
@@ -193,13 +195,18 @@ impl BoundEndpoint {
         self.iroh.addr()
     }
 
-    /// The wire form of the address the endpoint is reached at now, within the caps of spec 3.6.
+    /// The direct addresses the endpoint is reached at now, the ones its user has it announce first.
+    #[must_use]
+    pub(crate) fn direct_addresses(&self) -> Vec<SocketAddr> {
+        self.announced.before(self.addr().ip_addrs().copied())
+    }
+
+    /// The wire form of the address the endpoint is reached at now, within the caps of spec 3.6, which drop no address its user has it announce.
     #[must_use]
     pub(crate) fn wire_addr(&self) -> Addr {
-        let address = self.addr();
         Addr::from_endpoint_report(
-            address.relay_urls().map(ToString::to_string),
-            address.ip_addrs().copied(),
+            self.addr().relay_urls().map(ToString::to_string),
+            self.direct_addresses(),
         )
     }
 
@@ -335,7 +342,7 @@ impl Binding {
             .await
             .map_err(|refusal| self.placement.not_bound(refusal))?;
         Ok(NodeEndpoint {
-            endpoint: BoundEndpoint::of(bound),
+            endpoint: BoundEndpoint::of(bound, self.placement.announced.clone()),
             binding: self.clone(),
         })
     }
@@ -765,7 +772,7 @@ pub(crate) mod tests {
         RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
     };
     use crate::net::direct::tests::dropping_transport;
-    use crate::net::placement::HeldPort;
+    use crate::net::placement::{AnnouncedAddress, HeldPort};
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
@@ -1632,6 +1639,34 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(entry.quic, None);
+    }
+
+    #[tokio::test]
+    async fn member_wishes_decision_10_an_endpoint_given_addresses_announces_them_first_in_their_order_before_and_after_a_rebind()
+     {
+        const ANNOUNCED: [&str; 2] = ["203.0.113.9:4001", "192.0.2.1:4003"];
+        let announced: Vec<AnnouncedAddress> =
+            ANNOUNCED.iter().map(|text| text.parse().unwrap()).collect();
+        let sockets: Vec<SocketAddr> = ANNOUNCED.iter().map(|text| text.parse().unwrap()).collect();
+        let node = NodeEndpoint::bind(
+            SecretKey::from_bytes(&[MEMBER_SEED; KEY_LEN]),
+            gate_key_of(MEMBER_SECRET),
+            Vec::new(),
+            |nonce: &mut [u8; KEY_LEN]| *nonce = drawn_nonce(0),
+            |_ignored_reason: GateFailure| {},
+            crate::net::direct::tests::unrecorded_register(),
+            EndpointPlacement {
+                announced: AnnouncedAddresses::try_from(announced).unwrap(),
+                ..EndpointPlacement::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(node.endpoint.wire_addr().direct().starts_with(&sockets));
+
+        let rebound = node.released().await.bind().await.unwrap();
+
+        assert!(rebound.endpoint.wire_addr().direct().starts_with(&sockets));
     }
 
     #[tokio::test]

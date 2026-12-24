@@ -743,7 +743,7 @@ impl HostAnswers {
     fn address(&self) -> Addr {
         Addr::from_endpoint_report(
             [self.relay.as_str().to_owned()],
-            self.endpoint.addr().ip_addrs().copied(),
+            self.endpoint.direct_addresses(),
         )
     }
 }
