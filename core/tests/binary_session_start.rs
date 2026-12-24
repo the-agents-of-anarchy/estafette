@@ -247,16 +247,17 @@ mod a_session_that_names_no_network {
     fn on_a_machine_with_one_network_of_another_name_serves_that_one_and_makes_none_decision_8() {
         let home = Home::empty("only");
         home.create_network_told_by_its_card("garden");
+        for no_network in ["work.txt", "local.toml.0.tmp", "work"] {
+            fs::write(home.networks_directory().join(no_network), "").unwrap();
+        }
+        let files_before = home.network_file_names();
         let mut session = home.start_session("session", &[]);
 
         session.shake_hands();
 
         assert_eq!(session.listed_cards(), ["garden"]);
         assert_eq!(session.standard_error(), "");
-        assert_eq!(
-            home.network_file_names(),
-            ["garden.owner.key", "garden.toml"]
-        );
+        assert_eq!(home.network_file_names(), files_before);
     }
     #[test]
     fn on_a_machine_with_several_networks_serves_the_one_named_local_decision_8() {
@@ -484,6 +485,22 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused["error"],
             json!({"code": "card_not_created", "message": told})
+        );
+    }
+    #[test]
+    fn claims_the_card_it_made_with_nothing_typed_in_a_shell_decision_10() {
+        let home = Home::empty("first-session");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        assert_eq!(made["ok"], json!(true), "{made}");
+
+        let claimed = session.call("init", &json!({"card": "mine"}));
+
+        assert_eq!(claimed["result"]["handle"], json!("ana"), "{claimed}");
+        assert_eq!(
+            claimed["you"],
+            json!({"card": "mine", "handle": "ana", "status": "claimed"})
         );
     }
 }
