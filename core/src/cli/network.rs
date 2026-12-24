@@ -16,7 +16,7 @@ use crate::crypto::{
 };
 use crate::dirs::{Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
 use crate::event::{Event, ProcessEvent, write_run_record};
-use crate::handle::{Handle, HandleError};
+use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
     render_invitation,
@@ -36,8 +36,6 @@ const ADD_HOST_ABOUT: &str = "Add a host to a configured network";
 const SHOW_INVITATION_ABOUT: &str = "Print the invitation of a configured network";
 const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
-/// The network a session serves when it names none, made when the machine has none.
-const DEFAULT_NETWORK: &str = "local";
 
 /// The long help of the create command.
 fn create_long_about() -> String {
@@ -199,7 +197,6 @@ enum Failure {
         network: Handle,
     },
     InvitationNetworkName(HandleError),
-    DefaultNetworkName(HandleError),
     HostNodeIdNotAKey,
     InvitationOwnerNotAKey,
     NoOwnerKey {
@@ -258,12 +255,6 @@ impl fmt::Display for Failure {
                 write!(
                     formatter,
                     "the invitation's network name is not usable: {source}"
-                )
-            }
-            Self::DefaultNetworkName(source) => {
-                write!(
-                    formatter,
-                    "the network name {DEFAULT_NETWORK} is not usable: {source}"
                 )
             }
             Self::HostNodeIdNotAKey => {
@@ -368,7 +359,7 @@ impl fmt::Display for NetworkToServeError {
                     .collect();
                 write!(
                     formatter,
-                    "this machine has several networks and none is named {DEFAULT_NETWORK}: {}; name the one to serve: estafette mcp {}",
+                    "this machine has several networks and none is named {LOCAL_NETWORK}: {}; name the one to serve: estafette mcp {}",
                     networks.join(", "),
                     first.as_str()
                 )
@@ -401,7 +392,7 @@ pub fn network_to_serve(
     if let Some(network) = named {
         return Ok(network);
     }
-    let local = default_network()?;
+    let local = Handle::local_network();
     let configured = configured_networks(&local, directories, filesystem)?;
     match configured.as_slice() {
         [only] => Ok(only.clone()),
@@ -532,11 +523,6 @@ fn configured_networks(
 fn network_configured_by(path: &Path, directories: &Directories) -> Option<Handle> {
     let network: Handle = path.file_stem()?.to_str()?.parse().ok()?;
     (directories.network_config_file(&network) == path).then_some(network)
-}
-
-/// The network a session serves when it names none and the machine leaves it no other.
-fn default_network() -> Result<Handle, Failure> {
-    DEFAULT_NETWORK.parse().map_err(Failure::DefaultNetworkName)
 }
 
 /// The event that a network was created here.
