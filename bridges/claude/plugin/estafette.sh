@@ -1,8 +1,8 @@
 #!/bin/sh
-# Starts estafette for Claude Code, from PATH or else from ~/.local/bin.
+# Starts estafette for Claude Code, from ~/.local/bin, where the installer puts it, or else from PATH.
 #   estafette.sh server         the MCP server, in this shell's place
 #   estafette.sh bridge <pid>   the bridge for the session whose process is <pid>, detached
-PATH="${PATH:+$PATH:}$HOME/.local/bin"
+[ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
 
 case "$1" in
 server)
