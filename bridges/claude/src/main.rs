@@ -984,7 +984,7 @@ fn run_doctor_command(
     processes: &impl ProcessTable,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
-    let mut settings_files: Vec<SettingsFile> =
+    let settings_files: Vec<SettingsFile> =
         settings_file_paths(environment.claude_config_directory(), working_dir)
             .into_iter()
             .map(|path| read_settings_file(|file| files.read_text(file), path))
@@ -997,7 +997,6 @@ fn run_doctor_command(
         |directory| files.list_directory(directory),
         Path::new(MANAGED_SETTINGS_DIRECTORY),
     );
-    settings_files.extend(managed.files);
     let inputs = DoctorInputs {
         own_pid: environment.own_pid,
         messaging_socket: messaging_socket_state(
@@ -1005,13 +1004,16 @@ fn run_doctor_command(
             |socket| files.exists(socket),
         ),
         settings_files,
+        managed_settings: managed.files,
         unreadable_settings: managed.unreadable,
+        claude_config_directory: environment.claude_config_directory(),
+        project_directory: working_dir.to_path_buf(),
         runtime_inputs: environment.runtime_inputs(files.user_id()),
     };
     let report = run_doctor(
         &inputs,
         processes,
-        &|path: &Path| files.read_text(path).ok(),
+        &|path: &Path| files.read_text(path),
         &|path: &Path| files.read_state_text(path).ok(),
         &|path: &Path| files.entry_facts(path),
     )
