@@ -520,6 +520,8 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
     for statement in [
         "Whoever reads the line is the host and holds the network's secret",
         "It was shown once",
+        "a copy belongs where passwords are kept",
+        "a lost line cannot be made again, and the host then needs another domain",
         HOST_SETUP_VARIABLE,
         BEHIND_PROXY_OPTION,
         "writing nothing",

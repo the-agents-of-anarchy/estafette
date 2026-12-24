@@ -49,6 +49,9 @@ impl From<ExitStatus> for u8 {
     }
 }
 
+/// Where a copy of a setup line belongs, and what losing the line costs.
+pub const KEEPING_A_SETUP_LINE: &str = "a copy belongs where passwords are kept: a lost line cannot be made again, and the host then needs another domain";
+
 super::event_names! {
     /// The names of the process's events: its command, its clock and its claim.
     ProcessEventName {
@@ -298,7 +301,7 @@ impl AreaEvent for ProcessEvent {
                 variable,
                 command,
             } => Some(format!(
-                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. Set it as {variable} on the machine that is to run `estafette {command} <bind IP>`, and keep it nowhere else.",
+                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {command} <bind IP>`, as {variable}, and {KEEPING_A_SETUP_LINE}.",
                 network = network.as_str()
             )),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),

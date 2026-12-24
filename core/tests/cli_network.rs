@@ -195,7 +195,7 @@ mod network_commands {
         assert!(!machine.root.join("data/estafette/infra").exists());
     }
 
-    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. Set it as ESTAFETTE_HOST_SETUP on the machine that is to run `estafette run-prepared-host <bind IP>`, and keep it nowhere else.\n";
+    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette run-prepared-host <bind IP>`, as ESTAFETTE_HOST_SETUP, and a copy belongs where passwords are kept: a lost line cannot be made again, and the host then needs another domain.\n";
 
     #[test]
     fn host_from_one_line_decision_3_prepare_host_says_on_standard_error_what_the_line_is_and_where_it_goes()
@@ -224,6 +224,8 @@ mod network_commands {
             "ESTAFETTE_HOST_SETUP",
             "estafette run-prepared-host <bind IP>",
             "owner key file",
+            "a copy belongs where passwords are kept",
+            "a lost line cannot be made again, and the host then needs another domain",
             "Refuses:",
             "a domain whose relay the network's file already names",
             "A domain must be a lowercase host name",
