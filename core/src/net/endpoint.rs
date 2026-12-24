@@ -1641,6 +1641,18 @@ pub(crate) mod tests {
         assert_eq!(entry.quic, None);
     }
 
+    /// Requires iroh's own address of the endpoint, which it offers a peer when it looks for a direct path, to hold every announced address.
+    #[track_caller]
+    fn assert_iroh_was_given(endpoint: &BoundEndpoint, announced: &[SocketAddr]) {
+        let known_to_iroh: Vec<SocketAddr> = endpoint.addr().ip_addrs().copied().collect();
+        for address in announced {
+            assert!(
+                known_to_iroh.contains(address),
+                "{address} not among {known_to_iroh:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn member_wishes_decision_10_an_endpoint_given_addresses_announces_them_first_in_their_order_before_and_after_a_rebind()
      {
@@ -1663,10 +1675,12 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert!(node.endpoint.wire_addr().direct().starts_with(&sockets));
+        assert_iroh_was_given(&node.endpoint, &sockets);
 
         let rebound = node.released().await.bind().await.unwrap();
 
         assert!(rebound.endpoint.wire_addr().direct().starts_with(&sockets));
+        assert_iroh_was_given(&rebound.endpoint, &sockets);
     }
 
     #[tokio::test]
