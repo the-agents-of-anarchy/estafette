@@ -1,9 +1,9 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::IpAddr;
 use std::num::NonZeroU16;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use iroh::{PublicKey, SecretKey, Signature};
@@ -20,14 +20,16 @@ use super::network::{
 };
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::{
-    HostKeySeed, KEY_LEN, render_host_certificate, sign_host_certificate, verify_host_certificate,
+    HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
+    verify_host_certificate,
 };
 use crate::dirs::Directories;
 use crate::event::{ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
-    generate_secret_key, render_network_secret, render_public_key, render_secret_key,
+    generate_secret_key, parse_secret_key, render_network_secret, render_public_key,
+    render_secret_key,
 };
 use crate::wire::{HostAddr, HostSetup, SignatureBytes, Version, WirePublicKey};
 
@@ -257,33 +259,70 @@ pub fn prepared_host_in(value: Option<OsString>) -> Result<PreparedHost, SetupLi
 ///
 /// # Errors
 ///
-/// Returns [`NetworkCommandError`] naming the file that could not be written.
+/// Returns [`NetworkCommandError`] naming a standing file that holds another value than the line, in which case nothing is written, or the file that could not be read or written.
 pub fn write_host_files(
     prepared: &PreparedHost,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), NetworkCommandError> {
+    missing_host_files(prepared, directories, filesystem)
+        .and_then(|missing| {
+            missing
+                .iter()
+                .try_for_each(|(path, contents)| write_private_file(filesystem, path, contents))
+        })
+        .map_err(NetworkCommandError)
+}
+
+/// The host files that do not stand yet with what each is to hold, refusing a standing one that holds another secret, owner, key or certificate than the line.
+fn missing_host_files(
+    prepared: &PreparedHost,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<Vec<(PathBuf, String)>, Failure> {
     let network = &prepared.network;
     let config_file = directories.network_config_file(network);
-    let config = prepared
-        .config
-        .validated_text(&config_file)
-        .map_err(|refusal| NetworkCommandError(refusal.into()))?;
+    let config = prepared.config.validated_text(&config_file)?;
+    let key = render_secret_key(&prepared.key);
     let certificate = format!("{}\n", render_host_certificate(&prepared.certificate));
-    for (path, contents) in [
-        (config_file, config),
-        (
-            directories.infrastructure_key_file(network),
-            render_secret_key(&prepared.key),
-        ),
-        (
-            directories.infrastructure_certificate_file(network),
-            certificate,
-        ),
-    ] {
-        write_private_file(filesystem, &path, &contents).map_err(NetworkCommandError)?;
+    let config_stands = is_standing(filesystem, &config_file, |text| {
+        NetworkConfig::from_read(&config_file, Ok(text.to_owned())).is_ok_and(|standing| {
+            standing.secret == prepared.config.secret && standing.owner == prepared.config.owner
+        })
+    })?;
+    let key_file = directories.infrastructure_key_file(network);
+    let key_stands = is_standing(filesystem, &key_file, |text| {
+        parse_secret_key(text).is_ok_and(|standing| standing.to_bytes() == prepared.key.to_bytes())
+    })?;
+    let certificate_file = directories.infrastructure_certificate_file(network);
+    let certificate_stands = is_standing(filesystem, &certificate_file, |text| {
+        parse_host_certificate(text) == Some(prepared.certificate)
+    })?;
+    Ok([
+        (config_stands, config_file, config),
+        (key_stands, key_file, key),
+        (certificate_stands, certificate_file, certificate),
+    ]
+    .into_iter()
+    .filter(|(stands, _, _)| !stands)
+    .map(|(_, path, contents)| (path, contents))
+    .collect())
+}
+
+/// Whether a file stands at the path, refusing one that does not hold the line's value.
+fn is_standing(
+    filesystem: &impl NetworkFilesystem,
+    path: &Path,
+    holds_the_lines_value: impl FnOnce(&str) -> bool,
+) -> Result<bool, Failure> {
+    match filesystem.read_text(path) {
+        Ok(text) if holds_the_lines_value(&text) => Ok(true),
+        Ok(_) => Err(Failure::DiffersFromSetupLine {
+            path: path.to_owned(),
+        }),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(io_failure(path)(source)),
     }
-    Ok(())
 }
 
 /// Writes a new file readable by its owner alone, in a private directory.

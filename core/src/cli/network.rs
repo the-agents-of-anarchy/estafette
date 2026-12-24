@@ -209,6 +209,9 @@ pub(super) enum Failure {
         network: Handle,
         relay: RelayUrl,
     },
+    DiffersFromSetupLine {
+        path: PathBuf,
+    },
     InvitationNetworkName(HandleError),
     HostNodeIdNotAKey,
     InvitationOwnerNotAKey,
@@ -268,6 +271,11 @@ impl fmt::Display for Failure {
                 formatter,
                 "network {} already names a host with the relay {relay}: two hosts of one domain would take each other's members, so prepare a host of another domain",
                 network.as_str()
+            ),
+            Self::DiffersFromSetupLine { path } => write!(
+                formatter,
+                "{} holds another value than the setup line, so this machine was set up from another line: give it that line again, or a data and configuration directory that holds no host; nothing was written",
+                path.display()
             ),
             Self::InvitationNetworkName(source) => {
                 write!(

@@ -1,20 +1,25 @@
+use std::fs;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use estafette::cli::host_setup::{HOST_SETUP_VARIABLE, RUN_PREPARED_HOST_COMMAND};
-use estafette::config::NetworkConfig;
+use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
+use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::invite::render_host_line;
 use estafette::wire::{HostAddr, Version, WireRelayUrl};
-use iroh::EndpointId;
+use iroh::{EndpointId, SecretKey};
 use serde_json::Value;
 
 use crate::events_lines::{KIND_FIELD, PEER_FIELD, short_id_of_node};
 use crate::host_behind_a_proxy::{
-    ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, DOMAIN_LEADING_NOWHERE, HEALTH_PATH, HOST_LABEL,
-    HTTP_OK, RunningHost, free_tcp_port, status_line_of,
+    ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, DOMAIN_LEADING_NOWHERE, FAILURE_EXIT_CODE,
+    HEALTH_PATH, HOST_LABEL, HTTP_OK, RunningHost, free_tcp_port, status_line_of,
 };
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
-use crate::member::{LOOPBACK, loopback_address};
+use crate::member::{LOOPBACK, loopback_address, terminate};
+use crate::payload_placeholders::wall_clock_ms;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine};
 
 /// The event a member records for each payload it takes from the topic (spec/observability.md decision 6).
@@ -23,6 +28,16 @@ const PAYLOAD_ACCEPTED_EVENT: &str = "gossip.payload_accepted";
 const INFRASTRUCTURE_KIND: &str = "infrastructure";
 /// How long a member may take to hear a host's record once a node they both know links them: chosen, not measured, far above the 5 s between two records.
 const RECORD_HEARD_WITHIN: Duration = Duration::from_secs(30);
+/// How long a host may take from a SIGTERM to its exit.
+const SPEC_HOST_ENDS_AFTER_SIGTERM_WITHIN: Duration = Duration::from_secs(10);
+/// The relay of a host the running host is made to have learned.
+const LEARNED_RELAY: &str = "https://learned.estafette.invalid/";
+/// The milliseconds in one second.
+const MILLIS_IN_A_SECOND: u64 = 1000;
+/// A second domain no resolver answers, for a second host of one network.
+const SECOND_DOMAIN: &str = "second.estafette.invalid";
+/// A certificate file that certifies no host.
+const OTHER_CERTIFICATE: &str = "00\n";
 
 /// A network on its owner's machine with one host prepared for it, and the fresh machine that host is to run on.
 struct PreparedHost {
@@ -117,4 +132,141 @@ fn host_from_one_line_decision_5_a_fresh_machine_given_the_line_serves_a_relay_a
             })
             .then_some(())
     });
+}
+
+/// Sends the host a SIGTERM and requires it to end with status 0 within the time spec decision 9 gives it.
+#[track_caller]
+fn require_clean_end_on_sigterm(mut running: RunningHost) {
+    terminate(running.process.child().id());
+    let exit = running
+        .process
+        .exit_within(SPEC_HOST_ENDS_AFTER_SIGTERM_WITHIN);
+    assert!(exit.success(), "{exit}");
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_keeps_the_hosts_the_file_has_learned()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("o2");
+    let port = free_tcp_port();
+    let first = prepared.started(port);
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    require_clean_end_on_sigterm(first);
+    let directories = prepared.machine.directories();
+    let network = NETWORK.parse().unwrap();
+    let config_file = directories.network_config_file(&network);
+    let learned = Host {
+        id: SecretKey::generate().public().into(),
+        relay: LEARNED_RELAY.to_owned(),
+        ts: Some(1),
+        origin: HostOrigin::Learned {
+            heard: UnixMillis(wall_clock_ms()),
+        },
+    };
+    let mut config = NetworkConfig::load(&config_file).unwrap();
+    config.hosts.push(learned.clone());
+    config
+        .rewrite(&config_file, wall_clock_ms() / MILLIS_IN_A_SECOND)
+        .unwrap();
+    let held = [
+        directories.infrastructure_key_file(&network),
+        directories.infrastructure_certificate_file(&network),
+    ];
+    let before: Vec<Vec<u8>> = held.iter().map(|path| fs::read(path).unwrap()).collect();
+
+    let second_port = free_tcp_port();
+    let second = prepared.started(second_port);
+
+    assert_eq!(status_line_of(second_port, HEALTH_PATH, ""), HTTP_OK);
+    require_clean_end_on_sigterm(second);
+    assert!(
+        NetworkConfig::load(&config_file)
+            .unwrap()
+            .hosts
+            .contains(&learned)
+    );
+    let after: Vec<Vec<u8>> = held.iter().map(|path| fs::read(path).unwrap()).collect();
+    assert_eq!(after, before);
+}
+
+/// Runs the machine's host from the line to its refusal and requires that it ends with status 1 naming the file that differs.
+#[track_caller]
+fn require_refused_naming(mut command: Command, differing: &Path) {
+    let refused = command.output_within(COMMAND_ENDS_WITHIN).unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(FAILURE_EXIT_CODE),
+        "{refused:?}"
+    );
+    assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+    let standard_error = String::from_utf8(refused.stderr).unwrap();
+    let expected = format!(
+        "{} holds another value than the setup line, so this machine was set up from another line: give it that line again, or a data and configuration directory that holds no host; nothing was written",
+        differing.display()
+    );
+    assert_eq!(standard_error.lines().last(), Some(expected.as_str()));
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_start_that_finds_another_secret_or_owner_is_refused_naming_the_configuration()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("o3");
+    let other = PreparedHost::of_a_fresh_network("o4");
+    let port = free_tcp_port();
+    require_clean_end_on_sigterm(prepared.started(port));
+    let network = NETWORK.parse().unwrap();
+    let config_file = prepared.machine.directories().network_config_file(&network);
+    let before = fs::read(&config_file).unwrap();
+
+    let mut command = prepared.command(free_tcp_port());
+    command.env(HOST_SETUP_VARIABLE, &other.setup_line);
+
+    require_refused_naming(command, &config_file);
+    assert_eq!(fs::read(&config_file).unwrap(), before);
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_start_that_finds_another_key_is_refused_naming_the_key_file() {
+    let prepared = PreparedHost::of_a_fresh_network("o5");
+    let second_line =
+        prepared
+            .owner
+            .machine()
+            .run(&["network", "prepare-host", NETWORK, SECOND_DOMAIN]);
+    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
+    let network = NETWORK.parse().unwrap();
+    let key_file = prepared
+        .machine
+        .directories()
+        .infrastructure_key_file(&network);
+    let before = fs::read(&key_file).unwrap();
+
+    let mut command = prepared.command(free_tcp_port());
+    command.env(HOST_SETUP_VARIABLE, second_line.trim_end());
+
+    require_refused_naming(command, &key_file);
+    assert_eq!(fs::read(&key_file).unwrap(), before);
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_start_that_finds_another_certificate_writes_none_of_the_other_files()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("o6");
+    let network = NETWORK.parse().unwrap();
+    let directories = prepared.machine.directories();
+    let certificate_file = directories.infrastructure_certificate_file(&network);
+    OperatingSystemFilesystem::of_this_process()
+        .unwrap()
+        .create_private_directory(certificate_file.parent().unwrap())
+        .unwrap();
+    fs::write(&certificate_file, OTHER_CERTIFICATE).unwrap();
+
+    require_refused_naming(prepared.command(free_tcp_port()), &certificate_file);
+
+    assert_eq!(
+        fs::read_to_string(&certificate_file).unwrap(),
+        OTHER_CERTIFICATE
+    );
+    assert!(!directories.network_config_file(&network).exists());
+    assert!(!directories.infrastructure_key_file(&network).exists());
 }
