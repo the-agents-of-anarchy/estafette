@@ -343,6 +343,62 @@ mod tests {
     use crate::crypto::NetworkSecret;
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
+    use crate::wire::WireRelayUrl;
+
+    /// A setup whose certificate the owner made for its key, naming one other host.
+    fn certified_setup() -> HostSetup {
+        let owner = SecretKey::from_bytes(&[1; KEY_LEN]);
+        let key = SecretKey::from_bytes(&[2; KEY_LEN]);
+        HostSetup {
+            v: Version::CURRENT,
+            network: "acme".to_owned(),
+            secret: NetworkSecret::from_bytes([3; KEY_LEN]),
+            owner: WirePublicKey::from(owner.public()),
+            hosts: vec![HostAddr {
+                v: Version::CURRENT,
+                id: WirePublicKey::from(SecretKey::from_bytes(&[4; KEY_LEN]).public()),
+                relay: WireRelayUrl::try_from("https://other.estafette.invalid/".to_owned())
+                    .unwrap(),
+            }],
+            domain: "relay.estafette.invalid".to_owned(),
+            key: HostKeySeed::from_bytes(key.to_bytes()),
+            certificate: SignatureBytes(sign_host_certificate(&owner, &key.public()).to_bytes()),
+        }
+    }
+
+    fn refusal_of(setup: &HostSetup) -> Option<SetupLineRefused> {
+        let line = render_with_prefix(SETUP_LINE_PREFIX, setup).unwrap();
+        prepared_host_in(Some(line.into())).err()
+    }
+
+    #[test]
+    fn host_from_one_line_decision_7_a_line_naming_an_owner_or_another_host_that_is_unusable_is_refused()
+     {
+        let not_a_point = WirePublicKey::from_bytes({
+            let mut bytes = [0; KEY_LEN];
+            bytes[0] = 2;
+            bytes
+        });
+        let mut without_owner = certified_setup();
+        without_owner.owner = not_a_point;
+        let mut with_a_host_of_no_key = certified_setup();
+        with_a_host_of_no_key.hosts[0].id = not_a_point;
+        let mut with_a_host_over_http = certified_setup();
+        with_a_host_over_http.hosts[0].relay =
+            WireRelayUrl::try_from("http://other.estafette.invalid/".to_owned()).unwrap();
+
+        assert_eq!(refusal_of(&certified_setup()), None);
+        assert_eq!(
+            refusal_of(&without_owner),
+            Some(SetupLineRefused::UnusableField("owner key"))
+        );
+        for setup in [with_a_host_of_no_key, with_a_host_over_http] {
+            assert_eq!(
+                refusal_of(&setup),
+                Some(SetupLineRefused::UnusableField("list of other hosts"))
+            );
+        }
+    }
 
     #[test]
     fn host_from_one_line_decision_3_the_debug_text_of_a_setup_prints_neither_the_secret_nor_the_key()

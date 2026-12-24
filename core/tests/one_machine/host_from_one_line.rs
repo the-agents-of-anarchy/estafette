@@ -516,3 +516,39 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
         assert!(help.contains(statement), "{statement}: {help}");
     }
 }
+
+#[test]
+fn host_from_one_line_decision_5_a_second_hosts_machine_starts_with_the_other_hosts_of_the_network()
+{
+    let prepared = PreparedHost::of_a_fresh_network("oc");
+    let first_host = prepared.host_id();
+    let second_line =
+        prepared
+            .owner
+            .machine()
+            .run(&["network", "prepare-host", NETWORK, SECOND_DOMAIN]);
+    let port = free_tcp_port();
+    let mut command = prepared.command(port);
+    command.env(HOST_SETUP_VARIABLE, second_line.trim_end());
+
+    let (process, printed) =
+        prepared
+            .machine
+            .start_printing_lines(&mut command, HOST_LABEL, ADDRESS_LINE_WITHIN);
+    require_clean_end_on_sigterm(RunningHost { process, printed });
+
+    let config_file = prepared
+        .machine
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    let hosts = NetworkConfig::load(&config_file).unwrap().hosts;
+    assert_eq!(
+        hosts,
+        [Host {
+            id: first_host.into(),
+            relay: format!("https://{DOMAIN_LEADING_NOWHERE}/"),
+            ts: None,
+            origin: HostOrigin::Configured,
+        }]
+    );
+}
