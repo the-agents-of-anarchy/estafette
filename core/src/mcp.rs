@@ -2902,6 +2902,44 @@ mod tests {
         amy.path_listed_as(json!("relay")).await;
     }
 
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn member_wishes_4_peers_lists_a_direct_path_for_a_peer_also_reachable_through_a_relay() {
+        let _slot = node_slot().await;
+        let machine = Machine::new("path-both");
+        let (_relay, relay_address) = crate::net::direct::tests::local_relay().await;
+        let (mut amy, amy_address) =
+            claimed_amy_reachable(&machine, vec![relay_address.clone()]).await;
+        let endpoint = played_endpoint()
+            .relay_mode(iroh::RelayMode::Custom(
+                std::iter::once(relay_address).collect(),
+            ))
+            .bind()
+            .await
+            .unwrap();
+        answered_within(RESPONSE_WAIT, "the relay taking zed", endpoint.online())
+            .await
+            .or_fail_the_test();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let pending_dial = zed.dialed_by_amy().await;
+
+        let held = zed.answer(pending_dial).await;
+
+        found_within(
+            PATH_LISTED_WITHIN,
+            "a relay path and a direct one open together",
+            async || {
+                let paths = held.paths();
+                let relayed = paths.iter().any(|path| path.is_relay());
+                let direct = paths.iter().any(|path| path.is_ip());
+                (relayed && direct).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+        amy.path_listed_as(json!("direct")).await;
+    }
+
     #[tokio::test]
     async fn spec_3_10_broadcast_returns_one_result_per_handle_in_the_order_given() {
         let _slot = node_slot().await;
