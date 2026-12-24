@@ -15,10 +15,14 @@ mod network_commands {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Duration;
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 
     use data_encoding::HEXLOWER;
+    use estafette::cli::cards::CardRegistryReader;
     use estafette::cli::network::{NetworkCommand, NetworkFilesystem, network_to_serve, run};
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
@@ -1198,5 +1202,281 @@ mod network_commands {
         let owner_key =
             parse_secret_key(&fs::read_to_string(machine.owner_key_file(LOCAL)).unwrap()).unwrap();
         assert_eq!(config.owner, render_public_key(&owner_key.public()));
+    }
+
+    /// How long an actor may take from one file step to the next.
+    const NEXT_STEP_WITHIN: Duration = Duration::from_secs(10);
+    /// How the line of a network's file that names its owner begins.
+    const OWNER_LINE_START: &str = "owner = \"";
+    /// The byte the session's keys and secrets are filled with.
+    const SESSION_FILL: u8 = 9;
+    /// The byte the create's keys and secrets are filled with.
+    const CREATE_FILL: u8 = 5;
+
+    /// The files of a machine, held in memory.
+    #[derive(Default)]
+    struct Files(Mutex<BTreeMap<PathBuf, String>>);
+
+    impl Files {
+        /// The text of the file, none when there is no file.
+        fn text(&self, path: &Path) -> Option<String> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(path)
+                .cloned()
+        }
+
+        /// Writes the file whole, over whatever is there.
+        fn put(&self, path: &Path, contents: &str) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.to_owned(), contents.to_owned());
+        }
+    }
+
+    /// Where an actor stands: before its next file step, or at its end.
+    #[derive(Clone, Copy)]
+    enum Standing {
+        BeforeAStep,
+        Ended,
+    }
+
+    /// One actor's view of the files, taking each step on a file only when told to.
+    struct TurnTaking<'files> {
+        files: &'files Files,
+        unwritable: Option<PathBuf>,
+        standing: Sender<Standing>,
+        turn: Mutex<Receiver<()>>,
+    }
+
+    impl TurnTaking<'_> {
+        /// Says that a step is next and waits to be told to take it.
+        fn wait_for_the_turn(&self) {
+            self.standing.send(Standing::BeforeAStep).unwrap();
+            self.turn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(NEXT_STEP_WITHIN)
+                .expect("no turn was given");
+        }
+    }
+
+    impl DirectoryFilesystem for TurnTaking<'_> {
+        fn create_private_directory(&self, _path: &Path) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn owner_user_id(&self, _path: &Path) -> io::Result<u32> {
+            Ok(0)
+        }
+    }
+
+    impl FileTextReader for TurnTaking<'_> {
+        fn read_text(&self, path: &Path) -> io::Result<String> {
+            self.wait_for_the_turn();
+            self.files
+                .text(path)
+                .ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+    }
+
+    impl CardRegistryReader for TurnTaking<'_> {
+        fn read_directory(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            self.wait_for_the_turn();
+            let files = self.files.0.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(files
+                .keys()
+                .filter(|file| file.parent() == Some(path))
+                .cloned()
+                .collect())
+        }
+    }
+
+    impl NetworkFilesystem for TurnTaking<'_> {
+        fn path_exists(&self, path: &Path) -> io::Result<bool> {
+            self.wait_for_the_turn();
+            Ok(self.files.text(path).is_some())
+        }
+
+        fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+            self.wait_for_the_turn();
+            if self.unwritable.as_deref() == Some(path) {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            if self.files.text(path).is_some() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            self.files.put(path, contents);
+            Ok(())
+        }
+
+        fn replace_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+            self.wait_for_the_turn();
+            self.files.put(path, contents);
+            Ok(())
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            self.wait_for_the_turn();
+            self.files
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(path)
+                .map(drop)
+                .ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+    }
+
+    /// What one of the two actors does with its view of the files.
+    type Act<'act> = &'act (dyn Fn(&TurnTaking<'_>) + Sync);
+
+    /// Which actor took a step, and whether the other one could have.
+    #[derive(Clone, Copy)]
+    struct Choice {
+        actor: usize,
+        other_could: bool,
+    }
+
+    /// Runs the two actors on the files, giving the turns the script names and then the first actor that can take one.
+    fn play(
+        files: &Files,
+        actors: [(Act<'_>, Option<PathBuf>); 2],
+        script: &[usize],
+    ) -> Vec<Choice> {
+        std::thread::scope(|scope| {
+            let mut stages = actors.map(|(act, unwritable)| {
+                let (standing, stands) = channel();
+                let (give_turn, turn) = channel();
+                scope.spawn(move || {
+                    let view = TurnTaking {
+                        files,
+                        unwritable,
+                        standing,
+                        turn: Mutex::new(turn),
+                    };
+                    act(&view);
+                    view.standing.send(Standing::Ended).unwrap();
+                });
+                let first = stands
+                    .recv_timeout(NEXT_STEP_WITHIN)
+                    .expect("no first step");
+                (give_turn, stands, first)
+            });
+            let mut choices = Vec::new();
+            loop {
+                let can = stages
+                    .each_ref()
+                    .map(|(_, _, standing)| matches!(standing, Standing::BeforeAStep));
+                let actor = match (can, script.get(choices.len())) {
+                    ([false, false], _) => return choices,
+                    (_, Some(&scripted)) => scripted,
+                    ([first, _], None) => usize::from(!first),
+                };
+                choices.push(Choice {
+                    actor,
+                    other_could: can == [true, true],
+                });
+                let (give_turn, stands, standing) = &mut stages[actor];
+                give_turn.send(()).unwrap();
+                *standing = stands.recv_timeout(NEXT_STEP_WITHIN).expect("no next step");
+            }
+        })
+    }
+
+    /// Plays every order of the two actors' file steps, each on files made anew, and hands what each order leaves to the check.
+    fn in_every_order(
+        fresh_files: impl Fn() -> Files,
+        actors: &[(Act<'_>, Option<PathBuf>); 2],
+        check: impl Fn(&Files, &[usize]),
+    ) {
+        let mut script = Vec::new();
+        loop {
+            let files = fresh_files();
+            let choices = play(&files, actors.clone(), &script);
+            let order: Vec<usize> = choices.iter().map(|choice| choice.actor).collect();
+            check(&files, &order);
+            let Some(last_open) = choices
+                .iter()
+                .rposition(|choice| choice.actor == 0 && choice.other_could)
+            else {
+                return;
+            };
+            script = order[..last_open].to_vec();
+            script.push(1);
+        }
+    }
+
+    /// The public key, as a network's file names an owner, of the owner key file's text.
+    fn owner_named_by(owner_key_text: &str) -> String {
+        render_public_key(&parse_secret_key(owner_key_text).unwrap().public())
+    }
+
+    /// The owner the network's file among the files names, none when there is no file.
+    fn owner_in_the_file(files: &Files, path: &Path) -> Option<String> {
+        let text = files.text(path)?;
+        let owner = text
+            .lines()
+            .find_map(|line| line.strip_prefix(OWNER_LINE_START))
+            .and_then(|rest| rest.strip_suffix('"'));
+        Some(owner.unwrap_or_default().to_owned())
+    }
+
+    /// Settles the network of a session that names none.
+    fn start_session_on(directories: &Directories, filesystem: &TurnTaking<'_>) {
+        drop(network_to_serve(
+            None,
+            directories,
+            filesystem,
+            |bytes| bytes.fill(SESSION_FILL),
+            &|_created| {},
+        ));
+    }
+
+    /// Runs one network command as a person does.
+    fn run_on(command: &NetworkCommand, directories: &Directories, filesystem: &TurnTaking<'_>) {
+        drop(run(
+            command,
+            directories,
+            filesystem,
+            |bytes| bytes.fill(CREATE_FILL),
+            1_700_000_000,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        ));
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_8_no_order_of_a_failing_create_and_a_starting_session_parts_the_network_file_from_its_owner_key()
+     {
+        let machine = Machine::fresh("failing-create-orders");
+        let directories = directories_of(&machine);
+        let network: estafette::handle::Handle = LOCAL.parse().unwrap();
+        let config_file = directories.network_config_file(&network);
+        let owner_key_file = directories.owner_key_file(&network);
+        let create = NetworkCommand::Create { network };
+
+        in_every_order(
+            Files::default,
+            &[
+                (
+                    &|filesystem| run_on(&create, &directories, filesystem),
+                    Some(config_file.clone()),
+                ),
+                (
+                    &|filesystem| start_session_on(&directories, filesystem),
+                    None,
+                ),
+            ],
+            |files, order| {
+                let named = owner_in_the_file(files, &config_file);
+                let held = files
+                    .text(&owner_key_file)
+                    .map(|text| owner_named_by(&text));
+                assert_eq!(held, named, "steps in the order {order:?}");
+            },
+        );
     }
 }

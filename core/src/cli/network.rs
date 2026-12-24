@@ -448,7 +448,7 @@ fn create_network_unless_another_session_does(
     ) {
         Ok(()) => {
             record(network_created(network));
-            Ok(())
+            keep_owner_key(network, &owner, directories, filesystem)
         }
         Err(Failure::NetworkAlreadyExists {
             left_behind: None, ..
@@ -581,11 +581,38 @@ fn create_network(
     )
     .map_err(|failure| {
         if names_owner(&config_file, &owner, filesystem) {
-            failure
+            return failure;
+        }
+        let failure = remove_owner_key_after(filesystem, &owner_key_file, failure);
+        if names_owner(&config_file, &owner, filesystem) {
+            keep_owner_key(network, &owner, directories, filesystem)
+                .err()
+                .unwrap_or(failure)
         } else {
-            remove_owner_key_after(filesystem, &owner_key_file, failure)
+            failure
         }
     })
+}
+
+/// Writes the owner key to the network's owner key file where none stands.
+fn keep_owner_key(
+    network: &Handle,
+    owner: &SecretKey,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<(), Failure> {
+    match write_new_owner_only_file(
+        filesystem,
+        network,
+        &directories.owner_key_file(network),
+        &render_secret_key(owner),
+    ) {
+        Ok(())
+        | Err(Failure::NetworkAlreadyExists {
+            left_behind: None, ..
+        }) => Ok(()),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// Whether the configuration file names the owner, as it does once a session completed the network from the owner key.
