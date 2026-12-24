@@ -223,7 +223,6 @@ enum CommandError {
     ConfigBaseUnresolvable(BaseDirectoryUnresolvable),
     ConfigDirectoryCreationFailed { path: PathBuf, source: io::Error },
     ProcessUserUnknown(ProcessUserUnknown),
-    SettingsUnreadable { path: PathBuf, source: io::Error },
     WorkingDirectoryUnreadable(io::Error),
     ReportUnwritable(io::Error),
     HelpUnwritable(io::Error),
@@ -244,9 +243,6 @@ impl fmt::Display for CommandError {
                 write!(formatter, "cannot create {}: {source}", path.display())
             }
             Self::ProcessUserUnknown(source) => source.fmt(formatter),
-            Self::SettingsUnreadable { path, source } => {
-                write!(formatter, "cannot read {}: {source}", path.display())
-            }
             Self::WorkingDirectoryUnreadable(source) => {
                 write!(formatter, "cannot read the working directory: {source}")
             }
@@ -873,18 +869,6 @@ where
     }
 }
 
-/// Reads one settings file, treating a missing file as absent.
-fn read_settings_file(
-    read_text: impl FnOnce(&Path) -> io::Result<String>,
-    path: PathBuf,
-) -> Result<Option<SettingsFile>, CommandError> {
-    match read_text(&path) {
-        Ok(text) => Ok(Some(SettingsFile { path, text })),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(CommandError::SettingsUnreadable { path, source }),
-    }
-}
-
 /// Names the directory Claude Code keeps its settings, session registry and transcripts in.
 fn claude_config_directory(
     claude_config_dir: Option<&Path>,
@@ -908,9 +892,9 @@ fn settings_file_paths(user_config_dir: Option<PathBuf>, project_dir: &Path) -> 
         .collect()
 }
 
-/// The managed settings files read, and the paths of those that could not be read.
+/// The settings files read, and the paths of those that could not be read.
 #[derive(Default)]
-struct ManagedSettings {
+struct SettingsRead {
     files: Vec<SettingsFile>,
     unreadable: Vec<PathBuf>,
 }
@@ -953,16 +937,29 @@ fn read_managed_settings(
     read_text: impl Fn(&Path) -> io::Result<String>,
     list_directory: impl FnOnce(&Path) -> io::Result<Vec<PathBuf>>,
     directory: &Path,
-) -> ManagedSettings {
-    let mut managed = ManagedSettings::default();
-    for path in managed_settings_paths(list_directory, directory, &mut managed.unreadable) {
+) -> SettingsRead {
+    let mut unreadable = Vec::new();
+    let paths = managed_settings_paths(list_directory, directory, &mut unreadable);
+    let mut managed = read_settings(read_text, paths);
+    unreadable.append(&mut managed.unreadable);
+    managed.unreadable = unreadable;
+    managed
+}
+
+/// Reads each settings file that exists, separating the unreadable ones.
+fn read_settings(
+    read_text: impl Fn(&Path) -> io::Result<String>,
+    paths: Vec<PathBuf>,
+) -> SettingsRead {
+    let mut settings = SettingsRead::default();
+    for path in paths {
         match read_text(&path) {
-            Ok(text) => managed.files.push(SettingsFile { path, text }),
+            Ok(text) => settings.files.push(SettingsFile { path, text }),
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => managed.unreadable.push(path),
+            Err(_) => settings.unreadable.push(path),
         }
     }
-    managed
+    settings
 }
 
 /// Tells whether the session messaging socket is unset, missing or present.
@@ -985,14 +982,10 @@ fn run_doctor_command(
     processes: &impl ProcessTable,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
-    let settings_files: Vec<SettingsFile> =
-        settings_file_paths(environment.claude_config_directory(), working_dir)
-            .into_iter()
-            .map(|path| read_settings_file(|file| files.read_text(file), path))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+    let own = read_settings(
+        |path| files.read_text(path),
+        settings_file_paths(environment.claude_config_directory(), working_dir),
+    );
     let managed = read_managed_settings(
         |path| files.read_text(path),
         |directory| files.list_directory(directory),
@@ -1004,9 +997,9 @@ fn run_doctor_command(
             environment.messaging_socket.as_deref(),
             |socket| files.exists(socket),
         ),
-        settings_files,
+        settings_files: own.files,
         managed_settings: managed.files,
-        unreadable_settings: managed.unreadable,
+        unreadable_settings: [own.unreadable, managed.unreadable].concat(),
         claude_config_directory: environment.claude_config_directory(),
         project_directory: working_dir.to_path_buf(),
         runtime_inputs: environment.runtime_inputs(files.user_id()),
@@ -2766,18 +2759,24 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_doctor_stops_on_a_settings_file_that_exists_but_cannot_be_read() {
+    fn spec_3_12_doctor_reports_a_settings_file_that_exists_but_cannot_be_read_as_unverified() {
         let mut files = StandInFiles::default();
         files.texts.insert(
             PathBuf::from(USER_SETTINGS),
             Err(io::ErrorKind::PermissionDenied),
         );
         let (outcome, report) = doctor_output_with(&files);
-        assert!(matches!(
-            outcome,
-            Err(CommandError::SettingsUnreadable { ref path, .. }) if path == Path::new(USER_SETTINGS)
-        ));
-        assert_eq!(report, "");
+        assert!(!outcome.expect("doctor ran"));
+        for check in ["hook installed", "no refuse applies"] {
+            let line = report
+                .lines()
+                .find(|line| line.starts_with(&format!("UNVERIFIED {check}: ")))
+                .unwrap_or_else(|| panic!("{check} is not unverified: {report}"));
+            assert!(
+                line.ends_with(&format!("{USER_SETTINGS} (the file cannot be read)")),
+                "{report}"
+            );
+        }
     }
 
     #[test]

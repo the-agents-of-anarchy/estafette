@@ -494,3 +494,36 @@ fn claude_code_plugin_7_a_bare_plugin_name_passes_by_the_hooks_file_under_the_pl
         passed_by_the_plugin(&hooks_file)
     );
 }
+
+#[test]
+fn claude_code_plugin_7_settings_that_cannot_be_read_leave_the_hook_check_unverified() {
+    let session = Session::new().unwrap();
+    let settings = session.config().join("settings.json");
+    fs::create_dir_all(&settings).unwrap();
+
+    assert_eq!(
+        session.hook_line().unwrap(),
+        unverified_the_hook_check(&format!("{} (the file cannot be read)", settings.display()))
+    );
+}
+
+#[test]
+fn claude_code_plugin_7_settings_that_cannot_be_read_do_not_hide_a_hook_or_a_plugin_that_passes() {
+    let session = Session::new().unwrap();
+    session.enable_for_the_user().unwrap();
+    session
+        .install_for_the_user_with_hooks(SHIPPED_PLUGIN_HOOKS)
+        .unwrap();
+    fs::create_dir_all(session.project().join(".claude/settings.local.json")).unwrap();
+
+    assert_eq!(
+        session.hook_line().unwrap(),
+        passed_by_the_plugin(&session.cached_plugin().join("hooks/hooks.json"))
+    );
+    Session::write(
+        &session.project().join(".claude/settings.json"),
+        include_str!("../hooks/session-start.json"),
+    )
+    .unwrap();
+    assert_eq!(session.hook_line().unwrap(), format!("ok    {HOOK_CHECK}"));
+}
