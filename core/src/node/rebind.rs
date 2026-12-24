@@ -2083,18 +2083,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn members_without_a_host_4_a_rebind_ends_the_hold_so_a_later_one_is_recorded_as_its_own() {
-        let mut rebinding =
-            Rebinding::new(Instant::now(), Arc::new(|_relay| Box::pin(async { false })));
-        rebinding.held_back(Instant::now());
-        assert!(rebinding.is_holding_back());
-
-        rebinding.rebound(Instant::now());
-
-        assert!(!rebinding.is_holding_back());
-    }
-
     #[tokio::test]
     async fn observability_decision_9_a_stopping_member_records_its_counters_at_the_stop() {
         let scratch = Scratch::new("state-stop").await;
@@ -3354,6 +3342,54 @@ mod tests {
                 REBIND_HELD,
                 vec![("member_neighbors", serde_json::Value::from(2))]
             )]
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_4_a_rebind_ends_the_hold_so_a_later_one_is_recorded_as_its_own()
+    {
+        let scratch = Scratch::new("no-host-again").await;
+        let (mut first, second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+        first.holds_its_rebind_back().await;
+        closed_within_the_documented_latency(second.member.endpoint.close()).await;
+        let until_the_rebind = first.rebinds_deaf().await;
+        recorded_until(
+            &mut first.events,
+            STATE_COUNTERS,
+            |fields| was_taken_at(fields, REBOUND_MOMENT),
+            SNAPSHOT_AT_THE_REBIND_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        let fresh_endpoint = first.member.node.client.endpoint().unwrap();
+        let _new_neighbor =
+            Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &fresh_endpoint).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_UP, WITNESS_SEED).await;
+        status_within(
+            &first.member,
+            WITNESS_SEED,
+            "new neighbor listed online",
+            |status| status == Status::Online,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+
+        first.clock.move_forward(SPEC_REBIND_INTERVAL);
+        first
+            .waits_for("the next look at the later hold", SPEC_LOOK_INTERVAL)
+            .await;
+
+        assert!(
+            holds_a_rebind_held(&until_the_rebind),
+            "{until_the_rebind:?}"
+        );
+        let after_the_rebind = first.events_recorded();
+        assert!(
+            holds_a_rebind_held(&after_the_rebind),
+            "{after_the_rebind:?}"
         );
         drop(scratch);
     }
