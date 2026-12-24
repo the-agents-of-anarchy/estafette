@@ -60,8 +60,11 @@ const NODE_RUNS_WITHIN: Duration = Duration::from_secs(10);
 const COMMAND_LABEL: &str = "the command";
 /// A process id above the largest any system hands out, so no process table holds it.
 const PROCESS_ID_NOBODY_HAS: u32 = 4_000_000_000;
-/// The directory of a `PATH` under which no program is found, `ps` among them.
-const NO_PROGRAMS_DIRECTORY: &str = "no-programs";
+/// A `ps` that ran and could not answer, its exit status neither "found" nor "absent".
+const PS_THAT_ENDS_BADLY: &str = "#!/bin/sh\nexit 2\n";
+const EXECUTABLE_MODE: u32 = 0o755;
+const NOT_EXECUTABLE_MODE: u32 = 0o644;
+const UNSEARCHABLE_MODE: u32 = 0o000;
 /// A shell that waits for one line of its input, then becomes the program its arguments name, under the same process id.
 const RUN_AFTER_ONE_LINE: &str = "read -r go; exec \"$0\" \"$@\"";
 const FAILURE_CODE: i32 = 1;
@@ -616,27 +619,63 @@ fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3
     assert_eq!(ended.map(|status| status.code()), Some(Some(0)));
 }
 
+/// A directory of the scratch root holding a `ps` of the script and the mode.
+fn directory_holding_ps(root: &Path, name: &str, script: &str, mode: u32) -> io::Result<PathBuf> {
+    let directory = root.join(name);
+    std::fs::create_dir(&directory)?;
+    std::fs::write(directory.join("ps"), script)?;
+    std::fs::set_permissions(directory.join("ps"), Permissions::from_mode(mode))?;
+    Ok(directory)
+}
+
 #[test]
-fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_no_program_lists_processes() {
+fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_the_process_table_does_not_tell() {
     let scratch = ScratchRemovedOnDrop {
         path: short_scratch_root("mcp_no_ps").unwrap(),
     };
     let root = scratch.path.as_path();
     assert_eq!(create_network(root).unwrap().status.code(), Some(0));
+    let empty = root.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let unsearchable = root.join("unsearchable");
+    std::fs::create_dir(&unsearchable).unwrap();
+    let plain_file = root.join("plain-file");
+    std::fs::write(&plain_file, "").unwrap();
+    let not_runnable = directory_holding_ps(root, "not-runnable", "", NOT_EXECUTABLE_MODE).unwrap();
+    let ends_badly =
+        directory_holding_ps(root, "ends-badly", PS_THAT_ENDS_BADLY, EXECUTABLE_MODE).unwrap();
     let left_behind = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap();
-    drop(UnixListener::bind(&left_behind).unwrap());
-    let no_programs = root.join(NO_PROGRAMS_DIRECTORY);
-    std::fs::create_dir(&no_programs).unwrap();
+    std::fs::set_permissions(&unsearchable, Permissions::from_mode(UNSEARCHABLE_MODE)).unwrap();
 
-    let served = binary(root)
-        .env("PATH", &no_programs)
-        .args(["mcp", NETWORK, NO_DEBUG])
-        .stdin(Stdio::null())
-        .output_within(COMMAND_ENDS_WITHIN)
-        .unwrap();
+    let starts = [
+        vec![&empty],
+        vec![&unsearchable, &empty],
+        vec![&empty, &plain_file],
+        vec![&not_runnable],
+        vec![&ends_badly],
+    ]
+    .map(|path| {
+        drop(UnixListener::bind(&left_behind).unwrap());
+        let served = binary(root)
+            .env("PATH", std::env::join_paths(&path).unwrap())
+            .args(["mcp", NETWORK, NO_DEBUG])
+            .stdin(Stdio::null())
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        let removed = !left_behind.exists();
+        drop(std::fs::remove_file(&left_behind));
+        (path, served, removed)
+    });
 
-    assert_eq!(served.status.code(), Some(0), "{served:?}");
-    assert!(!left_behind.exists());
+    std::fs::set_permissions(
+        &unsearchable,
+        Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
+    )
+    .unwrap();
+    for (path, served, removed) in starts {
+        assert_eq!(served.status.code(), Some(0), "{path:?}: {served:?}");
+        assert!(removed, "{path:?}: the dead socket stands");
+    }
 }
 
 #[test]
