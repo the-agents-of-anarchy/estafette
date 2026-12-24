@@ -364,7 +364,9 @@ impl Server {
         public: Vec<u8>,
     ) -> Result<Node, InitRefusal> {
         let network = Network::new(self.served.config.clone(), self.served.config_path.clone())
-            .map_err(ClaimFailure::NetworkRefused)?;
+            .map_err(|refused| {
+                ClaimFailure::NetworkRefused(self.served.network.clone(), refused)
+            })?;
         let endpoint = (self.effects.bind_endpoint)(
             lock.secret_key().clone(),
             *network.keys().gate_key(),
@@ -372,7 +374,7 @@ impl Server {
             Arc::clone(&self.effects.node.monotonic),
         )
         .await
-        .map_err(ClaimFailure::EndpointUnbound)?;
+        .map_err(|unbound| ClaimFailure::EndpointUnbound(self.served.network.clone(), unbound))?;
         let identity = Identity {
             card_key: lock.secret_key().clone(),
             requested_handle,
@@ -380,7 +382,12 @@ impl Server {
         };
         Node::start(endpoint, identity, network, self.effects.node.clone())
             .await
-            .map_err(|not_started| InitRefusal::Failed(ClaimFailure::NodeNotStarted(not_started)))
+            .map_err(|not_started| {
+                InitRefusal::Failed(ClaimFailure::NodeNotStarted(
+                    self.served.network.clone(),
+                    not_started,
+                ))
+            })
     }
 
     /// Writes the failure to the run record and returns the error code the tool answers with.
@@ -2563,7 +2570,13 @@ mod tests {
 
         let refused = client.envelope("init", json!({ "card": "amy-card" })).await;
 
-        assert_eq!(refused["error"]["code"], "unreachable");
+        assert_eq!(
+            refused["error"],
+            json!({
+                "code": "unreachable",
+                "message": "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why."
+            })
+        );
         assert_eq!(refused["you"], unclaimed());
         let records = records.lock().unwrap().clone();
         assert_eq!(records.len(), 1, "{records:?}");
@@ -3117,7 +3130,13 @@ mod tests {
 
         let answer = client.envelope("init", json!({ "card": "amy-card" })).await;
 
-        assert_eq!(answer["error"]["code"], "unreachable", "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!({
+                "code": "unreachable",
+                "message": "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why."
+            })
+        );
         assert_eq!(
             recorded_so_far(&mut received),
             vec![(

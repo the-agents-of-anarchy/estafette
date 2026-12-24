@@ -169,20 +169,22 @@ pub enum ClaimFailure {
     /// The sidecar lock task ended without a result.
     LockTaskFailed(JoinError),
     /// The network configuration was refused.
-    NetworkRefused(NodeError),
+    NetworkRefused(Handle, NodeError),
     /// The endpoint was not bound.
-    EndpointUnbound(BindError),
+    EndpointUnbound(Handle, BindError),
     /// The node did not start.
-    NodeNotStarted(NodeError),
+    NodeNotStarted(Handle, NodeError),
 }
 
 impl AnsweredFailure for ClaimFailure {
     fn answered_code(&self) -> ErrorCode {
         match self {
             Self::LockTaskFailed(_) => ErrorCode::SidecarInvalid,
-            Self::NetworkRefused(_) | Self::EndpointUnbound(_) | Self::NodeNotStarted(_) => {
-                ErrorCode::Unreachable
-            }
+            Self::NetworkRefused(network, _)
+            | Self::EndpointUnbound(network, _)
+            | Self::NodeNotStarted(network, _) => ErrorCode::NetworkUnopened {
+                network: network.clone(),
+            },
         }
     }
 }
@@ -221,13 +223,13 @@ impl AreaEvent for ProcessEvent {
             Self::ClaimFailed(ClaimFailure::LockTaskFailed(_)) => {
                 ProcessEventName::ClaimLockTaskFailed
             }
-            Self::ClaimFailed(ClaimFailure::NetworkRefused(_)) => {
+            Self::ClaimFailed(ClaimFailure::NetworkRefused(..)) => {
                 ProcessEventName::ClaimNetworkRefused
             }
-            Self::ClaimFailed(ClaimFailure::EndpointUnbound(_)) => {
+            Self::ClaimFailed(ClaimFailure::EndpointUnbound(..)) => {
                 ProcessEventName::ClaimEndpointUnbound
             }
-            Self::ClaimFailed(ClaimFailure::NodeNotStarted(_)) => {
+            Self::ClaimFailed(ClaimFailure::NodeNotStarted(..)) => {
                 ProcessEventName::ClaimNodeNotStarted
             }
             Self::TraceNotDrained { .. } => ProcessEventName::TraceNotDrained,
@@ -275,10 +277,11 @@ impl AreaEvent for ProcessEvent {
                         "init answered {}: the sidecar lock task did not finish: {source}",
                         code.code()
                     ),
-                    ClaimFailure::NetworkRefused(source) | ClaimFailure::NodeNotStarted(source) => {
+                    ClaimFailure::NetworkRefused(_, source)
+                    | ClaimFailure::NodeNotStarted(_, source) => {
                         format!("init answered {}: {source}", code.code())
                     }
-                    ClaimFailure::EndpointUnbound(source) => format!(
+                    ClaimFailure::EndpointUnbound(_, source) => format!(
                         "init answered {}: the endpoint was not bound: {source}",
                         code.code()
                     ),
@@ -379,6 +382,7 @@ mod tests {
     #[tokio::test]
     async fn observability_decision_8_an_unbound_endpoint_renders_the_init_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::EndpointUnbound(
+            "acme".parse().unwrap(),
             bind_failure_on_a_taken_socket().await,
         ))
         .into();

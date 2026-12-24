@@ -56,6 +56,7 @@ pub enum ErrorCode {
     UnknownHandle,
     AmbiguousHandle { candidates: Vec<String> },
     Unreachable,
+    NetworkUnopened { network: Handle },
     Timeout,
     Refused,
     TooLarge,
@@ -97,7 +98,7 @@ impl ErrorCode {
             Self::SidecarInvalid => "sidecar_invalid",
             Self::UnknownHandle => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
-            Self::Unreachable => "unreachable",
+            Self::Unreachable | Self::NetworkUnopened { .. } => "unreachable",
             Self::Timeout => "timeout",
             Self::Refused => "refused",
             Self::TooLarge => "too_large",
@@ -130,6 +131,11 @@ impl ErrorCode {
             Self::Unreachable => Cow::Borrowed(
                 "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.",
             ),
+            Self::NetworkUnopened { network } => Cow::Owned(format!(
+                "Could not open this machine's connection to the network {}. Run `estafette doctor {}` in a shell to see why.",
+                network.as_str(),
+                network.as_str()
+            )),
             Self::Timeout => Cow::Borrowed(
                 "The member did not acknowledge in time. It may or may not have the message.",
             ),
@@ -322,6 +328,13 @@ mod tests {
                 ErrorCode::Unreachable,
                 "unreachable",
                 "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.",
+            ),
+            (
+                ErrorCode::NetworkUnopened {
+                    network: "acme".parse().unwrap(),
+                },
+                "unreachable",
+                "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why.",
             ),
             (
                 ErrorCode::Timeout,
