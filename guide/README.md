@@ -225,7 +225,7 @@ sudo systemctl daemon-reload &&
 sudo systemctl enable --now estafette-host
 ```
 
-`run-infrastructure` takes `--behind-proxy 8080` too.
+Behind a proxy, write `127.0.0.1` for the address and add `--behind-proxy 8080`.
 
 **5. Laptop: ask whether it serves**, with `curl https://relay.example.com/healthz`.
 
