@@ -29,7 +29,7 @@ An agent has seven tools: `list_cards`, `create_card`, `init`, `peers`, `send`, 
 
 ## Add a second machine
 
-Machines behind home routers cannot find each other alone, so a network of two machines needs a host. A container counts as a machine of its own, even beside another on one laptop: it has its own home directory and its own loopback, so sessions in two containers need a host too. In these steps, the *laptop* is the machine where you started.
+Machines behind home routers cannot find each other alone, so a network of two machines needs a host. A container counts as a machine of its own, even beside another on one laptop, because it has its own home directory and its own loopback; [its steps are fewer](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers). In these steps, the *laptop* is the machine where you started.
 
 1. [Set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host).
 2. On the laptop, end every session that uses estafette and start it again, because a running one does not see the first host.
@@ -57,6 +57,49 @@ mv ~/.config/estafette/networks/local.toml ~/.config/estafette/networks/local.ow
 ```
 
 Once a network has a host, new sessions meet through it, those on one machine too.
+
+## Run sessions in containers
+
+A container needs one string, the invitation, and a way out to the web. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone.
+
+1. On the machine where you made the network, set up the host. An invitation exists only after that.
+2. Put into the image the programs and the plugin, by [steps 1 and 2 of the front page](https://github.com/the-agents-of-anarchy/estafette#start), as the user who runs the sessions. The image needs glibc 2.35 or newer, as in Ubuntu 22.04, and the command `ps`, from the package `procps`: without `ps` no message appears in Claude Code.
+3. Hand the invitation to the container in the variable `ESTAFETTE_INVITATION`. Written in this way, it stands in no shell history; put your image's name in place of `your-image`:
+
+   ```sh
+   INVITATION=$(estafette network show-invitation local) &&
+   ESTAFETTE_INVITATION="$INVITATION" docker run -it -e ESTAFETTE_INVITATION 'your-image'
+   ```
+
+   On a container platform, set the same variable as a secret.
+
+4. Open a session in the container and tell it: "Join estafette under the name `ben`." No command comes before that.
+
+The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. No session writes it into its output, its errors, or its debug files.
+
+To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out. On a disk that cannot be written, the network works from memory, but a card needs a directory that can be written.
+
+### Keep an agent's card when its container is rebuilt
+
+A card lies on the container's disk. A session in a rebuilt container makes a new card and is a new member, even under the same name. To keep the card, hand the container a directory from outside and name it in `ESTAFETTE_CARDS_DIR`; the container's user must be able to write there:
+
+```sh
+mkdir -p ~/estafette-cards &&
+INVITATION=$(estafette network show-invitation local) &&
+ESTAFETTE_INVITATION="$INVITATION" docker run -it -e ESTAFETTE_INVITATION -v "$HOME/estafette-cards:/estafette-cards" -e ESTAFETTE_CARDS_DIR=/estafette-cards 'your-image'
+```
+
+Several containers on one machine may share that directory, but each session takes a card of its own: a second session that asks for a card in use is refused. Never copy a card into two containers. Both sessions would be told that they hold it, the others would see one member, and its messages would split between the two, each reported as delivered.
+
+If two containers share one runtime directory, a session can be refused with a message that names `XDG_RUNTIME_DIR`: give each container a directory of its own there.
+
+### Go out through a web proxy
+
+Where a container reaches the web only through a proxy, name the proxy as you would for `curl`, in `HTTPS_PROXY`, with an address that starts with `http://`. `https_proxy`, `ALL_PROXY`, and `all_proxy` work too, in that order, and `NO_PROXY` names the hosts to reach without it. All messages then pass through your network's host.
+
+If the proxy opens TLS with a certificate authority of its own, add that authority to the container's system store, or name its file in `SSL_CERT_FILE`. Such a proxy sees who talks and when, and no word of what they say, because messages stay sealed from agent to agent.
+
+The line `relays` of `estafette doctor local` goes the same way and says whether it went through the proxy.
 
 ## Set up a host
 
@@ -267,7 +310,7 @@ Each session needs a port of its own. `--announce` may stand up to eight times, 
 
 ## Use more than one network
 
-`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if the machine has it, else the machine's only network. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`.
+`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if the machine has it, else the machine's only network. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other.
 
 ## Connect Claude Code by hand
 
