@@ -12,14 +12,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use estafette::cli::cards::{self, CardCommand, CardCommandError, RegistryArgs};
+use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
 #[cfg(feature = "relay")]
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
 };
-use estafette::cli::network::{self, NetworkCommand, NetworkCommandError};
+use estafette::cli::network::{self, NetworkCommand, NetworkCommandError, NetworkToServeError};
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
@@ -36,6 +36,7 @@ use estafette::event::{
     CLOCK_BEFORE_UNIX_EPOCH, Event, ExitStatus, InboxEvent, PanicLocation, ProcessEvent, RunRecord,
     TransportEvent, write_run_record,
 };
+use estafette::handle::Handle;
 use estafette::inbox::socket::{InboxSocket, InboxSocketError, OperatingSystemProcessTable};
 use estafette::mcp::{self, ServedNetwork, ServerEffects};
 use estafette::net::direct::HeldConnections;
@@ -121,8 +122,10 @@ enum Command {
     /// Serve the six MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
     #[command(name = MCP_COMMAND)]
     Mcp {
+        /// The network to serve, which must exist; without a name, the network `local` where this machine has it, else its only network, else a new network `local`, and a machine with several others needs the name
+        network: Option<Handle>,
         #[command(flatten)]
-        registry: RegistryArgs,
+        cards_directory: CardsDirectoryArg,
         #[command(flatten)]
         placement: PlacementArgs,
         #[command(flatten)]
@@ -146,6 +149,7 @@ enum CommandLineFailure {
     ClockBeforeUnixEpoch,
     Cards(CardCommandError),
     Network(NetworkCommandError),
+    NetworkToServe(NetworkToServeError),
     NetworkConfig(ConfigError),
     NetworkRefused(NodeError),
     Runtime(io::Error),
@@ -171,6 +175,7 @@ impl fmt::Display for CommandLineFailure {
             Self::ClockBeforeUnixEpoch => formatter.write_str(CLOCK_BEFORE_UNIX_EPOCH),
             Self::Cards(source) => write!(formatter, "{source}"),
             Self::Network(source) => write!(formatter, "{source}"),
+            Self::NetworkToServe(source) => write!(formatter, "{source}"),
             Self::NetworkConfig(source) => write!(formatter, "{source}"),
             Self::NetworkRefused(source) => write!(formatter, "{source}"),
             Self::Runtime(source) => write!(formatter, "cannot start the async runtime: {source}"),
@@ -194,6 +199,33 @@ impl fmt::Display for CommandLineFailure {
 }
 
 impl std::error::Error for CommandLineFailure {}
+
+impl CommandLineFailure {
+    /// How a process ends that this failure stopped: as a usage error when the command line lacks a name it needs.
+    const fn exit_status(&self) -> ExitStatus {
+        match self {
+            Self::NetworkToServe(NetworkToServeError::NameNeeded { .. }) => ExitStatus::UsageError,
+            #[cfg(feature = "relay")]
+            Self::Infrastructure(_) => ExitStatus::Failure,
+            Self::NetworkToServe(NetworkToServeError::Failed(_))
+            | Self::Directories(_)
+            | Self::ProcessUser(_)
+            | Self::ClockBeforeUnixEpoch
+            | Self::Cards(_)
+            | Self::Network(_)
+            | Self::NetworkConfig(_)
+            | Self::NetworkRefused(_)
+            | Self::Runtime(_)
+            | Self::InboxSocket(_)
+            | Self::Observer(_)
+            | Self::SignalNotHeard { .. }
+            | Self::Doctor(_)
+            | Self::RelayTrust(_)
+            | Self::Trace(_)
+            | Self::IrohLines(_) => ExitStatus::Failure,
+        }
+    }
+}
 
 /// Runs the command the command line names and ends the process with its exit status.
 fn main() -> ExitCode {
@@ -278,18 +310,19 @@ fn run_command(
             },
         ),
         Command::Mcp {
-            registry,
+            network,
+            cards_directory,
             placement,
             debug,
         } => run_traced(
             MCP_COMMAND,
             debug.tracing(),
             &environment,
-            CardsDirectoryOverride::Offered(registry.cards_directory.cards_dir.clone()),
+            CardsDirectoryOverride::Offered(cards_directory.cards_dir),
             io::stderr(),
             setup,
             |directories, process| {
-                serve_mcp(registry, placement.into(), directories, process, filesystem)
+                serve_mcp(network, placement.into(), directories, process, filesystem)
             },
         ),
         Command::Doctor { arguments, debug } => run_traced(
@@ -607,26 +640,35 @@ async fn bound_in_trace(
     Ok(endpoint)
 }
 
-/// Says how the process ends after a command: the status it reached, or failure after recording the failure's message.
+/// Says how the process ends after a command: the status it reached, or the failure's own after recording the failure's message.
 fn exit_status_after(
     outcome: Result<ExitStatus, CommandLineFailure>,
     record: &dyn Fn(Event),
 ) -> ExitStatus {
     outcome.unwrap_or_else(|failure| {
+        let status = failure.exit_status();
         record(ProcessEvent::CommandFailed(Box::new(failure)).into());
-        ExitStatus::Failure
+        status
     })
 }
 
-/// Serves the MCP tools of the network until the session ends, its endpoint bound where the placement says, building every side effect the server runs on.
+/// Serves the MCP tools of the network named, or of the one a session that names none serves, until the session ends, its endpoint bound where the placement says, building every side effect the server runs on.
 fn serve_mcp(
-    registry: RegistryArgs,
+    named: Option<Handle>,
     placement: EndpointPlacement,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    let config_path = directories.network_config_file(&registry.network);
+    let network = network::network_to_serve(
+        named,
+        &directories,
+        &filesystem,
+        fill_with_secure_random_bytes,
+        process.record.as_ref(),
+    )
+    .map_err(CommandLineFailure::NetworkToServe)?;
+    let config_path = directories.network_config_file(&network);
     let config = NetworkConfig::load(&config_path).map_err(CommandLineFailure::NetworkConfig)?;
     Network::new(config.clone(), config_path.clone())
         .map_err(CommandLineFailure::NetworkRefused)?;
@@ -649,7 +691,7 @@ fn serve_mcp(
         let signals = forward_shutdown_signals()?;
         let served = ServedNetwork {
             directories,
-            network: registry.network,
+            network,
             config,
             config_path,
         };
