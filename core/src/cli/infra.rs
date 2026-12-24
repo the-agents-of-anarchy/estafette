@@ -65,7 +65,14 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
-const BEHIND_PROXY_LONG_HELP: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay.";
+const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
+
+/// The long help of `--behind-proxy`: what the host then does, and what the proxy must do.
+fn behind_proxy_long_help() -> String {
+    format!(
+        "{BEHIND_PROXY_SUMMARY}.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay."
+    )
+}
 
 /// The long help of the run command.
 fn run_long_about() -> String {
@@ -114,8 +121,7 @@ pub enum InfrastructureCommand {
         /// The domain name of the relay, whose Let's Encrypt certificate it obtains, unless --behind-proxy is given, and whose URL https://<domain>/ it announces
         #[arg(value_parser = parse_relay_domain)]
         domain: RelayDomain,
-        /// Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate
-        #[arg(long, value_name = "PORT", long_help = BEHIND_PROXY_LONG_HELP, value_parser = clap::value_parser!(u16).range(1..).try_map(NonZeroU16::try_from))]
+        #[arg(long, value_name = "PORT", help = BEHIND_PROXY_SUMMARY, long_help = behind_proxy_long_help(), value_parser = clap::value_parser!(u16).range(1..).try_map(NonZeroU16::try_from))]
         behind_proxy: Option<NonZeroU16>,
         #[command(flatten)]
         debug: DebugArgs,
