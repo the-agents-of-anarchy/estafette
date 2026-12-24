@@ -24,7 +24,7 @@ use crate::crypto::{
     verify_host_certificate,
 };
 use crate::dirs::Directories;
-use crate::event::{ProcessEvent, write_run_record};
+use crate::event::{KEEPING_A_SETUP_LINE, ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
@@ -73,14 +73,14 @@ pub fn refusal_of_a_setup_line_argument() -> String {
 /// The long help of the run-prepared-host command.
 fn run_prepared_host_long_about() -> String {
     format!(
-        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and belongs in {HOST_SETUP_VARIABLE} on this machine alone.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, writing nothing."
+        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} on the machine that runs the host; {KEEPING_A_SETUP_LINE}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, writing nothing."
     )
 }
 
 /// The long help of the prepare-host command.
 pub(super) fn prepare_host_long_about() -> String {
     format!(
-        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file.\nProduces: the configuration file rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Set it as {HOST_SETUP_VARIABLE} on the machine that is to run `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, and keep it nowhere else.\nRefuses: a network with no configuration file here; a network with no owner key file on this machine; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}."
+        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file.\nProduces: the configuration file rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, as {HOST_SETUP_VARIABLE}, and {KEEPING_A_SETUP_LINE}.\nRefuses: a network with no configuration file here; a network with no owner key file on this machine; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}."
     )
 }
 
