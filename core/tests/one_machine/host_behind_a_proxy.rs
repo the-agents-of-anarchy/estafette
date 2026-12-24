@@ -1,0 +1,343 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::ops::Range;
+use std::process::{Command, ExitStatus};
+use std::sync::mpsc::Receiver;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
+use estafette::dirs::TraceDirectory;
+
+use crate::local_network::{LocalNetwork, NETWORK};
+use crate::member::{LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate};
+use crate::member_events::MemberEvents;
+use crate::payload_placeholders::wall_clock_reading;
+use crate::scratch_machine::KeptFilesPolicy;
+use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::owned_process::OwnedProcess;
+use crate::time_passing::wait_for_time_to_pass;
+
+/// The option of `run-infrastructure` that has a proxy hold the certificate, before the TCP port the relay takes for it.
+const BEHIND_PROXY_OPTION: &str = "--behind-proxy";
+/// The domain of every host here, which no resolver answers, so no proxy ever answers either.
+const DOMAIN_LEADING_NOWHERE: &str = "relay.estafette.invalid";
+/// The path the relay says it is healthy at.
+const HEALTH_PATH: &str = "/healthz";
+/// The path a member measures the relay's latency at.
+const LATENCY_PROBE_PATH: &str = "/ping";
+/// The path iroh always connects to a relay at.
+const RELAY_PATH: &str = "/relay";
+/// The exit code of a command that failed (spec 3.13).
+const FAILURE_EXIT_CODE: i32 = 1;
+/// How long a host may take to print its address line: chosen, not measured, far above a start.
+const ADDRESS_LINE_WITHIN: Duration = Duration::from_secs(30);
+/// How long a host may take from its address line to its relay's answer, and an answer to a request: chosen, not measured, far above a start.
+const RELAY_ANSWERS_WITHIN: Duration = Duration::from_secs(30);
+/// How long a host may take from its relay's first answer to its own endpoint's socket: chosen, not measured, far above a bind.
+const ENDPOINT_BOUND_WITHIN: Duration = Duration::from_secs(30);
+/// The UDP port a host that holds its own certificate serves QUIC address discovery on (spec 3.14).
+const SPEC_QUIC_ADDRESS_DISCOVERY_PORT: u16 = 7842;
+/// How long a host may take to end once it is told to stop: chosen, not measured, far above its two shutdown bounds of 5000 ms.
+const HOST_ENDS_WITHIN: Duration = Duration::from_secs(30);
+/// How long a host serves with no proxy answering at its domain before a test calls it unended: one interval of its counters snapshots (spec/observability.md decision 9).
+const SERVED_WITHOUT_A_PROXY: Duration = Duration::from_secs(60);
+/// The lowest port a test gives a host.
+const LOWEST_PORT_GIVEN: u16 = 20_000;
+/// The lowest port a system hands to an outgoing connection: Linux from here, macOS from 49152.
+const FIRST_PORT_OF_OUTGOING_CONNECTIONS: u16 = 32_768;
+/// How many ports the first ports of test processes are spread over.
+const FIRST_PORTS_SPREAD_OVER: u32 = 10_000;
+/// How a failing test names the host's process.
+const HOST_LABEL: &str = "host";
+/// The status line of a request the relay answers.
+const HTTP_OK: &str = "HTTP/1.1 200 OK\r\n";
+/// The status line of a request the relay takes over as a WebSocket.
+const HTTP_SWITCHING_PROTOCOLS: &str = "HTTP/1.1 101 Switching Protocols\r\n";
+/// The headers a member's iroh asks the relay for a WebSocket with, its key the sample of RFC 6455.
+const RELAY_UPGRADE_HEADERS: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n";
+
+/// A machine whose host the network's owner certified, with the address line that host prints without the option.
+struct CertifiedHost {
+    network: LocalNetwork,
+    address_line: String,
+}
+
+/// A certified host running behind a proxy, with the lines it prints.
+struct RunningHost {
+    process: OwnedProcess,
+    printed: Receiver<(Instant, String)>,
+}
+
+impl CertifiedHost {
+    /// Runs the host once without the option to its missing certificate, then certifies the address line it printed by the binary's own command.
+    #[track_caller]
+    fn on_a_fresh_machine(test_tag: &str) -> Self {
+        let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
+        let machine = network.machine();
+        let uncertified = machine
+            .command()
+            .args(host_arguments(LOOPBACK))
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert_eq!(
+            uncertified.status.code(),
+            Some(FAILURE_EXIT_CODE),
+            "{uncertified:?}"
+        );
+        let address_line = String::from_utf8(uncertified.stdout).unwrap();
+        let certificate = machine.run(&["network", "certify", NETWORK, address_line.trim_end()]);
+        let certificate_file = machine
+            .directories()
+            .infrastructure_certificate_file(&NETWORK.parse().unwrap());
+        fs::write(certificate_file, certificate).unwrap();
+        Self {
+            network,
+            address_line,
+        }
+    }
+
+    /// The events this host records in its machine's trace directory.
+    fn events(&self) -> MemberEvents {
+        let command = self.network.machine().command();
+        let traces = TraceDirectory::resolve(&|name: &str| {
+            command
+                .get_envs()
+                .find(|(variable, _)| *variable == name)
+                .and_then(|(_, value)| value.map(ToOwned::to_owned))
+        })
+        .unwrap();
+        MemberEvents::new(HOST_LABEL, &traces.path())
+    }
+
+    /// The command that runs this host behind a proxy, its relay on the port of the bind address.
+    fn command_behind_a_proxy(&self, bind_address: IpAddr, port: u16) -> Command {
+        let mut command = self.network.machine().command();
+        command
+            .args(host_arguments(bind_address))
+            .args([BEHIND_PROXY_OPTION, &port.to_string()]);
+        command
+    }
+
+    /// Starts this host behind a proxy and waits for the line it prints at its start.
+    #[track_caller]
+    fn started_behind_a_proxy(&self, bind_address: IpAddr, port: u16) -> RunningHost {
+        let (process, printed) = self.network.machine().start_printing_lines(
+            &mut self.command_behind_a_proxy(bind_address, port),
+            HOST_LABEL,
+            ADDRESS_LINE_WITHIN,
+        );
+        RunningHost { process, printed }
+    }
+}
+
+impl RunningHost {
+    /// The IPv4 UDP ports the host holds once its own endpoint is bound, the last socket its start opens.
+    #[track_caller]
+    fn udp_ports_once_its_endpoint_is_bound(&self) -> Vec<u16> {
+        let asked = Instant::now();
+        loop {
+            let held = ipv4_udp_ports_of(self.process.child().id());
+            if !held.is_empty() {
+                return held;
+            }
+            assert!(
+                asked.elapsed() < ENDPOINT_BOUND_WITHIN,
+                "no UDP socket of the host's endpoint within {ENDPOINT_BOUND_WITHIN:?}"
+            );
+        }
+    }
+
+    /// Tells the host to stop and returns its exit.
+    #[track_caller]
+    fn stopped(&mut self) -> ExitStatus {
+        terminate(self.process.child().id());
+        self.process.exit_within(HOST_ENDS_WITHIN)
+    }
+
+    /// Every address and port the host listens on over TCP, as the open files command names them.
+    fn tcp_listeners(&self) -> Vec<String> {
+        let listing = Command::new(OPEN_FILES_COMMAND)
+            .args(["-nP", "-a", "-p", &self.process.child().id().to_string()])
+            .args(["-iTCP", "-sTCP:LISTEN", "-Fn"])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        String::from_utf8(listing.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|field| field.strip_prefix(LSOF_NAME_FIELD))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// The arguments that run the network's host on the bind address under the domain that leads nowhere.
+fn host_arguments(bind_address: IpAddr) -> [String; 4] {
+    [
+        RUN_INFRASTRUCTURE_COMMAND.to_owned(),
+        NETWORK.to_owned(),
+        bind_address.to_string(),
+        DOMAIN_LEADING_NOWHERE.to_owned(),
+    ]
+}
+
+/// The ports still to be given to a host by this test process, from one its process id picks, so two test processes seldom ask for the same.
+static PORTS_TO_GIVE: LazyLock<Mutex<Range<u16>>> = LazyLock::new(|| {
+    let offset = u16::try_from(std::process::id() % FIRST_PORTS_SPREAD_OVER).unwrap();
+    Mutex::new(LOWEST_PORT_GIVEN.saturating_add(offset)..FIRST_PORT_OF_OUTGOING_CONNECTIONS)
+});
+
+/// A TCP port nothing listens on, given to no other test of this process and to no outgoing connection by the system.
+#[track_caller]
+fn free_tcp_port() -> u16 {
+    PORTS_TO_GIVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .find(|port| TcpListener::bind((LOOPBACK, *port)).is_ok())
+        .expect("a port left to give a host")
+}
+
+/// The connection the relay takes at the port once it listens, failing naming the port and the bound when it does not listen by then.
+#[track_caller]
+fn connected_to_the_relay_at(port: u16) -> TcpStream {
+    let relay = SocketAddr::new(LOOPBACK, port);
+    let asked = Instant::now();
+    loop {
+        match TcpStream::connect_timeout(&relay, RELAY_ANSWERS_WITHIN) {
+            Ok(connection) => return connection,
+            Err(refused) => assert!(
+                asked.elapsed() < RELAY_ANSWERS_WITHIN,
+                "no relay listening at {relay} within {RELAY_ANSWERS_WITHIN:?}: {refused}"
+            ),
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// The status line the relay at the port answers a plain HTTP request for the path with, the headers given added to it.
+#[track_caller]
+fn status_line_of(port: u16, path: &str, headers: &str) -> String {
+    let mut connection = connected_to_the_relay_at(port);
+    connection
+        .set_read_timeout(Some(RELAY_ANSWERS_WITHIN))
+        .unwrap();
+    write!(
+        connection,
+        "GET {path} HTTP/1.1\r\nHost: {DOMAIN_LEADING_NOWHERE}\r\n{headers}\r\n"
+    )
+    .unwrap();
+    let mut status_line = String::new();
+    BufReader::new(connection)
+        .read_line(&mut status_line)
+        .unwrap_or_else(|failure| {
+            panic!("no answer to {path} within {RELAY_ANSWERS_WITHIN:?}: {failure}")
+        });
+    status_line
+}
+
+#[test]
+fn host_behind_a_proxy_decision_1_a_proxy_reaches_the_relay_over_plain_http_at_the_chosen_port() {
+    let host = CertifiedHost::on_a_fresh_machine("p1");
+    let port = free_tcp_port();
+
+    let _running = host.started_behind_a_proxy(LOOPBACK, port);
+
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    assert_eq!(status_line_of(port, LATENCY_PROBE_PATH, ""), HTTP_OK);
+}
+
+#[test]
+fn host_behind_a_proxy_decision_7_a_websocket_upgrade_the_proxy_passes_to_relay_is_taken() {
+    let host = CertifiedHost::on_a_fresh_machine("p2");
+    let port = free_tcp_port();
+
+    let _running = host.started_behind_a_proxy(LOOPBACK, port);
+
+    assert_eq!(
+        status_line_of(port, RELAY_PATH, RELAY_UPGRADE_HEADERS),
+        HTTP_SWITCHING_PROTOCOLS
+    );
+}
+
+#[test]
+fn host_behind_a_proxy_decisions_1_and_2_the_host_listens_on_the_chosen_tcp_port_alone_and_leaves_udp_7842_free()
+ {
+    let host = CertifiedHost::on_a_fresh_machine("p3");
+    let port = free_tcp_port();
+
+    let running = host.started_behind_a_proxy(LOOPBACK, port);
+    let udp_ports = running.udp_ports_once_its_endpoint_is_bound();
+
+    assert_eq!(running.tcp_listeners(), [format!("{LOOPBACK}:{port}")]);
+    assert!(
+        !udp_ports.contains(&SPEC_QUIC_ADDRESS_DISCOVERY_PORT),
+        "{udp_ports:?}"
+    );
+}
+
+#[test]
+fn host_behind_a_proxy_decision_2_a_host_that_ran_and_stopped_leaves_no_certificate_cache() {
+    let host = CertifiedHost::on_a_fresh_machine("p4");
+    let port = free_tcp_port();
+    let mut running = host.started_behind_a_proxy(LOOPBACK, port);
+    drop(connected_to_the_relay_at(port));
+
+    let exit = running.stopped();
+
+    assert!(exit.success(), "{exit}");
+    let certificate_cache = host
+        .network
+        .machine()
+        .directories()
+        .infrastructure_certificate_cache_directory(&NETWORK.parse().unwrap());
+    assert!(
+        !certificate_cache.exists(),
+        "{}",
+        certificate_cache.display()
+    );
+}
+
+#[test]
+fn host_behind_a_proxy_decision_3_a_host_prints_the_address_line_it_prints_without_the_option() {
+    let host = CertifiedHost::on_a_fresh_machine("p5");
+    let mut running = host.started_behind_a_proxy(LOOPBACK, free_tcp_port());
+
+    let exit = running.stopped();
+
+    assert!(exit.success(), "{exit}");
+    let printed: Vec<String> = running
+        .printed
+        .iter()
+        .map(|(_arrived, line)| format!("{line}\n"))
+        .collect();
+    assert_eq!(printed, [host.address_line]);
+}
+
+#[test]
+fn host_behind_a_proxy_decision_1_an_unspecified_bind_address_is_taken() {
+    let host = CertifiedHost::on_a_fresh_machine("p8");
+    let port = free_tcp_port();
+
+    let _running = host.started_behind_a_proxy(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
+
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+}
+
+#[test]
+fn host_behind_a_proxy_decision_5_a_host_whose_proxy_never_answers_goes_on_serving_past_60_s() {
+    let host = CertifiedHost::on_a_fresh_machine("p9");
+    let port = free_tcp_port();
+    let started = wall_clock_reading();
+    let mut running = host.started_behind_a_proxy(LOOPBACK, port);
+
+    wait_for_time_to_pass(&host.events(), started, SERVED_WITHOUT_A_PROXY);
+
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    assert_eq!(
+        status_line_of(port, RELAY_PATH, RELAY_UPGRADE_HEADERS),
+        HTTP_SWITCHING_PROTOCOLS
+    );
+    let exit = running.stopped();
+    assert!(exit.success(), "{exit}");
+}

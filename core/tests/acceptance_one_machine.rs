@@ -11,6 +11,10 @@ mod file_growth;
 #[path = "support/held_connections_of_a_dialer.rs"]
 mod held_connections_of_a_dialer;
 #[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "one_machine/host_behind_a_proxy.rs"]
+mod host_behind_a_proxy;
+#[cfg(test)]
 #[path = "support/inbox_client.rs"]
 mod inbox_client;
 #[cfg(test)]
