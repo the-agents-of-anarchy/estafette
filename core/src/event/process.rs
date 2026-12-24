@@ -180,8 +180,11 @@ impl AnsweredFailure for ClaimFailure {
     fn answered_code(&self) -> ErrorCode {
         match self {
             Self::LockTaskFailed(_) => ErrorCode::SidecarInvalid,
-            Self::EndpointUnbound(_, EndpointNotBound::PortHeld(held)) => {
-                ErrorCode::OwnPortHeld(*held)
+            Self::EndpointUnbound(network, EndpointNotBound::PortHeld(held)) => {
+                ErrorCode::OwnPortHeld {
+                    network: network.clone(),
+                    held: *held,
+                }
             }
             Self::NetworkRefused(network, _)
             | Self::EndpointUnbound(

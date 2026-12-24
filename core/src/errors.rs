@@ -60,7 +60,7 @@ pub enum ErrorCode {
     AmbiguousHandle { candidates: Vec<String> },
     Unreachable,
     NetworkUnopened { network: Handle },
-    OwnPortHeld(HeldPort),
+    OwnPortHeld { network: Handle, held: HeldPort },
     Timeout,
     Refused,
     TooLarge,
@@ -102,7 +102,7 @@ impl ErrorCode {
             Self::SidecarInvalid => "sidecar_invalid",
             Self::UnknownHandle => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
-            Self::Unreachable | Self::NetworkUnopened { .. } | Self::OwnPortHeld(_) => {
+            Self::Unreachable | Self::NetworkUnopened { .. } | Self::OwnPortHeld { .. } => {
                 "unreachable"
             }
             Self::Timeout => "timeout",
@@ -150,9 +150,12 @@ impl ErrorCode {
             ),
             Self::TooLarge => Cow::Borrowed("The body exceeds the size limit."),
             Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
-            Self::OwnPortHeld(held) => Cow::Owned(format!(
+            Self::OwnPortHeld { network, held } => Cow::Owned(format!(
                 "{} {OWN_ENDPOINT_NOT_BOUND}: {held}.",
-                Self::Unreachable.message()
+                Self::NetworkUnopened {
+                    network: network.clone()
+                }
+                .message()
             )),
         }
     }
@@ -295,16 +298,20 @@ mod tests {
     }
 
     #[test]
-    fn member_wishes_decision_7_a_held_port_keeps_the_code_and_message_of_unreachable_and_adds_the_port_and_its_holder()
+    fn member_wishes_decision_7_a_held_port_keeps_the_code_and_message_of_a_failed_init_and_adds_the_port_and_its_holder()
      {
-        let held = ErrorCode::OwnPortHeld(HeldPort(NonZeroU16::new(4242).unwrap()));
+        let network: Handle = "acme".parse().unwrap();
+        let held = ErrorCode::OwnPortHeld {
+            network: network.clone(),
+            held: HeldPort(NonZeroU16::new(4242).unwrap()),
+        };
+        let failed_init = ErrorCode::NetworkUnopened { network };
 
-        assert_eq!(held.code(), ErrorCode::Unreachable.code());
+        assert_eq!(held.code(), failed_init.code());
         assert_eq!(
             held.to_string(),
             format!(
-                "{} This member's endpoint was not bound: another process holds UDP port 4242.",
-                ErrorCode::Unreachable
+                "{failed_init} This member's endpoint was not bound: another process holds UDP port 4242."
             )
         );
     }
