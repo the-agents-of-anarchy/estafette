@@ -1080,11 +1080,12 @@ mod tests {
     fn spec_3_10_a_refusal_reason_is_too_large_only_when_it_is_the_too_large_code() {
         let other_codes = [
             ErrorCode::NotClaimed,
-            ErrorCode::CardNotFound {
-                network: "acme".parse().unwrap(),
-            },
+            ErrorCode::CardNotFound,
             ErrorCode::CardHeld,
             ErrorCode::CardInvalid,
+            ErrorCode::CardNotCreated {
+                reason: String::new(),
+            },
             ErrorCode::SidecarInvalid,
             ErrorCode::UnknownHandle,
             ErrorCode::AmbiguousHandle {
