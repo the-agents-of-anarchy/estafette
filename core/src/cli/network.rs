@@ -4,8 +4,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use iroh::PublicKey;
+use iroh::{PublicKey, SecretKey};
 
+use crate::cli::cards::CardRegistryReader;
 use crate::config::{
     AcceptedValue, ConfigError, HOST_ID_FIELD, Host, HostOrigin, NetworkConfig, OWNER_FIELD,
     RelayChange, SECRET_FIELD,
@@ -14,7 +15,7 @@ use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
 use crate::dirs::{Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
-use crate::event::{ProcessEvent, write_run_record};
+use crate::event::{Event, ProcessEvent, write_run_record};
 use crate::handle::{Handle, HandleError};
 use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
@@ -35,6 +36,8 @@ const ADD_HOST_ABOUT: &str = "Add a host to a configured network";
 const SHOW_INVITATION_ABOUT: &str = "Print the invitation of a configured network";
 const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
+/// The network a session serves when it names none, made when the machine has none.
+const DEFAULT_NETWORK: &str = "local";
 
 /// The long help of the create command.
 fn create_long_about() -> String {
@@ -196,6 +199,7 @@ enum Failure {
         network: Handle,
     },
     InvitationNetworkName(HandleError),
+    DefaultNetworkName(HandleError),
     HostNodeIdNotAKey,
     InvitationOwnerNotAKey,
     NoOwnerKey {
@@ -254,6 +258,12 @@ impl fmt::Display for Failure {
                 write!(
                     formatter,
                     "the invitation's network name is not usable: {source}"
+                )
+            }
+            Self::DefaultNetworkName(source) => {
+                write!(
+                    formatter,
+                    "the network name {DEFAULT_NETWORK} is not usable: {source}"
                 )
             }
             Self::HostNodeIdNotAKey => {
@@ -339,6 +349,178 @@ pub fn run(
     .map_err(NetworkCommandError)
 }
 
+/// Why the network of a session could not be settled.
+#[derive(Debug)]
+pub enum NetworkToServeError {
+    /// The session names no network, and the machine has several and none of the default name.
+    NameNeeded { first: Handle, others: Vec<Handle> },
+    /// The machine's networks could not be read, or its first one not made.
+    Failed(NetworkCommandError),
+}
+
+impl fmt::Display for NetworkToServeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NameNeeded { first, others } => {
+                let networks: Vec<&str> = std::iter::once(first)
+                    .chain(others)
+                    .map(Handle::as_str)
+                    .collect();
+                write!(
+                    formatter,
+                    "this machine has several networks and none is named {DEFAULT_NETWORK}: {}; name the one to serve: estafette mcp {}",
+                    networks.join(", "),
+                    first.as_str()
+                )
+            }
+            Self::Failed(source) => source.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for NetworkToServeError {}
+
+impl From<Failure> for NetworkToServeError {
+    fn from(source: Failure) -> Self {
+        Self::Failed(NetworkCommandError(source))
+    }
+}
+
+/// The network a session serves: the one named, else `local` where the machine has it, else the machine's only network, else a new one named `local`, whose making is recorded.
+///
+/// # Errors
+///
+/// Returns [`NetworkToServeError`] naming what the operator must change, among it a name the machine's several networks leave needed.
+pub fn network_to_serve(
+    named: Option<Handle>,
+    directories: &Directories,
+    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
+    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+    record: &dyn Fn(Event),
+) -> Result<Handle, NetworkToServeError> {
+    if let Some(network) = named {
+        return Ok(network);
+    }
+    let local = default_network()?;
+    let configured = configured_networks(&local, directories, filesystem)?;
+    match configured.as_slice() {
+        [only] => Ok(only.clone()),
+        several if several.contains(&local) => Ok(local),
+        [first, others @ ..] => Err(NetworkToServeError::NameNeeded {
+            first: first.clone(),
+            others: others.to_vec(),
+        }),
+        [] => {
+            create_network_unless_another_session_does(
+                &local,
+                directories,
+                filesystem,
+                fill_from_secure_source,
+                record,
+            )?;
+            Ok(local)
+        }
+    }
+}
+
+/// Creates the network and records it, leaving the one another session made in the same moment, and completing one whose maker left only its owner key.
+fn create_network_unless_another_session_does(
+    network: &Handle,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    mut fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+    record: &dyn Fn(Event),
+) -> Result<(), Failure> {
+    let config_file = directories.network_config_file(network);
+    create_parent_directory(filesystem, &config_file)?;
+    let owner = new_or_left_owner_key(
+        network,
+        directories,
+        filesystem,
+        &mut fill_from_secure_source,
+    )?;
+    match write_new_network_config(
+        network,
+        &owner,
+        &config_file,
+        filesystem,
+        fill_from_secure_source,
+    ) {
+        Ok(()) => {
+            record(network_created(network));
+            Ok(())
+        }
+        Err(Failure::NetworkAlreadyExists {
+            left_behind: None, ..
+        }) => Ok(()),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// A fresh owner key written to the network's owner key file, or the key that file already holds.
+fn new_or_left_owner_key(
+    network: &Handle,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+) -> Result<SecretKey, Failure> {
+    let owner = generate_secret_key(fill_from_secure_source);
+    match write_new_owner_only_file(
+        filesystem,
+        network,
+        &directories.owner_key_file(network),
+        &render_secret_key(&owner),
+    ) {
+        Ok(()) => Ok(owner),
+        Err(Failure::NetworkAlreadyExists {
+            left_behind: None, ..
+        }) => read_owner_key(network, directories, filesystem),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Every network with a configuration file beside the given network's, in name order, none when their directory does not exist.
+fn configured_networks(
+    beside: &Handle,
+    directories: &Directories,
+    filesystem: &impl CardRegistryReader,
+) -> Result<Vec<Handle>, Failure> {
+    let config_file = directories.network_config_file(beside);
+    let Some(networks_directory) = config_file.parent() else {
+        return Ok(Vec::new());
+    };
+    let entries = match filesystem.read_directory(networks_directory) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(source) => return Err(io_failure(networks_directory)(source)),
+    };
+    let mut networks: Vec<Handle> = entries
+        .iter()
+        .filter_map(|entry| network_configured_by(entry, directories))
+        .collect();
+    networks.sort_by(|first, second| first.as_str().cmp(second.as_str()));
+    Ok(networks)
+}
+
+/// The network whose configuration file the path is, none for any other file.
+fn network_configured_by(path: &Path, directories: &Directories) -> Option<Handle> {
+    let network: Handle = path.file_stem()?.to_str()?.parse().ok()?;
+    (directories.network_config_file(&network) == path).then_some(network)
+}
+
+/// The network a session serves when it names none and the machine leaves it no other.
+fn default_network() -> Result<Handle, Failure> {
+    DEFAULT_NETWORK.parse().map_err(Failure::DefaultNetworkName)
+}
+
+/// The event that a network was created here.
+fn network_created(network: &Handle) -> Event {
+    ProcessEvent::NetworkCreated {
+        network: network.clone(),
+    }
+    .into()
+}
+
 /// Runs one network command, writing its result to `result` and its run record to `record`.
 fn run_command(
     command: &NetworkCommand,
@@ -350,14 +532,10 @@ fn run_command(
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     match command {
-        NetworkCommand::Create { network } => create_network(
-            network,
-            directories,
-            filesystem,
-            fill_from_secure_source,
-            now_unix_seconds,
-            record,
-        ),
+        NetworkCommand::Create { network } => {
+            create_network(network, directories, filesystem, fill_from_secure_source)?;
+            write_run_record(record, &network_created(network)).map_err(Failure::Output)
+        }
         NetworkCommand::AddHost { network, host_line } => add_host(
             network,
             host_line,
@@ -376,14 +554,12 @@ fn run_command(
     }
 }
 
-/// Creates the owner key and the configuration of a new network, removing the owner key when the configuration cannot be written.
+/// Creates the owner key and the configuration of a new network, removing the owner key when the configuration cannot be written, unless a session completed the network with it.
 fn create_network(
     network: &Handle,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     mut fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-    now_unix_seconds: u64,
-    record: &mut impl Write,
 ) -> Result<(), Failure> {
     let config_file = directories.network_config_file(network);
     let owner_key_file = directories.owner_key_file(network);
@@ -396,36 +572,57 @@ fn create_network(
         &owner_key_file,
         &render_secret_key(&owner),
     )?;
-    let secret = generate_network_secret(&mut fill_from_secure_source);
-    let created = NetworkConfig {
-        secret: render_network_secret(&secret),
+    write_new_network_config(
+        network,
+        &owner,
+        &config_file,
+        filesystem,
+        fill_from_secure_source,
+    )
+    .map_err(|failure| {
+        if is_owned_by(&owner, &config_file, filesystem) {
+            failure
+        } else {
+            remove_owner_key_after(filesystem, &owner_key_file, failure)
+        }
+    })
+}
+
+/// Whether the configuration file names the owner, as it does once a session completed the network from the owner key.
+fn is_owned_by(owner: &SecretKey, config_file: &Path, filesystem: &impl NetworkFilesystem) -> bool {
+    read_network_config(filesystem, config_file)
+        .is_ok_and(|config| config.owner == render_public_key(&owner.public()))
+}
+
+/// Writes the configuration of a new network of the owner with a fresh secret and no host, whole, refusing a network that has one.
+fn write_new_network_config(
+    network: &Handle,
+    owner: &SecretKey,
+    config_file: &Path,
+    filesystem: &impl NetworkFilesystem,
+    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+) -> Result<(), Failure> {
+    let text = NetworkConfig {
+        secret: render_network_secret(&generate_network_secret(fill_from_secure_source)),
         owner: render_public_key(&owner.public()),
         hosts: Vec::new(),
-    };
-    rewrite_network_config(filesystem, &created, &config_file, now_unix_seconds)
-        .map_err(|config| remove_owner_key_after(filesystem, &owner_key_file, config))?;
-    write_run_record(
-        record,
-        &ProcessEvent::NetworkCreated {
-            network: network.clone(),
-        }
-        .into(),
-    )
-    .map_err(Failure::Output)
+    }
+    .validated_text(config_file)?;
+    write_new_owner_only_file(filesystem, network, config_file, &text)
 }
 
 /// Removes the owner key file after a failed configuration write, and fails with the write's failure, naming the file when it cannot be removed.
 fn remove_owner_key_after(
     filesystem: &impl NetworkFilesystem,
     owner_key_file: &Path,
-    config: ConfigError,
+    failure: Failure,
 ) -> Failure {
     match filesystem.remove_file(owner_key_file) {
-        Ok(()) => Failure::Config(config),
+        Ok(()) => failure,
         Err(source) => Failure::OwnerKeyLeftBehind {
             path: owner_key_file.to_owned(),
             source,
-            config_failure: config.to_string(),
+            config_failure: failure.to_string(),
         },
     }
 }
@@ -661,14 +858,12 @@ fn stored_key(field: &'static str) -> impl FnOnce(KeyError) -> Failure {
     move |source| Failure::StoredKey { field, source }
 }
 
-/// Writes the certificate the owner key makes for the host to `result`.
-fn certify_host(
+/// The owner key of the network, refusing a machine that holds none and a file that holds no key.
+fn read_owner_key(
     network: &Handle,
-    host_line: &HostAddr,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-    result: &mut impl Write,
-) -> Result<(), Failure> {
+) -> Result<SecretKey, Failure> {
     let owner_key_file = directories.owner_key_file(network);
     let owner_key_text =
         filesystem
@@ -679,11 +874,21 @@ fn certify_host(
                 },
                 _ => io_failure(&owner_key_file)(source),
             })?;
-    let owner =
-        parse_secret_key(&owner_key_text).map_err(|source| Failure::OwnerKeyUnreadable {
-            path: owner_key_file.clone(),
-            source,
-        })?;
+    parse_secret_key(&owner_key_text).map_err(|source| Failure::OwnerKeyUnreadable {
+        path: owner_key_file,
+        source,
+    })
+}
+
+/// Writes the certificate the owner key makes for the host to `result`.
+fn certify_host(
+    network: &Handle,
+    host_line: &HostAddr,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    result: &mut impl Write,
+) -> Result<(), Failure> {
+    let owner = read_owner_key(network, directories, filesystem)?;
     let host = host_public_key(host_line)?;
     let certificate = sign_host_certificate(&owner, &host);
     writeln!(result, "{}", render_host_certificate(&certificate)).map_err(Failure::Output)

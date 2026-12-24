@@ -1,0 +1,387 @@
+#[cfg(test)]
+#[path = "common/bounded_command.rs"]
+mod bounded_command;
+#[cfg(test)]
+#[path = "common/fresh_directory.rs"]
+mod fresh_directory;
+#[cfg(test)]
+#[path = "common/remove_scratch.rs"]
+mod remove_scratch;
+#[path = "common/this_process_directory.rs"]
+mod this_process_directory;
+
+/// The start of a session that names no network, decisions 8 and 9 of spec/network-on-one-machine.md, through the shipped binary.
+#[cfg(test)]
+mod a_session_that_names_no_network {
+    use std::fs::{self, File};
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, ChildStdin, Command, Output, Stdio};
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::Duration;
+
+    use serde_json::{Value, json};
+
+    use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::remove_scratch::remove_scratch;
+    use super::this_process_directory::fresh_directory_of_this_process_in;
+    use estafette::config::NetworkConfig;
+    use estafette::keys::{parse_secret_key, render_public_key};
+
+    const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
+    /// The parent of a scratch home, short enough for an inbox socket's path beneath it to fit a socket address.
+    const SHORT_SCRATCH_PARENT: &str = "/tmp";
+    const SCRATCH_PREFIX: &str = "es";
+    const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
+    const NO_DEBUG: &str = "--no-debug";
+    /// How many times two sessions start together on an empty home: chosen, not measured, so that their starts interleave in many ways.
+    const STARTS_TOGETHER: usize = 60;
+    const FAILURE_CODE: i32 = 1;
+    const USAGE_ERROR_CODE: i32 = 2;
+    const LOCAL: &str = "local";
+    const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
+
+    /// The home of a person who may never have run estafette, removed when dropped.
+    struct Home {
+        root: PathBuf,
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let removed = remove_scratch(&self.root);
+            assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
+        }
+    }
+
+    impl Home {
+        /// A home that holds nothing.
+        fn empty(tag: &str) -> Self {
+            let root = fresh_directory_of_this_process_in(
+                Path::new(SHORT_SCRATCH_PARENT),
+                &format!("{SCRATCH_PREFIX}-{tag}"),
+            )
+            .unwrap();
+            Self { root }
+        }
+
+        /// The binary with this home as its whole environment.
+        fn command(&self, arguments: &[&str]) -> Command {
+            let mut command = Command::new(BINARY);
+            command
+                .args(arguments)
+                .env_clear()
+                .env("HOME", &self.root)
+                .env("XDG_RUNTIME_DIR", &self.root);
+            command
+        }
+
+        /// The output of the binary run to its end.
+        fn run(&self, arguments: &[&str]) -> Output {
+            self.command(arguments)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
+        }
+
+        /// Makes the network and, in it, a card that carries the network's name, so a session that lists its cards tells which network it serves.
+        fn create_network_told_by_its_card(&self, network: &str) {
+            for arguments in [
+                &["network", "create", network][..],
+                &["create-card", network, network, network],
+            ] {
+                let made = self.run(arguments);
+                assert!(made.status.success(), "{made:?}");
+            }
+        }
+
+        /// The directory of the network files.
+        fn networks_directory(&self) -> PathBuf {
+            self.root.join(".config/estafette/networks")
+        }
+
+        /// The file of the network.
+        fn network_file(&self, network: &str) -> PathBuf {
+            self.networks_directory().join(format!("{network}.toml"))
+        }
+
+        /// The owner key file of the network.
+        fn owner_key_file(&self, network: &str) -> PathBuf {
+            self.networks_directory()
+                .join(format!("{network}.owner.key"))
+        }
+
+        /// Requires the network's file to name the owner whose key stands beside it.
+        fn assert_owner_key_belongs_to(&self, network: &str) {
+            let key = parse_secret_key(&fs::read_to_string(self.owner_key_file(network)).unwrap())
+                .unwrap();
+            let config = NetworkConfig::load(&self.network_file(network)).unwrap();
+            assert_eq!(config.owner, render_public_key(&key.public()));
+        }
+
+        /// The names of the network files, in order.
+        fn network_file_names(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(self.networks_directory())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// Starts a session with the arguments, its standard error kept in a file under the label.
+        fn start_session(&self, label: &str, arguments: &[&str]) -> Session {
+            let standard_error = self.root.join(format!("{label}.stderr"));
+            let mut child = self
+                .command(&["mcp", NO_DEBUG])
+                .args(arguments)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(File::create(&standard_error).unwrap())
+                .spawn()
+                .unwrap();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let (forward, answers) = mpsc::channel();
+            std::thread::spawn(move || {
+                for line in output.lines().map_while(Result::ok) {
+                    if forward.send(line).is_err() {
+                        return;
+                    }
+                }
+            });
+            Session {
+                requests: child.stdin.take().unwrap(),
+                child,
+                answers,
+                next_id: 0,
+                standard_error,
+            }
+        }
+    }
+
+    /// A running session of a harness, killed and reaped when dropped.
+    struct Session {
+        child: Child,
+        requests: ChildStdin,
+        answers: Receiver<String>,
+        next_id: u64,
+        standard_error: PathBuf,
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            drop(self.child.kill());
+            drop(self.child.wait());
+        }
+    }
+
+    impl Session {
+        /// Writes one JSON-RPC message, a session that ended telling why at the wait for its answer.
+        fn write(&mut self, message: &Value) {
+            drop(writeln!(self.requests, "{message}"));
+        }
+
+        /// The result the request is answered with within the bound, failing with the session's standard error.
+        fn request(&mut self, method: &str, params: &Value) -> Value {
+            self.next_id = self.next_id.checked_add(1).unwrap();
+            self.write(
+                &json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}),
+            );
+            let answer = self
+                .answers
+                .recv_timeout(ANSWERS_WITHIN)
+                .unwrap_or_else(|failure| {
+                    panic!(
+                        "no answer to {method} within {ANSWERS_WITHIN:?}: {failure}; standard error: {}",
+                        self.standard_error()
+                    )
+                });
+            serde_json::from_str::<Value>(&answer).unwrap()["result"].clone()
+        }
+
+        /// Completes the MCP handshake.
+        fn shake_hands(&mut self) {
+            self.request(
+                "initialize",
+                &json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}}),
+            );
+            self.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        }
+
+        /// The envelope the tool answers with.
+        fn call(&mut self, tool: &str, arguments: &Value) -> Value {
+            self.request("tools/call", &json!({"name": tool, "arguments": arguments}))
+                ["structuredContent"]
+                .clone()
+        }
+
+        /// The names of the cards the session lists.
+        fn listed_cards(&mut self) -> Vec<String> {
+            let listed = self.call("list_cards", &json!({}));
+            listed["result"]["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|card| card["name"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        /// What the session wrote to standard error so far.
+        fn standard_error(&self) -> String {
+            fs::read_to_string(&self.standard_error).unwrap()
+        }
+    }
+
+    #[test]
+    fn on_a_machine_with_no_network_gets_a_new_local_one_and_is_told_so_in_one_line_decision_8() {
+        let home = Home::empty("none");
+        let mut session = home.start_session("session", &[]);
+
+        session.shake_hands();
+        let listed = session.call("list_cards", &json!({}));
+
+        assert_eq!(listed["result"], json!({"cards": []}), "{listed}");
+        assert_eq!(session.standard_error(), LOCAL_CREATED);
+        assert_eq!(home.network_file_names(), ["local.owner.key", "local.toml"]);
+        home.assert_owner_key_belongs_to(LOCAL);
+    }
+    #[test]
+    fn on_a_machine_with_one_network_of_another_name_serves_that_one_and_makes_none_decision_8() {
+        let home = Home::empty("only");
+        home.create_network_told_by_its_card("garden");
+        let mut session = home.start_session("session", &[]);
+
+        session.shake_hands();
+
+        assert_eq!(session.listed_cards(), ["garden"]);
+        assert_eq!(session.standard_error(), "");
+        assert_eq!(
+            home.network_file_names(),
+            ["garden.owner.key", "garden.toml"]
+        );
+    }
+    #[test]
+    fn on_a_machine_with_several_networks_serves_the_one_named_local_decision_8() {
+        let home = Home::empty("local-among");
+        for network in ["garden", LOCAL, "work"] {
+            home.create_network_told_by_its_card(network);
+        }
+        let mut session = home.start_session("session", &[]);
+
+        session.shake_hands();
+
+        assert_eq!(session.listed_cards(), [LOCAL]);
+        assert_eq!(session.standard_error(), "");
+    }
+    #[test]
+    fn on_a_machine_with_several_networks_and_no_local_ends_as_a_usage_error_that_lists_them_and_shows_the_command_decision_8()
+     {
+        let home = Home::empty("several");
+        for network in ["work", "garden", "society"] {
+            home.create_network_told_by_its_card(network);
+        }
+        let files_before = home.network_file_names();
+
+        let refused = home.run(&["mcp", NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            "this machine has several networks and none is named local: garden, society, work; name the one to serve: estafette mcp garden\n"
+        );
+        assert_eq!(home.network_file_names(), files_before);
+    }
+    #[test]
+    fn whose_command_names_a_missing_network_makes_nothing_whatever_the_machine_has_decision_8() {
+        let networks_of_each_home: [&[&str]; 3] = [&[], &["society"], &["society", "work"]];
+        for (index, networks) in networks_of_each_home.into_iter().enumerate() {
+            let home = Home::empty(&format!("mistyped-{index}"));
+            for network in networks {
+                home.create_network_told_by_its_card(network);
+            }
+            for missing in ["societty", LOCAL] {
+                let refused = home.run(&["mcp", NO_DEBUG, missing]);
+
+                let message = String::from_utf8(refused.stderr).unwrap();
+                assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{message}");
+                assert_eq!(
+                    message,
+                    format!(
+                        "{}: No such file or directory (os error 2)\n",
+                        home.network_file(missing).display()
+                    )
+                );
+                assert!(!home.network_file(missing).exists());
+                assert!(!home.owner_key_file(missing).exists());
+            }
+        }
+    }
+
+    #[test]
+    fn reads_in_the_help_of_mcp_which_network_it_gets_decision_8() {
+        let home = Home::empty("help");
+
+        let help = home.run(&["mcp", "--help"]);
+
+        let words: Vec<String> = String::from_utf8(help.stdout)
+            .unwrap()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let help = words.join(" ");
+        assert!(
+            help.contains("Usage: estafette mcp [OPTIONS] [NETWORK]"),
+            "{help}"
+        );
+        assert!(
+            help.contains("The network to serve, which must exist; without a name, the network `local` where this machine has it, else its only network, else a new network `local`, and a machine with several others needs the name"),
+            "{help}"
+        );
+    }
+    #[test]
+    fn that_starts_together_with_another_on_a_machine_with_no_network_shares_one_network_with_it_decision_9()
+     {
+        for round in 0..STARTS_TOGETHER {
+            let home = Home::empty(&format!("together-{round}"));
+            let mut sessions = ["first", "second"].map(|label| home.start_session(label, &[]));
+
+            let files_each_session_met = sessions.each_mut().map(|session| {
+                session.shake_hands();
+                fs::read(home.network_file(LOCAL)).unwrap()
+            });
+
+            let [first, second] = &files_each_session_met;
+            assert!(
+                first == second,
+                "round {round}: the network's file changed after a session had read it"
+            );
+            let told = sessions.each_ref().map(Session::standard_error);
+            assert!(
+                told == [LOCAL_CREATED, ""] || told == ["", LOCAL_CREATED],
+                "round {round}: exactly one session makes the network: {told:?}"
+            );
+            assert_eq!(
+                home.network_file_names(),
+                ["local.owner.key", "local.toml"],
+                "round {round}"
+            );
+            home.assert_owner_key_belongs_to(LOCAL);
+        }
+    }
+    #[test]
+    fn after_a_start_that_ended_between_the_owner_key_and_the_file_completes_that_network_decision_9()
+     {
+        let home = Home::empty("left-owner-key");
+        home.create_network_told_by_its_card(LOCAL);
+        remove_scratch(&home.network_file(LOCAL)).unwrap();
+        let left_key = fs::read(home.owner_key_file(LOCAL)).unwrap();
+        let mut session = home.start_session("session", &[]);
+
+        session.shake_hands();
+
+        assert_eq!(session.standard_error(), LOCAL_CREATED);
+        assert!(
+            fs::read(home.owner_key_file(LOCAL)).unwrap() == left_key,
+            "the owner key left behind was replaced"
+        );
+        home.assert_owner_key_belongs_to(LOCAL);
+    }
+}

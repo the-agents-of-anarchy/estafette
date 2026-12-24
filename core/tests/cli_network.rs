@@ -19,7 +19,7 @@ mod network_commands {
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 
     use data_encoding::HEXLOWER;
-    use estafette::cli::network::{NetworkCommand, NetworkFilesystem, run};
+    use estafette::cli::network::{NetworkCommand, NetworkFilesystem, network_to_serve, run};
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
     use estafette::dirs::FileTextReader;
@@ -1107,5 +1107,96 @@ mod network_commands {
             machine.run_with_standard_output_closed(&["network", "show-invitation", NETWORK]);
 
         assert_refused_with_one_line(&output, "cannot write the result");
+    }
+    /// The network a session makes on a machine that has none.
+    const LOCAL: &str = "local";
+
+    /// The filesystem of a create beside which a session starts the moment its owner key is written.
+    struct SessionStartsOnceTheOwnerKeyIsWritten<'machine> {
+        machine: &'machine Machine,
+        filesystem: OperatingSystemFilesystem,
+    }
+
+    impl DirectoryFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
+        fn create_private_directory(&self, path: &Path) -> io::Result<()> {
+            self.filesystem.create_private_directory(path)
+        }
+
+        fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
+            self.filesystem.owner_user_id(path)
+        }
+    }
+
+    impl FileTextReader for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
+        fn read_text(&self, path: &Path) -> io::Result<String> {
+            self.filesystem.read_text(path)
+        }
+    }
+
+    impl NetworkFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
+        fn path_exists(&self, path: &Path) -> io::Result<bool> {
+            self.filesystem.path_exists(path)
+        }
+
+        fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+            self.filesystem.create_new_owner_only_file(path, contents)?;
+            if path == self.machine.owner_key_file(LOCAL) {
+                network_to_serve(
+                    None,
+                    &directories_of(self.machine),
+                    &self.filesystem,
+                    |bytes| bytes.fill(9),
+                    &|_created| {},
+                )
+                .map_err(io::Error::other)?;
+            }
+            Ok(())
+        }
+
+        fn replace_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+            self.filesystem.replace_file(path, contents)
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            self.filesystem.remove_file(path)
+        }
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_9_a_create_whose_network_a_session_made_meanwhile_leaves_its_secret_and_its_owner_key()
+     {
+        let machine = Machine::fresh("create-beside-session");
+        let filesystem = SessionStartsOnceTheOwnerKeyIsWritten {
+            machine: &machine,
+            filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+        };
+
+        let refusal = run(
+            &NetworkCommand::Create {
+                network: LOCAL.parse().unwrap(),
+            },
+            &directories_of(&machine),
+            &filesystem,
+            |bytes| bytes.fill(5),
+            1_700_000_000,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+
+        assert!(
+            refusal
+                .to_string()
+                .starts_with("network local already has a configuration file"),
+            "{refusal}"
+        );
+        let config = NetworkConfig::load(&machine.config_file(LOCAL)).unwrap();
+        assert!(
+            config.secret == HEXLOWER.encode(&[9; 32]),
+            "the network's secret is not the one the session made"
+        );
+        let owner_key =
+            parse_secret_key(&fs::read_to_string(machine.owner_key_file(LOCAL)).unwrap()).unwrap();
+        assert_eq!(config.owner, render_public_key(&owner_key.public()));
     }
 }

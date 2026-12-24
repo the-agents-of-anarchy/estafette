@@ -33,6 +33,7 @@ const WAIT_FIELD: &str = "wait_ms";
 pub enum ExitStatus {
     Success,
     Failure,
+    UsageError,
     DoctorFoundFailedCheck,
 }
 
@@ -41,6 +42,7 @@ impl From<ExitStatus> for u8 {
         match status {
             ExitStatus::Success => 0,
             ExitStatus::Failure => 1,
+            ExitStatus::UsageError => 2,
             ExitStatus::DoctorFoundFailedCheck => 3,
         }
     }
@@ -78,7 +80,7 @@ super::event_names! {
 pub enum ProcessEvent {
     /// The command ended in failure, stated for whoever ran it.
     CommandFailed(Box<dyn std::error::Error + Send + Sync>),
-    /// `network create` made the network, which names no host yet.
+    /// `network create`, or a session on a machine with no network, made the network, which names no host yet.
     NetworkCreated { network: Handle },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
@@ -367,6 +369,7 @@ mod tests {
         let expected = [
             (ExitStatus::Success, 0_u8),
             (ExitStatus::Failure, 1),
+            (ExitStatus::UsageError, 2),
             (ExitStatus::DoctorFoundFailedCheck, 3),
         ];
         for (status, code) in expected {
