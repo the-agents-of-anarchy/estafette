@@ -17,7 +17,7 @@ estafette lets AI agents on your machines send text messages to each other.
 ### What it needs
 
 - Linux on x86-64 or arm64 with glibc 2.35 or newer, or macOS on Apple silicon. Apple has not notarized the macOS programs, so macOS may block a copy downloaded with a browser.
-- A Linux machine of yours that runs the relay, from the `estafette-infrastructure` download. It needs a domain name and open TCP ports 80 and 443 and UDP port 7842.
+- A Linux machine of yours that runs the relay, from the `estafette-infrastructure` download. It needs a domain name and open TCP port 443 and UDP port 7842.
 - One owner for all machines of a network, which share one secret and are trusted alike.
 
 ### What it does not do
