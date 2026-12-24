@@ -113,7 +113,9 @@ impl ErrorCode {
                 "No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `{}`.",
                 create_card_command(network)
             )),
-            Self::CardHeld => Cow::Borrowed("That card has a live holder."),
+            Self::CardHeld => Cow::Borrowed(
+                "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it.",
+            ),
             Self::CardInvalid => Cow::Borrowed("The card file did not pass validation."),
             Self::SidecarInvalid => Cow::Borrowed(
                 "The sidecar is absent, unreadable, has wrong permissions, or does not match the card.",
@@ -262,7 +264,7 @@ mod tests {
     fn an_error_prints_its_message_alone_for_the_operator() {
         assert_eq!(
             ErrorCode::CardHeld.to_string(),
-            "That card has a live holder."
+            "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it."
         );
     }
 
@@ -284,7 +286,7 @@ mod tests {
             (
                 ErrorCode::CardHeld,
                 "card_held",
-                "That card has a live holder.",
+                "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it.",
             ),
             (
                 ErrorCode::CardInvalid,

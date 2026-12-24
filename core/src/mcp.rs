@@ -2330,6 +2330,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn member_wishes_decision_2_init_of_a_card_another_holder_has_locked_says_to_claim_another()
+     {
+        let machine = Machine::new("card-held");
+        machine.create_card("amy-card", "amy", AMY_SEED);
+        let _held = machine.hold_card("amy-card", AMY_SEED).await;
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        let refused = client.envelope("init", json!({ "card": "amy-card" })).await;
+
+        assert_eq!(
+            refused["error"],
+            json!({
+                "code": "card_held",
+                "message": "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it."
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn spec_3_5_init_of_a_card_that_fails_validation_is_card_invalid() {
         let machine = Machine::new("invalid");
         machine.create_card("amy-card", "amy", AMY_SEED);
