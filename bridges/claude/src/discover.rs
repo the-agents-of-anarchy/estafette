@@ -422,19 +422,17 @@ impl BinarySocket {
 }
 
 /// Reports the inbox sockets of the binary's MCP-mode processes under the harness at every poll, until the harness exits.
-/// # Errors
-/// Returns the `ProcessTableError` of the listing failure that ended the following.
 pub fn follow_binary_sockets(
     harness_pid: Pid,
     runtime_inputs: &RuntimeDirectoryInputs,
-    processes: &impl ProcessTable,
+    list_processes: &mut impl FnMut() -> Vec<ProcessEntry>,
     wait_for_next_poll: &mut impl FnMut(Duration),
     report_sockets: &mut impl FnMut(&[BinarySocket]),
-) -> Result<(), ProcessTableError> {
+) {
     loop {
-        let entries = processes.list()?;
+        let entries = list_processes();
         if !is_running(harness_pid, &entries) {
-            return Ok(());
+            return;
         }
         report_sockets(&binary_sockets_under(harness_pid, runtime_inputs, &entries));
         wait_for_next_poll(POLL_INTERVAL);
@@ -533,16 +531,6 @@ mod tests {
                 remaining.first().cloned().unwrap_or_default()
             };
             Ok(snapshot)
-        }
-    }
-
-    const MALFORMED_PS_LISTING: &str = "not-a-pid 1 /bin/sh\n";
-
-    struct MalformedPsListing;
-
-    impl ProcessTable for MalformedPsListing {
-        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
-            entries_from_command_lines(MALFORMED_PS_LISTING, &BTreeMap::new())
         }
     }
 
@@ -855,23 +843,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn spec_3_12_step_2_listing_failure_stops_following_with_the_listing_error() {
-        let mut reported = false;
-        let following = follow_binary_sockets(
-            Pid(100),
-            &runtime_inputs(),
-            &MalformedPsListing,
-            &mut |_| {},
-            &mut |_| reported = true,
-        );
-        assert!(
-            matches!(following, Err(ProcessTableError::MalformedListingLine)),
-            "the listing failure ends the following"
-        );
-        assert!(!reported, "reported sockets from a failed listing");
-    }
-
     fn runtime_inputs() -> RuntimeDirectoryInputs {
         RuntimeDirectoryInputs {
             xdg_runtime_dir: Some(PathBuf::from("/run/user/1000")),
@@ -899,13 +870,12 @@ mod tests {
         follow_binary_sockets(
             Pid(harness_pid),
             inputs,
-            &table,
+            &mut || table.list().expect("the table never fails"),
             &mut |_| {},
             &mut |sockets| {
                 reports.push(sockets.to_vec());
             },
-        )
-        .expect("the table never fails");
+        );
         reports
     }
 
@@ -984,11 +954,10 @@ mod tests {
         follow_binary_sockets(
             Pid(100),
             &runtime_inputs(),
-            &table,
+            &mut || table.list().expect("the table never fails"),
             &mut |duration| waited.push(duration),
             &mut |sockets| reports.push(sockets.to_vec()),
-        )
-        .expect("the table never fails");
+        );
         assert_eq!(
             reports,
             vec![
@@ -1019,7 +988,7 @@ mod tests {
             follow_binary_sockets(
                 Pid(100),
                 &runtime_inputs(),
-                &table,
+                &mut || table.list().expect("the table never fails"),
                 &mut |_| {
                     waits = waits.saturating_add(1);
                     assert!(
@@ -1028,8 +997,7 @@ mod tests {
                     );
                 },
                 &mut |_| polls = polls.saturating_add(1),
-            )
-            .expect("the table never fails");
+            );
             assert_eq!(
                 (polls, waits),
                 (polls_while_harness_runs, polls_while_harness_runs)
@@ -1547,11 +1515,14 @@ mod tests {
         follow_binary_sockets(
             harness_pid,
             &runtime_inputs(),
-            &SystemProcessTable,
+            &mut || {
+                SystemProcessTable
+                    .list()
+                    .expect("the process table is read")
+            },
             &mut |_| tree.stop_harness(),
             &mut |sockets| matched.set(matched.get() || sockets == expected),
-        )
-        .expect("ps works");
+        );
         assert!(
             matched.get(),
             "the first poll after every fake process announced itself did not report exactly {expected:?}"
