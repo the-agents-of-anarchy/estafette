@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::free_udp_port::{free_udp_port, machine_has_ipv6};
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, UNREACHABLE_CODE, call_succeeded, init_arguments};
 use crate::member::Member;
 use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::udp_port_for_one_test::udp_port_for_one_test;
 
 /// The flag of `estafette mcp` that names the UDP port the member's endpoint binds.
 const UDP_PORT_FLAG: &str = "--udp-port";
@@ -19,6 +19,11 @@ const REBOUND_MOMENT: &str = "rebound";
 const REBOUND_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error.
 const USAGE_ERROR_CODE: i32 = 2;
+
+/// Whether this machine has IPv6.
+fn machine_has_ipv6() -> bool {
+    UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok()
+}
 
 /// Requires the member to hold a UDP socket on the port on IPv4 and, where the machine has it, on IPv6, whatever other sockets its name lookups hold meanwhile.
 #[track_caller]
@@ -42,7 +47,7 @@ fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_w
     let network = LocalNetwork::create("p6", &KeptFilesPolicy::from_environment());
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
     let host = network.stand_in_host();
-    let port = free_udp_port();
+    let port = udp_port_for_one_test();
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
 
     amy.init_through(&card, &host);
@@ -60,7 +65,7 @@ fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_famil
         machine_has_ipv6().then_some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
     ];
     for address in families.into_iter().flatten() {
-        let port = free_udp_port();
+        let port = udp_port_for_one_test();
         let _held_by_this_process = UdpSocket::bind((address, port.get())).unwrap();
         let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
 
@@ -107,7 +112,7 @@ fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the
     let network = LocalNetwork::create("p8", &KeptFilesPolicy::from_environment());
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
     network.add_host_that_never_answers();
-    let port = free_udp_port();
+    let port = udp_port_for_one_test();
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
     let claim = amy
         .server_mut()

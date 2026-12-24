@@ -1026,7 +1026,6 @@ mod tests {
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
-    use crate::free_udp_port::free_udp_port;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
@@ -1046,6 +1045,7 @@ mod tests {
         recorded_events, recorded_until, wall_clock_ms,
     };
     use crate::trace::Clock;
+    use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{self, Request, Response, WIRE_LIMIT_BYTES};
 
     const NETWORK: &str = "acme";
@@ -3227,7 +3227,7 @@ mod tests {
         let (record, mut recorded) = recorded_events();
         let (holders, mut held) = mpsc::unbounded_channel();
         let placement = EndpointPlacement {
-            udp_port: Some(free_udp_port()),
+            udp_port: Some(udp_port_for_one_test()),
             ..EndpointPlacement::default()
         };
         let mut client = start_server(
