@@ -924,27 +924,28 @@ fn is_visible_settings_file(path: &Path) -> bool {
             .is_none_or(|name| name.starts_with(HIDDEN_FILE_PREFIX))
 }
 
-/// Lists the managed settings file and the visible JSON files of its drop-in directory in name order, noting an unreadable drop-in directory.
+/// Lists the managed settings file and then the visible JSON files of its drop-in directory in name order, noting an unreadable drop-in directory.
 fn managed_settings_paths(
     list_directory: impl FnOnce(&Path) -> io::Result<Vec<PathBuf>>,
     directory: &Path,
     unreadable: &mut Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let drop_in_directory = directory.join(MANAGED_DROP_IN_DIRECTORY);
-    let mut paths = vec![directory.join(MANAGED_SETTINGS_FILE)];
-    match list_directory(&drop_in_directory) {
-        Ok(listing) => {
-            paths.extend(
-                listing
-                    .into_iter()
-                    .filter(|path| is_visible_settings_file(path)),
-            );
+    let mut drop_ins = match list_directory(&drop_in_directory) {
+        Ok(listing) => listing
+            .into_iter()
+            .filter(|path| is_visible_settings_file(path))
+            .collect(),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => {
+            unreadable.push(drop_in_directory);
+            Vec::new()
         }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => unreadable.push(drop_in_directory),
-    }
-    paths.sort();
-    paths
+    };
+    drop_ins.sort();
+    std::iter::once(directory.join(MANAGED_SETTINGS_FILE))
+        .chain(drop_ins)
+        .collect()
 }
 
 /// Reads every managed settings file, separating the unreadable ones.
@@ -2556,9 +2557,9 @@ mod tests {
         assert_eq!(
             read,
             [
+                ("managed-settings.json".to_owned(), "{\"a\":1}".to_owned()),
                 ("10-a.json".to_owned(), "{\"c\":3}".to_owned()),
                 ("20-b.json".to_owned(), "{\"b\":2}".to_owned()),
-                ("managed-settings.json".to_owned(), "{\"a\":1}".to_owned()),
             ]
         );
         assert_eq!(managed.unreadable, Vec::<PathBuf>::new());
@@ -2816,6 +2817,40 @@ mod tests {
             )),
             "{report}"
         );
+    }
+
+    #[test]
+    fn claude_code_plugin_7_a_managed_drop_in_overrides_the_managed_file_on_whether_a_plugin_is_enabled()
+     {
+        let managed = Path::new(MANAGED_SETTINGS_DIRECTORY);
+        let drop_in_directory = managed.join(MANAGED_DROP_IN_DIRECTORY);
+        let drop_in = drop_in_directory.join("10-plugins.json");
+        let mut files = StandInFiles::default();
+        for (path, text) in [
+            (
+                managed.join(MANAGED_SETTINGS_FILE),
+                r#"{"enabledPlugins":{"estafette@estafette":true}}"#,
+            ),
+            (
+                drop_in.clone(),
+                r#"{"enabledPlugins":{"estafette@estafette":false}}"#,
+            ),
+            (
+                PathBuf::from("/home/ana/.claude/plugins/installed_plugins.json"),
+                r#"{"plugins":{"estafette@estafette":[{"installPath":"/plugin"}]}}"#,
+            ),
+            (
+                PathBuf::from("/plugin/hooks/hooks.json"),
+                include_str!("../plugin/hooks/hooks.json"),
+            ),
+        ] {
+            files.texts.insert(path, Ok(text.to_owned()));
+        }
+        files
+            .directories
+            .insert(drop_in_directory, Ok(vec![drop_in]));
+        let (_, report) = doctor_output_with(&files);
+        assert!(report.contains("FAIL  hook installed: "), "{report}");
     }
 
     #[test]
