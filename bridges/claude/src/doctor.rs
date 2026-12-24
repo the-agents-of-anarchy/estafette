@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::discover::{
     Pid, ProcessEntry, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
@@ -27,10 +28,19 @@ const JSON_OBJECT_OPENER: char = '{';
 const OPTION_FLAG_PREFIX: char = '-';
 const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on the harness command line";
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
+const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
 const NOHUP_PROGRAM: &str = "nohup";
 const REFUSE_VALUE: &str = "refuse";
+const PLUGIN_BRIDGE_COMMAND: &str = r#"sh "${CLAUDE_PLUGIN_ROOT}/estafette.sh" bridge "$PPID""#;
+const PLUGINS_DIRECTORY: &str = "plugins";
+const INSTALLED_PLUGINS_FILE: &str = "installed_plugins.json";
+const PLUGIN_HOOKS_FILE: &str = "hooks/hooks.json";
+const KNOWN_MARKETPLACES_FILE: &str = "known_marketplaces.json";
+const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
+const DIRECTORY_SOURCE: &str = "directory";
+const MARKETPLACE_SEPARATOR: char = '@';
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Check {
@@ -44,6 +54,7 @@ enum Check {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Verdict {
     Passed,
+    PassedBy(String),
     Failed(String),
     Unverified(String),
 }
@@ -97,7 +108,7 @@ impl DoctorReport {
     pub fn all_passed(&self) -> bool {
         self.verdicts_in_report_order()
             .iter()
-            .all(|(_, verdict)| **verdict == Verdict::Passed)
+            .all(|(_, verdict)| matches!(verdict, Verdict::Passed | Verdict::PassedBy(_)))
     }
 }
 
@@ -118,6 +129,7 @@ impl fmt::Display for DoctorReport {
         for (check, verdict) in self.verdicts_in_report_order() {
             match verdict {
                 Verdict::Passed => writeln!(formatter, "ok    {check}")?,
+                Verdict::PassedBy(source) => writeln!(formatter, "ok    {check}: by {source}")?,
                 Verdict::Failed(reason) => writeln!(formatter, "FAIL  {check}: {reason}")?,
                 Verdict::Unverified(reason) => {
                     writeln!(formatter, "UNVERIFIED {check}: {reason}")?;
@@ -150,7 +162,10 @@ pub struct DoctorInputs {
     pub own_pid: Pid,
     pub messaging_socket: MessagingSocket,
     pub settings_files: Vec<SettingsFile>,
+    pub managed_settings: Vec<SettingsFile>,
     pub unreadable_settings: Vec<PathBuf>,
+    pub claude_config_directory: Option<PathBuf>,
+    pub project_directory: PathBuf,
     pub runtime_inputs: RuntimeDirectoryInputs,
 }
 
@@ -177,7 +192,7 @@ pub fn permission_class_path(temporary_dir: &Path, harness_pid: Pid) -> PathBuf 
 pub fn run_doctor(
     inputs: &DoctorInputs,
     processes: &impl ProcessTable,
-    read_text_file: &impl Fn(&Path) -> Option<String>,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
     read_state_file: &impl Fn(&Path) -> Option<String>,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
 ) -> Result<DoctorReport, ProcessTableError> {
@@ -185,17 +200,20 @@ pub fn run_doctor(
     let harness_pid = harness_of_bridge_for_session(inputs.own_pid, &entries);
     let command_line = settings_of_harness_command_line(harness_pid, &entries, read_text_file);
     Ok(DoctorReport {
-        hook_installed: judge_hook_installed(&inputs.settings_files),
+        hook_installed: judge_hook_installed(inputs, harness_pid, &command_line, read_text_file),
         bridge_running: judge_bridge_running(harness_pid),
         socket_path_exists: judge_socket_path_exists(&inputs.messaging_socket),
         no_refuse_applies: judge_no_refuse_applies(
-            inputs.settings_files.iter().chain(&command_line.files),
-            command_line.unverified.iter().cloned().chain(
-                inputs
-                    .unreadable_settings
-                    .iter()
-                    .map(|path| format!("{} {UNREADABLE_FILE_NOTE}", path.display())),
-            ),
+            inputs
+                .settings_files
+                .iter()
+                .chain(&inputs.managed_settings)
+                .chain(&command_line.files),
+            command_line
+                .unverified
+                .iter()
+                .cloned()
+                .chain(unreadable_settings_notes(&inputs.unreadable_settings)),
         ),
         binary_process_found: judge_binary_process_found(
             harness_pid,
@@ -220,6 +238,18 @@ pub fn run_doctor(
             })
             .and_then(|text| DroppedFrames::from_state_file_text(&text)),
     })
+}
+
+/// Says of each settings file that could not be read that it could not.
+fn unreadable_settings_notes(paths: &[PathBuf]) -> impl Iterator<Item = String> {
+    paths
+        .iter()
+        .map(|path| format!("{} {UNREADABLE_FILE_NOTE}", path.display()))
+}
+
+/// Says that a settings file is not one Claude Code can read settings from.
+fn invalid_settings_note(file: &SettingsFile) -> String {
+    format!("{} is not valid settings JSON", file.path.display())
 }
 
 /// Judges whether the session messaging socket exists.
@@ -252,10 +282,7 @@ fn judge_no_refuse_applies<'a>(
                     ));
                 }
             }
-            None => unverified.push(format!(
-                "{} is not valid settings JSON",
-                file.path.display()
-            )),
+            None => unverified.push(invalid_settings_note(file)),
         }
     }
     if unverified.is_empty() {
@@ -289,7 +316,7 @@ struct CommandLineSettings {
 fn settings_of_harness_command_line(
     harness_pid: Option<Pid>,
     entries: &[ProcessEntry],
-    read_text_file: &impl Fn(&Path) -> Option<String>,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
 ) -> CommandLineSettings {
     let mut settings = CommandLineSettings {
         files: Vec::new(),
@@ -325,7 +352,7 @@ struct FlagWords<'a> {
 /// Reads the settings a flag names as inline JSON or as the first run of its words that names a readable file.
 fn settings_from_flag_words(
     flag_words: &FlagWords,
-    read_text_file: &impl Fn(&Path) -> Option<String>,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
 ) -> Result<SettingsFile, String> {
     let first_word = flag_words
         .up_to_the_next_dash_word
@@ -345,10 +372,12 @@ fn settings_from_flag_words(
     }
     word_runs_from_the_first(&flag_words.up_to_the_next_dash_word)
         .find_map(|run| {
-            read_text_file(Path::new(&run)).map(|text| SettingsFile {
-                path: PathBuf::from(run),
-                text,
-            })
+            read_text_file(Path::new(&run))
+                .ok()
+                .map(|text| SettingsFile {
+                    path: PathBuf::from(run),
+                    text,
+                })
         })
         .ok_or_else(|| format!("{first_word} (the {SETTINGS_FLAG} file cannot be read)"))
 }
@@ -490,6 +519,8 @@ struct SettingsDocument {
     hooks: HooksSection,
     #[serde(rename = "crossSessionInbound")]
     cross_session_inbound: Option<serde_json::Value>,
+    #[serde(rename = "enabledPlugins", default)]
+    enabled_plugins: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -522,28 +553,266 @@ fn command_starts_bridge(command: &str) -> bool {
     words.next().is_some_and(is_bridge_executable) && words.next() == Some(RUN_SUBCOMMAND)
 }
 
-/// Judges whether a `SessionStart` hook starts the bridge.
-fn judge_hook_installed(settings_files: &[SettingsFile]) -> Verdict {
-    let starts_bridge = |document: SettingsDocument| {
-        document
-            .hooks
-            .session_start
-            .iter()
-            .flat_map(|group| &group.hooks)
-            .filter_map(|hook| hook.command.as_deref())
-            .any(command_starts_bridge)
-    };
-    if settings_files
+/// Tells whether any `SessionStart` hook of a document runs a command the predicate accepts.
+fn has_session_start_command(document: &SettingsDocument, accepts: impl Fn(&str) -> bool) -> bool {
+    document
+        .hooks
+        .session_start
         .iter()
+        .flat_map(|group| &group.hooks)
+        .filter_map(|hook| hook.command.as_deref())
+        .any(accepts)
+}
+
+/// Judges whether a settings hook or an enabled plugin starts the bridge at session start.
+fn judge_hook_installed(
+    inputs: &DoctorInputs,
+    harness_pid: Option<Pid>,
+    command_line: &CommandLineSettings,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
+) -> Verdict {
+    if inputs
+        .settings_files
+        .iter()
+        .chain(&inputs.managed_settings)
         .filter_map(parse_settings)
-        .any(starts_bridge)
+        .any(|document| has_session_start_command(&document, command_starts_bridge))
     {
-        Verdict::Passed
-    } else {
-        Verdict::Failed(format!(
-            "no SessionStart hook in the user, project or local settings starts {BRIDGE_EXECUTABLE_NAME}"
-        ))
+        return Verdict::Passed;
     }
+    let in_rising_precedence = || {
+        inputs
+            .settings_files
+            .iter()
+            .chain(&command_line.files)
+            .chain(&inputs.managed_settings)
+    };
+    let enabled = enabled_plugins(in_rising_precedence().filter_map(parse_settings));
+    let search = inputs.claude_config_directory.as_deref().map_or_else(
+        || Err(Vec::new()),
+        |directory| {
+            plugin_starting_the_bridge(
+                &enabled,
+                directory,
+                &inputs.project_directory,
+                read_text_file,
+            )
+        },
+    );
+    let unverified_records = match search {
+        Ok(found) => return Verdict::PassedBy(found.to_string()),
+        Err(unverified) => unverified,
+    };
+    let unverified: Vec<String> = unreadable_settings_notes(&inputs.unreadable_settings)
+        .chain(
+            harness_pid
+                .into_iter()
+                .flat_map(|_| command_line.unverified.iter().cloned()),
+        )
+        .chain(
+            in_rising_precedence()
+                .filter(|file| parse_settings(file).is_none())
+                .map(invalid_settings_note),
+        )
+        .chain(unverified_records)
+        .collect();
+    if unverified.is_empty() {
+        Verdict::Failed(format!(
+            "no SessionStart hook in the user, project or local settings, and no enabled plugin, starts {BRIDGE_EXECUTABLE_NAME}"
+        ))
+    } else {
+        Verdict::Unverified(unverified.join("; "))
+    }
+}
+
+#[derive(Deserialize)]
+struct InstalledPlugins {
+    plugins: BTreeMap<String, Vec<Installation>>,
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    #[serde(rename = "installPath")]
+    install_path: PathBuf,
+    #[serde(rename = "projectPath")]
+    project_path: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct KnownMarketplace {
+    source: MarketplaceSource,
+    #[serde(rename = "installLocation")]
+    install_location: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct MarketplaceSource {
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct MarketplaceListing {
+    plugins: Vec<ListedPlugin>,
+}
+
+#[derive(Deserialize)]
+struct ListedPlugin {
+    name: String,
+    source: serde_json::Value,
+}
+
+/// Names the directory Claude Code reads a plugin from: in place for a directory marketplace, or else its installed copy.
+fn plugin_root(
+    plugin: &str,
+    installation: &Installation,
+    records: &Path,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
+) -> Result<Option<PathBuf>, String> {
+    let installed_copy = Some(installation.install_path.clone());
+    let Some((name, marketplace_name)) = plugin.split_once(MARKETPLACE_SEPARATOR) else {
+        return Ok(installed_copy);
+    };
+    let known: Option<BTreeMap<String, KnownMarketplace>> =
+        read_record(&records.join(KNOWN_MARKETPLACES_FILE), read_text_file)?;
+    let Some(marketplace) = known
+        .as_ref()
+        .and_then(|known| known.get(marketplace_name))
+        .filter(|marketplace| marketplace.source.source == DIRECTORY_SOURCE)
+    else {
+        return Ok(installed_copy);
+    };
+    let listing: Option<MarketplaceListing> = read_record(
+        &marketplace.install_location.join(MARKETPLACE_FILE),
+        read_text_file,
+    )?;
+    let listed = listing.and_then(|listing| {
+        listing
+            .plugins
+            .into_iter()
+            .find(|listed| listed.name == name)
+    });
+    Ok(listed.and_then(|listed| {
+        listed.source.as_str().map_or(installed_copy, |source| {
+            Some(
+                marketplace
+                    .install_location
+                    .join(source)
+                    .components()
+                    .collect(),
+            )
+        })
+    }))
+}
+
+/// Picks the installation made for this project, or else the one made for every project.
+fn installation_reaching<'a>(
+    installations: &'a [Installation],
+    project_directory: &Path,
+) -> Option<&'a Installation> {
+    let made_for = |wanted: Option<&Path>| {
+        installations
+            .iter()
+            .find(|installation| installation.project_path.as_deref() == wanted)
+    };
+    made_for(Some(project_directory)).or_else(|| made_for(None))
+}
+
+struct PluginHook {
+    plugin: String,
+    hooks_file: PathBuf,
+}
+
+impl fmt::Display for PluginHook {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "plugin {}, {}",
+            self.plugin,
+            self.hooks_file.display()
+        )
+    }
+}
+
+/// Names the plugins that settings documents, in rising order of precedence, leave enabled.
+fn enabled_plugins(documents: impl Iterator<Item = SettingsDocument>) -> BTreeSet<String> {
+    documents
+        .flat_map(|document| document.enabled_plugins)
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .filter(|(_, enabled)| *enabled == serde_json::Value::Bool(true))
+        .map(|(plugin, _)| plugin)
+        .collect()
+}
+
+/// Finds an enabled installed plugin whose hooks file starts the bridge, or else the records that kept it from ruling one out.
+fn plugin_starting_the_bridge(
+    enabled: &BTreeSet<String>,
+    claude_config_directory: &Path,
+    project_directory: &Path,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
+) -> Result<PluginHook, Vec<String>> {
+    if enabled.is_empty() {
+        return Err(Vec::new());
+    }
+    let records = claude_config_directory.join(PLUGINS_DIRECTORY);
+    let installed: InstalledPlugins =
+        read_record(&records.join(INSTALLED_PLUGINS_FILE), read_text_file)
+            .map_err(|note| vec![note])?
+            .ok_or_else(Vec::new)?;
+    let mut unverified = Vec::new();
+    for plugin in enabled {
+        let Some(installation) = installed
+            .plugins
+            .get(plugin)
+            .and_then(|installations| installation_reaching(installations, project_directory))
+        else {
+            continue;
+        };
+        match hooks_file_starting_the_bridge(plugin, installation, &records, read_text_file) {
+            Ok(Some(hooks_file)) => {
+                return Ok(PluginHook {
+                    plugin: plugin.clone(),
+                    hooks_file,
+                });
+            }
+            Ok(None) => {}
+            Err(note) => unverified.push(note),
+        }
+    }
+    Err(unverified)
+}
+
+/// Reads a JSON record of Claude Code, giving nothing when there is none and saying why when it cannot be understood.
+fn read_record<Record: DeserializeOwned>(
+    path: &Path,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
+) -> Result<Option<Record>, String> {
+    match read_text_file(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|_unexpected| format!("{} {UNEXPECTED_JSON_NOTE}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(format!("{} {UNREADABLE_FILE_NOTE}", path.display())),
+    }
+}
+
+/// Names the hooks file of an installed plugin when it starts the bridge at session start.
+fn hooks_file_starting_the_bridge(
+    plugin: &str,
+    installation: &Installation,
+    records: &Path,
+    read_text_file: &impl Fn(&Path) -> io::Result<String>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(root) = plugin_root(plugin, installation, records, read_text_file)? else {
+        return Ok(None);
+    };
+    let hooks_file = root.join(PLUGIN_HOOKS_FILE);
+    let document: Option<SettingsDocument> = read_record(&hooks_file, read_text_file)?;
+    Ok(document
+        .filter(|document| {
+            has_session_start_command(document, |command| command == PLUGIN_BRIDGE_COMMAND)
+        })
+        .map(|_| hooks_file))
 }
 
 #[cfg(test)]
@@ -574,11 +843,15 @@ mod tests {
         Err(io::ErrorKind::NotFound.into())
     }
 
+    fn no_such_text(_: &Path) -> io::Result<String> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+
     fn doctor_report(inputs: &DoctorInputs, processes: &FixedProcessTable) -> DoctorReport {
         run_doctor(
             inputs,
             processes,
-            &|_: &Path| None,
+            &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &no_such_entry,
         )
@@ -598,7 +871,10 @@ mod tests {
             own_pid: Pid(500),
             messaging_socket: MessagingSocket::Unset,
             settings_files: Vec::new(),
+            managed_settings: Vec::new(),
             unreadable_settings: Vec::new(),
+            claude_config_directory: None,
+            project_directory: PathBuf::from("/work"),
             runtime_inputs: RuntimeDirectoryInputs {
                 xdg_runtime_dir: Some(PathBuf::from("/run/user/1000")),
                 temporary_dir: PathBuf::from(TEST_TEMPORARY_DIR),
@@ -808,7 +1084,7 @@ mod tests {
         let report = run_doctor(
             &inputs,
             &processes,
-            &|_: &Path| None,
+            &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &facts_of_the_runtime_directory,
         )
@@ -883,7 +1159,7 @@ mod tests {
         let report = run_doctor(
             &inputs,
             &processes,
-            &|_: &Path| None,
+            &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &|_: &Path| Err(io::ErrorKind::PermissionDenied.into()),
         )
@@ -1051,7 +1327,7 @@ mod tests {
             run_doctor(
                 &inputs,
                 &processes,
-                &|_: &Path| None,
+                &no_such_text,
                 &|_: &Path| text.map(str::to_owned),
                 &no_such_entry,
             )
@@ -1082,7 +1358,7 @@ mod tests {
             let report = run_doctor(
                 &inputs,
                 &processes,
-                &|_: &Path| None,
+                &no_such_text,
                 &|_: &Path| text.map(str::to_owned),
                 &no_such_entry,
             )
@@ -1110,13 +1386,89 @@ mod tests {
         run_doctor(
             &inputs,
             &processes,
-            read_text_file,
+            &|path: &Path| read_text_file(path).ok_or_else(|| io::ErrorKind::NotFound.into()),
             &|_: &Path| None,
             &no_such_entry,
         )
         .expect("the table never fails")
         .verdict(Check::NoRefuseApplies)
         .clone()
+    }
+
+    fn read_the_plugin_records_of_ana(path: &Path) -> io::Result<String> {
+        match path.to_str() {
+            Some("/home/ana/.claude/plugins/installed_plugins.json") => {
+                Ok(r#"{"plugins":{"estafette@estafette":[{"installPath":"/plugin"}]}}"#.to_owned())
+            }
+            Some("/plugin/hooks/hooks.json") => {
+                Ok(include_str!("../plugin/hooks/hooks.json").to_owned())
+            }
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    fn hook_verdict_of_a_session_started_with(arguments: &[&str]) -> Verdict {
+        hook_verdict_of_a_managed_session_started_with(Vec::new(), arguments)
+    }
+
+    fn hook_verdict_of_a_managed_session_started_with(
+        managed_settings: Vec<SettingsFile>,
+        arguments: &[&str],
+    ) -> Verdict {
+        let inputs = DoctorInputs {
+            managed_settings,
+            claude_config_directory: Some(PathBuf::from("/home/ana/.claude")),
+            ..inputs_without_any_wiring()
+        };
+        let mut entries = session_with_doctor_beneath_harness_100();
+        entries.retain(|entry| entry.pid != Pid(100));
+        entries.push(harness_with_arguments(arguments));
+        entries.push(ProcessEntry::from_plain_values(
+            700,
+            1,
+            "/opt/bin/estafette-bridge-claude",
+            &["run", "100"],
+        ));
+        run_doctor(
+            &inputs,
+            &FixedProcessTable(entries),
+            &read_the_plugin_records_of_ana,
+            &|_: &Path| None,
+            &no_such_entry,
+        )
+        .expect("the table never fails")
+        .verdict(Check::HookInstalled)
+        .clone()
+    }
+
+    #[test]
+    fn claude_code_plugin_7_a_plugin_enabled_on_the_harness_command_line_passes_the_hook_check() {
+        assert_eq!(
+            hook_verdict_of_a_session_started_with(&[
+                "--settings",
+                r#"{"enabledPlugins":{"estafette@estafette":true}}"#,
+            ]),
+            Verdict::PassedBy("plugin estafette@estafette, /plugin/hooks/hooks.json".to_owned())
+        );
+    }
+
+    #[test]
+    fn claude_code_plugin_7_a_plugin_the_managed_settings_disable_over_the_command_line_fails_the_hook_check()
+     {
+        let managed = settings_file(
+            "/etc/claude-code/managed-settings.json",
+            r#"{"enabledPlugins":{"estafette@estafette":false}}"#,
+        );
+        assert!(matches!(
+            hook_verdict_of_a_managed_session_started_with(
+                vec![managed],
+                &[
+                    "--settings",
+                    r#"{"enabledPlugins":{"estafette@estafette":true}}"#,
+                ]
+            ),
+            Verdict::Failed(_)
+        ));
     }
 
     fn read_nothing(_: &Path) -> Option<String> {
@@ -1227,7 +1579,7 @@ mod tests {
             arguments.extend(unparsable_words.iter().cloned());
             arguments.extend(["--verbose".to_owned(), "trailing".to_owned()]);
             let flag_words = settings_flag_words(&arguments);
-            let file = settings_from_flag_words(&flag_words[0], &read_nothing)
+            let file = settings_from_flag_words(&flag_words[0], &no_such_text)
                 .expect("inline JSON is kept as a source whatever it holds");
             assert_eq!(
                 file.text,
