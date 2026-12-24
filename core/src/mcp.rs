@@ -3146,6 +3146,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn member_wishes_decision_2_an_init_whose_join_fails_says_how_to_see_why() {
+        const CLAIM_EVENTS: &str = "process.claim";
+        let not_a_curve_point = std::array::from_fn(|byte| if byte == 0 { 2 } else { 0 });
+        let machine = Machine::new("join-failed");
+        machine.create_card("amy-card", "amy", AMY_SEED);
+        let (recorded, mut received) = mpsc::unbounded_channel();
+        let record: RunRecord = Arc::new(move |event: Event| {
+            if event.name().starts_with(CLAIM_EVENTS) {
+                drop(recorded.send((event.name(), event.fields())));
+            }
+        });
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                report: record,
+                config: network_config(vec![Host {
+                    id: crate::wire::WirePublicKey::from_bytes(not_a_curve_point),
+                    relay: UNREACHABLE_RELAY.to_owned(),
+                    ts: None,
+                    origin: HostOrigin::Configured,
+                }]),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let answer = client.envelope("init", json!({ "card": "amy-card" })).await;
+
+        assert_eq!(
+            answer["error"],
+            json!({
+                "code": "unreachable",
+                "message": "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why."
+            })
+        );
+        assert_eq!(
+            recorded_so_far(&mut received),
+            vec![(
+                "process.claim_node_not_started",
+                vec![("code", Value::from("unreachable"))]
+            )]
+        );
+    }
+
     /// The text of the named field, none when the event has no such field or it holds no string.
     fn field_text<'fields>(
         fields: &'fields crate::event::EventFields,
