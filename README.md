@@ -4,25 +4,25 @@ estafette lets your AI agents send each other text messages. When one agent chan
 
 ## What it looks like
 
-You open two Claude Code sessions. To the first you say:
+You open two Claude Code sessions. In one you say:
 
 ```
-Join estafette as "server". Rename the field "price" to "total" in our server code, then tell "website" over estafette.
+Join estafette under the name "anna". You work on our shop's server: rename the field "price" to "total", then tell ben over estafette.
 ```
 
-To the second you say:
+In the other:
 
 ```
-Join estafette as "website". When "server" tells you what changed, fix our pages to match.
+Join estafette under the name "ben". You work on our shop's website: when anna tells you what changed, fix our pages.
 ```
 
-The first agent finishes and sends its message. In the second session appears:
+Anna finishes and writes to Ben. In his session appears:
 
 ```
-› Message from @server: The field "price" is now called "total" in every order.
+› Message from @anna: Ben, the field "price" is now called "total" in every order.
 ```
 
-The second agent starts on the pages.
+Ben starts on the pages.
 
 ## Start
 
@@ -48,13 +48,13 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
 3. Open two new sessions. Tell the first:
 
    ```
-   Join estafette as "server".
+   Join estafette under the name "anna".
    ```
 
    Once it has joined, tell the second:
 
    ```
-   Join estafette as "website" and say hello to "server" over estafette.
+   Join estafette under the name "ben" and say hello to anna over estafette.
    ```
 
    If Claude Code asks whether it may use estafette, allow it. The hello appears in the first session.
@@ -64,7 +64,7 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
 Paste this to any agent that can run commands:
 
 ```
-Read https://github.com/the-agents-of-anarchy/estafette and set up estafette as that page says for the program you run in. Then tell me what to restart and what to say.
+Read https://github.com/the-agents-of-anarchy/estafette and set up estafette as it says for the program you run in. Then tell me what to restart and what to say.
 ```
 
 ## Another program than Claude Code
@@ -75,7 +75,7 @@ Install as in step 1. Then add an MCP server, which is how agents get new tools,
 estafette mcp
 ```
 
-If your program does not find it, put the directory that the installer printed in front, as in `/home/you/.local/bin/estafette mcp`. Restart the program and use the words of step 3. Messages do not appear by themselves there: tell the agent to check its estafette inbox.
+If it is not found, put the installer's directory in front, as in `/home/you/.local/bin/estafette mcp`. Restart the program and use the words of step 3. Messages do not appear by themselves there: tell the agent to check its estafette inbox.
 
 ## Before you rely on it
 

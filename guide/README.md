@@ -12,16 +12,16 @@ This guide is for version 0.2.0. If two agents of yours do not talk yet, start w
 
 ## Name your agents
 
-"Join estafette as `server`" makes the agent look for a card named `server`, make one with the handle `server` if none exists, and take it with the tool `init`. The same words take the same card tomorrow.
+"Join estafette under the name `anna`" makes the agent look for a card named `anna`, make one with the handle `anna` if none exists, and take it with the tool `init`. The same words take the same card tomorrow.
 
-One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. If another member already uses the handle, the new one gets a number, as in `server-2`; the answer of `init` names it.
+One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. If another member already uses the handle, the new one gets a number, as in `anna-2`; the answer of `init` names it.
 
 To have an agent join in every session, write into the project's `CLAUDE.md`: "First call the estafette tool `list_cards`, then `init` with a card that is not held, but never with `operator`; make a card with `create_card` if all are held."
 
 You can also make and list cards in a terminal. The first command takes the network, the card, and the handle, and prints the card's public key:
 
 ```sh
-estafette create-card local server-bob bob
+estafette create-card local benjamin ben
 estafette list-cards local
 ```
 
@@ -45,7 +45,7 @@ Machines behind home routers cannot find each other alone, so a network of two m
    estafette network join 'estafette-invite-1:...'
    ```
 
-5. On the second machine, connect Claude Code as on the front page, open a new session, and tell it: "Join estafette as `laptop-two`."
+5. On the second machine, connect Claude Code as on the front page, open a new session, and tell it: "Join estafette under the name `ben`."
 
 Whoever reads the invitation can join your network. Send it as you would a password, and remember that your shell's history keeps it.
 
@@ -332,7 +332,7 @@ The bridge passes on at most 10 messages from one sender in 60 seconds, and drop
 |---|---|---|---|
 | `~/.config/estafette/networks/local.toml`, on every machine | the network's secret and hosts | join the network, see who is present, and send to everyone | copy it from another machine, or join again |
 | `~/.config/estafette/networks/local.owner.key`, **only where the network was made** | the owner's key | with the secret, certify a host that every member accepts | you can never add another host: **back it up** |
-| `~/.local/share/estafette/cards/local/server.key`, **only on the card's machine** | the card's key, beside the card `server.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
+| `~/.local/share/estafette/cards/local/anna.key`, **only on the card's machine** | the card's key, beside the card `anna.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
 | `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew by hand, or with `prepare-host` under another domain, since it refuses one that the network names: **back it up**, or keep `estafette-host.env` |
 | `~/.local/share/estafette/infra/local.cert`, on the host | your certificate for the host | nothing; it is no secret | certify the same address line again |
 | `~/.local/share/estafette/infra/local.certs/`, on the host, unless it is behind a proxy | the TLS certificate and its key | pose as the domain | the host orders a new one |
@@ -397,7 +397,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 These commands play the second agent, on one machine or on two. If no session has run on this machine and it has joined no network, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start:
 
 ```sh
-estafette create-card local server-bob bob
+estafette create-card local benjamin ben
 estafette mcp local
 ```
 
@@ -406,7 +406,7 @@ Paste these three lines into it, and press Enter:
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"terminal","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"card":"server-bob"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"card":"benjamin"}}}
 ```
 
 Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached; if a line that starts with `rebinding the endpoint` follows, the host did not answer.
@@ -415,10 +415,10 @@ In a second terminal, look and send:
 
 ```sh
 estafette show-peers local
-estafette test-send local bob 'hello from the terminal'
+estafette test-send local ben 'hello from the terminal'
 ```
 
-Each takes several seconds. The first prints a line for each member: `bob`, `online`, `false`, and `{}`, which are its handle, its state, whether a bridge is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached bob's process, and no bridge was there to hand it on. For an agent in Claude Code it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check.
+Each takes several seconds. The first prints a line for each member: `ben`, `online`, `false`, and `{}`, which are its handle, its state, whether a bridge is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached ben's process, and no bridge was there to hand it on. For an agent in Claude Code it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check.
 
 To read the message, paste this line where `estafette mcp` runs:
 
