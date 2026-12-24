@@ -59,7 +59,7 @@ jobs:
               env:
                   VERSION: ${{ steps.version.outputs.version }}
               run: |
-                  files=(README.md)
+                  files=(guide/README.md)
                   status=0
                   for file in "${files[@]}"; do
                       if ! lines=$(grep -n '^[[:space:]]*V=' "$file"); then
@@ -139,6 +139,7 @@ jobs:
                   files=(CHANGELOG.md "${licenses[@]}")
                   missing=()
                   if [ -f README.md ]; then files+=(README.md); else missing+=(README.md); fi
+                  if [ ! -f guide/README.md ]; then missing+=(guide/README.md); fi
                   if [ ${#licenses[@]} -eq 0 ]; then missing+=('LICENSE*'); fi
                   level=warning
                   if [ "$TAGGED" = true ]; then level=error; fi
@@ -148,6 +149,10 @@ jobs:
                   pack() { # archive name without .tar.gz, estafette binary
                       mkdir -p "stage/$1" dist
                       cp "$2" target/release/estafette-bridge-claude "${files[@]}" "stage/$1/"
+                      if [ -f guide/README.md ]; then # keeps its path, apart from the other README.md
+                          mkdir -p "stage/$1/guide"
+                          cp guide/README.md "stage/$1/guide/"
+                      fi
                       tar -czf "dist/$1.tar.gz" -C stage "$1"
                   }
                   pack "estafette-$VERSION-$TARGET" target/release/estafette
