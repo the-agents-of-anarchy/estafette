@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -34,6 +35,8 @@ const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
 const REBIND_INTERVAL: Duration = Duration::from_secs(20);
 /// How long a rebind waits for a known host's relay to answer its TCP probe (spec:786, spec:1019).
 const RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
+/// The time between two looks at whether a rebind held back may go ahead (decision 2 of `spec/members-without-a-host.md`).
+const HELD_REBIND_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
 /// How long after a rebind's join the member waits for a member neighbor before asking to join the members (spec:782, spec:1020).
 const MEMBER_JOIN_WAIT: Duration = Duration::from_millis(1500);
 /// The time between two asks to join the members (spec:782, spec:1021).
@@ -149,9 +152,10 @@ impl MemberJoins {
     }
 }
 
-/// What the rebind of spec 3.8 keeps between wakes: when it is due, the member join loop after it, the gossip neighbors and the relay probe.
+/// What the rebind of spec 3.8 keeps between wakes: when it is due, the last look at it while it is held back, the member join loop after it, the gossip neighbors and the relay probe.
 pub(super) struct Rebinding {
     schedule: RebindSchedule,
+    held_back_at: Option<Instant>,
     member_joins: MemberJoins,
     neighbors: BTreeSet<EndpointId>,
     topic_lagged: bool,
@@ -163,6 +167,7 @@ impl Rebinding {
     pub(super) const fn new(subscribed: Instant, probe_relay: RelayProbe) -> Self {
         Self {
             schedule: RebindSchedule::new(subscribed),
+            held_back_at: None,
             member_joins: MemberJoins::Idle,
             neighbors: BTreeSet::new(),
             topic_lagged: false,
@@ -170,9 +175,21 @@ impl Rebinding {
         }
     }
 
-    /// Notes a gossip payload heard.
+    /// Notes a gossip payload heard, after which the member is deaf no more and no rebind is held back.
     pub(super) const fn heard(&mut self, now: Instant) {
         self.schedule.heard(now);
+        self.held_back_at = None;
+    }
+
+    /// Notes that the look at `looked_at` held the rebind back.
+    const fn held_back(&mut self, looked_at: Instant) {
+        self.held_back_at = Some(looked_at);
+    }
+
+    /// When a rebind held back is looked at again, if one is.
+    fn next_look(&self) -> Option<Instant> {
+        self.held_back_at
+            .map(|looked_at| later_by(looked_at, HELD_REBIND_LOOK_INTERVAL))
     }
 
     /// Notes a gossip neighbor that came up.
@@ -206,9 +223,10 @@ impl Rebinding {
         self.member_joins.next_ask()
     }
 
-    /// Notes a rebind: the next one waits the rebind interval, the fresh topic's join is awaited, no neighbor is held and no lag is noted.
+    /// Notes a rebind: the next one waits the rebind interval, none is held back, the fresh topic's join is awaited, no neighbor is held and no lag is noted.
     pub(super) fn rebound(&mut self, now: Instant) {
         self.schedule.rebound(now);
+        self.held_back_at = None;
         self.member_joins = MemberJoins::AwaitingRebindJoin;
         self.neighbors.clear();
         self.topic_lagged = false;
@@ -224,9 +242,14 @@ impl Rebinding {
         self.topic_lagged || !self.neighbors.is_empty()
     }
 
-    /// Whether any of the members is a gossip neighbor.
-    pub(super) fn has_neighbor_among(&self, members: &[EndpointId]) -> bool {
-        members.iter().any(|member| self.neighbors.contains(member))
+    /// How many of the members are gossip neighbors, none when no member is.
+    fn neighbors_among(&self, members: &[EndpointId]) -> Option<NonZeroUsize> {
+        NonZeroUsize::new(
+            members
+                .iter()
+                .filter(|member| self.neighbors.contains(*member))
+                .count(),
+        )
     }
 
     /// Stops the asks to join the members.
@@ -252,17 +275,54 @@ impl PresenceLoop {
             && (!self.known_hosts.is_empty() || !self.peers_with_status(Status::Online).is_empty())
     }
 
-    /// Rebinds by spec 3.8 and goes on as the loop on the fresh endpoint, stopping when no endpoint or topic comes of it.
+    /// When this member next rebinds or looks at the rebind it holds back, and why: a rebind held back waits for its next look only while another member is a gossip neighbor; none for a member that may not rebind.
+    pub(super) fn next_rebind(&self) -> Option<(Instant, RebindCause)> {
+        if !self.may_rebind() {
+            return None;
+        }
+        let (due, cause) = self.rebinding.next_rebind();
+        let next_look = self
+            .rebinding
+            .next_look()
+            .filter(|_| self.member_neighbors().is_some());
+        Some((next_look.map_or(due, |look| look.max(due)), cause))
+    }
+
+    /// Rebinds by spec 3.8 and goes on as the loop on the fresh endpoint, stopping when no endpoint or topic comes of it, or holds the rebind back while another member is a gossip neighbor and no known host's relay answers.
     pub(super) async fn rebind(
         mut self: Box<Self>,
         cause: RebindCause,
     ) -> ControlFlow<(), Box<Self>> {
+        if self.member_neighbors().is_none() {
+            self.close_for_rebind(cause).await;
+            let probed = self.probe_known_relays().await;
+            return self.rejoin_on_a_fresh_endpoint(probed).await;
+        }
+        let looked_at = self.monotonic.now();
+        let probed = self.probe_known_relays().await;
+        if !probed.iter().any(|(_, answered)| *answered) {
+            self.rebinding.held_back(looked_at);
+            return ControlFlow::Continue(self);
+        }
+        self.close_for_rebind(cause).await;
+        self.rejoin_on_a_fresh_endpoint(probed).await
+    }
+
+    /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, and closes the endpoint.
+    async fn close_for_rebind(&mut self, cause: RebindCause) {
         (self.report)(TransportEvent::Rebinding(cause).into());
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.now());
         self.close_endpoint().await;
-        let down = self.relays_found_down().await;
+    }
+
+    /// Strips the relays that did not answer the probe from the other members' addresses and joins the topic again on a fresh endpoint, stopping the loop when no endpoint or topic comes of it.
+    async fn rejoin_on_a_fresh_endpoint(
+        self: Box<Self>,
+        probed: Vec<(RelayUrl, bool)>,
+    ) -> ControlFlow<(), Box<Self>> {
+        let down = self.relays_found_down(probed);
         self.strip_relays_from_members(&down);
         let mut rebound = self.on_a_fresh_endpoint().await?;
         let hosts = rebound.known_hosts.addresses();
@@ -312,9 +372,8 @@ impl PresenceLoop {
 
     /// Asks the gossip layer to join the Online and Unreachable members, stopping the asks when there are none or one of them is a gossip neighbor already.
     pub(super) async fn ask_members_to_join(&mut self) {
-        let mut members = self.peers_with_status(Status::Online);
-        members.extend(self.peers_with_status(Status::Unreachable));
-        if members.is_empty() || self.rebinding.has_neighbor_among(&members) {
+        let members = self.other_members();
+        if members.is_empty() || self.rebinding.neighbors_among(&members).is_some() {
             self.rebinding.stop_asking();
             return;
         }
@@ -331,6 +390,18 @@ impl PresenceLoop {
             (self.report)(GossipEvent::TopicFailed(failure).into());
         }
         self.rebinding.asked(now);
+    }
+
+    /// The node ids of the other members present: the Online peers, then the Unreachable ones.
+    fn other_members(&self) -> Vec<EndpointId> {
+        let mut members = self.peers_with_status(Status::Online);
+        members.extend(self.peers_with_status(Status::Unreachable));
+        members
+    }
+
+    /// How many other members are gossip neighbors, none when no member is.
+    fn member_neighbors(&self) -> Option<NonZeroUsize> {
+        self.rebinding.neighbors_among(&self.other_members())
     }
 
     /// The node ids of the peers whose status is `wanted`.
@@ -352,10 +423,9 @@ impl PresenceLoop {
         }
     }
 
-    /// The relays of the known hosts that do not answer the probe before the node's clock reads the relay probe timeout past the probe, recording each probe's answer.
-    async fn relays_found_down(&self) -> BTreeSet<RelayUrl> {
-        self.probe_known_relays()
-            .await
+    /// The relays that did not answer the probe, recording each probe's answer.
+    fn relays_found_down(&self, probed: Vec<(RelayUrl, bool)>) -> BTreeSet<RelayUrl> {
+        probed
             .into_iter()
             .inspect(|(relay, answered)| self.record_probe(relay, *answered))
             .filter(|(_, answered)| !answered)
@@ -2479,6 +2549,195 @@ mod tests {
                 .or_fail_the_test();
 
         assert!(reached.elapsed() < REBIND_SLACK);
+        drop(scratch);
+    }
+
+    const CONNECTION_OPENED: &str = "transport.connection_opened";
+    const CONNECTION_CLOSED: &str = "transport.connection_closed";
+    const CONNECTION: &str = "connection";
+
+    /// A member standing on a clock the test moves, with the events it records and the gossip connection it holds to its member neighbor.
+    struct MemberOnItsClock {
+        member: Member,
+        clock: StandingClock,
+        events: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        neighbor_connection: serde_json::Value,
+    }
+
+    /// The gossip connection to the seed's node whose opening the events hold.
+    fn gossip_connection_opened_to(seed: u8, events: &[RecordedEvent]) -> serde_json::Value {
+        events
+            .iter()
+            .find(|(name, fields)| {
+                *name == CONNECTION_OPENED
+                    && fields.contains(&(PEER, short_peer_id(seed)))
+                    && fields.contains(&("protocol", serde_json::Value::from("gossip")))
+            })
+            .and_then(|(_name, fields)| field(fields, CONNECTION).cloned())
+            .unwrap_or_else(|| panic!("no gossip connection opened to seed {seed}: {events:?}"))
+    }
+
+    /// Every event recorded before the one of the name about the seed's node.
+    async fn recorded_until_about(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        name: &str,
+        seed: u8,
+    ) -> Vec<RecordedEvent> {
+        recorded_until(
+            events,
+            name,
+            |fields| fields.contains(&(PEER, short_peer_id(seed))),
+            NEIGHBOR_DOWN_RECORDED_WITHIN,
+        )
+        .await
+        .or_fail_the_test()
+        .0
+    }
+
+    impl MemberOnItsClock {
+        /// Waits until the member has asked to be woken the span past its clock's reading.
+        async fn waits_for(&self, waiter: &str, span: Duration) {
+            self.clock
+                .asked_to_wake(waiter, later_by(self.clock.now(), span))
+                .await;
+        }
+
+        /// The rebinds, the neighbors gone and the close of the connection to the member neighbor among the events the member recorded and no wait consumed yet.
+        fn partings_recorded(&mut self) -> Vec<RecordedEvent> {
+            std::iter::from_fn(|| self.events.try_recv().ok())
+                .filter(|(name, fields)| {
+                    [REBINDING, NEIGHBOR_DOWN].contains(name)
+                        || (*name == CONNECTION_CLOSED
+                            && field(fields, CONNECTION) == Some(&self.neighbor_connection))
+                })
+                .collect()
+        }
+    }
+
+    /// Two members, each other's gossip neighbors and listing each other online, whose only host stood until both were joined and has gone since, every probe of its relay answered by the probe given.
+    async fn two_members_whose_only_host_has_gone(
+        scratch: &Scratch,
+        probe_relay: &RelayProbe,
+    ) -> (MemberOnItsClock, MemberOnItsClock) {
+        let host = QuietNode::start(HOST_SEED).await;
+        let running_host = [(HOST_SEED, host.addr())];
+        let clocks = [
+            StandingClock::standing_an_hour_ahead(),
+            StandingClock::standing_an_hour_ahead(),
+        ];
+        let (first_record, mut first_events) = recorded_events();
+        let (second_record, mut second_events) = recorded_events();
+        let plan = |seed, handle, public, other, clock: &StandingClock, record: RunRecord| {
+            MemberPlan::new(seed, handle, public)
+                .with_host_relays(&[(HOST_SEED, DEAD_RELAY)])
+                .reaching(&[other])
+                .with_relay_probe(Arc::clone(probe_relay))
+                .with_monotonic(clock.monotonic())
+                .with_register(crate::net::direct::HeldConnections::new(
+                    Arc::new(RuntimeClock),
+                    TransportRecord::new(Arc::clone(&record), test_salt()),
+                ))
+                .with_report(record)
+        };
+        let (members, neighbor_connections) = tokio::join!(
+            start_members_reaching(
+                scratch,
+                vec![
+                    plan(
+                        FIRST_SEED,
+                        FIRST_HANDLE,
+                        FIRST_PUBLIC,
+                        SECOND_SEED,
+                        &clocks[0],
+                        first_record,
+                    ),
+                    plan(
+                        SECOND_SEED,
+                        SECOND_HANDLE,
+                        SECOND_PUBLIC,
+                        FIRST_SEED,
+                        &clocks[1],
+                        second_record,
+                    ),
+                ],
+                &running_host,
+            ),
+            async {
+                let mut neighbor_connections = Vec::new();
+                for (clock, events, other) in [
+                    (&clocks[0], &mut first_events, SECOND_SEED),
+                    (&clocks[1], &mut second_events, FIRST_SEED),
+                ] {
+                    let mut until_neighbors = joined_and_asked_for_presence(events).await;
+                    clock
+                        .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+                        .await;
+                    until_neighbors.extend(recorded_until_about(events, NEIGHBOR_UP, other).await);
+                    neighbor_connections.push(gossip_connection_opened_to(other, &until_neighbors));
+                }
+                neighbor_connections
+            }
+        );
+        let mut pair: Vec<MemberOnItsClock> = members
+            .into_iter()
+            .zip(clocks)
+            .zip([first_events, second_events])
+            .zip(neighbor_connections)
+            .map(
+                |(((member, clock), events), neighbor_connection)| MemberOnItsClock {
+                    member,
+                    clock,
+                    events,
+                    neighbor_connection,
+                },
+            )
+            .collect();
+        for (member, other) in pair.iter().zip([SECOND_SEED, FIRST_SEED]) {
+            status_within(
+                &member.member,
+                other,
+                "other member listed online",
+                |status| status == Status::Online,
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        }
+        closed_within_the_documented_latency(host.endpoint.endpoint().close()).await;
+        for member in &mut pair {
+            recorded_until_about(&mut member.events, NEIGHBOR_DOWN, HOST_SEED).await;
+        }
+        let second = pair.pop().unwrap();
+        (pair.pop().unwrap(), second)
+    }
+
+    /// The probe of a relay that is down: it answers no at once.
+    fn no_relay_answers() -> RelayProbe {
+        Arc::new(|_relay| Box::pin(async { false }))
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_1_two_neighbors_whose_only_host_is_gone_stay_together_past_the_deaf_timeout()
+     {
+        let scratch = Scratch::new("no-host-stay").await;
+        let (mut first, mut second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+
+        for member in [&first, &second] {
+            member.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        }
+        for member in [&first, &second] {
+            member
+                .waits_for("the wait that follows the deaf timeout", SPEC_JOIN_TIMEOUT)
+                .await;
+        }
+        let sent = first.member.node.send(SECOND_HANDLE, SENT_BODY).await;
+
+        let partings = [first.partings_recorded(), second.partings_recorded()];
+        assert!(
+            sent.is_ok() && partings.iter().all(Vec::is_empty),
+            "the members parted: the send ended {sent:?}; they recorded {partings:?}"
+        );
         drop(scratch);
     }
 

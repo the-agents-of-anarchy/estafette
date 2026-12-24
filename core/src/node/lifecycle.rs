@@ -909,7 +909,7 @@ mod tests {
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
-        hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked, &mut recorded).await;
+        hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked).await;
         let stopping = run(&session, LONG_DEPARTURE_WAIT);
 
         stopping.signals.send(ShutdownSignal::Interrupt).unwrap();
@@ -1305,16 +1305,12 @@ mod tests {
         }
     }
 
-    /// Moves the member's clock past the deaf timeout and waits until its node loop is in the rebind, asking its relay probe.
+    /// Moves the member's clock past the deaf timeout and waits until its node loop is in the rebind, asking its relay probe, which a member with a member neighbor asks before it records the rebind.
     async fn hold_the_node_loop_in_a_rebind(
         clock: &StandingClock,
         probe_asked: &mut mpsc::UnboundedReceiver<()>,
-        recorded: &mut mpsc::UnboundedReceiver<RecordedEvent>,
     ) {
         clock.move_forward(SPEC_DEAF_TIMEOUT);
-        recorded_until(recorded, REBINDING, |_fields| true, CONNECTION_WAIT)
-            .await
-            .or_fail_the_test();
         tokio::time::timeout(CONNECTION_WAIT, probe_asked.recv())
             .await
             .unwrap_or_else(|_elapsed| {
@@ -1384,7 +1380,7 @@ mod tests {
         .await
         .or_fail_the_test();
         if node_loop == NodeLoop::HeldInARebind {
-            hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked, &mut recorded).await;
+            hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked).await;
         }
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
@@ -1610,7 +1606,7 @@ mod tests {
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
-        hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked, &mut recorded).await;
+        hold_the_node_loop_in_a_rebind(&held.clock, &mut held.probe_asked).await;
         let stopping = run(&session, DEPARTURE_WAIT);
 
         let stop_ms = stop_moment_from_start(started_ms);
