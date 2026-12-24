@@ -52,6 +52,9 @@ mod member_events;
 #[path = "support/message_body.rs"]
 mod message_body;
 #[cfg(test)]
+#[path = "one_machine/network_without_a_host.rs"]
+mod network_without_a_host;
+#[cfg(test)]
 #[path = "support/new_presence_window.rs"]
 mod new_presence_window;
 #[cfg(test)]
@@ -289,7 +292,12 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     fn amy_after_scripted_bob_departed(network: &LocalNetwork) -> ScriptedBobDeparted {
         let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
         let bob_key = SecretKey::generate();
-        let bob = ScriptedNode::start(bob_key.clone(), *network.keys().gate_key(), network.topic());
+        let bob = ScriptedNode::start(
+            bob_key.clone(),
+            *network.keys().gate_key(),
+            network.topic(),
+            network.placement_of_a_member(),
+        );
         let mut amy = network.start_member();
         amy.init_through(&amy_card, &bob);
         bob.broadcast(presence_signed_by(
@@ -859,8 +867,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
      {
         let network =
             LocalNetwork::create("killed-unreachable", &KeptFilesPolicy::from_environment());
-        let host = network.stand_in_host();
-        network.add_stand_in_host_to_the_configuration(&host);
+        let host = network.stand_in_host_of_the_configuration();
         let MetPair {
             mut amy,
             mut bob,
@@ -2343,6 +2350,7 @@ mod spec_3_16_absences_on_one_machine {
             carol_key.clone(),
             *network.keys().gate_key(),
             network.topic(),
+            network.placement_of_a_member(),
             |_endpoint| AnsweringNothing {
                 keys: NetworkKeys::clone(network.keys()),
                 messages_read: Arc::clone(&messages_read),
@@ -2786,7 +2794,7 @@ mod observability_decision_6_on_one_machine {
         let files = network.base_directory_files();
         let mut markers = planted_markers(&files);
         markers.extend(sockets.iter().cloned());
-        network.add_stand_in_host_to_the_configuration(&host);
+        network.add_host_that_never_answers();
         let invitation =
             network
                 .machine()

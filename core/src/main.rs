@@ -28,7 +28,7 @@ use estafette::cli::network::{self, NetworkCommand, NetworkCommandError, Network
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
-use estafette::cli::placement::PlacementArgs;
+use estafette::cli::placement::{FlagsWithoutAHost, PlacementArgs};
 use estafette::cli::relay_check::{RelayAnswer, RelayCheck, relay_check_as_a_member};
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::config::{ConfigError, NetworkConfig};
@@ -181,6 +181,7 @@ enum CommandLineFailure {
     NetworkToServe(NetworkToServeError),
     NetworkConfig(ConfigError),
     NetworkRefused(NodeError),
+    FlagsWithoutAHost(FlagsWithoutAHost),
     Runtime(io::Error),
     InboxSocket(InboxSocketError),
     Observer(ObserverCommandError),
@@ -207,6 +208,7 @@ impl fmt::Display for CommandLineFailure {
             Self::NetworkToServe(source) => write!(formatter, "{source}"),
             Self::NetworkConfig(source) => write!(formatter, "{source}"),
             Self::NetworkRefused(source) => write!(formatter, "{source}"),
+            Self::FlagsWithoutAHost(source) => write!(formatter, "{source}"),
             Self::Runtime(source) => write!(formatter, "cannot start the async runtime: {source}"),
             Self::InboxSocket(source) => write!(formatter, "{source}"),
             Self::Observer(source) => write!(formatter, "{source}"),
@@ -230,10 +232,11 @@ impl fmt::Display for CommandLineFailure {
 impl std::error::Error for CommandLineFailure {}
 
 impl CommandLineFailure {
-    /// How a process ends that this failure stopped: as a usage error when the command line lacks a name it needs.
+    /// How a process ends that this failure stopped: as a usage error when the command line lacks a name it needs or gives a flag its network does not take.
     const fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::NetworkToServe(NetworkToServeError::NameNeeded { .. }) => ExitStatus::UsageError,
+            Self::NetworkToServe(NetworkToServeError::NameNeeded { .. })
+            | Self::FlagsWithoutAHost(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
             Self::Infrastructure(_) => ExitStatus::Failure,
             Self::NetworkToServe(NetworkToServeError::Failed(_))
@@ -460,9 +463,7 @@ fn run_command(
             CardsDirectoryOverride::Offered(cards_directory.cards_dir),
             io::stderr(),
             setup,
-            |directories, process| {
-                serve_mcp(network, placement.into(), directories, process, filesystem)
-            },
+            |directories, process| serve_mcp(network, placement, directories, process, filesystem),
         ),
         Command::Doctor { arguments, debug } => run_traced(
             DOCTOR_COMMAND,
@@ -755,7 +756,7 @@ fn run_record_on<StandardError: Write + Send + 'static>(
     })
 }
 
-/// Binds the endpoint under the key where the placement says, with the relays, going out to them the process's way, its gate closings and its transport recorded to the process's run record under its salt, then names it in the process's trace when there is one.
+/// Binds the endpoint under the key where the placement says, with the relays, going out to them the process's way, and with no way out on loopback alone, its gate closings and its transport recorded to the process's run record under its salt, then names it in the process's trace when there is one.
 fn recorded_endpoint(
     key: SecretKey,
     gate_key: GateKey,
@@ -764,14 +765,18 @@ fn recorded_endpoint(
     placement: EndpointPlacement,
     process: &ProcessRecord,
 ) -> Pin<Box<dyn Future<Output = Result<NodeEndpoint, EndpointNotBound>> + Send>> {
+    let way_out = match &placement {
+        EndpointPlacement::OnEveryAddress(_) => WayOut {
+            relays: relays.into_iter().collect(),
+            way_to_relays: Arc::clone(&process.way_to_relays),
+        },
+        EndpointPlacement::OnLoopbackAlone => WayOut::default(),
+    };
     Box::pin(bound_in_trace(
         NodeEndpoint::bind(
             key,
             gate_key,
-            WayOut {
-                relays: relays.into_iter().collect(),
-                way_to_relays: Arc::clone(&process.way_to_relays),
-            },
+            way_out,
             fill_with_secure_random_bytes,
             gate_closing_recorder(Arc::clone(&process.record)),
             HeldConnections::new(
@@ -808,10 +813,10 @@ fn exit_status_after(
     })
 }
 
-/// Serves the MCP tools of the network named, or of the one a session that names none serves, until the session ends, its endpoint bound where the placement says, building every side effect the server runs on.
+/// Serves the MCP tools of the network named, or of the one a session that names none serves, until the session ends, its endpoint bound where the flags and the network's hosts say, building every side effect the server runs on.
 fn serve_mcp(
     named: Option<Handle>,
-    placement: EndpointPlacement,
+    placement: PlacementArgs,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
@@ -828,6 +833,9 @@ fn serve_mcp(
     let config = NetworkConfig::load(&config_path).map_err(CommandLineFailure::NetworkConfig)?;
     Network::new(config.clone(), config_path.clone())
         .map_err(CommandLineFailure::NetworkRefused)?;
+    let placement = placement
+        .placement_in(&network, &config)
+        .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     ensure_clock_after_unix_epoch()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

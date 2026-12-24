@@ -6,16 +6,31 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU16;
 use std::str::FromStr;
 
-use iroh::endpoint::{BindError, Builder, InvalidSocketAddr};
+use iroh::endpoint::{BindError, Builder, InvalidSocketAddr, PortmapperConfig};
+use iroh::{Endpoint, PublicKey};
 
+use super::loopback::{ANY_LOOPBACK_SOCKET, loopback_ports_of};
 use crate::wire::{MAX_DIRECT_ADDRS_PER_ADDR, is_link_local_v6};
 
 /// The number of the operating system's error for an address family it does not have, `EAFNOSUPPORT`.
 const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = if cfg!(target_os = "linux") { 97 } else { 47 };
 
-/// Where a node's endpoint is bound and what it announces, as its user chose it; the default leaves every port to the operating system and announces what the endpoint finds by itself.
+/// Where a node's endpoint is bound: on every address of its machine, for members of any machine, or on 127.0.0.1 alone, for the members of a network without a host.
+#[derive(Debug, Clone)]
+pub enum EndpointPlacement {
+    OnEveryAddress(ChosenPlacement),
+    OnLoopbackAlone,
+}
+
+impl Default for EndpointPlacement {
+    fn default() -> Self {
+        Self::OnEveryAddress(ChosenPlacement::default())
+    }
+}
+
+/// Which UDP port an endpoint on every address binds and what it announces, as its user chose them; the default leaves every port to the operating system and announces what the endpoint finds by itself.
 #[derive(Debug, Clone, Default)]
-pub struct EndpointPlacement {
+pub struct ChosenPlacement {
     pub udp_port: Option<NonZeroU16>,
     pub announced: AnnouncedAddresses,
 }
@@ -101,6 +116,11 @@ impl TryFrom<Vec<AnnouncedAddress>> for AnnouncedAddresses {
 }
 
 impl AnnouncedAddresses {
+    /// Whether no address is to be announced.
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Every announced address, in the order given, then each address found that is not among them.
     pub(super) fn before(&self, found: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
         let mut addresses = self.0.clone();
@@ -149,8 +169,38 @@ impl fmt::Display for EndpointNotBound {
 }
 
 impl EndpointPlacement {
+    /// The ports the next endpoint is to be bound on in place of one that had these, none where its user chose the port.
+    pub(super) fn lets_a_rebind_keep(&self, ports: PortsHad) -> Option<PortsHad> {
+        match self {
+            Self::OnEveryAddress(chosen) => chosen.udp_port.is_none().then_some(ports),
+            Self::OnLoopbackAlone => Some(ports),
+        }
+    }
+
+    /// The addresses its user has the endpoint announce, none for one on loopback alone.
+    pub(super) fn announced(&self) -> AnnouncedAddresses {
+        match self {
+            Self::OnEveryAddress(chosen) => chosen.announced.clone(),
+            Self::OnLoopbackAlone => AnnouncedAddresses::default(),
+        }
+    }
+}
+
+impl ChosenPlacement {
+    /// Binds the endpoint on every address of the machine, at the chosen port if any, and then on the ports given.
+    pub(super) async fn bind(
+        &self,
+        builder: Builder,
+        on_ports: impl FnOnce(Builder) -> Result<Builder, EndpointNotBound>,
+    ) -> Result<Endpoint, EndpointNotBound> {
+        on_ports(self.place(builder, bind_any_ipv6_port)?)?
+            .bind()
+            .await
+            .map_err(|refusal| self.not_bound(refusal))
+    }
+
     /// The builder told each announced address and bound to the chosen port on IPv4 and, where a probe finds IPv6 on this machine, on IPv6, both of them required, or to any port, unprobed, when none is chosen.
-    pub(super) fn place(
+    fn place(
         &self,
         builder: Builder,
         probe_ipv6: impl FnOnce() -> io::Result<()>,
@@ -176,7 +226,7 @@ impl EndpointPlacement {
     }
 
     /// Why the bind iroh refused failed: the chosen port is held, or whatever iroh says.
-    pub(super) fn not_bound(&self, refusal: BindError) -> EndpointNotBound {
+    fn not_bound(&self, refusal: BindError) -> EndpointNotBound {
         match (self.udp_port, &refusal) {
             (Some(port), BindError::Sockets { source, .. })
                 if source.kind() == io::ErrorKind::AddrInUse =>
@@ -235,8 +285,36 @@ impl PortsHad {
     }
 }
 
+/// Binds an endpoint of the card on 127.0.0.1 alone, on the first of the card's ports that can be bound, or on any free port when none can.
+pub(super) async fn bind_on_loopback(
+    card: &PublicKey,
+    fresh_builder: impl Fn() -> Builder,
+) -> Result<Endpoint, EndpointNotBound> {
+    for port in loopback_ports_of(card) {
+        if let Ok(endpoint) = bind_on_loopback_socket(fresh_builder(), port.socket()).await {
+            return Ok(endpoint);
+        }
+    }
+    bind_on_loopback_socket(fresh_builder(), ANY_LOOPBACK_SOCKET).await
+}
+
+/// Binds the endpoint on that one socket, asking no gateway to forward to it.
+async fn bind_on_loopback_socket(
+    builder: Builder,
+    socket: SocketAddr,
+) -> Result<Endpoint, EndpointNotBound> {
+    builder
+        .clear_ip_transports()
+        .portmapper_config(PortmapperConfig::Disabled)
+        .bind_addr(socket)
+        .map_err(EndpointNotBound::AddressRefused)?
+        .bind()
+        .await
+        .map_err(EndpointNotBound::Refused)
+}
+
 /// Binds any free port on IPv6 and releases it at once, which a machine without IPv6 refuses.
-pub(super) fn bind_any_ipv6_port() -> io::Result<()> {
+fn bind_any_ipv6_port() -> io::Result<()> {
     UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).map(drop)
 }
 
@@ -255,12 +333,87 @@ fn has_ipv6(probed: io::Result<()>) -> io::Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use iroh::Endpoint;
+pub mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    use iroh::SecretKey;
     use iroh::endpoint::presets;
 
     use super::*;
+    use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
+    use crate::net::direct::tests::unrecorded_register;
+    use crate::net::endpoint::NodeEndpoint;
+    use crate::seeded_draws::Draws;
     use crate::udp_port_for_one_test::udp_port_for_one_test;
+
+    const PORTS_OF_A_CARD: usize = 3;
+    /// The lowest port the test's cards derive, above every port `udp_port_for_one_test` gives another test.
+    const LOWEST_PORT_OF_A_TEST_CARD: u16 = 30_000;
+
+    /// The ports of every card given out so far, so no two tests of one run hold a port of each other's card.
+    static PORTS_GIVEN_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+
+    /// A card no other test has, drawn from this process's id and the seed, whose three ports no test that chooses a port and no other card given out can hold.
+    pub(crate) fn card_with_ports_of_its_own(seed: u64) -> SecretKey {
+        let mut draws = Draws::seeded(u64::from(std::process::id()).rotate_left(32) ^ seed);
+        std::iter::repeat_with(|| SecretKey::from_bytes(&[(); KEY_LEN].map(|()| draws.byte())))
+            .find(|card| ports_were_given_out(&card.public()))
+            .unwrap()
+    }
+
+    /// Whether the card's three ports differ, no other test can hold one of them, and they are now given out to the card.
+    fn ports_were_given_out(card: &PublicKey) -> bool {
+        let ports: BTreeSet<u16> = loopback_ports_of(card)
+            .map(|port| port.socket().port())
+            .into();
+        let mut given_out = PORTS_GIVEN_OUT.lock().unwrap();
+        let are_free = ports.len() == PORTS_OF_A_CARD
+            && ports.first() >= Some(&LOWEST_PORT_OF_A_TEST_CARD)
+            && ports.is_disjoint(&given_out);
+        if are_free {
+            given_out.extend(ports);
+        }
+        are_free
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_2_an_endpoint_binds_the_first_port_of_its_card_no_other_socket_holds_and_any_port_when_all_are_held()
+     {
+        let mut case = 0;
+        for holder in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
+            for held in 0..=3 {
+                case += 1;
+                let card = card_with_ports_of_its_own(case);
+                let ports = loopback_ports_of(&card.public()).map(|port| port.socket().port());
+                let _strangers: Vec<UdpSocket> = ports[..held]
+                    .iter()
+                    .map(|port| UdpSocket::bind((holder, *port)).unwrap())
+                    .collect();
+
+                let bound = NodeEndpoint::bind(
+                    card,
+                    *NetworkKeys::derive(&NetworkSecret::from_bytes([1; KEY_LEN])).gate_key(),
+                    crate::net::way_to_relays::WayOut::default(),
+                    |_nonce| {},
+                    |_closing| {},
+                    unrecorded_register(),
+                    EndpointPlacement::OnLoopbackAlone,
+                )
+                .await
+                .unwrap();
+
+                let [socket] = bound.endpoint().direct_addresses()[..] else {
+                    panic!("not one address: {:?}", bound.endpoint().direct_addresses());
+                };
+                assert_eq!(socket.ip(), Ipv4Addr::LOCALHOST);
+                match ports.get(held) {
+                    Some(first_free) => assert_eq!(socket.port(), *first_free, "{held} held"),
+                    None => assert!(!ports.contains(&socket.port()), "{socket} is held"),
+                }
+            }
+        }
+    }
 
     /// The numbers of the operating system's errors for an address family it does not have and for an address no interface has, `EAFNOSUPPORT` and `EADDRNOTAVAIL`.
     const IPV6_ABSENT_ERRORS: [i32; 2] = if cfg!(target_os = "linux") {
@@ -271,10 +424,10 @@ mod tests {
     /// The numbers of the operating system's errors, all of macOS's and most of Linux's.
     const ERROR_NUMBERS: std::ops::RangeInclusive<i32> = 1..=106;
 
-    fn placement_on(port: NonZeroU16) -> EndpointPlacement {
-        EndpointPlacement {
+    fn placement_on(port: NonZeroU16) -> ChosenPlacement {
+        ChosenPlacement {
             udp_port: Some(port),
-            ..EndpointPlacement::default()
+            ..ChosenPlacement::default()
         }
     }
 

@@ -1,6 +1,6 @@
 //! Where a member of a network without a host listens: a UDP port of 127.0.0.1 that follows from its card, so every other session of its machine can work the port out.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 
 use iroh::{EndpointAddr, PublicKey, TransportAddr};
@@ -13,6 +13,10 @@ const LOWEST_PORT: u16 = 20_000;
 const PORTS_DRAWN_FROM: NonZeroU16 = NonZeroU16::new(12_000).unwrap();
 /// The byte that sets each port of one card apart, in the order its session tries them.
 const PORT_COUNTERS: [u8; 3] = [0, 1, 2];
+
+/// The socket of 127.0.0.1 that asks the operating system for any free port.
+pub(super) const ANY_LOOPBACK_SOCKET: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 /// A UDP port of 127.0.0.1 that a card derives, never one a user chose or the operating system picked.
 #[derive(Clone, Copy)]

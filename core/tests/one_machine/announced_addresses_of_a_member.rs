@@ -1,15 +1,21 @@
-use std::net::SocketAddr;
+use std::collections::BTreeSet;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use estafette::wire::{self, Payload, WirePublicKey};
+use iroh::SecretKey;
+use iroh_gossip::TopicId;
 use iroh_gossip::api::Event;
 
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
 use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scripted_node::ScriptedNode;
 
 /// The flag of `estafette mcp` that names an address the member announces.
 const ANNOUNCE_FLAG: &str = "--announce";
+/// The bytes of a topic id.
+const TOPIC_ID_BYTES: usize = 32;
 /// The most direct addresses an Addr carries (spec 3.6).
 const SPEC_DIRECT_ADDRESSES: usize = 8;
 /// As many addresses as an Addr carries, of the documentation ranges, in an order no sort gives.
@@ -53,6 +59,7 @@ fn direct_addresses_announced(event: &Event, card: WirePublicKey) -> Option<Vec<
 #[track_caller]
 fn direct_addresses_of_a_member_started_with(test_tag: &str, flags: &[&str]) -> Vec<SocketAddr> {
     let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
+    network.add_host_that_never_answers();
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
     let host = network.stand_in_host();
     let mut amy = network.start_member_with(flags);
@@ -94,6 +101,32 @@ fn member_wishes_decision_9_an_announced_address_comes_before_every_address_the_
     assert_eq!(sockets(&[announced]), [*first]);
     assert!(!found.is_empty(), "the endpoint found no address by itself");
     assert!(!found.contains(first), "{direct:?}");
+}
+
+/// The addresses among these that only this machine reaches, without their ports.
+fn loopback_ips(addresses: impl IntoIterator<Item = SocketAddr>) -> BTreeSet<IpAddr> {
+    addresses
+        .into_iter()
+        .map(|address| address.ip())
+        .filter(IpAddr::is_loopback)
+        .collect()
+}
+
+#[test]
+fn network_on_one_machine_decision_7_a_member_of_a_network_with_a_host_announces_no_loopback_address_iroh_does_not_find_by_itself()
+ {
+    let plain_node = ScriptedNode::start_without_gate(
+        SecretKey::generate(),
+        TopicId::from_bytes([0; TOPIC_ID_BYTES]),
+    );
+
+    let direct = direct_addresses_of_a_member_started_with("a7", &[]);
+
+    assert!(!direct.is_empty(), "the member announced no address");
+    assert_eq!(
+        loopback_ips(direct),
+        loopback_ips(plain_node.addr().ip_addrs().copied())
+    );
 }
 
 /// What `estafette mcp` prints on standard error when it refuses the flags as a usage error.

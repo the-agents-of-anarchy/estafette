@@ -10,6 +10,7 @@ use estafette::invite::render_host_line;
 use estafette::keys::{parse_network_secret, parse_secret_key};
 use estafette::net::direct::{DirectHost, DirectServer};
 use estafette::net::endpoint::NodeEndpoint;
+use estafette::net::placement::EndpointPlacement;
 use estafette::wire::{
     self, Addr, HostAddr, Introduce, IntroduceAck, Message, Version, WireRelayUrl,
 };
@@ -61,11 +62,7 @@ impl LocalNetwork {
     pub fn create(test_tag: &str, kept_files_policy: &KeptFilesPolicy) -> Self {
         let machine = ScratchMachine::fresh(test_tag, NETWORK, kept_files_policy);
         machine.run(&["network", "create", NETWORK]);
-        let config_file = machine
-            .directories()
-            .network_config_file(&NETWORK.parse().unwrap());
-        let secret =
-            parse_network_secret(&NetworkConfig::load(&config_file).unwrap().secret).unwrap();
+        let secret = parse_network_secret(&configuration_on(&machine).secret).unwrap();
         Self {
             machine,
             keys: NetworkKeys::derive(&NetworkSecret::from_bytes(*secret.as_bytes())),
@@ -118,15 +115,26 @@ impl LocalNetwork {
         );
     }
 
-    /// Adds by the binary's own command the stand-in host as a configured host whose relay never answers, so every member sends it its join.
-    pub fn add_stand_in_host_to_the_configuration(&self, host: &ScriptedNode) {
-        self.add_host_named(wire::WirePublicKey::from(host.id()), SILENT_RELAY);
+    /// Adds by the binary's own command a stand-in host as a configured host whose relay never answers, so every member sends it its join, and starts it.
+    pub fn stand_in_host_of_the_configuration(&self) -> ScriptedNode {
+        let key = SecretKey::generate();
+        self.add_host_named(wire::WirePublicKey::from(key.public()), SILENT_RELAY);
+        self.scripted_host(key)
+    }
+
+    /// Where a member of the network that starts now listens: on this machine alone while the network's file names no host.
+    pub fn placement_of_a_member(&self) -> EndpointPlacement {
+        if configuration_on(&self.machine).hosts.is_empty() {
+            EndpointPlacement::OnLoopbackAlone
+        } else {
+            EndpointPlacement::default()
+        }
     }
 
     /// Adds by the binary's own command the stand-in host as a configured host reached at the relay.
     #[cfg(feature = "relay")]
     pub fn add_stand_in_host_reached_at(&self, host: &ScriptedNode, relay: &str) {
-        self.add_host_named(wire::WirePublicKey::from(host.id()), relay);
+        self.add_host_named(wire::WirePublicKey::from(host.addr().id), relay);
     }
 
     /// Adds by the binary's own command a configured host of that node id and relay.
@@ -173,7 +181,17 @@ impl LocalNetwork {
 
     /// Starts a node standing in for a bootstrap host: it holds the network secret and links the members it admits.
     pub fn stand_in_host(&self) -> ScriptedNode {
-        ScriptedNode::start(SecretKey::generate(), *self.keys.gate_key(), self.topic())
+        self.scripted_host(SecretKey::generate())
+    }
+
+    /// Starts a node standing in for a bootstrap host under the key, placed as a member is.
+    fn scripted_host(&self, key: SecretKey) -> ScriptedNode {
+        ScriptedNode::start(
+            key,
+            *self.keys.gate_key(),
+            self.topic(),
+            self.placement_of_a_member(),
+        )
     }
 
     /// Gives every later run of the binary on this machine the variable, over any value a test gave it before.
@@ -224,6 +242,7 @@ impl LocalNetwork {
             key.clone(),
             *self.keys.gate_key(),
             self.topic(),
+            self.placement_of_a_member(),
             |endpoint| self.scripted_member_server(key, handle, endpoint),
         )
     }
@@ -240,6 +259,7 @@ impl LocalNetwork {
             key.clone(),
             *self.keys.gate_key(),
             self.topic(),
+            self.placement_of_a_member(),
             |endpoint| hold.before_serving(self.scripted_member_server(key, handle, endpoint)),
         );
         (node, held_from_dialer)
@@ -261,6 +281,14 @@ impl LocalNetwork {
             endpoint,
         )
     }
+}
+
+/// What the file of the network holds on the machine.
+fn configuration_on(machine: &ScratchMachine) -> NetworkConfig {
+    let config_file = machine
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    NetworkConfig::load(&config_file).unwrap()
 }
 
 /// The direct side of a scripted member holding a card under a handle: it accepts every Message and answers every Introduce with the handle.

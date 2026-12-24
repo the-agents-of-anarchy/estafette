@@ -49,6 +49,7 @@ fn assert_holds_the_port(member: &Member, port: NonZeroU16) {
 fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_where_the_machine_has_it()
  {
     let network = LocalNetwork::create("p6", &KeptFilesPolicy::from_environment());
+    network.add_host_that_never_answers();
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
     let host = network.stand_in_host();
     let port = udp_port_for_one_test();
@@ -63,6 +64,7 @@ fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_w
 fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_family_fails_naming_the_port_and_its_holder()
  {
     let network = LocalNetwork::create("p7", &KeptFilesPolicy::from_environment());
+    network.add_host_that_never_answers();
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
     let families = [
         Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
@@ -129,6 +131,7 @@ fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the
 #[test]
 fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_it_was_given() {
     let network = LocalNetwork::create("p8t", &KeptFilesPolicy::from_environment());
+    network.add_host_that_never_answers();
     let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
     let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
     let host = network.stand_in_host();

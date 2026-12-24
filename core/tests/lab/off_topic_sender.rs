@@ -40,6 +40,7 @@ impl OffTopicSender {
             relays,
             |_closing| {},
             connections.clone(),
+            estafette::net::placement::EndpointPlacement::default(),
         );
         let _inside_runtime = runtime.handle().enter();
         let introduced = IntroducedUnderItsHandle::of(card, handle);
