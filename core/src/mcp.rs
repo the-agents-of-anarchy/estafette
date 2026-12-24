@@ -25,7 +25,7 @@ use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{CARD_EXTENSION, Directories, DirectoryFilesystem};
-use crate::errors::{Envelope, ErrorCode, You, create_card_command};
+use crate::errors::{Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
@@ -319,7 +319,7 @@ impl Server {
         input: InitInput,
     ) -> Result<(Handle, Node, HeldSidecar), InitRefusal> {
         self.refuse_a_second_claim()?;
-        let name = card_name(&input.card, &self.served.network)?;
+        let name = card_name(&input.card)?;
         let card = self.registry_card(&name)?;
         let usable = card
             .check_usable_on(self.served.network.as_str())
@@ -358,9 +358,7 @@ impl Server {
             .read_text(&card_path)
             .map_err(|failure| {
                 if failure.kind() == io::ErrorKind::NotFound {
-                    ErrorCode::CardNotFound {
-                        network: self.served.network.clone(),
-                    }
+                    ErrorCode::CardNotFound
                 } else {
                     ErrorCode::CardInvalid
                 }
@@ -492,7 +490,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions(&self.served.network))
+            .with_instructions(instructions())
     }
 
     fn list_tools(
@@ -522,15 +520,14 @@ impl ServerHandler for Server {
     }
 }
 
-/// What `initialize` tells an agent that serves on the network, as decision 1 of spec/member-wishes.md words it.
-fn instructions(network: &Handle) -> String {
+/// What `initialize` tells an agent, as decision 1 of spec/member-wishes.md words it, its first paragraph as decision 11 of spec/network-on-one-machine.md does.
+fn instructions() -> String {
     format!(
         concat!(
-            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine. If there is none for you, run `{create_card}` in a shell. Then call `init` with the card's name, once.\n\n",
+            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine; take one that is yours and not held, or make one with `create_card`. Then call `init` with the card's name, once.\n\n",
             "Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.\n\n",
             "`inbox` returns what this server has been handed for you since `init`, the last {kept_messages} messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
         ),
-        create_card = create_card_command(network),
         kept_messages = INBOX_BUFFER_CAPACITY,
     )
 }
@@ -623,11 +620,9 @@ fn input_of<Input: DeserializeOwned>(arguments: JsonObject) -> Result<Input, Err
 }
 
 /// The card name the input gives, `card_not_found` for a name no registry of the network can hold.
-fn card_name(card: &str, network: &Handle) -> Result<Handle, ErrorCode> {
+fn card_name(card: &str) -> Result<Handle, ErrorCode> {
     card.parse()
-        .map_err(|_not_a_card_name| ErrorCode::CardNotFound {
-            network: network.clone(),
-        })
+        .map_err(|_not_a_card_name| ErrorCode::CardNotFound)
 }
 
 /// The argument's value as a handle, refused in the words of the command line when it is none.
@@ -946,11 +941,11 @@ impl ToolName {
         }
     }
 
-    /// The description given to the harness, exactly as spec 3.10 words it, or decision 3 of spec/member-wishes.md where that replaces it.
+    /// The description given to the harness, exactly as spec 3.10 words it, or decision 3 of spec/member-wishes.md and decisions 10 and 11 of spec/network-on-one-machine.md where they replace it.
     const fn description(self) -> &'static str {
         match self {
             Self::ListCards => {
-                "List the identity cards on this machine and whether each is in use. If the list is empty, create one with `estafette create-card`."
+                "List the identity cards on this machine and whether each is in use. If the list is empty, create one with create_card."
             }
             Self::Init => {
                 "Claim one card for this session. Returns the handle you must use. Call once."
@@ -2404,7 +2399,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn member_wishes_decision_2_init_of_a_name_the_registry_does_not_hold_says_how_to_make_the_card()
+    async fn network_on_one_machine_decision_11_init_of_a_name_the_registry_does_not_hold_names_the_tool_that_makes_the_card()
      {
         let machine = Machine::new("not-found");
         machine.create_card("amy-card", "amy", AMY_SEED);
@@ -2418,7 +2413,7 @@ mod tests {
                 refused["error"],
                 json!({
                     "code": "card_not_found",
-                    "message": "No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `estafette create-card acme <card> <handle>`."
+                    "message": "No card with that name on this machine. `list_cards` shows the cards there are; to make one, call `create_card`."
                 }),
                 "{name}"
             );
@@ -3601,7 +3596,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn member_wishes_decision_1_initialize_tells_an_agent_how_to_take_part_on_the_served_network()
+    async fn network_on_one_machine_decision_11_initialize_tells_an_agent_how_to_take_part_with_the_tools_alone()
      {
         let machine = Machine::new("instructions");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
@@ -3610,7 +3605,7 @@ mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine. If there is none for you, run `estafette create-card acme <card> <handle>` in a shell. Then call `init` with the card's name, once.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
+            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine; take one that is yours and not held, or make one with `create_card`. Then call `init` with the card's name, once.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
         );
     }
 
@@ -3630,7 +3625,7 @@ mod tests {
             json!([
                 {
                     "name": "list_cards",
-                    "description": "List the identity cards on this machine and whether each is in use. If the list is empty, create one with `estafette create-card`.",
+                    "description": "List the identity cards on this machine and whether each is in use. If the list is empty, create one with create_card.",
                     "inputSchema": no_input
                 },
                 {

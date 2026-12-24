@@ -29,11 +29,6 @@ const ERROR_KEY: &str = "error";
 /// The number of keys an envelope serializes.
 const ENVELOPE_FIELD_COUNT: usize = 3;
 
-/// The shell command that makes a card on the network, its card and handle left for the reader to choose.
-pub fn create_card_command(network: &Handle) -> String {
-    format!("estafette create-card {} <card> <handle>", network.as_str())
-}
-
 /// Who the caller is as the server knows it: nobody yet, or a claimed card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum You {
@@ -52,9 +47,7 @@ pub enum Envelope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
     NotClaimed,
-    CardNotFound {
-        network: Handle,
-    },
+    CardNotFound,
     CardHeld,
     CardInvalid,
     CardNotCreated {
@@ -113,7 +106,7 @@ impl ErrorCode {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NotClaimed => "not_claimed",
-            Self::CardNotFound { .. } => "card_not_found",
+            Self::CardNotFound => "card_not_found",
             Self::CardHeld => "card_held",
             Self::CardInvalid => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
@@ -134,10 +127,9 @@ impl ErrorCode {
     fn message(&self) -> Cow<'static, str> {
         match self {
             Self::NotClaimed => Cow::Borrowed("Claim a card with init first."),
-            Self::CardNotFound { network } => Cow::Owned(format!(
-                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `{}`.",
-                create_card_command(network)
-            )),
+            Self::CardNotFound => Cow::Borrowed(
+                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, call `create_card`.",
+            ),
             Self::CardHeld => Cow::Borrowed(
                 "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it.",
             ),
@@ -349,11 +341,9 @@ mod tests {
                 "Claim a card with init first.",
             ),
             (
-                ErrorCode::CardNotFound {
-                    network: "acme".parse().unwrap(),
-                },
+                ErrorCode::CardNotFound,
                 "card_not_found",
-                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `estafette create-card acme <card> <handle>`.",
+                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, call `create_card`.",
             ),
             (
                 ErrorCode::CardHeld,
