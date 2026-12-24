@@ -1260,7 +1260,8 @@ impl DirectClient {
             .get(&to)
             .cloned()?;
         let held = slot.try_lock().ok()?;
-        held.as_ref()?
+        held.as_ref()
+            .filter(|connection| connection.close_reason().is_none())?
             .paths()
             .iter()
             .find(iroh::endpoint::Path::is_selected)

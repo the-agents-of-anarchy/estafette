@@ -997,6 +997,7 @@ mod tests {
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::config::{Host, HostOrigin};
+    use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
@@ -1006,8 +1007,11 @@ mod tests {
         INTERVAL_MOMENT, MOMENT, REQUEST_SENT, SPEC_STATE_SNAPSHOT_INTERVAL,
         counters_snapshot_one_interval_on, was_taken_at,
     };
+    use crate::net::endpoint::DIRECT_ALPN;
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::node::RuntimeShutdown;
+    use crate::node::wire_addr;
+    use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::seeded_draws::Draws;
     use crate::sidecar;
     use crate::test_clocks::StandingClock;
@@ -1016,6 +1020,7 @@ mod tests {
         record_dropping_every_event, recorded_events, wall_clock_ms,
     };
     use crate::trace::Clock;
+    use crate::wire::{self, Request, Response, WIRE_LIMIT_BYTES};
 
     const NETWORK: &str = "acme";
     const NETWORK_SECRET_BYTE: u8 = 44;
@@ -1035,7 +1040,7 @@ mod tests {
     const BOB_DESCRIPTION: &str = "reviews the parser";
     const MESSAGE_BODY: &str = "the parser review is ready";
     const PEER_LISTED_WITHIN: Duration = Duration::from_millis(3000);
-    const PATH_LISTED_WITHIN: Duration = Duration::from_secs(10);
+    const PATH_LISTED_WITHIN: Duration = Duration::from_secs(5);
     const AMY_SEED: u8 = 51;
     const BOB_SEED: u8 = 52;
     const ZED_SEED: u8 = 53;
@@ -2698,6 +2703,203 @@ mod tests {
                 "path": "direct"
             })
         );
+    }
+
+    /// A member the test plays over a bare iroh endpoint, which has introduced itself to amy and keeps that connection open.
+    struct PlayedMember {
+        endpoint: iroh::Endpoint,
+        _introduced_over: iroh::endpoint::Connection,
+    }
+
+    fn network_keys() -> NetworkKeys {
+        NetworkKeys::derive(&NetworkSecret::from_bytes([NETWORK_SECRET_BYTE; KEY_BYTES]))
+    }
+
+    fn played_introduction(endpoint: &iroh::Endpoint) -> wire::Introduce {
+        wire::Introduce {
+            v: wire::Version::CURRENT,
+            handle: Some("zed".to_owned()),
+            public: b"{}".to_vec(),
+            attached: false,
+            addr: wire_addr(&endpoint.addr()),
+            mac: ZERO_MAC,
+        }
+    }
+
+    fn played_endpoint() -> iroh::endpoint::Builder {
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&[ZED_SEED; KEY_BYTES]))
+            .alpns(vec![DIRECT_ALPN.to_vec()])
+    }
+
+    /// A server that claimed amy's card on the relays, and the address its endpoint is reached at.
+    async fn claimed_amy_reachable(
+        machine: &Machine,
+        relays: Vec<RelayUrl>,
+    ) -> (Client, iroh::EndpointAddr) {
+        machine.create_card("amy-card", "amy", AMY_SEED);
+        let (bound, mut addresses) = mpsc::unbounded_channel();
+        let bind: BindEndpoint = Arc::new(move |card_key, gate_key, _relays, monotonic| {
+            let bound = bound.clone();
+            let relays = relays.clone();
+            Box::pin(async move {
+                let endpoint = NodeEndpoint::bind(
+                    card_key,
+                    gate_key,
+                    relays.clone(),
+                    |nonce: &mut [u8; KEY_BYTES]| *nonce = [GATE_NONCE_BYTE; KEY_BYTES],
+                    |_closing| {},
+                    crate::net::direct::HeldConnections::new(
+                        monotonic,
+                        crate::net::direct::tests::dropping_transport(),
+                    ),
+                )
+                .await?;
+                let id = endpoint.endpoint().id();
+                let address = if relays.is_empty() {
+                    endpoint.endpoint().addr()
+                } else {
+                    iroh::EndpointAddr::from_parts(
+                        id,
+                        relays.into_iter().map(iroh::TransportAddr::Relay),
+                    )
+                };
+                drop(bound.send(address));
+                Ok(endpoint)
+            })
+        });
+        let mut amy = start_server(
+            machine,
+            ServerPlan {
+                bind_endpoint: bind,
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        amy.initialize().await;
+        let claim = amy.envelope("init", json!({ "card": "amy-card" })).await;
+        assert_eq!(claim["ok"], json!(true), "{claim}");
+        let address = addresses.recv().await.unwrap();
+        (amy, address)
+    }
+
+    impl PlayedMember {
+        async fn introduced_to(endpoint: iroh::Endpoint, amy: iroh::EndpointAddr) -> Self {
+            let connection = answered_within(
+                RESPONSE_WAIT,
+                "the played member's dial to amy",
+                endpoint.connect(amy, DIRECT_ALPN),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            let (mut send, mut recv) = connection.open_bi().await.unwrap();
+            let request = Request::Introduce(played_introduction(&endpoint));
+            send.write_all(&seal_request(&network_keys(), request).unwrap())
+                .await
+                .unwrap();
+            send.finish().unwrap();
+            answered_within(
+                RESPONSE_WAIT,
+                "amy's answer to the introduction",
+                recv.read_to_end(WIRE_LIMIT_BYTES),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            Self {
+                endpoint,
+                _introduced_over: connection,
+            }
+        }
+
+        /// The dial amy makes back, not yet accepted, so amy is still dialing.
+        async fn dialed_by_amy(&self) -> iroh::endpoint::Incoming {
+            answered_within(RESPONSE_WAIT, "amy's dial back", self.endpoint.accept())
+                .await
+                .or_fail_the_test()
+                .unwrap()
+        }
+
+        /// Accepts amy's dial and acknowledges the introduction she sends over it.
+        async fn answer(&self, incoming: iroh::endpoint::Incoming) -> iroh::endpoint::Connection {
+            let connection = incoming.await.unwrap();
+            let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+            let request = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
+            assert!(matches!(
+                open_request(&network_keys(), &request),
+                Ok(Request::Introduce(_))
+            ));
+            let answer = Response::IntroduceAck(played_introduction(&self.endpoint).into());
+            send.write_all(&seal_response(&network_keys(), answer).unwrap())
+                .await
+                .unwrap();
+            send.finish().unwrap();
+            connection
+        }
+    }
+
+    impl Client {
+        /// The `path` field of the first listing of the one peer in which it reads as expected.
+        async fn path_listed_as(&mut self, expected: Value) {
+            let mut listed = Value::Null;
+            let awaited = format!("a peer listed with path {expected}");
+            let found = found_within(PATH_LISTED_WITHIN, &awaited, async || {
+                listed = self.envelope("peers", json!({})).await;
+                (listed["result"]["peers"][0].get("path") == Some(&expected)).then_some(())
+            })
+            .await;
+            found.unwrap_or_else(|missed| panic!("{missed}; last listed: {listed}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn member_wishes_4_peers_lists_a_null_path_until_this_member_holds_its_own_connection_to_the_peer()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("path-null");
+        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let pending_dial = zed.dialed_by_amy().await;
+
+        let while_dialing = amy.envelope("peers", json!({})).await;
+
+        assert_eq!(
+            while_dialing["result"]["peers"][0].get("path"),
+            Some(&Value::Null),
+            "{while_dialing}"
+        );
+        let held = zed.answer(pending_dial).await;
+        amy.path_listed_as(json!("direct")).await;
+        held.close(0_u32.into(), b"done");
+        amy.path_listed_as(Value::Null).await;
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn member_wishes_4_peers_lists_a_relay_path_for_a_peer_reached_through_a_relay_alone() {
+        let _slot = node_slot().await;
+        let machine = Machine::new("path-relay");
+        let (_relay, relay_address) = crate::net::direct::tests::local_relay().await;
+        let (mut amy, amy_address) =
+            claimed_amy_reachable(&machine, vec![relay_address.clone()]).await;
+        let endpoint = played_endpoint()
+            .clear_ip_transports()
+            .relay_mode(iroh::RelayMode::Custom(
+                std::iter::once(relay_address).collect(),
+            ))
+            .bind()
+            .await
+            .unwrap();
+        answered_within(RESPONSE_WAIT, "the relay taking zed", endpoint.online())
+            .await
+            .or_fail_the_test();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let pending_dial = zed.dialed_by_amy().await;
+
+        let _held = zed.answer(pending_dial).await;
+
+        amy.path_listed_as(json!("relay")).await;
     }
 
     #[tokio::test]
