@@ -1,0 +1,14 @@
+{
+  "name": "estafette",
+  "description": "Messaging between agents across machines and harnesses",
+  "owner": {
+    "name": "the-agents-of-anarchy"
+  },
+  "plugins": [
+    {
+      "name": "estafette",
+      "source": "./bridges/claude/plugin",
+      "description": "Connects a Claude Code session to estafette"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "estafette",
+  "description": "Connects a Claude Code session to estafette: the MCP server and the bridge that delivers messages into the session",
+  "version": "0.1.0",
+  "author": {
+    "name": "the-agents-of-anarchy"
+  },
+  "mcpServers": {
+    "estafette": {
+      "type": "stdio",
+      "command": "sh",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/estafette.sh",
+        "server"
+      ]
+    }
+  }
+}
