@@ -580,7 +580,7 @@ fn create_network(
         fill_from_secure_source,
     )
     .map_err(|failure| {
-        if is_owned_by(&owner, &config_file, filesystem) {
+        if names_owner(&config_file, &owner, filesystem) {
             failure
         } else {
             remove_owner_key_after(filesystem, &owner_key_file, failure)
@@ -589,7 +589,7 @@ fn create_network(
 }
 
 /// Whether the configuration file names the owner, as it does once a session completed the network from the owner key.
-fn is_owned_by(owner: &SecretKey, config_file: &Path, filesystem: &impl NetworkFilesystem) -> bool {
+fn names_owner(config_file: &Path, owner: &SecretKey, filesystem: &impl NetworkFilesystem) -> bool {
     read_network_config(filesystem, config_file)
         .is_ok_and(|config| config.owner == render_public_key(&owner.public()))
 }
