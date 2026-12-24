@@ -1,3 +1,4 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
@@ -10,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use estafette_bridge_claude::discover::{
-    BinarySocket, POLL_INTERVAL, Pid, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
-    SystemProcessTable, follow_binary_sockets, runtime_directory,
+    BinarySocket, POLL_INTERVAL, Pid, ProcessEntry, ProcessTable, ProcessTableError,
+    RuntimeDirectoryInputs, SystemProcessTable, follow_binary_sockets, runtime_directory,
 };
 use estafette_bridge_claude::doctor::{
     BRIDGE_EXECUTABLE_NAME, DoctorInputs, MESSAGING_SOCKET_VARIABLE, MessagingSocket,
@@ -660,6 +661,35 @@ impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
     }
 }
 
+/// A process table that answers only once it can be read, telling each cause of failure once and pausing between tries.
+struct AwaitedProcessTable<'a, P, T, W> {
+    processes: &'a P,
+    told_causes: RefCell<BTreeSet<String>>,
+    tell: T,
+    pause: W,
+}
+
+impl<P, T, W> ProcessTable for AwaitedProcessTable<'_, P, T, W>
+where
+    P: ProcessTable,
+    T: Fn(ProcessTableError),
+    W: Fn(Duration),
+{
+    fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+        loop {
+            match self.processes.list() {
+                Ok(entries) => return Ok(entries),
+                Err(fault) => {
+                    if self.told_causes.borrow_mut().insert(fault.to_string()) {
+                        (self.tell)(fault);
+                    }
+                    (self.pause)(POLL_INTERVAL);
+                }
+            }
+        }
+    }
+}
+
 /// Gives the reading of the bridge's clock at which the alive line falls due: one period after the reading handed in.
 const fn alive_line_due_after(reading: Duration) -> Duration {
     reading.saturating_add(ALIVE_LINE_PERIOD)
@@ -751,15 +781,32 @@ where
         effects: BridgeEffects<S, C, F>,
         processes: &impl ProcessTable,
     ) -> Result<BridgeOutcome, CommandError> {
-        let mut alive_line_due = alive_line_due_after((effects.elapsed)());
+        let alive_line_due = Cell::new(alive_line_due_after((effects.elapsed)()));
+        let own_pid = effects.own_pid;
+        let bridge = Self::assemble(harness_pid, effects);
+        let processes = AwaitedProcessTable {
+            processes,
+            told_causes: RefCell::default(),
+            tell: |fault| {
+                (bridge.session.record)(BridgeEvent::CommandFailed(CommandError::ProcessTable(
+                    fault,
+                )));
+            },
+            pause: |pause| {
+                alive_line_due.set(
+                    bridge
+                        .session
+                        .wait_between_polls(pause, alive_line_due.get()),
+                );
+            },
+        };
         let entries = processes.list().map_err(CommandError::ProcessTable)?;
-        if let Some(bridge_pid) = running_bridge_for(harness_pid, effects.own_pid, &entries) {
+        if let Some(bridge_pid) = running_bridge_for(harness_pid, own_pid, &entries) {
             return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
         }
-        require_usable_runtime_directory(&effects.runtime_inputs, |directory| {
-            effects.files.entry_facts(directory)
+        require_usable_runtime_directory(&bridge.runtime_inputs, |directory| {
+            bridge.session.files.entry_facts(directory)
         })?;
-        let bridge = Self::assemble(harness_pid, effects);
         if let Some(class) = bridge.session.read_live_permission_class() {
             lock(&bridge.session.notifier).attest(class);
         }
@@ -769,8 +816,8 @@ where
         follow_binary_sockets(
             harness_pid,
             &bridge.runtime_inputs,
-            processes,
-            &mut |pause| alive_line_due = bridge.session.wait_between_polls(pause, alive_line_due),
+            &processes,
+            &mut |pause| (processes.pause)(pause),
             &mut |sockets| bridge.follow_new_sockets(sockets),
         )
         .map_err(CommandError::ProcessTable)?;
@@ -3535,6 +3582,110 @@ mod tests {
         assert_eq!(status, ExitCode::SUCCESS);
         assert_eq!(written, UNREADABLE_CLASS_LINE);
         assert!(!probe.data_home.exists());
+    }
+
+    const LISTING_OF_ANOTHER_CAUSE: usize = 3;
+    const LISTING_THAT_ANSWERS_FIRST: usize = 4;
+    const LISTING_OF_A_CAUSE_ALREADY_TOLD: usize = 5;
+    const LISTING_THAT_SHOWS_THE_BINARY: usize = 6;
+
+    /// A process table that cannot be read at some listings, then shows the harness with its binary, then shows nothing.
+    #[derive(Default)]
+    struct TableUnreadableAtTimes(Cell<usize>);
+
+    impl ProcessTable for TableUnreadableAtTimes {
+        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+            let listing = self.0.replace(self.0.get().saturating_add(1));
+            match listing {
+                LISTING_OF_ANOTHER_CAUSE => Err(ProcessTableError::ListingFailed(
+                    io::Error::other("no such program"),
+                )),
+                LISTING_THAT_ANSWERS_FIRST => Ok(harness_without_binaries()),
+                LISTING_THAT_SHOWS_THE_BINARY => Ok(harness_with_one_binary()),
+                0..=LISTING_OF_A_CAUSE_ALREADY_TOLD => Err(ProcessTableError::MalformedListingLine),
+                _ => Ok(Vec::new()),
+            }
+        }
+    }
+
+    #[test]
+    fn spec_3_12_a_bridge_keeps_serving_past_an_unreadable_process_table_and_says_each_cause_once()
+    {
+        let probe = TraceProbe::new("unreadable-table");
+        let clock: Arc<Mutex<Duration>> = Arc::default();
+        let processes = TableUnreadableAtTimes::default();
+        let wiring = wiring();
+        let followed = Arc::clone(&wiring.factory_paths);
+
+        let (status, written) = run_over_a_clock_only_its_waits_move(
+            &probe,
+            Tracing::NoDebug,
+            &clock,
+            |elapsed, wait| BridgeEffects {
+                elapsed,
+                wait,
+                ..wiring.effects
+            },
+            &processes,
+        );
+
+        assert_eq!(status, ExitCode::SUCCESS, "{written}");
+        assert_eq!(
+            written,
+            format!(
+                "ps printed a line it cannot read\ncannot run ps: no such program\n{UNREADABLE_CLASS_LINE}"
+            )
+        );
+        assert_eq!(lock(&followed).len(), 1);
+    }
+
+    /// A process table that cannot be read until the clock reaches the reading, then shows nothing.
+    struct TableUnreadableUntil(HarnessRunsUntil);
+
+    impl ProcessTable for TableUnreadableUntil {
+        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+            if self.0.list()?.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(ProcessTableError::MalformedListingLine)
+            }
+        }
+    }
+
+    #[test]
+    fn observability_decision_13_a_bridge_waiting_on_an_unreadable_process_table_still_writes_its_alive_line_every_60_s()
+     {
+        let probe = TraceProbe::new("alive-while-unreadable");
+        let clock: Arc<Mutex<Duration>> = Arc::default();
+        let processes = TableUnreadableUntil(HarnessRunsUntil {
+            clock: Arc::clone(&clock),
+            harness_exits_at: HARNESS_EXITS_AT,
+        });
+
+        run_over_a_clock_only_its_waits_move(
+            &probe,
+            Tracing::Debug,
+            &clock,
+            |elapsed, wait| BridgeEffects {
+                elapsed,
+                wait,
+                ..wiring().effects
+            },
+            &processes,
+        );
+
+        assert_eq!(
+            stopped_trace_lines_of(&probe.events_file())
+                .expect("events file")
+                .iter()
+                .filter(|line| line.event == BRIDGE_ALIVE_EVENT)
+                .map(|line| line.mono_ms.0)
+                .collect::<Vec<_>>(),
+            [
+                SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS,
+                SPEC_LIVE_PROCESS_WRITES_AT_LEAST_EVERY_MS.saturating_mul(2)
+            ]
+        );
     }
 
     const SPEC_NOTICE_WRITTEN_EVENT: &str = "notice.written";
