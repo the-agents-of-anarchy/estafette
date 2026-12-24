@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Subcommand;
+use clap::builder::TypedValueParser;
 use iroh::endpoint::BindError;
 use iroh::{RelayUrl, SecretKey, Signature};
 use iroh_gossip::Gossip;
@@ -113,7 +114,7 @@ pub enum InfrastructureCommand {
         #[arg(value_parser = parse_relay_domain)]
         domain: RelayDomain,
         /// Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate
-        #[arg(long, value_name = "PORT")]
+        #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..).try_map(NonZeroU16::try_from))]
         behind_proxy: Option<NonZeroU16>,
         #[command(flatten)]
         debug: DebugArgs,
