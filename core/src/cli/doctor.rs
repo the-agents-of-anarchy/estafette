@@ -447,7 +447,6 @@ async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    #[cfg(feature = "relay")]
     use std::net::Ipv4Addr;
     use std::net::SocketAddr;
     use std::os::unix::fs::PermissionsExt;
@@ -464,7 +463,7 @@ mod tests {
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
     use rustls::server::ResolvesServerCertUsingSni;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio_rustls::TlsAcceptor;
 
@@ -1230,9 +1229,10 @@ mod tests {
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_says_a_port_with_nothing_listening_does_not_answer()
      {
-        let vacated = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
-        let relay = https_url_at(vacated.local_addr().unwrap());
-        drop(vacated);
+        let held = TcpSocket::new_v4().unwrap();
+        held.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap();
+        let relay = https_url_at(held.local_addr().unwrap());
         let (certificate, _server) = certificate_for(LOOPBACK_NAME);
 
         let (status, verdict, detail) =
@@ -1244,6 +1244,7 @@ mod tests {
             detail.starts_with(&format!("{relay} does not answer: ")),
             "{detail}"
         );
+        drop(held);
     }
 
     #[tokio::test]
