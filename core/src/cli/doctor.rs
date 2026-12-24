@@ -567,6 +567,7 @@ mod tests {
             |nonce: &mut [u8; KEY_LEN]| *nonce = [OBSERVER_SEED; KEY_LEN],
             |_ignored| {},
             crate::net::direct::tests::unrecorded_register(),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap()
@@ -738,6 +739,7 @@ mod tests {
                                 monotonic,
                                 crate::net::direct::tests::dropping_transport(),
                             ),
+                            crate::net::placement::EndpointPlacement::default(),
                         )
                         .await?;
                         for address in member_addresses {

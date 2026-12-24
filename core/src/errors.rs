@@ -1,4 +1,5 @@
 use crate::handle::{Handle, LocalHandle};
+use crate::net::placement::HeldPort;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
 use serde_json::Value;
@@ -13,6 +14,8 @@ const STATUS_CLAIMED: &str = "claimed";
 const AMBIGUOUS_HANDLE_MESSAGE: &str = "More than one member matches that handle. Retry shortly.";
 /// The label that precedes the candidate handles in the message of an ambiguous handle.
 const CANDIDATES_LABEL: &str = "Candidates:";
+/// What the message of a chosen port another process holds says before it names the port.
+const OWN_ENDPOINT_NOT_BOUND: &str = "This member's endpoint was not bound";
 /// The name the envelope serializes under.
 const ENVELOPE_NAME: &str = "Envelope";
 /// The envelope key that says whether the call succeeded.
@@ -57,6 +60,7 @@ pub enum ErrorCode {
     AmbiguousHandle { candidates: Vec<String> },
     Unreachable,
     NetworkUnopened { network: Handle },
+    OwnPortHeld(HeldPort),
     Timeout,
     Refused,
     TooLarge,
@@ -98,7 +102,9 @@ impl ErrorCode {
             Self::SidecarInvalid => "sidecar_invalid",
             Self::UnknownHandle => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
-            Self::Unreachable | Self::NetworkUnopened { .. } => "unreachable",
+            Self::Unreachable | Self::NetworkUnopened { .. } | Self::OwnPortHeld(_) => {
+                "unreachable"
+            }
             Self::Timeout => "timeout",
             Self::Refused => "refused",
             Self::TooLarge => "too_large",
@@ -144,6 +150,10 @@ impl ErrorCode {
             ),
             Self::TooLarge => Cow::Borrowed("The body exceeds the size limit."),
             Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
+            Self::OwnPortHeld(held) => Cow::Owned(format!(
+                "{} {OWN_ENDPOINT_NOT_BOUND}: {held}.",
+                Self::Unreachable.message()
+            )),
         }
     }
 }
@@ -197,6 +207,8 @@ impl Serialize for Envelope {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU16;
+
     use super::*;
     use serde_json::json;
 
@@ -279,6 +291,21 @@ mod tests {
         assert_eq!(
             ErrorCode::CardHeld.to_string(),
             "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it."
+        );
+    }
+
+    #[test]
+    fn member_wishes_decision_7_a_held_port_keeps_the_code_and_message_of_unreachable_and_adds_the_port_and_its_holder()
+     {
+        let held = ErrorCode::OwnPortHeld(HeldPort(NonZeroU16::new(4242).unwrap()));
+
+        assert_eq!(held.code(), ErrorCode::Unreachable.code());
+        assert_eq!(
+            held.to_string(),
+            format!(
+                "{} This member's endpoint was not bound: another process holds UDP port 4242.",
+                ErrorCode::Unreachable
+            )
         );
     }
 

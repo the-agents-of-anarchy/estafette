@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use iroh::endpoint::{BindError, PathId};
+use iroh::endpoint::PathId;
 use serde_json::Value;
 
 use super::short_id::ShortId;
@@ -9,6 +9,7 @@ use crate::net::endpoint::{
     Close, CloseReason, ConnectionId, Direction, GateFailure, GateFailureReason, Location,
     PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
 };
+use crate::net::placement::EndpointNotBound;
 use crate::node::{HostUnparsed, SkippedHost};
 
 const EDIT_FIELD: &str = "edit";
@@ -104,7 +105,7 @@ pub enum TransportEvent {
     /// A command stopped waiting for its router's shutdown at the bound, and left the shutdown unfinished.
     RouterShutdownLeftAtItsBound { bound: Duration },
     /// The endpoint was not bound again, so the node announces nothing more.
-    RebindFailed(BindError),
+    RebindFailed(EndpointNotBound),
     /// A gossip connection was closed at the network secret gate: which connection, its peer, the side that opened it, and why.
     GateClosed(GateFailure),
 }

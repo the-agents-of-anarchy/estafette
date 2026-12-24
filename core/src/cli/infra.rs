@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use clap::builder::TypedValueParser;
-use iroh::endpoint::BindError;
 use iroh::{RelayUrl, SecretKey, Signature};
 use iroh_gossip::Gossip;
 #[cfg(feature = "relay")]
@@ -40,6 +39,7 @@ use crate::net::endpoint::{
     StartedRouter, within_the_bound,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
+use crate::net::placement::EndpointNotBound;
 use crate::node::{
     Clock, KnownHostAddress, KnownHosts, Network, NodeError, RelayOfRecord,
     broadcast_recording_outcome, known_host_addresses, next_recorded_gossip_event, record_counters,
@@ -278,7 +278,7 @@ enum Failure {
         serving: ServingFailure,
         relay: RelayFailure,
     },
-    EndpointNotBound(BindError),
+    EndpointNotBound(EndpointNotBound),
 }
 
 /// What ends the serving loop: a record counter that cannot be written, or the gossip topic closing.
@@ -1350,6 +1350,7 @@ mod tests {
                             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
                             |_ignored| {},
                             crate::net::direct::HeldConnections::new(monotonic, transport),
+                            crate::net::placement::EndpointPlacement::default(),
                         )
                         .await?;
                         for address in reachable {
@@ -1497,6 +1498,7 @@ mod tests {
                 move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
                 |_ignored| {},
                 crate::net::direct::tests::unrecorded_register(),
+                crate::net::placement::EndpointPlacement::default(),
             )
             .await
             .unwrap();
@@ -2545,6 +2547,7 @@ mod tests {
             |nonce: &mut [u8; KEY_LEN]| *nonce = [MEMBER_SEED; KEY_LEN],
             |_ignored| {},
             crate::net::direct::tests::unrecorded_register(),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap();

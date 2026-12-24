@@ -23,6 +23,7 @@ use estafette::cli::network::{self, NetworkCommand, NetworkCommandError};
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
+use estafette::cli::placement::PlacementArgs;
 use estafette::cli::relay_check::relay_check_as_a_member;
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::config::{ConfigError, NetworkConfig};
@@ -39,6 +40,7 @@ use estafette::inbox::socket::{InboxSocket, InboxSocketError, OperatingSystemPro
 use estafette::mcp::{self, ServedNetwork, ServerEffects};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
+use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::node::{
     Exit, Network, NodeEffects, NodeError, RuntimeShutdown, ShutdownSignal, relay_answers,
 };
@@ -50,7 +52,6 @@ use estafette::trace::{
 };
 use estafette::wire::Nonce;
 use iroh::dns::DnsResolver;
-use iroh::endpoint::BindError;
 use iroh::{RelayUrl, SecretKey};
 use iroh_relay::tls::CaTlsConfig;
 use tokio::runtime::Runtime;
@@ -122,6 +123,8 @@ enum Command {
     Mcp {
         #[command(flatten)]
         registry: RegistryArgs,
+        #[command(flatten)]
+        placement: PlacementArgs,
         #[command(flatten)]
         debug: DebugArgs,
     },
@@ -274,14 +277,20 @@ fn run_command(
                 .map(|()| ExitStatus::Success)
             },
         ),
-        Command::Mcp { registry, debug } => run_traced(
+        Command::Mcp {
+            registry,
+            placement,
+            debug,
+        } => run_traced(
             MCP_COMMAND,
             debug.tracing(),
             &environment,
             CardsDirectoryOverride::Offered(registry.cards_directory.cards_dir.clone()),
             io::stderr(),
             setup,
-            |directories, process| serve_mcp(registry, directories, process, filesystem),
+            |directories, process| {
+                serve_mcp(registry, placement.into(), directories, process, filesystem)
+            },
         ),
         Command::Doctor { arguments, debug } => run_traced(
             DOCTOR_COMMAND,
@@ -304,6 +313,7 @@ fn run_command(
 }
 
 /// The run record of one process that starts an endpoint, its debug trace unless `--no-debug` was given, and the salt its events file hashes every network location under.
+#[derive(Clone)]
 struct ProcessRecord {
     record: RunRecord,
     trace: Option<Arc<Trace>>,
@@ -559,34 +569,37 @@ fn run_record_on<StandardError: Write + Send + 'static>(
     })
 }
 
-/// Binds the endpoint under the key with the relays, its gate closings and its transport recorded to the run record under the salt, then names it in the trace when there is one.
+/// Binds the endpoint under the key where the placement says, with the relays, its gate closings and its transport recorded to the process's run record under its salt, then names it in the process's trace when there is one.
 fn recorded_endpoint(
     key: SecretKey,
     gate_key: GateKey,
     relays: impl IntoIterator<Item = RelayUrl> + Send + 'static,
     monotonic: MonotonicClock,
-    record: &RunRecord,
-    salt: LocationSalt,
-    trace: Option<Arc<Trace>>,
-) -> Pin<Box<dyn Future<Output = Result<NodeEndpoint, BindError>> + Send>> {
+    placement: EndpointPlacement,
+    process: &ProcessRecord,
+) -> Pin<Box<dyn Future<Output = Result<NodeEndpoint, EndpointNotBound>> + Send>> {
     Box::pin(bound_in_trace(
         NodeEndpoint::bind(
             key,
             gate_key,
             relays,
             fill_with_secure_random_bytes,
-            gate_closing_recorder(Arc::clone(record)),
-            HeldConnections::new(monotonic, TransportRecord::new(Arc::clone(record), salt)),
+            gate_closing_recorder(Arc::clone(&process.record)),
+            HeldConnections::new(
+                monotonic,
+                TransportRecord::new(Arc::clone(&process.record), process.salt),
+            ),
+            placement,
         ),
-        trace,
+        process.trace.clone(),
     ))
 }
 
 /// Binds the endpoint, then names it in the trace when there is one.
 async fn bound_in_trace(
-    binding: impl Future<Output = Result<NodeEndpoint, BindError>>,
+    binding: impl Future<Output = Result<NodeEndpoint, EndpointNotBound>>,
     trace: Option<Arc<Trace>>,
-) -> Result<NodeEndpoint, BindError> {
+) -> Result<NodeEndpoint, EndpointNotBound> {
     let endpoint = binding.await?;
     if let Some(trace) = trace {
         trace.note_endpoint(endpoint.endpoint().id());
@@ -605,9 +618,10 @@ fn exit_status_after(
     })
 }
 
-/// Serves the MCP tools of the network until the session ends, building every side effect the server runs on.
+/// Serves the MCP tools of the network until the session ends, its endpoint bound where the placement says, building every side effect the server runs on.
 fn serve_mcp(
     registry: RegistryArgs,
+    placement: EndpointPlacement,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
@@ -622,16 +636,14 @@ fn serve_mcp(
         .build()
         .map_err(CommandLineFailure::Runtime)?;
     let process_id = std::process::id();
-    let record = Arc::clone(&process.record);
-    let trace = process.trace.clone();
-    let salt = process.salt;
+    let process = process.clone();
     let exit = runtime.block_on(async move {
         let inbox = InboxSocket::start(
             &directories,
             process_id,
             &OperatingSystemProcessTable,
             Arc::new(RuntimeClock),
-            inbox_recorder(Arc::clone(&record)),
+            inbox_recorder(Arc::clone(&process.record)),
         )
         .map_err(CommandLineFailure::InboxSocket)?;
         let signals = forward_shutdown_signals()?;
@@ -646,7 +658,7 @@ fn serve_mcp(
             tokio::io::stdout(),
             signals,
             served,
-            server_effects(Arc::new(inbox), record, trace, salt, filesystem),
+            server_effects(Arc::new(inbox), process, placement, filesystem),
         )
         .await)
     })?;
@@ -677,21 +689,19 @@ fn forward_shutdown_signals() -> Result<mpsc::UnboundedReceiver<ShutdownSignal>,
     Ok(received)
 }
 
-/// The side effects of the MCP server and its node: the clocks, a secure random source, the endpoint binding recording its transport under the salt, the run record, and the filesystem.
+/// The side effects of the MCP server and its node: the clocks, a secure random source, the endpoint binding where the placement says and recording its transport to the process, the run record, and the filesystem.
 fn server_effects(
     inbox: Arc<InboxSocket>,
-    record: RunRecord,
-    trace: Option<Arc<Trace>>,
-    salt: LocationSalt,
+    process: ProcessRecord,
+    placement: EndpointPlacement,
     filesystem: OperatingSystemFilesystem,
 ) -> ServerEffects {
-    let endpoint_record = Arc::clone(&record);
     ServerEffects {
         node: NodeEffects {
-            clock: Arc::new(recording_wall_clock(Arc::clone(&record))),
+            clock: Arc::new(recording_wall_clock(Arc::clone(&process.record))),
             monotonic: Arc::new(RuntimeClock),
             fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
-            report: record,
+            report: Arc::clone(&process.record),
             inbox,
             probe_relay: Arc::new(|relay| Box::pin(relay_answers(relay))),
         },
@@ -701,9 +711,8 @@ fn server_effects(
                 gate_key,
                 relays,
                 monotonic,
-                &endpoint_record,
-                salt,
-                trace.clone(),
+                placement.clone(),
+                &process,
             )
         }),
         registry: Arc::new(filesystem),
@@ -913,10 +922,8 @@ fn observer_effects(
     process: &ProcessRecord,
 ) -> (ObserverEffects, OperatorEffects) {
     let record = Arc::clone(&process.record);
-    let trace = process.trace.clone();
-    let salt = process.salt;
-    let endpoint_record = Arc::clone(&record);
     let accept_record = Arc::clone(&record);
+    let process = process.clone();
     let effects = ObserverEffects {
         clock: Arc::new(clock),
         monotonic: Arc::new(RuntimeClock),
@@ -929,9 +936,8 @@ fn observer_effects(
                 gate_key,
                 relays,
                 monotonic,
-                &endpoint_record,
-                salt,
-                trace.clone(),
+                EndpointPlacement::default(),
+                &process,
             )
         }),
         report: record,
@@ -1032,9 +1038,7 @@ fn infrastructure_effects(
     process: &ProcessRecord,
 ) -> InfrastructureEffects {
     let record = Arc::clone(&process.record);
-    let trace = process.trace.clone();
-    let salt = process.salt;
-    let endpoint_record = Arc::clone(&record);
+    let process = process.clone();
     InfrastructureEffects {
         fill_from_secure_source: Box::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
             fill_with_secure_random_bytes(seed);
@@ -1046,9 +1050,8 @@ fn infrastructure_effects(
                 gate_key,
                 [relay],
                 monotonic,
-                &endpoint_record,
-                salt,
-                trace.clone(),
+                EndpointPlacement::default(),
+                &process,
             )
         }),
         monotonic: Arc::new(RuntimeClock),

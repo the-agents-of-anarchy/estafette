@@ -93,7 +93,7 @@ impl LabMachine {
     /// Starts the binary's MCP server for the network, handshaken and with no card claimed.
     #[track_caller]
     pub fn start_server(&self) -> McpServer {
-        let (process, events) = self.scratch.spawn_recorded_mcp_server();
+        let (process, events) = self.scratch.spawn_recorded_mcp_server(&[]);
         McpServer::handshaken(process, events)
     }
 

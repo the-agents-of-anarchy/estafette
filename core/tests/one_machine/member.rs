@@ -28,6 +28,7 @@ const ENDPOINT_BIND_WAIT: Duration = Duration::from_secs(10);
 pub const OPEN_FILES_COMMAND: &str = "lsof";
 const TERMINATE_SIGNAL_FLAG: &str = "-TERM";
 const IPV4_SOCKET_TYPE: &str = "IPv4";
+const IPV6_SOCKET_TYPE: &str = "IPv6";
 const LSOF_TYPE_FIELD: char = 't';
 /// What starts a line of the open files command that names a socket by its address and port.
 pub const LSOF_NAME_FIELD: char = 'n';
@@ -156,6 +157,11 @@ impl Member {
         ipv4_udp_ports_of(self.process_id)
     }
 
+    /// The ports of the IPv6 UDP sockets this process holds now.
+    pub fn ipv6_udp_ports(&self) -> Vec<u16> {
+        udp_ports_of(self.process_id, IPV6_SOCKET_TYPE)
+    }
+
     /// Sends the process SIGTERM, the signal that stops its session with the runtime shut down in the background.
     #[track_caller]
     pub fn terminate(&self) {
@@ -217,6 +223,11 @@ pub fn loopback_address_of(node: &ScriptedNode) -> EndpointAddr {
 
 /// The ports of the IPv4 UDP sockets the process holds, as the open files command lists them.
 pub fn ipv4_udp_ports_of(process_id: u32) -> Vec<u16> {
+    udp_ports_of(process_id, IPV4_SOCKET_TYPE)
+}
+
+/// The ports of the UDP sockets of that type the process holds, as the open files command lists them.
+fn udp_ports_of(process_id: u32, wanted_type: &str) -> Vec<u16> {
     let listing = Command::new(OPEN_FILES_COMMAND)
         .args(["-nP", "-a", "-p", &process_id.to_string(), "-iUDP", "-Ftn"])
         .output_within(COMMAND_ENDS_WITHIN)
@@ -227,7 +238,7 @@ pub fn ipv4_udp_ports_of(process_id: u32) -> Vec<u16> {
         if let Some(listed_type) = field.strip_prefix(LSOF_TYPE_FIELD) {
             listed_type.clone_into(&mut socket_type);
         } else if let Some(name) = field.strip_prefix(LSOF_NAME_FIELD)
-            && socket_type == IPV4_SOCKET_TYPE
+            && socket_type == wanted_type
             && let Some(Ok(port)) = name.rsplit(PORT_SEPARATOR).next().map(str::parse)
         {
             ports.push(port);

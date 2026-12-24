@@ -1449,6 +1449,7 @@ pub(super) mod tests {
             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
             |_ignored| {},
             connections,
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap()
@@ -4601,6 +4602,7 @@ pub(super) mod tests {
             move |nonce: &mut [u8; KEY_LEN]| *nonce = [FIRST_SEED; KEY_LEN],
             |_ignored| {},
             crate::net::direct::tests::unrecorded_register(),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap();
@@ -4746,6 +4748,7 @@ pub(super) mod tests {
                     crate::net::direct::tests::test_salt(),
                 ),
             ),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap()

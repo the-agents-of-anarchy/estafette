@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "one_machine/chosen_port_of_a_member.rs"]
+mod chosen_port_of_a_member;
+#[cfg(test)]
 #[path = "support/driven_runtime.rs"]
 mod driven_runtime;
 #[cfg(test)]
@@ -7,6 +10,9 @@ mod events_lines;
 #[cfg(test)]
 #[path = "support/file_growth.rs"]
 mod file_growth;
+#[cfg(test)]
+#[path = "common/free_udp_port.rs"]
+mod free_udp_port;
 #[cfg(test)]
 #[path = "support/held_connections_of_a_dialer.rs"]
 mod held_connections_of_a_dialer;

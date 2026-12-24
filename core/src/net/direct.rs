@@ -1493,6 +1493,7 @@ pub(crate) mod tests {
             |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
             |_reason| {},
             connections,
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap()
@@ -2820,6 +2821,7 @@ pub(crate) mod tests {
                 Arc::new(RuntimeClock),
                 super::super::endpoint::TransportRecord::new(this_record, test_salt()),
             ),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap();
@@ -2830,6 +2832,7 @@ pub(crate) mod tests {
             |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
             |_reason| {},
             unrecorded_register(),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap();
