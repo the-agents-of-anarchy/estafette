@@ -66,6 +66,7 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const NETWORK_PLACEHOLDER: &str = "<network>";
 const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
+const CERTIFYING_MACHINE: &str = "on the machine that made the network";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
@@ -262,16 +263,9 @@ enum Failure {
         source: KeyError,
     },
     HostLine(InviteError),
-    CertificateMissing {
+    CertificateRefused {
         path: PathBuf,
-        certify_command: String,
-    },
-    CertificateMalformed {
-        path: PathBuf,
-        certify_command: String,
-    },
-    CertificateNotForThisHost {
-        path: PathBuf,
+        fault: CertificateFault,
         certify_command: String,
     },
     LastRecordUnreadable {
@@ -328,30 +322,29 @@ impl fmt::Display for Failure {
             Self::HostLine(source) => {
                 write!(formatter, "cannot render the host address line: {source}")
             }
-            Self::CertificateMissing {
+            Self::CertificateRefused {
                 path,
+                fault,
                 certify_command,
-            } => write!(
-                formatter,
-                "{} holds no certificate: run {certify_command} on the machine that made the network and write its output there",
-                path.display()
-            ),
-            Self::CertificateMalformed {
-                path,
-                certify_command,
-            } => write!(
-                formatter,
-                "{}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as {certify_command} prints it on the machine that made the network",
-                path.display()
-            ),
-            Self::CertificateNotForThisHost {
-                path,
-                certify_command,
-            } => write!(
-                formatter,
-                "{}: the certificate is not the network owner's signature of this host's node id: run {certify_command} on the machine that made the network and write its output there",
-                path.display()
-            ),
+            } => {
+                let path = path.display();
+                let remedy = format!(
+                    "run {certify_command} {CERTIFYING_MACHINE} and write its output there"
+                );
+                match fault {
+                    CertificateFault::Missing => {
+                        write!(formatter, "{path} holds no certificate: {remedy}")
+                    }
+                    CertificateFault::Malformed => write!(
+                        formatter,
+                        "{path}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as {certify_command} prints it {CERTIFYING_MACHINE}"
+                    ),
+                    CertificateFault::NotForThisHost => write!(
+                        formatter,
+                        "{path}: the certificate is not the network owner's signature of this host's node id: {remedy}"
+                    ),
+                }
+            }
             Self::LastRecordUnreadable { path } => write!(
                 formatter,
                 "{}: the last record counter must be a decimal integer and one newline: restore it, or remove the file to count on from the clock",
@@ -563,8 +556,12 @@ fn read_host_files(
         filesystem,
         &network_keys.owner(),
         &key.public(),
-        certify_command(network.as_str(), &host_line),
-    )?;
+    )?
+    .map_err(|fault| Failure::CertificateRefused {
+        path: certificate_file,
+        fault,
+        certify_command: certify_command(network.as_str(), &host_line),
+    })?;
     let counter_file = directories.infrastructure_last_record_timestamp_file(network);
     let last_record = LastRecord::read(counter_file, filesystem)?;
     let other_hosts = known_hosts
@@ -648,37 +645,35 @@ fn print_host_line(
     Ok(line)
 }
 
-/// The certificate from its file, refusing one that is missing, malformed, or not the owner's signature of this host's node id.
+/// What keeps a certificate file from certifying this host.
+#[derive(Debug, Clone, Copy)]
+enum CertificateFault {
+    Missing,
+    Malformed,
+    NotForThisHost,
+}
+
+/// The certificate from its file, or the fault of one that is missing, malformed, or not the owner's signature of this host's node id.
 fn certifying_certificate(
     path: &Path,
     filesystem: &impl NetworkFilesystem,
     owner: &iroh::PublicKey,
     host: &iroh::PublicKey,
-    certify_command: String,
-) -> Result<Signature, Failure> {
+) -> Result<Result<Signature, CertificateFault>, Failure> {
     let text = match filesystem.read_text(path) {
         Ok(text) => text,
         Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            return Err(Failure::CertificateMissing {
-                path: path.to_owned(),
-                certify_command,
-            });
+            return Ok(Err(CertificateFault::Missing));
         }
         Err(source) => return Err(io_failure(path)(source)),
     };
     let Some(certificate) = parse_host_certificate(&text) else {
-        return Err(Failure::CertificateMalformed {
-            path: path.to_owned(),
-            certify_command,
-        });
+        return Ok(Err(CertificateFault::Malformed));
     };
     if verify_host_certificate(owner, host, &certificate).is_err() {
-        return Err(Failure::CertificateNotForThisHost {
-            path: path.to_owned(),
-            certify_command,
-        });
+        return Ok(Err(CertificateFault::NotForThisHost));
     }
-    Ok(certificate)
+    Ok(Ok(certificate))
 }
 
 /// The last record counter this host sent and the file that keeps it, starting from zero when the file is lost.
