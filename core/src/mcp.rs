@@ -878,7 +878,7 @@ impl ToolName {
                 "Claim one card for this session. Returns the handle you must use. Call once."
             }
             Self::Peers => {
-                "List the members that are present, with their handles and descriptions."
+                "List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens."
             }
             Self::Send => {
                 "Send a text message to one member by handle. Returns whether it was delivered."
@@ -3266,7 +3266,7 @@ mod tests {
                 },
                 {
                     "name": "peers",
-                    "description": "List the members that are present, with their handles and descriptions.",
+                    "description": "List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens.",
                     "inputSchema": no_input
                 },
                 {
