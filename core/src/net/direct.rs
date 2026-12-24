@@ -1260,12 +1260,13 @@ impl DirectClient {
             .get(&to)
             .cloned()?;
         let held = slot.try_lock().ok()?;
-        held.as_ref()
-            .filter(|connection| connection.close_reason().is_none())?
-            .paths()
-            .iter()
-            .find(iroh::endpoint::Path::is_selected)
-            .map(|path| LocationKind::of(path.remote_addr()))
+        selected_kind(
+            held.as_ref()
+                .filter(|connection| connection.close_reason().is_none())?
+                .paths()
+                .iter()
+                .map(|path| (path.is_selected(), LocationKind::of(path.remote_addr()))),
+        )
     }
 
     /// Empties the peer's slot, so the next request to the peer dials afresh.
@@ -1334,6 +1335,13 @@ impl From<ReadToEndError> for DirectError {
             ) => Self::Unreachable,
         }
     }
+}
+
+/// The kind of the selected one among a connection's paths, each given as whether it is selected and its kind, none while none is selected.
+fn selected_kind(paths: impl IntoIterator<Item = (bool, LocationKind)>) -> Option<LocationKind> {
+    paths
+        .into_iter()
+        .find_map(|(is_selected, kind)| is_selected.then_some(kind))
 }
 
 #[cfg(test)]
@@ -2745,6 +2753,35 @@ pub(crate) mod tests {
         _this_node: NodeEndpoint,
         _peer_node: NodeEndpoint,
         _router: StartedRouter,
+    }
+
+    #[test]
+    fn member_wishes_4_the_path_kind_picked_is_the_selected_paths_and_none_while_none_is_selected()
+    {
+        const KINDS: [LocationKind; 3] = [
+            LocationKind::Direct,
+            LocationKind::Relay,
+            LocationKind::Other,
+        ];
+        const MOST_UNSELECTED_PATHS: usize = 6;
+        for case in 0..CATCH_ALL_CASES {
+            let mut draws = Draws::seeded(case);
+            let mut paths: Vec<(bool, LocationKind)> = (0..draws
+                .usize_through(MOST_UNSELECTED_PATHS))
+                .map(|_| (false, draws.pick(&KINDS)))
+                .collect();
+
+            assert_eq!(selected_kind(paths.iter().copied()), None, "{paths:?}");
+
+            let selected = draws.pick(&KINDS);
+            paths.insert(draws.usize_through(paths.len()), (true, selected));
+
+            assert_eq!(
+                selected_kind(paths.iter().copied()),
+                Some(selected),
+                "{paths:?}"
+            );
+        }
     }
 
     /// A relay server on a local port, and its URL.
