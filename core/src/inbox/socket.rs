@@ -799,6 +799,35 @@ mod tests {
         UnixStream::connect(&own).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn spec_3_3_a_start_refused_for_a_held_name_removes_no_socket() {
+        let directories = scratch_directories("held-name");
+        let held = directories.inbox_socket_file(OWN_PROCESS_ID);
+        let _holder = std::os::unix::net::UnixListener::bind(&held).unwrap();
+        let dead: Vec<PathBuf> = (4_001..=4_006)
+            .chain(7_001..=7_006)
+            .map(|process_id| directories.inbox_socket_file(process_id))
+            .collect();
+        for path in &dead {
+            drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+        }
+
+        let refusal = InboxSocket::start(
+            &directories,
+            OWN_PROCESS_ID,
+            &RunningProcesses(Vec::new()),
+            Arc::new(RuntimeClock),
+            |_failure| {},
+        )
+        .err();
+
+        assert!(
+            matches!(refusal, Some(InboxSocketError::SocketNameHeld { .. })),
+            "{refusal:?}"
+        );
+        assert!(dead.iter().all(|path| path.exists()));
+    }
+
     struct TableWhoseQueryLetsAnotherStartRemoveTheSocket {
         socket_removed_by_the_other_start: PathBuf,
     }
