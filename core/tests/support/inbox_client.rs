@@ -64,6 +64,7 @@ impl InboxClient {
 #[cfg(test)]
 mod tests {
     use std::io::{BufReader, Write};
+    use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
 
     use serde_json::json;
@@ -86,7 +87,7 @@ mod tests {
      {
         let (mut client, mut stand_in) = client_of_a_stand_in_socket();
         stand_in.write_all(FIRST_FRAME_LINE.as_bytes()).unwrap();
-        drop(stand_in);
+        stand_in.shutdown(Shutdown::Both).unwrap();
         assert_eq!(client.frame_already_emitted(), Some(json!({ "seq": 1 })));
 
         client.frame_already_emitted();
