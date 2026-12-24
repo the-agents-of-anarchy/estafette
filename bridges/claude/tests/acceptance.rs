@@ -30,6 +30,8 @@ const NETWORK: &str = "lab";
 const CARD: &str = "ana-card";
 const HANDLE: &str = "ana";
 const DOCTOR_CHECK_COUNT: usize = 5;
+#[cfg(target_os = "macos")]
+const NO_SUCH_FILE_ERROR_NUMBER: i32 = 2;
 const BRIDGE_START_DEADLINE: Duration = Duration::from_secs(30);
 
 fn wait_until_the_bridge_has_started(fixture: &Fixture) -> Result<(), String> {
@@ -85,6 +87,47 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         DOCTOR_CHECK_COUNT,
         "{report}"
     );
+}
+
+/// A directory with nothing in it, standing for a `PATH` on which no program can be found.
+#[cfg(target_os = "macos")]
+fn directory_without_programs(fixture: &Fixture) -> io::Result<PathBuf> {
+    let directory = fixture.root.join("no-programs");
+    fs::create_dir(&directory)?;
+    Ok(directory)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn spec_3_12_the_doctor_fails_the_checks_of_the_process_table_with_the_cause_where_ps_cannot_be_found()
+ {
+    let fixture = Fixture::new().unwrap();
+    let no_programs = directory_without_programs(&fixture).unwrap();
+
+    let doctor = fixture
+        .bridge()
+        .env("PATH", &no_programs)
+        .arg("doctor")
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    let report = String::from_utf8(doctor.stdout).unwrap();
+    let errors = String::from_utf8_lossy(&doctor.stderr);
+    assert_eq!(
+        doctor.status.code(),
+        Some(EXIT_CHECK_FAILED_CODE),
+        "{report}{errors}"
+    );
+    for check in [
+        "bridge process runs for this session",
+        "binary process found",
+    ] {
+        let line = format!(
+            "FAIL  {check}: cannot run ps: {}",
+            std::io::Error::from_raw_os_error(NO_SUCH_FILE_ERROR_NUMBER)
+        );
+        assert!(report.lines().any(|reported| reported == line), "{report}");
+    }
 }
 
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;

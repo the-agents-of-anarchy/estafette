@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::discover::{
-    Pid, ProcessEntry, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
-    binary_sockets_under, runtime_directory,
+    Pid, ProcessEntry, ProcessTable, RuntimeDirectoryInputs, binary_sockets_under,
+    runtime_directory,
 };
 use crate::dropped_frames::DroppedFrames;
 use crate::owned_entry::check_runtime_directory;
@@ -191,21 +191,30 @@ pub fn permission_class_path(temporary_dir: &Path, harness_pid: Pid) -> PathBuf 
 }
 
 /// Judges the wiring of the bridge to this session from what the environment, the settings files, the process table and the bridge's state files show.
-/// # Errors
-/// Returns the `ProcessTableError` of the failed process listing.
+#[must_use]
 pub fn run_doctor(
     inputs: &DoctorInputs,
     processes: &impl ProcessTable,
     read_text_file: &impl Fn(&Path) -> io::Result<String>,
     read_state_file: &impl Fn(&Path) -> Option<String>,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
-) -> Result<DoctorReport, ProcessTableError> {
-    let entries = processes.list()?;
+) -> DoctorReport {
+    let listing = processes.list();
+    let table_fault = listing.as_ref().err().map(ToString::to_string);
+    let entries = listing.unwrap_or_default();
     let harness_pid = harness_of_bridge_for_session(inputs.own_pid, &entries);
-    let command_line = settings_of_harness_command_line(harness_pid, &entries, read_text_file);
-    Ok(DoctorReport {
+    let command_line = table_fault.clone().map_or_else(
+        || settings_of_harness_command_line(harness_pid, &entries, read_text_file),
+        |cause| CommandLineSettings {
+            files: Vec::new(),
+            unverified: vec![cause],
+        },
+    );
+    DoctorReport {
         hook_installed: judge_hook_installed(inputs, harness_pid, &command_line, read_text_file),
-        bridge_running: judge_bridge_running(harness_pid),
+        bridge_running: table_fault
+            .clone()
+            .map_or_else(|| judge_bridge_running(harness_pid), Verdict::Failed),
         socket_path_exists: judge_socket_path_exists(&inputs.messaging_socket),
         no_refuse_applies: judge_no_refuse_applies(
             inputs
@@ -219,11 +228,16 @@ pub fn run_doctor(
                 .cloned()
                 .chain(unreadable_settings_notes(&inputs.unreadable_settings)),
         ),
-        binary_process_found: judge_binary_process_found(
-            harness_pid,
-            &entries,
-            &inputs.runtime_inputs,
-            inspect_entry,
+        binary_process_found: table_fault.map_or_else(
+            || {
+                judge_binary_process_found(
+                    harness_pid,
+                    &entries,
+                    &inputs.runtime_inputs,
+                    inspect_entry,
+                )
+            },
+            Verdict::Failed,
         ),
         attested_class: harness_pid
             .and_then(|pid| {
@@ -241,7 +255,7 @@ pub fn run_doctor(
                 ))
             })
             .and_then(|text| DroppedFrames::from_state_file_text(&text)),
-    })
+    }
 }
 
 /// Says of each settings file that could not be read that it could not.
@@ -871,7 +885,7 @@ fn hooks_file_starting_the_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::discover::ProcessEntry;
+    use crate::discover::{ProcessEntry, ProcessTableError};
     use crate::seeded::next_below;
     use estafette_private_entry::EntryKind;
 
@@ -908,7 +922,6 @@ mod tests {
             &read_only_the_state_files_of_harness_100,
             &no_such_entry,
         )
-        .expect("the table never fails")
     }
 
     struct FixedProcessTable(Vec<ProcessEntry>);
@@ -1101,6 +1114,43 @@ mod tests {
         doctor_report(&inputs, &processes)
     }
 
+    struct UnreadableProcessTable;
+
+    impl ProcessTable for UnreadableProcessTable {
+        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+            Err(ProcessTableError::MalformedListingLine)
+        }
+    }
+
+    #[test]
+    fn spec_3_12_doctor_fails_each_check_of_an_unreadable_process_table_with_its_cause() {
+        let (inputs, _) = healthy_session();
+
+        let report = run_doctor(
+            &inputs,
+            &UnreadableProcessTable,
+            &no_such_text,
+            &read_only_the_state_files_of_harness_100,
+            &no_such_entry,
+        );
+
+        let cause = "ps printed a line it cannot read".to_owned();
+        assert_eq!(
+            report.verdict(Check::BridgeRunning),
+            &Verdict::Failed(cause.clone())
+        );
+        assert_eq!(
+            report.verdict(Check::BinaryProcessFound),
+            &Verdict::Failed(cause.clone())
+        );
+        assert_eq!(
+            report.verdict(Check::NoRefuseApplies),
+            &Verdict::Unverified(cause)
+        );
+        assert_eq!(report.verdict(Check::HookInstalled), &Verdict::Passed);
+        assert_eq!(report.verdict(Check::SocketPathExists), &Verdict::Passed);
+    }
+
     #[test]
     fn spec_3_12_doctor_passes_every_check_of_a_wired_session_and_reports_dropped_frames() {
         let report = report_of_healthy_session_after(|_, _| {});
@@ -1140,8 +1190,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &facts_of_the_runtime_directory,
-        )
-        .expect("the table never fails");
+        );
         (
             report.verdict(Check::BinaryProcessFound).clone(),
             runtime_directory,
@@ -1215,8 +1264,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &|_: &Path| Err(io::ErrorKind::PermissionDenied.into()),
-        )
-        .expect("the table never fails");
+        );
 
         assert_eq!(
             report.verdict(Check::BinaryProcessFound),
@@ -1384,7 +1432,6 @@ mod tests {
                 &|_: &Path| text.map(str::to_owned),
                 &no_such_entry,
             )
-            .expect("the table never fails")
             .dropped_frames
         };
         assert_eq!(count_after_reading(None), None);
@@ -1414,8 +1461,7 @@ mod tests {
                 &no_such_text,
                 &|_: &Path| text.map(str::to_owned),
                 &no_such_entry,
-            )
-            .expect("the table never fails");
+            );
             assert_eq!(report.attested_class, None);
             assert!(
                 report
@@ -1443,7 +1489,6 @@ mod tests {
             &|_: &Path| None,
             &no_such_entry,
         )
-        .expect("the table never fails")
         .verdict(Check::NoRefuseApplies)
         .clone()
     }
@@ -1489,7 +1534,6 @@ mod tests {
             &|_: &Path| None,
             &no_such_entry,
         )
-        .expect("the table never fails")
         .verdict(Check::HookInstalled)
         .clone()
     }
