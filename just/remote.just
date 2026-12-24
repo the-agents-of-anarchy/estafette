@@ -480,16 +480,24 @@ lab-up: lab-context-exists lab-binary-built
     LAB_SERVER={{ host_b_server }} just remote::host-start
     just remote::both-hosts-serve
 
-[doc("Delete every lab resource of the stretch, servers first then firewall and key (primary IPs go with their servers), through the skill's backstop script, and end by printing just remote::list")]
+[doc("Delete every resource with the lab's label, whatever the market sells, through the skill's backstop script, print just remote::list, and fail naming whatever still stands or could not be listed")]
 [group('lab')]
 down: lab-context-exists
     #!/usr/bin/env bash
     set -euo pipefail
-    for kind in server firewall ssh-key; do
-        resource_ids="$({{ lab_hcloud }} "$kind" list --selector {{ lab_owner_label }} --output noheader --output columns=id)"
-        for resource_id in $resource_ids; do
-            python3 -I {{ lab_skill }}/lab-backstop.py extend "$kind" "$resource_id" 0
-        done
+    status=0
+    python3 -I {{ lab_skill }}/lab-backstop.py teardown || status=1
+    just remote::list || status=1
+    for kind in server primary-ip firewall ssh-key; do
+        if ! standing="$({{ lab_hcloud }} "$kind" list --selector {{ lab_owner_label }} --output noheader --output columns=id,name)"; then
+            echo "NOT TORN DOWN: the $kind listing failed, so any $kind may still stand: {{ lab_hcloud }} $kind list --selector {{ lab_owner_label }}" >&2
+            status=1
+            continue
+        fi
+        while read -r resource_id resource_name; do
+            [ -n "$resource_id" ] || continue
+            echo "NOT TORN DOWN: $kind $resource_name still stands: {{ lab_hcloud }} $kind delete $resource_id" >&2
+            status=1
+        done <<< "$standing"
     done
-    python3 -I {{ lab_skill }}/lab-backstop.py check
-    just remote::list
+    exit "$status"
