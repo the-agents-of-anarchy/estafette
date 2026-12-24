@@ -9,12 +9,16 @@ mod fresh_directory;
 mod remove_scratch;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
+#[cfg(test)]
+#[path = "common/udp_port_for_one_test.rs"]
+mod udp_port_for_one_test;
 
 /// The start of a session that names no network, decisions 8 and 9 of spec/network-on-one-machine.md, through the shipped binary.
 #[cfg(test)]
 mod a_session_that_names_no_network {
     use std::fs::{self, File};
     use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, UdpSocket};
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Output, Stdio};
     use std::sync::mpsc::{self, Receiver};
@@ -25,6 +29,7 @@ mod a_session_that_names_no_network {
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
+    use super::udp_port_for_one_test::udp_port_for_one_test;
     use estafette::config::NetworkConfig;
     use estafette::keys::{parse_secret_key, render_public_key};
 
@@ -39,6 +44,8 @@ mod a_session_that_names_no_network {
     const FAILURE_CODE: i32 = 1;
     const USAGE_ERROR_CODE: i32 = 2;
     const LOCAL: &str = "local";
+    /// An address of the documentation range, which nothing answers at.
+    const ANNOUNCED_ADDRESS: &str = "203.0.113.7:4242";
     const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
 
     /// The home of a person who may never have run estafette, removed when dropped.
@@ -501,6 +508,34 @@ mod a_session_that_names_no_network {
         assert_eq!(
             claimed["you"],
             json!({"card": "mine", "handle": "ana", "status": "claimed"})
+        );
+    }
+
+    #[test]
+    fn given_a_port_and_an_address_to_announce_answers_and_binds_that_port_member_wishes_decisions_6_and_9()
+     {
+        let home = Home::empty("chosen-port");
+        let port = udp_port_for_one_test();
+        let _held_by_this_process = UdpSocket::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap();
+        let mut session = home.start_session(
+            "session",
+            &[
+                "--udp-port",
+                &port.to_string(),
+                "--announce",
+                ANNOUNCED_ADDRESS,
+            ],
+        );
+        session.shake_hands();
+        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        assert_eq!(made["ok"], json!(true), "{made}");
+
+        let refused = session.call("init", &json!({"card": "mine"}));
+
+        let message = refused["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.ends_with(&format!("another process holds UDP port {port}.")),
+            "{refused}"
         );
     }
 }
