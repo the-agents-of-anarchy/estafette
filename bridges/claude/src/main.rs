@@ -669,16 +669,17 @@ struct AwaitedProcessTable<'a, P, T, W> {
     pause: W,
 }
 
-impl<P, T, W> ProcessTable for AwaitedProcessTable<'_, P, T, W>
+impl<P, T, W> AwaitedProcessTable<'_, P, T, W>
 where
     P: ProcessTable,
     T: Fn(ProcessTableError),
     W: Fn(Duration),
 {
-    fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+    /// Lists every process, waiting until the table can be read.
+    fn entries(&self) -> Vec<ProcessEntry> {
         loop {
             match self.processes.list() {
-                Ok(entries) => return Ok(entries),
+                Ok(entries) => return entries,
                 Err(fault) => {
                     if self.told_causes.borrow_mut().insert(fault.to_string()) {
                         (self.tell)(fault);
@@ -784,6 +785,13 @@ where
         let alive_line_due = Cell::new(alive_line_due_after((effects.elapsed)()));
         let own_pid = effects.own_pid;
         let bridge = Self::assemble(harness_pid, effects);
+        let pause_between_polls = |pause| {
+            alive_line_due.set(
+                bridge
+                    .session
+                    .wait_between_polls(pause, alive_line_due.get()),
+            );
+        };
         let processes = AwaitedProcessTable {
             processes,
             told_causes: RefCell::default(),
@@ -792,15 +800,9 @@ where
                     fault,
                 )));
             },
-            pause: |pause| {
-                alive_line_due.set(
-                    bridge
-                        .session
-                        .wait_between_polls(pause, alive_line_due.get()),
-                );
-            },
+            pause: &pause_between_polls,
         };
-        let entries = processes.list().map_err(CommandError::ProcessTable)?;
+        let entries = processes.entries();
         if let Some(bridge_pid) = running_bridge_for(harness_pid, own_pid, &entries) {
             return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
         }
@@ -816,11 +818,10 @@ where
         follow_binary_sockets(
             harness_pid,
             &bridge.runtime_inputs,
-            &processes,
-            &mut |pause| (processes.pause)(pause),
+            &mut || processes.entries(),
+            &mut |pause| pause_between_polls(pause),
             &mut |sockets| bridge.follow_new_sockets(sockets),
-        )
-        .map_err(CommandError::ProcessTable)?;
+        );
         Ok(BridgeOutcome::HarnessExited)
     }
 
