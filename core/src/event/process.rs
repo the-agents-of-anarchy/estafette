@@ -4,7 +4,6 @@ use std::panic::Location;
 use std::time::Duration;
 
 use estafette_trace::VERSION_FIELD;
-use iroh::endpoint::BindError;
 use serde_json::Value;
 use tokio::task::JoinError;
 
@@ -15,6 +14,7 @@ use super::{
 use crate::dirs::TraceFileKind;
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
+use crate::net::placement::EndpointNotBound;
 use crate::node::{ClaimedCard, NodeError, ShutdownSignal};
 
 /// What the run record says when the machine's clock reads a time before the Unix epoch.
@@ -171,7 +171,7 @@ pub enum ClaimFailure {
     /// The network configuration was refused.
     NetworkRefused(Handle, NodeError),
     /// The endpoint was not bound.
-    EndpointUnbound(Handle, BindError),
+    EndpointUnbound(Handle, EndpointNotBound),
     /// The node did not start.
     NodeNotStarted(Handle, NodeError),
 }
@@ -180,8 +180,14 @@ impl AnsweredFailure for ClaimFailure {
     fn answered_code(&self) -> ErrorCode {
         match self {
             Self::LockTaskFailed(_) => ErrorCode::SidecarInvalid,
+            Self::EndpointUnbound(_, EndpointNotBound::PortHeld(held)) => {
+                ErrorCode::OwnPortHeld(*held)
+            }
             Self::NetworkRefused(network, _)
-            | Self::EndpointUnbound(network, _)
+            | Self::EndpointUnbound(
+                network,
+                EndpointNotBound::AddressRefused(_) | EndpointNotBound::Refused(_),
+            )
             | Self::NodeNotStarted(network, _) => ErrorCode::NetworkUnopened {
                 network: network.clone(),
             },

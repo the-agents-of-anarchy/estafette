@@ -36,6 +36,7 @@ pub fn bind_gated_endpoint(
             |nonce| *nonce = SecretKey::generate().to_bytes(),
             report_gate_closing,
             connections,
+            estafette::net::placement::EndpointPlacement::default(),
         ))
         .unwrap()
 }

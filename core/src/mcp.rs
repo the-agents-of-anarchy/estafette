@@ -1041,8 +1041,8 @@ mod tests {
     use crate::sidecar;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, answered_within, found_within,
-        record_dropping_every_event, recorded_events, wall_clock_ms,
+        OrFailTheTest, RecordedEvent, answered_within, found_within, record_dropping_every_event,
+        recorded_events, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::wire::{self, Request, Response, WIRE_LIMIT_BYTES};
@@ -1296,6 +1296,7 @@ mod tests {
                     monotonic,
                     crate::net::direct::tests::dropping_transport(),
                 ),
+                crate::net::placement::EndpointPlacement::default(),
             ))
         })
     }
@@ -1381,6 +1382,7 @@ mod tests {
                             crate::net::direct::tests::test_salt(),
                         ),
                     ),
+                    crate::net::placement::EndpointPlacement::default(),
                 )
                 .await?;
                 meeting
@@ -2812,6 +2814,7 @@ mod tests {
                         monotonic,
                         crate::net::direct::tests::dropping_transport(),
                     ),
+                    crate::net::placement::EndpointPlacement::default(),
                 )
                 .await?;
                 let id = endpoint.endpoint().id();
@@ -3095,13 +3098,7 @@ mod tests {
     fn bind_on_a_taken_socket() -> BindEndpoint {
         Arc::new(|_card_key, _gate_key, _relays, _monotonic| {
             Box::pin(async {
-                let taken_socket = std::net::UdpSocket::bind(LOOPBACK_ANY_PORT).unwrap();
-                Err(iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-                    .bind_addr(taken_socket.local_addr().unwrap())
-                    .unwrap()
-                    .bind()
-                    .await
-                    .unwrap_err())
+                Err(crate::event::test_fixtures::bind_failure_on_a_taken_socket().await)
             })
         })
     }

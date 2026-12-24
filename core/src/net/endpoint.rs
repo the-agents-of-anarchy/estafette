@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{
-    BindError, ConnectError, Connection, ConnectionError, QuicTransportConfig, RelayStatus, Side,
-    VarInt, presets,
+    ConnectError, Connection, ConnectionError, QuicTransportConfig, RelayStatus, Side, VarInt,
+    presets,
 };
 use iroh::metrics::SocketMetrics;
 use iroh::protocol::{Router, RouterBuilder};
@@ -23,6 +23,7 @@ use super::direct::{HeldConnections, SUPERSEDED_CONNECTION_CLOSE_REASON};
 use super::gate::{
     FillGateNonce, GATE_REFUSAL_REASON, GateNonce, NetworkSecretGate, ReportGateClosing,
 };
+use super::placement::{EndpointNotBound, EndpointPlacement};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
@@ -41,7 +42,7 @@ pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 
 /// What binding a node's endpoint yields, which every command that binds one awaits.
 pub(crate) type EndpointBinding =
-    Pin<Box<dyn Future<Output = Result<NodeEndpoint, BindError>> + Send>>;
+    Pin<Box<dyn Future<Output = Result<NodeEndpoint, EndpointNotBound>> + Send>>;
 
 /// The node's iroh endpoint, gated on the network secret for every gossip connection, with the address lookup the node feeds and the relay map it edits, both kept across rebinds.
 pub struct NodeEndpoint {
@@ -51,9 +52,10 @@ pub struct NodeEndpoint {
     binding: Binding,
 }
 
-/// What every endpoint of the node is bound with: the card key and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
+/// What every endpoint of the node is bound with: the card key, where it is placed, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
 struct Binding {
     secret_key: SecretKey,
+    placement: EndpointPlacement,
     gate_key: GateKey,
     fill_nonce: FillGateNonce,
     report_gate_closing: ReportGateClosing,
@@ -61,10 +63,10 @@ struct Binding {
 }
 
 impl NodeEndpoint {
-    /// Binds an endpoint under the key with the relays, the fed lookup as its only address source, and the network secret gate on every gossip connection, which hands each closing reason to the sink and holds every connection it lets through in the register.
+    /// Binds an endpoint under the key where the placement says, with the relays, the fed lookup as its only address source, and the network secret gate on every gossip connection, which hands each closing reason to the sink and holds every connection it lets through in the register.
     ///
     /// # Errors
-    /// The iroh bind error when no socket can be bound.
+    /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
     pub async fn bind(
         secret_key: SecretKey,
         gate_key: GateKey,
@@ -72,11 +74,13 @@ impl NodeEndpoint {
         fill_nonce: impl Fn(&mut GateNonce) + Send + Sync + 'static,
         report_gate_closing: impl Fn(GateFailure) + Send + Sync + 'static,
         connections: HeldConnections,
-    ) -> Result<Self, BindError> {
+        placement: EndpointPlacement,
+    ) -> Result<Self, EndpointNotBound> {
         let relay_map: RelayMap = relays.into_iter().collect();
         let address_lookup = MemoryLookup::new();
         let binding = Binding {
             secret_key,
+            placement,
             gate_key,
             fill_nonce: Arc::new(fill_nonce),
             report_gate_closing: Arc::new(report_gate_closing),
@@ -95,8 +99,8 @@ impl NodeEndpoint {
     /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and binds a fresh one in its place under the same key, relay map, lookup and gate (spec 3.8, Rebind).
     ///
     /// # Errors
-    /// The iroh bind error when no socket can be bound; the closed endpoint then stays in place.
-    pub(crate) async fn rebind(&mut self) -> Result<(), BindError> {
+    /// `EndpointNotBound` when no socket can be bound; the closed endpoint then stays in place.
+    pub(crate) async fn rebind(&mut self) -> Result<(), EndpointNotBound> {
         within_the_bound(self.endpoint.iroh.close()).await;
         self.endpoint = BoundEndpoint::of(
             bind_endpoint(&self.binding, &self.relay_map, &self.address_lookup).await?,
@@ -303,12 +307,12 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Binds an endpoint with the binding's key and gate, the relay map, and the lookup as its only address source.
+/// Binds an endpoint with the binding's key, placement and gate, the relay map, and the lookup as its only address source.
 async fn bind_endpoint(
     binding: &Binding,
     relay_map: &RelayMap,
     address_lookup: &MemoryLookup,
-) -> Result<Endpoint, BindError> {
+) -> Result<Endpoint, EndpointNotBound> {
     let gate = NetworkSecretGate::new(
         binding.gate_key,
         binding.secret_key.public(),
@@ -316,15 +320,19 @@ async fn bind_endpoint(
         Arc::clone(&binding.report_gate_closing),
         binding.connections.clone(),
     );
-    Endpoint::builder(presets::Minimal)
+    let builder = Endpoint::builder(presets::Minimal)
         .secret_key(binding.secret_key.clone())
         .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
         .relay_mode(RelayMode::Custom(relay_map.clone()))
         .transport_config(quic_transport_config())
         .address_lookup(address_lookup.clone())
-        .hooks(gate)
+        .hooks(gate);
+    binding
+        .placement
+        .place(builder)?
         .bind()
         .await
+        .map_err(|refusal| binding.placement.not_bound(refusal))
 }
 
 /// The QUIC transport config with the idle timeout of spec 3.14 and the keep-alive interval.
@@ -992,6 +1000,7 @@ pub(crate) mod tests {
             },
             report_gate_closing,
             connections,
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap()

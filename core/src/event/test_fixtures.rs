@@ -1,6 +1,7 @@
 use tokio::task::JoinError;
 
 use super::{Event, write_run_record};
+use crate::net::placement::EndpointNotBound;
 use crate::test_waits::LOOPBACK_ANY_PORT;
 use crate::wire::{EncodeError, WIRE_LIMIT_BYTES};
 
@@ -30,12 +31,14 @@ pub async fn cancelled_task_failure() -> JoinError {
 }
 
 /// The failure of an endpoint bound to an address another socket holds.
-pub async fn bind_failure_on_a_taken_socket() -> iroh::endpoint::BindError {
+pub async fn bind_failure_on_a_taken_socket() -> EndpointNotBound {
     let taken_socket = std::net::UdpSocket::bind(LOOPBACK_ANY_PORT).unwrap();
-    iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-        .bind_addr(taken_socket.local_addr().unwrap())
-        .unwrap()
-        .bind()
-        .await
-        .unwrap_err()
+    EndpointNotBound::Refused(
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .bind_addr(taken_socket.local_addr().unwrap())
+            .unwrap()
+            .bind()
+            .await
+            .unwrap_err(),
+    )
 }

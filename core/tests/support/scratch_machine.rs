@@ -433,14 +433,14 @@ impl ScratchMachine {
             .path()
     }
 
-    /// Starts the binary's MCP server for this machine's network as the next member, with the reader of the events it records in its own trace directory, made before the start so nothing can fail between the start and the return.
-    pub fn spawn_recorded_mcp_server(&self) -> (OwnedProcess, MemberEvents) {
+    /// Starts the binary's MCP server for this machine's network as the next member, the flags given after the network's name, with the reader of the events it records in its own trace directory, made before the start so nothing can fail between the start and the return.
+    pub fn spawn_recorded_mcp_server(&self, flags: &[&str]) -> (OwnedProcess, MemberEvents) {
         let number = self.members_started();
         let events = MemberEvents::new(
             &format!("{MEMBER_LABEL} {number}"),
             &self.traces_directory_of_member(number),
         );
-        (self.spawn_mcp_server(), events)
+        (self.spawn_mcp_server_with(flags), events)
     }
 
     /// The binary with the environment of the member of that number: the machine's, but a data directory of its own and the machine's cards.
@@ -452,6 +452,11 @@ impl ScratchMachine {
 
     /// Starts the binary's MCP server for the network with its standard input and output piped, its run record written to a file of the scratch root numbered for the server, its directories made as the binary makes them, private, and then a trace directory of its own made ready, owned from its spawn.
     pub fn spawn_mcp_server(&self) -> OwnedProcess {
+        self.spawn_mcp_server_with(&[])
+    }
+
+    /// Starts the binary's MCP server as `spawn_mcp_server` does, the flags given after the network's name.
+    fn spawn_mcp_server_with(&self, flags: &[&str]) -> OwnedProcess {
         let started = self.members_started();
         self.servers_started.set(started.checked_add(1).unwrap());
         let environment = self.member_environment(started);
@@ -472,6 +477,7 @@ impl ScratchMachine {
         self.spawn_owned(
             self.member_command(started)
                 .args(["mcp", &self.network])
+                .args(flags)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(run_record),

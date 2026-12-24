@@ -8,7 +8,6 @@ use std::sync::Arc;
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
 use iroh::SecretKey;
-use iroh::endpoint::BindError;
 use iroh_gossip::Gossip;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinError;
@@ -35,6 +34,7 @@ use crate::net::endpoint::{
     StartedRouter,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
+use crate::net::placement::EndpointNotBound;
 use crate::node::{
     Clock, DEPARTURE_WAIT, Delivery, DirectAnswer, DirectRequest, DirectRequester, Identity,
     KnownHostAddress, Network, Node, NodeEffects, NodeError, PeerRows, ProbeNonceSource,
@@ -179,7 +179,7 @@ pub struct OperatorEffects {
 enum Failure {
     Config(ConfigError),
     Node(NodeError),
-    Bind(BindError),
+    Bind(EndpointNotBound),
     Topic(GossipError),
     Inbox(InboxSocketError),
     Io {
@@ -1131,6 +1131,7 @@ pub(crate) mod tests {
             |nonce: &mut [u8; KEY_LEN]| *nonce = [OBSERVER_SEED; KEY_LEN],
             |_ignored| {},
             crate::net::direct::tests::unrecorded_register(),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap()
@@ -1299,6 +1300,7 @@ pub(crate) mod tests {
                             |nonce: &mut [u8; KEY_LEN]| *nonce = [OBSERVER_SEED; KEY_LEN],
                             |_ignored| {},
                             crate::net::direct::HeldConnections::new(monotonic, transport),
+                            crate::net::placement::EndpointPlacement::default(),
                         )
                         .await?;
                         for address in member_addresses {

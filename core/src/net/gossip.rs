@@ -275,6 +275,7 @@ pub(crate) mod tests {
             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
             move |failure| gate_closings(TransportEvent::GateClosed(failure).into()),
             crate::net::direct::tests::unrecorded_register(),
+            crate::net::placement::EndpointPlacement::default(),
         )
         .await
         .unwrap();

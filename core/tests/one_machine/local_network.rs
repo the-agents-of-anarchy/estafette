@@ -76,7 +76,13 @@ impl LocalNetwork {
     /// Starts the binary's MCP server for this network, handshaken and with no card claimed, its events awaited in the trace directory it writes in.
     #[track_caller]
     pub fn start_member(&self) -> Member {
-        let (process, events) = self.machine.spawn_recorded_mcp_server();
+        self.start_member_with(&[])
+    }
+
+    /// Starts a member as `start_member` does, the flags given after the network's name.
+    #[track_caller]
+    pub fn start_member_with(&self, flags: &[&str]) -> Member {
+        let (process, events) = self.machine.spawn_recorded_mcp_server(flags);
         Member::start(process, events)
     }
 
