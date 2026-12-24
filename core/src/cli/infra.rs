@@ -64,6 +64,7 @@ const LINE_END: char = '\n';
 const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
+const CERTIFY_COMMAND: &str = "`estafette network certify <network> '<host address line>'`";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
@@ -77,7 +78,7 @@ fn behind_proxy_long_help() -> String {
 /// The long help of the run command.
 fn run_long_about() -> String {
     format!(
-        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of certify host; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of {CERTIFY_COMMAND}; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
         INFRASTRUCTURE_RECORD_INTERVAL.as_secs()
     )
 }
@@ -319,17 +320,17 @@ impl fmt::Display for Failure {
             }
             Self::CertificateMissing { path } => write!(
                 formatter,
-                "{} holds no certificate: run certify host with the host address line above on the owner's machine and write its output there",
+                "{} holds no certificate: run {CERTIFY_COMMAND} with the host address line above on the owner's machine and write its output there",
                 path.display()
             ),
             Self::CertificateMalformed { path } => write!(
                 formatter,
-                "{}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as certify host prints it",
+                "{}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as {CERTIFY_COMMAND} prints it",
                 path.display()
             ),
             Self::CertificateNotForThisHost { path } => write!(
                 formatter,
-                "{}: the certificate is not the network owner's signature of this host's node id: certify the host address line above on the owner's machine and write its output there",
+                "{}: the certificate is not the network owner's signature of this host's node id: run {CERTIFY_COMMAND} with the host address line above on the owner's machine and write its output there",
                 path.display()
             ),
             Self::LastRecordUnreadable { path } => write!(
@@ -1636,6 +1637,8 @@ mod tests {
     #[tokio::test]
     async fn spec_3_14_without_a_valid_certificate_the_host_line_is_printed_and_the_run_fails_before_serving()
      {
+        const TYPED_CERTIFY_COMMAND: &str =
+            "`estafette network certify <network> '<host address line>'`";
         let scratch = Scratch::new("invalid-certificate");
         scratch.configure_network();
         let seen = Seen::default();
@@ -1674,7 +1677,9 @@ mod tests {
             let (printed, outcome) = run_once(&scratch, HOST_SEED, &seen).await;
 
             assert_eq!(printed, spec_host_line(HOST_SEED));
-            assert!(outcome.unwrap_err().to_string().contains(refusal_names));
+            let refusal = outcome.unwrap_err().to_string();
+            assert!(refusal.contains(refusal_names), "{refusal}");
+            assert!(refusal.contains(TYPED_CERTIFY_COMMAND), "{refusal}");
         }
         assert!(seen.relay_sites.lock().unwrap().is_empty());
         assert!(seen.bound.borrow().is_empty());
