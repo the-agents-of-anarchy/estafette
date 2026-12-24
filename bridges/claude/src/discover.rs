@@ -1171,6 +1171,7 @@ mod tests {
     const SHELL_PROGRAM: &str = "sh";
     const SHELL_COMMAND_FLAG: &str = "-c";
     const KILL_PROGRAM: &str = "kill";
+    const COPY_PROGRAM: &str = "cp";
     const OTHER_MODE_ARGUMENT: &str = "send";
     const SCRIPTS_DIRECTORY_NAME: &str = "scripts";
     const FAKE_PROCESS_COUNT: usize = 4;
@@ -1209,6 +1210,19 @@ mod tests {
         )
     }
 
+    /// Copies an executable in a child process, so no process forked from this one inherits a descriptor writing the copy, which Linux would then refuse to run.
+    fn copy_executable_in_a_child_process(executable: &Path, copy: &Path) {
+        let copied = Command::new(COPY_PROGRAM)
+            .args([executable, copy])
+            .status()
+            .expect("run cp");
+        assert!(
+            copied.success(),
+            "copying {} ended with {copied}",
+            executable.display()
+        );
+    }
+
     struct FakeProcessTree {
         harness: Child,
         mcp_pids: Vec<u32>,
@@ -1230,7 +1244,7 @@ mod tests {
                 .expect("run which")
                 .stdout;
             let perl_path = String::from_utf8(perl_path).expect("utf8 path");
-            std::fs::copy(perl_path.trim(), &fake_binary).expect("copy perl");
+            copy_executable_in_a_child_process(Path::new(perl_path.trim()), &fake_binary);
             for mode_argument in [MCP_MODE_ARGUMENT, OTHER_MODE_ARGUMENT] {
                 std::fs::write(
                     directory.join(mode_argument),
