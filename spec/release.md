@@ -15,11 +15,13 @@ How a version of estafette is cut, found, installed, and followed by the next. E
 9. **Not published to crates.io.** The build replaces `iroh-gossip` through `[patch.crates-io]` (D49), and Cargo drops such a patch from a published package, so a published estafette would lack the join fix. From source it installs by `cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag v<version> estafette`. The lead's.
 10. **The repository tells a stranger what estafette is.** `README.md` at the root says what it does, how to install a release, how to start a network of two machines, how to connect Claude Code, what it does not do, and where the specification stands. The repository's description and topics on GitHub say the same in one line.
 
+11. **One line installs the newest release.** `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh` finds the system and the processor, takes that target's archive and `SHA256SUMS` from the newest release, refuses an archive whose sum differs, and puts both binaries into `~/.local/bin`, or into the directory `ESTAFETTE_INSTALL_DIR` names. It asks nothing, needs no root, changes no shell file, says in plain words where it put the binaries, what to add to `PATH` when that directory is not on it, and what to do next. A run over an older version replaces it. `ESTAFETTE_VERSION=<version>` takes that release instead. On a system without an archive it changes nothing and names the way from source. It rests on the owner's word of 2026-12-24: "i want to be able to send a single github (or another) link to a friend, collegue, and for them to be able to start immediately." The lead's; closest alternative: a Homebrew tap, which serves the Mac first and needs a second repository.
+
 ## The next iterations
 
 One commit raises the version and turns `Unreleased` into the version's section; CI passes the whole gate on that commit; `main` reaches it on the owner's word; the tag is pushed; the workflow publishes; the binaries on the owner's Mac and on society-host are replaced from the release's archives, never from a local build.
 
-## Waits on the owner
+## Ruled by the owner on 2026-12-24
 
-- The license. The public repository has none, so nobody but the owner may use, copy, or change the code. A license once given for a version cannot be taken back from it.
-- `main`. It stands at 19a8be81, and a release needs it to reach the release commit.
+- The license is MIT ("i accept your takes there."), in the file `LICENSE` at the root, in the name of Arthur Ryzhak.
+- `main` moves by fast-forward to the commit of each version shipped in this push, on the same word.
