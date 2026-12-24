@@ -24,11 +24,13 @@ const MESSAGES_KEY: &str = "messages";
 const BODY_KEY: &str = "body";
 
 const ENDPOINT_BIND_WAIT: Duration = Duration::from_secs(10);
-const OPEN_FILES_COMMAND: &str = "lsof";
+/// The command that lists the sockets a process holds.
+pub const OPEN_FILES_COMMAND: &str = "lsof";
 const TERMINATE_SIGNAL_FLAG: &str = "-TERM";
 const IPV4_SOCKET_TYPE: &str = "IPv4";
 const LSOF_TYPE_FIELD: char = 't';
-const LSOF_NAME_FIELD: char = 'n';
+/// What starts a line of the open files command that names a socket by its address and port.
+pub const LSOF_NAME_FIELD: char = 'n';
 const PORT_SEPARATOR: char = ':';
 /// The address of this machine that its members reach one another on.
 pub const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -157,16 +159,18 @@ impl Member {
     /// Sends the process SIGTERM, the signal that stops its session with the runtime shut down in the background.
     #[track_caller]
     pub fn terminate(&self) {
-        let sent = Command::new(SIGNAL_COMMAND)
-            .args([TERMINATE_SIGNAL_FLAG, &self.process_id.to_string()])
-            .status()
-            .unwrap();
-        assert!(
-            sent.success(),
-            "SIGTERM was not sent to {}",
-            self.process_id
-        );
+        terminate(self.process_id);
     }
+}
+
+/// Sends the process SIGTERM, failing the test naming the process when it cannot be sent.
+#[track_caller]
+pub fn terminate(process_id: u32) {
+    let sent = Command::new(SIGNAL_COMMAND)
+        .args([TERMINATE_SIGNAL_FLAG, &process_id.to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "SIGTERM was not sent to {process_id}");
 }
 
 /// What finds the first events line that names the event.
@@ -212,7 +216,7 @@ pub fn loopback_address_of(node: &ScriptedNode) -> EndpointAddr {
 }
 
 /// The ports of the IPv4 UDP sockets the process holds, as the open files command lists them.
-fn ipv4_udp_ports_of(process_id: u32) -> Vec<u16> {
+pub fn ipv4_udp_ports_of(process_id: u32) -> Vec<u16> {
     let listing = Command::new(OPEN_FILES_COMMAND)
         .args(["-nP", "-a", "-p", &process_id.to_string(), "-iUDP", "-Ftn"])
         .output_within(COMMAND_ENDS_WITHIN)

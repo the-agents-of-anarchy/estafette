@@ -4,6 +4,7 @@ use std::io::{self, Write};
 #[cfg(feature = "relay")]
 use std::net::Ipv4Addr;
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -111,6 +112,9 @@ pub enum InfrastructureCommand {
         /// The domain name of the relay, whose Let's Encrypt certificate it obtains and whose URL https://<domain>/ it announces
         #[arg(value_parser = parse_relay_domain)]
         domain: RelayDomain,
+        /// Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate
+        #[arg(long, value_name = "PORT")]
+        behind_proxy: Option<NonZeroU16>,
         #[command(flatten)]
         debug: DebugArgs,
     },
@@ -148,9 +152,31 @@ impl fmt::Display for RelayDomainRefused {
 
 impl std::error::Error for RelayDomainRefused {}
 
-/// Where the embedded relay serves: HTTPS, which also answers the ACME challenge, and QUIC address discovery on the bind address, for the domain, caching its certificate in the directory.
+/// Where the embedded relay serves, in one of the two forms a host takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RelaySite {
+pub enum RelaySite {
+    /// The host holds the certificate of its domain itself.
+    Https(HttpsSite),
+    /// A reverse proxy holds the certificate, and the relay takes plain HTTP from it on the port of the bind address alone.
+    BehindProxy {
+        bind_address: IpAddr,
+        port: NonZeroU16,
+    },
+}
+
+impl RelaySite {
+    /// The directory the relay keeps its certificate in, none behind a proxy.
+    fn certificate_cache(&self) -> Option<&Path> {
+        match self {
+            Self::Https(site) => Some(&site.certificate_cache),
+            Self::BehindProxy { .. } => None,
+        }
+    }
+}
+
+/// Where a relay that holds its own certificate serves: HTTPS, which also answers the ACME challenge, and QUIC address discovery on the bind address, for the domain, caching its certificate in the directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpsSite {
     pub https: SocketAddr,
     pub quic_address_discovery: SocketAddr,
     pub domain: String,
@@ -351,11 +377,20 @@ pub async fn run(
         network,
         bind_address,
         domain,
+        behind_proxy,
         ..
     } = command;
+    let site = match behind_proxy {
+        Some(port) => RelaySite::BehindProxy { bind_address, port },
+        None => RelaySite::Https(https_site(
+            bind_address,
+            &domain.name,
+            directories.infrastructure_certificate_cache_directory(&network),
+        )),
+    };
     serve_host(
         &network,
-        bind_address,
+        site,
         &domain,
         directories,
         filesystem,
@@ -369,17 +404,18 @@ pub async fn run(
 /// Reads the host's files, starts the relay and the bootstrap node, and serves until stopped.
 async fn serve_host(
     network: &Handle,
-    bind_address: IpAddr,
+    site: RelaySite,
     domain: &RelayDomain,
     directories: &Directories,
     filesystem: &impl InfrastructureFilesystem,
     effects: InfrastructureEffects,
     result: &mut (impl Write + Send),
 ) -> Result<(), Failure> {
-    let certificate_cache = directories.infrastructure_certificate_cache_directory(network);
-    filesystem
-        .require_absent_or_private_directory(&certificate_cache)
-        .map_err(io_failure(&certificate_cache))?;
+    if let Some(certificate_cache) = site.certificate_cache() {
+        filesystem
+            .require_absent_or_private_directory(certificate_cache)
+            .map_err(io_failure(certificate_cache))?;
+    }
     let files = read_host_files(
         network,
         &domain.wire_url,
@@ -388,10 +424,12 @@ async fn serve_host(
         effects.fill_from_secure_source,
         result,
     )?;
-    filesystem
-        .create_private_directory(&certificate_cache)
-        .map_err(io_failure(&certificate_cache))?;
-    let relay = (effects.start_relay)(relay_site(bind_address, &domain.name, certificate_cache))
+    if let Some(certificate_cache) = site.certificate_cache() {
+        filesystem
+            .create_private_directory(certificate_cache)
+            .map_err(io_failure(certificate_cache))?;
+    }
+    let relay = (effects.start_relay)(site)
         .await
         .map_err(Failure::RelayNotStarted)?;
     let mut node = start_bootstrap_node(
@@ -653,8 +691,8 @@ impl LastRecord {
 }
 
 /// Where the relay serves on the bind address for the domain, caching its certificate in the directory.
-fn relay_site(bind_address: IpAddr, domain: &str, certificate_cache: PathBuf) -> RelaySite {
-    RelaySite {
+fn https_site(bind_address: IpAddr, domain: &str, certificate_cache: PathBuf) -> HttpsSite {
+    HttpsSite {
         https: SocketAddr::new(bind_address, HTTPS_PORT),
         quic_address_discovery: SocketAddr::new(bind_address, QUIC_ADDRESS_DISCOVERY_PORT),
         domain: domain.to_owned(),
@@ -903,13 +941,35 @@ impl BootstrapNode {
     }
 }
 
-/// Starts iroh-relay at the site, serving HTTPS alone with a Let's Encrypt certificate for the domain, and QUIC address discovery (spec 3.14, D51).
+/// Starts iroh-relay at the site in the form the site names.
 ///
 /// # Errors
 ///
 /// Returns the relay library's error when TLS cannot be configured or a listener cannot be bound.
 #[cfg(feature = "relay")]
 pub async fn start_embedded_relay(site: RelaySite) -> Result<RunningRelay, RelayFailure> {
+    let server = match site {
+        RelaySite::Https(site) => spawn_https_relay(site).await?,
+        RelaySite::BehindProxy { bind_address, port } => {
+            spawn_plain_http_relay(SocketAddr::new(bind_address, port.get())).await?
+        }
+    };
+    Ok(Box::new(move || {
+        Box::pin(async move { server.shutdown().await.map_err(RelayFailure::from) })
+    }))
+}
+
+/// Starts iroh-relay on the address, serving plain HTTP alone.
+#[cfg(feature = "relay")]
+async fn spawn_plain_http_relay(address: SocketAddr) -> Result<Server, RelayFailure> {
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new(address));
+    Ok(Server::spawn(config).await?)
+}
+
+/// Starts iroh-relay at the site, serving HTTPS alone with a Let's Encrypt certificate for the domain, and QUIC address discovery (spec 3.14, D51).
+#[cfg(feature = "relay")]
+async fn spawn_https_relay(site: HttpsSite) -> Result<Server, RelayFailure> {
     let server_config_builder = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -929,10 +989,7 @@ pub async fn start_embedded_relay(site: RelaySite) -> Result<RunningRelay, Relay
     let mut config = ServerConfig::default();
     config.relay = Some(relay);
     config.quic = Some(QuicConfig::new(site.quic_address_discovery));
-    let server = Server::spawn(config).await?;
-    Ok(Box::new(move || {
-        Box::pin(async move { server.shutdown().await.map_err(RelayFailure::from) })
-    }))
+    Ok(Server::spawn(config).await?)
 }
 
 /// Shuts the embedded relay down, giving the wait up at the shutdown bound with a failure that states the bound.
@@ -1158,13 +1215,21 @@ mod tests {
             network: NETWORK.parse().unwrap(),
             bind_address: BIND_ADDRESS,
             domain: parse_relay_domain(domain).unwrap(),
+            behind_proxy: None,
             debug: DebugArgs::default(),
         }
     }
 
+    /// The site a stand-in relay was started at, with the mode of its certificate cache at that moment, none when the site has no cache.
+    #[derive(Debug, PartialEq, Eq)]
+    struct StartedRelay {
+        site: RelaySite,
+        certificate_cache_mode: Option<u32>,
+    }
+
     #[derive(Clone, Default)]
     struct Seen {
-        relay_sites: Arc<Mutex<Vec<(RelaySite, u32)>>>,
+        relay_sites: Arc<Mutex<Vec<StartedRelay>>>,
         bound: tokio::sync::watch::Sender<Vec<Bound>>,
         relay_shut_down_after_endpoint_closed: Arc<Mutex<Vec<bool>>>,
     }
@@ -1261,8 +1326,11 @@ mod tests {
                 monotonic,
                 start_relay: Box::new(move |site| {
                     Box::pin(async move {
-                        let mode = mode_of(&site.certificate_cache);
-                        relay_sites.lock().unwrap().push((site, mode));
+                        let certificate_cache_mode = site.certificate_cache().map(mode_of);
+                        relay_sites.lock().unwrap().push(StartedRelay {
+                            site,
+                            certificate_cache_mode,
+                        });
                         let serving: RunningRelay = Box::new(move || {
                             let ended: RelayShutdown = match relay_shutdown {
                                 RelayShutdownOutcome::InTime => Box::pin(async { Ok(()) }),
@@ -1607,15 +1675,18 @@ mod tests {
 
         outcome.unwrap();
         assert_eq!(printed, spec_host_line(HOST_SEED));
-        let expected_site = RelaySite {
+        let site = RelaySite::Https(HttpsSite {
             https: SPEC_HTTPS_ADDRESS.parse().unwrap(),
             quic_address_discovery: SPEC_QUIC_ADDRESS_DISCOVERY_ADDRESS.parse().unwrap(),
             domain: DOMAIN.to_owned(),
             certificate_cache: scratch.certificate_cache(),
-        };
+        });
         assert_eq!(
             *seen.relay_sites.lock().unwrap(),
-            vec![(expected_site, SPEC_PRIVATE_DIRECTORY_MODE)]
+            vec![StartedRelay {
+                site,
+                certificate_cache_mode: Some(SPEC_PRIVATE_DIRECTORY_MODE)
+            }]
         );
         let bound = seen.bound.borrow();
         assert_eq!(bound.len(), 1);
@@ -1691,7 +1762,10 @@ mod tests {
         outcome.unwrap();
         let relay_sites = seen.relay_sites.lock().unwrap();
         assert_eq!(relay_sites.len(), 1);
-        assert_eq!(relay_sites[0].1, SPEC_PRIVATE_DIRECTORY_MODE);
+        assert_eq!(
+            relay_sites[0].certificate_cache_mode,
+            Some(SPEC_PRIVATE_DIRECTORY_MODE)
+        );
     }
 
     #[cfg(feature = "relay")]
@@ -1701,12 +1775,12 @@ mod tests {
         let scratch = Scratch::new("relay-without-port-80");
         let port_80_holder = std::net::TcpListener::bind(TCP_PORT_80)
             .expect("this test needs TCP port 80 bindable: lower net.ipv4.ip_unprivileged_port_start or run as root");
-        let site = RelaySite {
+        let site = RelaySite::Https(HttpsSite {
             https: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             quic_address_discovery: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             domain: DOMAIN.to_owned(),
             certificate_cache: scratch.certificate_cache(),
-        };
+        });
 
         let shut_down = start_embedded_relay(site).await.unwrap();
 
