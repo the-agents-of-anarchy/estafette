@@ -1,5 +1,5 @@
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -40,6 +40,8 @@ const MILLIS_IN_A_SECOND: u64 = 1000;
 const SECOND_DOMAIN: &str = "second.estafette.invalid";
 /// A certificate file that certifies no host.
 const OTHER_CERTIFICATE: &str = "00\n";
+/// How many directories lie from a host file up to the data base directory: `estafette/infra/` and the file.
+const DIRECTORIES_FROM_A_HOST_FILE_TO_THE_DATA_BASE: usize = 3;
 /// The text a setup line starts with.
 const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
 /// What every refusal of a setup line ends with.
@@ -378,4 +380,120 @@ fn host_from_one_line_decision_9_a_host_run_by_run_infrastructure_ends_with_stat
     assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
 
     require_clean_end_on_sigterm(running);
+}
+
+/// Every file of the machine but those spec 3.3 gives a secret to hold: the network configuration and each key file.
+fn files_that_hold_no_secret(machine: &ScratchMachine) -> Vec<PathBuf> {
+    machine
+        .base_directory_files()
+        .unwrap()
+        .into_iter()
+        .filter(|path| {
+            path.is_file()
+                && !path
+                    .extension()
+                    .is_some_and(|extension| extension == "toml" || extension == "key")
+        })
+        .collect()
+}
+
+#[test]
+fn host_from_one_line_decision_3_no_secret_part_of_the_line_stands_in_an_output_or_a_trace() {
+    let prepared = PreparedHost::of_a_fresh_network("o9");
+    let other = PreparedHost::of_a_fresh_network("oa");
+    let network = NETWORK.parse().unwrap();
+    let second_prepared = prepared
+        .owner
+        .machine()
+        .command()
+        .args(["network", "prepare-host", NETWORK, SECOND_DOMAIN])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+    let port = free_tcp_port();
+    let standard_error = standard_error_file_of(&prepared.machine);
+    let mut command = prepared.command(port);
+    command.stderr(File::create(&standard_error).unwrap());
+    let (process, printed) =
+        prepared
+            .machine
+            .start_printing_lines(&mut command, HOST_LABEL, ADDRESS_LINE_WITHIN);
+    let running = RunningHost { process, printed };
+    let stand_in = prepared.owner.stand_in_host();
+    stand_in.admit(loopback_address(
+        prepared.host_id(),
+        &running.udp_ports_once_its_endpoint_is_bound(),
+    ));
+    let amy_card = prepared.owner.create_card(AMY_CARD, AMY_HANDLE);
+    let mut amy = prepared.owner.start_member();
+    amy.init_through(&amy_card, &stand_in);
+    let mut printed_by_the_host = running.printed.recv().unwrap().1;
+    require_clean_end_on_sigterm(running);
+    printed_by_the_host.push_str(&fs::read_to_string(&standard_error).unwrap());
+    let mut refused = prepared.command(free_tcp_port());
+    refused.env(HOST_SETUP_VARIABLE, &other.setup_line);
+    let refused = refused.output_within(COMMAND_ENDS_WITHIN).unwrap();
+
+    let directories = prepared.machine.directories();
+    let secret = NetworkConfig::load(&directories.network_config_file(&network))
+        .unwrap()
+        .secret;
+    let key = fs::read_to_string(directories.infrastructure_key_file(&network)).unwrap();
+    let parts = [prepared.setup_line.as_str(), &secret, key.trim_end()];
+    let mut searched = vec![
+        (
+            PathBuf::from("prepare-host standard error"),
+            second_prepared.stderr,
+        ),
+        (
+            PathBuf::from("run-prepared-host outputs"),
+            printed_by_the_host.into_bytes(),
+        ),
+        (
+            PathBuf::from("refused start standard output"),
+            refused.stdout,
+        ),
+        (
+            PathBuf::from("refused start standard error"),
+            refused.stderr,
+        ),
+    ];
+    for path in [prepared.owner.machine(), &prepared.machine]
+        .into_iter()
+        .flat_map(files_that_hold_no_secret)
+    {
+        let contents = fs::read(&path).unwrap();
+        searched.push((path, contents));
+    }
+    let traces_searched = searched
+        .iter()
+        .filter(|(path, _)| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .count();
+    assert!(
+        traces_searched >= 4,
+        "{traces_searched} trace files searched"
+    );
+    for (place, contents) in searched {
+        let text = String::from_utf8_lossy(&contents).to_lowercase();
+        for part in parts {
+            assert!(
+                !text.contains(part),
+                "a secret part stands in {}",
+                place.display()
+            );
+        }
+    }
+}
+
+/// A file for the host's standard error, in the data directory of its machine.
+fn standard_error_file_of(machine: &ScratchMachine) -> PathBuf {
+    machine
+        .directories()
+        .infrastructure_key_file(&NETWORK.parse().unwrap())
+        .ancestors()
+        .nth(DIRECTORIES_FROM_A_HOST_FILE_TO_THE_DATA_BASE)
+        .unwrap()
+        .join("host.stderr")
 }
