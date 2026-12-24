@@ -1,0 +1,86 @@
+#!/bin/sh
+# Installs the newest estafette release:
+#   curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh
+# ESTAFETTE_VERSION takes another release and ESTAFETTE_INSTALL_DIR another directory; set either before "sh", not before "curl".
+# Everything stands in main, called on the last line, so a download cut short runs nothing.
+
+main() {
+    set -eu
+    repository=https://github.com/the-agents-of-anarchy/estafette
+    releases=${ESTAFETTE_RELEASES_URL:-$repository/releases}
+    from_source="build from source with \"cargo install --locked --git $repository estafette estafette-bridge-claude\""
+
+    refuse() {
+        printf 'estafette install: %s\n' "$1" >&2
+        exit 1
+    }
+
+    system="$(uname -s) $(uname -m)"
+    # A shell under Rosetta reports x86_64 on Apple silicon.
+    if [ "$system" = 'Darwin x86_64' ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then
+        system='Darwin arm64'
+    fi
+    case $system in
+        'Darwin arm64') target=aarch64-apple-darwin ;;
+        'Linux x86_64') target=x86_64-unknown-linux-gnu ;;
+        'Linux aarch64') target=aarch64-unknown-linux-gnu ;;
+        *) refuse "no download exists for $system, so nothing was changed; $from_source." ;;
+    esac
+
+    directory=${ESTAFETTE_INSTALL_DIR:-${HOME:+$HOME/.local/bin}}
+    [ -n "$directory" ] || refuse 'HOME is not set, so set ESTAFETTE_INSTALL_DIR to the directory to install into.'
+    command -v curl >/dev/null || refuse 'curl is missing, so install it and run this again.'
+    if command -v sha256sum >/dev/null; then
+        sum=sha256sum
+    elif command -v shasum >/dev/null; then
+        sum='shasum -a 256'
+    else
+        refuse 'sha256sum and shasum are both missing, so install one and run this again.'
+    fi
+
+    scratch=$(mktemp -d) || refuse "no temporary directory could be made, so set TMPDIR to a directory you can write to."
+    trap 'rm -rf "$scratch"' EXIT
+    fetch() { # address, file name
+        status=$(curl -fsL -o "$scratch/$2" -w '%{http_code}' "$1") ||
+            refuse "$1 could not be downloaded (HTTP status $status, curl exit $?), so check the version and the connection and run this again."
+    }
+
+    version=${ESTAFETTE_VERSION:-}
+    version=${version#v}
+    if [ -n "$version" ]; then
+        fetch "$releases/download/v$version/SHA256SUMS" SHA256SUMS
+    else
+        fetch "$releases/latest/download/SHA256SUMS" SHA256SUMS
+    fi
+    set -- $(grep "  estafette-[0-9][^ ]*-$target\.tar\.gz\$" "$scratch/SHA256SUMS")
+    [ $# -eq 2 ] || refuse "SHA256SUMS of the release names no single archive for $target, so nothing was installed; $from_source."
+    expected=$1
+    archive=$2
+    version=${archive#estafette-}
+    version=${version%"-$target.tar.gz"}
+    fetch "$releases/download/v$version/$archive" "$archive"
+
+    set -- $($sum "$scratch/$archive")
+    [ "${1:-}" = "$expected" ] || refuse "$archive has the sum ${1:-none} where the release lists $expected, so nothing was installed; run this again, and report it if it repeats."
+    tar -xzf "$scratch/$archive" -C "$scratch" || refuse "$archive could not be unpacked, so nothing was installed; free some disk space and run this again."
+    unpacked=$scratch/${archive%.tar.gz}
+    if ! failure=$("$unpacked/estafette" --help 2>&1 >/dev/null); then
+        refuse "the downloaded estafette does not run here ($(printf '%s\n' "$failure" | head -n 1)), so nothing was installed; use Linux with glibc 2.35 or newer, or $from_source."
+    fi
+
+    { mkdir -p "$directory" && [ -w "$directory" ]; } 2>/dev/null || refuse "$directory cannot be written to, so set ESTAFETTE_INSTALL_DIR to a directory you own and run this again."
+    for program in estafette estafette-bridge-claude; do
+        # A copy renamed into place replaces a program that is running.
+        { cp "$unpacked/$program" "$directory/.$program.new" && mv -f "$directory/.$program.new" "$directory/$program"; } ||
+            refuse "$program could not be put into $directory, so free some disk space and run this again."
+    done
+
+    printf 'Installed estafette %s: estafette and estafette-bridge-claude are in %s.\n' "$version" "$directory"
+    case ":${PATH:-}:" in
+        *":$directory:"*) ;;
+        *) printf '%s is not on your PATH; add this line to your shell profile: export PATH="%s:$PATH"\n' "$directory" "$directory" ;;
+    esac
+    printf 'Next: "estafette network create <name>" starts a network and "estafette network join <invitation>" joins one; %s#readme shows both and how to connect Claude Code.\n' "$repository"
+}
+
+main
