@@ -1,3 +1,6 @@
+#[cfg(test)]
+#[path = "../../../core/tests/common/bounded_command.rs"]
+mod bounded_command;
 mod closing_tag;
 pub mod discover;
 pub mod doctor;
