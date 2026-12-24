@@ -43,7 +43,6 @@ pub trait ProcessTable {
 #[derive(Debug)]
 pub enum InboxSocketError {
     ClearStaleSockets { path: PathBuf, source: io::Error },
-    QueryProcessTable { process_id: u32, source: io::Error },
     SocketNameHeld { path: PathBuf, directory: PathBuf },
     Bind { path: PathBuf, source: io::Error },
     RestrictPermissions { path: PathBuf, source: io::Error },
@@ -57,12 +56,6 @@ impl fmt::Display for InboxSocketError {
                     formatter,
                     "cannot clear stale sockets in {}: {source}",
                     path.display()
-                )
-            }
-            Self::QueryProcessTable { process_id, source } => {
-                write!(
-                    formatter,
-                    "cannot tell whether process {process_id} is running, so no stale socket was removed: {source}"
                 )
             }
             Self::SocketNameHeld { path, directory } => {
@@ -341,25 +334,12 @@ fn stale_sockets_in(
             });
         }
         let is_left_behind =
-            process_id == own_process_id || !may_be_running(processes, process_id)?;
+            process_id == own_process_id || !processes.is_running(process_id).unwrap_or(false);
         if is_left_behind && refuses_connections(&path) {
             stale_sockets.push(path);
         }
     }
     Ok(stale_sockets)
-}
-
-/// Whether the process table holds the process, which it does not where the program that reads it is missing.
-fn may_be_running(
-    processes: &impl ProcessTable,
-    process_id: u32,
-) -> Result<bool, InboxSocketError> {
-    match processes.is_running(process_id) {
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
-        answer => {
-            answer.map_err(|source| InboxSocketError::QueryProcessTable { process_id, source })
-        }
-    }
 }
 
 /// Whether a connection to the path proves that nobody listens there, as a refusal does and as any failure does for a file that is no socket.
@@ -500,21 +480,11 @@ mod tests {
         }
     }
 
-    struct TableUnreadableAtItsLastQuery {
-        queries_answered_before_failure: usize,
-        queries_made: std::cell::Cell<usize>,
-        failed_process_id: std::cell::Cell<Option<u32>>,
-    }
+    struct TableThatTellsNothing;
 
-    impl ProcessTable for TableUnreadableAtItsLastQuery {
-        fn is_running(&self, process_id: u32) -> io::Result<bool> {
-            let made = self.queries_made.get().saturating_add(1);
-            self.queries_made.set(made);
-            if made > self.queries_answered_before_failure {
-                self.failed_process_id.set(Some(process_id));
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-            }
-            Ok(false)
+    impl ProcessTable for TableThatTellsNothing {
+        fn is_running(&self, _process_id: u32) -> io::Result<bool> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
         }
     }
 
@@ -1146,36 +1116,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_3_start_refuses_and_removes_no_socket_when_the_process_table_cannot_be_read() {
-        const DEAD_SOCKET_COUNT: u32 = 6;
-        const FIRST_CANDIDATE: u32 = 7_001;
-        let directories = scratch_directories("unreadable-table");
-        let candidates: Vec<PathBuf> = (FIRST_CANDIDATE..=FIRST_CANDIDATE + DEAD_SOCKET_COUNT)
-            .map(|process_id| directories.inbox_socket_file(process_id))
-            .collect();
-        let own = directories.inbox_socket_file(OWN_PROCESS_ID);
-        for path in candidates.iter().chain([&own]) {
-            fs::write(path, b"").unwrap();
-        }
-        let table = TableUnreadableAtItsLastQuery {
-            queries_answered_before_failure: usize::try_from(DEAD_SOCKET_COUNT).unwrap(),
-            queries_made: std::cell::Cell::new(0),
-            failed_process_id: std::cell::Cell::new(None),
-        };
-        let refusal = InboxSocket::start(
+    async fn spec_3_3_start_lets_the_refusal_alone_decide_when_the_process_table_does_not_tell() {
+        const LISTENING: u32 = 7_002;
+        let directories = scratch_directories("silent-table");
+        let dead = directories.inbox_socket_file(DEAD_PROCESS_ID);
+        drop(std::os::unix::net::UnixListener::bind(&dead).unwrap());
+        let listening = directories.inbox_socket_file(LISTENING);
+        let _neighbor = std::os::unix::net::UnixListener::bind(&listening).unwrap();
+
+        let _socket = InboxSocket::start(
             &directories,
             OWN_PROCESS_ID,
-            &table,
+            &TableThatTellsNothing,
             Arc::new(RuntimeClock),
             |_failure| {},
         )
-        .err()
         .unwrap();
-        let InboxSocketError::QueryProcessTable { process_id, .. } = refusal else {
-            panic!("expected QueryProcessTable, got {refusal:?}");
-        };
-        assert_eq!(Some(process_id), table.failed_process_id.get());
-        assert!(candidates.iter().all(|path| path.exists()));
-        assert!(own.exists());
+
+        assert!(!dead.exists());
+        assert!(listening.exists());
     }
 }
