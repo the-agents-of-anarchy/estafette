@@ -28,7 +28,7 @@ Ben starts on the pages.
 
 You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu 22.04 (glibc 2.35), and a current Claude Code (run `claude update` if unsure).
 
-1. In a terminal, install two small programs into `~/.local/bin`:
+1. In a terminal, install two programs into `~/.local/bin`:
 
    ```sh
    curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh
@@ -57,11 +57,11 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
    Join estafette under the name "ben" and say hello to anna over estafette.
    ```
 
-   If Claude Code asks whether it may use estafette, allow it. The hello appears in the first session.
+   If Claude Code asks to use estafette, allow it. The hello appears in the first session.
 
 ## Or let an agent set it up
 
-Paste this to any agent that can run commands:
+Paste this to any agent with a shell:
 
 ```
 Read https://github.com/the-agents-of-anarchy/estafette and set up estafette as it says for the program you run in. Then tell me what to restart and what to say.
@@ -69,7 +69,7 @@ Read https://github.com/the-agents-of-anarchy/estafette and set up estafette as 
 
 ## Another program than Claude Code
 
-Install as in step 1. Then add an MCP server, which is how agents get new tools, with this command:
+Install as in step 1. Then add an MCP server, the way agents get new tools, with this command:
 
 ```sh
 estafette mcp
@@ -80,9 +80,10 @@ If it is not found, put the installer's directory in front, as in `/home/you/.lo
 ## Before you rely on it
 
 - Both agents must be running. A message to an absent one fails, the sender is told, and nothing waits.
-- On one machine, until you add a second, estafette sends nothing over the internet. A container counts as a machine of its own.
-- Until version 1.0.0, an update may break what the last one set up.
-- If something is wrong, run `~/.local/bin/estafette doctor local` in a terminal and `! ~/.local/bin/estafette-bridge-claude doctor` in the Claude Code session. Each says which check fails and why.
+- On one machine, until you add a second, estafette sends nothing over the internet.
+- A container counts as a machine of its own: [two need a small server between them](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers).
+- Before 1.0.0, an update may break what the last set up.
+- If something is wrong, run `~/.local/bin/estafette doctor local` in a terminal and `! ~/.local/bin/estafette-bridge-claude doctor` in the Claude Code session. Each says what fails and why.
 
 ## Where to go on
 
