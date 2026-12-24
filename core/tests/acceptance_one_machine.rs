@@ -174,8 +174,8 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, CAROL_HANDLE, LocalNetwork, MetPair,
     };
     use crate::mcp_server::{
-        PRESENCE_WAIT, SEND_TOOL, UNREACHABLE_CODE, UNREACHABLE_STATUS, gone, online,
-        send_arguments, unreachable,
+        PRESENCE_WAIT, SEND_TOOL, UNREACHABLE_CODE, UNREACHABLE_MESSAGE, UNREACHABLE_STATUS, gone,
+        online, send_arguments, unreachable,
     };
     use crate::member::{Member, loopback_address, loopback_address_of};
     use crate::member_ended_at_its_peer::{
@@ -847,7 +847,11 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         amy.server_mut()
             .peer_within(BOB_HANDLE, PRESENCE_WAIT, unreachable);
         let sent = amy.server_mut().send(BOB_HANDLE, BODY);
-        assert_eq!(sent["error"]["code"], json!(UNREACHABLE_CODE), "{sent}");
+        assert_eq!(
+            sent["error"],
+            json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
+            "{sent}"
+        );
     }
 
     #[test]

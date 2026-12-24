@@ -127,9 +127,15 @@ impl ErrorCode {
                 "{AMBIGUOUS_HANDLE_MESSAGE} {CANDIDATES_LABEL} {}.",
                 candidates.join(", ")
             )),
-            Self::Unreachable => Cow::Borrowed("Could not connect to that member."),
-            Self::Timeout => Cow::Borrowed("The member did not acknowledge in time."),
-            Self::Refused => Cow::Borrowed("The member refused the message."),
+            Self::Unreachable => Cow::Borrowed(
+                "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.",
+            ),
+            Self::Timeout => Cow::Borrowed(
+                "The member did not acknowledge in time. It may or may not have the message.",
+            ),
+            Self::Refused => Cow::Borrowed(
+                "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
+            ),
             Self::TooLarge => Cow::Borrowed("The body exceeds the size limit."),
             Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
         }
@@ -271,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn every_error_renders_its_code_and_message_of_spec_3_10() {
+    fn every_error_renders_its_code_of_spec_3_10_with_its_message_of_member_wishes_decision_2() {
         let expected = [
             (
                 ErrorCode::NotClaimed,
@@ -315,17 +321,17 @@ mod tests {
             (
                 ErrorCode::Unreachable,
                 "unreachable",
-                "Could not connect to that member.",
+                "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.",
             ),
             (
                 ErrorCode::Timeout,
                 "timeout",
-                "The member did not acknowledge in time.",
+                "The member did not acknowledge in time. It may or may not have the message.",
             ),
             (
                 ErrorCode::Refused,
                 "refused",
-                "The member refused the message.",
+                "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
             ),
             (
                 ErrorCode::TooLarge,

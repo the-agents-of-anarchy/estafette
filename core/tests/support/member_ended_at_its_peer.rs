@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use estafette_trace_reader::TraceLine;
 use serde_json::json;
 
-use crate::mcp_server::{McpServer, SEND_TOOL, UNREACHABLE_CODE, gone};
+use crate::mcp_server::{McpServer, SEND_TOOL, UNREACHABLE_CODE, UNREACHABLE_MESSAGE, gone};
 use crate::member_events::MemberEvents;
 use crate::message_body::BODY;
 
@@ -33,7 +33,11 @@ pub fn assert_stopped_member_is_gone_then_unreachable(
 
     assert!(gone_after <= SPEC_GONE_WITHIN, "{gone_after:?}");
     assert!(exit.success(), "{exit:?}");
-    assert_eq!(sent["error"]["code"], json!(UNREACHABLE_CODE), "{sent}");
+    assert_eq!(
+        sent["error"],
+        json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
+        "{sent}"
+    );
 }
 
 /// Waits until the member's events hold the end of its standard input, failing with the member's timeline when the bound runs out.

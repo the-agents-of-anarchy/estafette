@@ -271,6 +271,8 @@ mod stopping_a_claimed_member {
     ];
     /// The code an inbox call is answered with once the member is stopping (spec 3.8).
     const REFUSED_CODE: &str = "refused";
+    /// The message an inbox call is answered with once the member is stopping (spec/member-wishes.md decision 2).
+    const REFUSED_MESSAGE: &str = "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.";
 
     /// A member that claimed a card through a stand-in host, with the network it lives in kept alive beside it.
     fn claimed_member(test_tag: &str) -> (Member, LocalNetwork) {
@@ -340,6 +342,10 @@ mod stopping_a_claimed_member {
         member.wait_for_event(DEPARTURE_HANDED_OVER_EVENT, STEP_WAIT);
         let answer = member.server_mut().call(INBOX_TOOL, &json!({}));
 
-        assert_eq!(answer["error"]["code"], json!(REFUSED_CODE), "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!({ "code": REFUSED_CODE, "message": REFUSED_MESSAGE }),
+            "{answer}"
+        );
     }
 }
