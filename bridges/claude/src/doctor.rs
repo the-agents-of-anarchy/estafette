@@ -1506,6 +1506,15 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_plugin_7_a_settings_file_on_the_harness_command_line_that_cannot_be_read_leaves_the_hook_check_unverified()
+     {
+        assert_eq!(
+            hook_verdict_of_a_session_started_with(&["--settings", "/no/such/file"]),
+            Verdict::Unverified("/no/such/file (the --settings file cannot be read)".to_owned())
+        );
+    }
+
+    #[test]
     fn claude_code_plugin_7_a_plugin_the_managed_settings_disable_over_the_command_line_fails_the_hook_check()
      {
         let managed = settings_file(
