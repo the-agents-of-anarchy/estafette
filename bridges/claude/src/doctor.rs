@@ -199,22 +199,24 @@ pub fn run_doctor(
     read_state_file: &impl Fn(&Path) -> Option<String>,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
 ) -> DoctorReport {
-    let listing = processes.list();
-    let table_fault = listing.as_ref().err().map(ToString::to_string);
-    let entries = listing.unwrap_or_default();
-    let harness_pid = harness_of_bridge_for_session(inputs.own_pid, &entries);
-    let command_line = table_fault.clone().map_or_else(
-        || settings_of_harness_command_line(harness_pid, &entries, read_text_file),
-        |cause| CommandLineSettings {
+    let listing = processes.list().map_err(|fault| fault.to_string());
+    let harness_pid = listing
+        .as_ref()
+        .ok()
+        .and_then(|entries| harness_of_bridge_for_session(inputs.own_pid, entries));
+    let command_line = match &listing {
+        Ok(entries) => settings_of_harness_command_line(harness_pid, entries, read_text_file),
+        Err(cause) => CommandLineSettings {
             files: Vec::new(),
-            unverified: vec![cause],
+            unverified: vec![cause.clone()],
         },
-    );
+    };
     DoctorReport {
         hook_installed: judge_hook_installed(inputs, harness_pid, &command_line, read_text_file),
-        bridge_running: table_fault
-            .clone()
-            .map_or_else(|| judge_bridge_running(harness_pid), Verdict::Failed),
+        bridge_running: match &listing {
+            Ok(_) => judge_bridge_running(harness_pid),
+            Err(cause) => Verdict::Failed(cause.clone()),
+        },
         socket_path_exists: judge_socket_path_exists(&inputs.messaging_socket),
         no_refuse_applies: judge_no_refuse_applies(
             inputs
@@ -228,17 +230,15 @@ pub fn run_doctor(
                 .cloned()
                 .chain(unreadable_settings_notes(&inputs.unreadable_settings)),
         ),
-        binary_process_found: table_fault.map_or_else(
-            || {
-                judge_binary_process_found(
-                    harness_pid,
-                    &entries,
-                    &inputs.runtime_inputs,
-                    inspect_entry,
-                )
-            },
-            Verdict::Failed,
-        ),
+        binary_process_found: match &listing {
+            Ok(entries) => judge_binary_process_found(
+                harness_pid,
+                entries,
+                &inputs.runtime_inputs,
+                inspect_entry,
+            ),
+            Err(cause) => Verdict::Failed(cause.clone()),
+        },
         attested_class: harness_pid
             .and_then(|pid| {
                 read_state_file(&permission_class_path(
