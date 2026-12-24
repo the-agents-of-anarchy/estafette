@@ -62,6 +62,9 @@ const COMMAND_LABEL: &str = "the command";
 const PROCESS_ID_NOBODY_HAS: u32 = 4_000_000_000;
 /// The directory of a `PATH` under which no program is found, `ps` among them.
 const NO_PROGRAMS_DIRECTORY: &str = "no-programs";
+/// A shell that waits for one line of its input, then becomes the program its arguments name, under the same process id.
+const RUN_AFTER_ONE_LINE: &str = "read -r go; exec \"$0\" \"$@\"";
+const FAILURE_CODE: i32 = 1;
 /// The `kill` flag of SIGINT, the signal whose prompt end spec 3.13 asks of an interrupted command.
 const INTERRUPT_SIGNAL_FLAG: &str = "-INT";
 
@@ -654,6 +657,46 @@ fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
 
     assert_eq!(served.status.code(), Some(0), "{served:?}");
     UnixStream::connect(&neighbor).unwrap();
+}
+
+#[test]
+fn binary_mcp_refuses_to_take_the_place_of_a_session_listening_under_its_socket_name() {
+    let scratch = ScratchRemovedOnDrop {
+        path: short_scratch_root("mcp_twin").unwrap(),
+    };
+    let root = scratch.path.as_path();
+    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
+    let mut waiting = Command::new("sh");
+    waiting
+        .args(["-c", RUN_AFTER_ONE_LINE, BINARY, "mcp", NETWORK, NO_DEBUG])
+        .env_clear()
+        .envs(
+            binary(root)
+                .get_envs()
+                .filter_map(|(name, value)| value.map(|value| (name, value))),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut server = waiting.spawn().unwrap();
+    let name = inbox_socket_of(root, server.id()).unwrap();
+    let other = UnixListener::bind(&name).unwrap();
+    writeln!(server.stdin.take().unwrap(), "go").unwrap();
+
+    let refused = wait_with_output_within(server, COMMAND_ENDS_WITHIN).unwrap();
+
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!(
+            "another process listens on {}, so this session would take its place: containers that share the runtime directory {} can name their sockets alike, so give each its own through XDG_RUNTIME_DIR\n",
+            name.display(),
+            name.parent().unwrap().display()
+        )
+    );
+    other.set_nonblocking(true).unwrap();
+    UnixStream::connect(&name).unwrap();
+    other.accept().unwrap();
 }
 
 #[test]
