@@ -185,9 +185,33 @@ fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_e
     assert_eq!(output.status.code(), Some(USAGE_EXIT_CODE));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "usage: estafette-bridge-claude run <harness-pid> [--debug | --no-debug] | run --help | doctor\n"
+        "usage: estafette-bridge-claude run <harness-pid> [--debug | --no-debug] | run --help | doctor | --version\n"
     );
     assert!(!fixture.data_home().exists());
+}
+
+const EMPTY_WORKING_DIRECTORY: &str = "empty-working-directory";
+
+#[test]
+fn release_decision_3_the_binary_tells_its_version_with_no_environment_and_writes_nothing() {
+    let fixture = Fixture::new().unwrap();
+    let empty = fixture.root.join(EMPTY_WORKING_DIRECTORY);
+    fs::create_dir(&empty).unwrap();
+
+    let told = Command::new(BRIDGE)
+        .arg("--version")
+        .env_clear()
+        .current_dir(&empty)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(String::from_utf8(told.stderr).unwrap(), "");
+    assert_eq!(
+        String::from_utf8(told.stdout).unwrap(),
+        format!("estafette-bridge-claude {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(told.status.code(), Some(0));
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
 }
 
 const SHELL: &str = "sh";

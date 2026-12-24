@@ -66,6 +66,7 @@ const RUN_FORM: &str = "run <harness-pid> [--debug | --no-debug]";
 const DEBUG_FLAG: &str = "--debug";
 const NO_DEBUG_FLAG: &str = "--no-debug";
 const HELP_FLAG: &str = "--help";
+const VERSION_FLAG: &str = "--version";
 const SECURE_RANDOM_DEVICE: &str = "/dev/urandom";
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -107,12 +108,13 @@ enum Command {
     Run { harness_pid: Pid, tracing: Tracing },
     RunHelp,
     Doctor,
+    Version,
 }
 
 /// The one line naming every form the command line takes.
 fn usage() -> String {
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM} | {RUN_SUBCOMMAND} {HELP_FLAG} | {DOCTOR_SUBCOMMAND}"
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM} | {RUN_SUBCOMMAND} {HELP_FLAG} | {DOCTOR_SUBCOMMAND} | {VERSION_FLAG}"
     )
 }
 
@@ -148,6 +150,7 @@ fn parse_command(arguments: &[String]) -> Option<Command> {
             })
         }
         [subcommand] if subcommand == DOCTOR_SUBCOMMAND => Some(Command::Doctor),
+        [flag] if flag == VERSION_FLAG => Some(Command::Version),
         _ => None,
     }
 }
@@ -224,6 +227,7 @@ enum CommandError {
     WorkingDirectoryUnreadable(io::Error),
     ReportUnwritable(io::Error),
     HelpUnwritable(io::Error),
+    VersionUnwritable(io::Error),
     ProcessTable(ProcessTableError),
     DataDirectoryUnresolvable(BaseDirectoryUnresolvable),
     RunIdUnreadable(io::Error),
@@ -251,6 +255,9 @@ impl fmt::Display for CommandError {
             }
             Self::HelpUnwritable(source) => {
                 write!(formatter, "cannot write the help: {source}")
+            }
+            Self::VersionUnwritable(source) => {
+                write!(formatter, "cannot write the version: {source}")
             }
             Self::ProcessTable(source) => source.fmt(formatter),
             Self::DataDirectoryUnresolvable(source) => write!(
@@ -1139,6 +1146,16 @@ fn main() -> ExitCode {
             let outcome = writeln!(std::io::stdout(), "{}", run_help())
                 .map(|()| true)
                 .map_err(CommandError::HelpUnwritable);
+            exit_code_of(outcome, &record)
+        }
+        Some(Command::Version) => {
+            let outcome = writeln!(
+                std::io::stdout(),
+                "{BRIDGE_EXECUTABLE_NAME} {}",
+                env!("CARGO_PKG_VERSION")
+            )
+            .map(|()| true)
+            .map_err(CommandError::VersionUnwritable);
             exit_code_of(outcome, &record)
         }
         Some(Command::Doctor) => {
