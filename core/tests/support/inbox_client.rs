@@ -86,6 +86,7 @@ mod tests {
     fn spec_3_15_test_1_the_absence_check_refuses_an_inbox_socket_that_closed_after_its_first_frame()
      {
         let (mut client, mut stand_in) = client_of_a_stand_in_socket();
+        let _copy_held_as_by_a_starting_child = stand_in.try_clone().unwrap();
         stand_in.write_all(FIRST_FRAME_LINE.as_bytes()).unwrap();
         stand_in.shutdown(Shutdown::Both).unwrap();
         assert_eq!(client.frame_already_emitted(), Some(json!({ "seq": 1 })));
