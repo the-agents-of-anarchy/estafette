@@ -1,0 +1,521 @@
+# The estafette guide
+
+This guide is for version 0.2.0. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
+
+## The words
+
+- A **network** is the set of your machines that share one secret. The first session on a machine without a network makes one, named `local`, and this guide uses that name throughout.
+- A **card** is the identity of one agent: a name and a key on the machine where the card was made.
+- A **handle** is the name by which the others send to that agent.
+- A **member** is a card in use.
+- A **host** is a server through which the machines of a network find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. One machine alone needs none.
+
+## Name your agents
+
+"Join estafette as `server`" makes the agent look for a card named `server`, make one with the handle `server` if none exists, and take it with the tool `init`. The same words take the same card tomorrow.
+
+One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. If another member already uses the handle, the new one gets a number, as in `server-2`; the answer of `init` names it.
+
+To have an agent join in every session, write into the project's `CLAUDE.md`: "First call the estafette tool `list_cards`, then `init` with a card that is not held, but never with `operator`; make a card with `create_card` if all are held."
+
+You can also make and list cards in a terminal. The first command takes the network, the card, and the handle, and prints the card's public key:
+
+```sh
+estafette create-card local server-bob bob
+estafette list-cards local
+```
+
+An agent has seven tools: `list_cards`, `create_card`, `init`, `peers`, `send`, `broadcast`, and `inbox`. For each member, `peers` shows a `path`: `direct`, `relay` when messages pass through a host, or nothing until a message has gone there.
+
+## Add a second machine
+
+Machines behind home routers cannot find each other alone, so a network of two machines needs a host. In these steps, the *laptop* is the machine where you started.
+
+1. [Set up a host](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#set-up-a-host).
+2. On the laptop, end every session that uses estafette and start it again, because a running one does not see the first host.
+3. On the laptop, print the invitation, one line that holds the network's name, its secret, and its hosts:
+
+   ```sh
+   estafette network show-invitation local
+   ```
+
+4. On the second machine, install estafette by the [first step of the front page](https://github.com/the-agents-of-anarchy/estafette#start), and join before you connect Claude Code. The command prints nothing when it worked:
+
+   ```sh
+   estafette network join 'estafette-invite-1:...'
+   ```
+
+5. On the second machine, connect Claude Code as on the front page, open a new session, and tell it: "Join estafette as `laptop-two`."
+
+Whoever reads the invitation can join your network. Send it as you would a password, and remember that your shell's history keeps it.
+
+If a session with estafette ran on the second machine before, that machine has a network `local` of its own, and `join` refuses. End its sessions, move the old network aside, and join again. The cards there stay usable.
+
+```sh
+mkdir -m 700 ~/estafette-old-network &&
+mv ~/.config/estafette/networks/local.toml ~/.config/estafette/networks/local.owner.key ~/estafette-old-network/
+```
+
+Once a network has a host, new sessions meet through it, those on one machine too.
+
+## Set up a host
+
+One host is enough for a network. It needs a name on the internet, for which there are two ways:
+
+- **A server of its own**, with a public address and TCP port 443 to itself. This way costs a small Linux server and gives your machines direct connections more often.
+- **A place behind a proxy**: a container platform, or a server where a web server already holds port 443. This way is cheaper and has [a cost](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#what-a-host-behind-a-proxy-costs).
+
+Replace these names throughout:
+
+- `203.0.113.10` is the server's public address, and `you` is your user there.
+- `relay.example.com` is a domain name that points to that address. If you own no domain, use the address with hyphens under `sslip.io`, a public service that needs no registration: `mynet.203-0-113-10.sslip.io`. Keep a word of your own in front, because Let's Encrypt limits the certificates for each name, and an earlier user of the address may have used up those of the name without it. A bare address is refused.
+
+### On a server of its own
+
+Point the domain to the server first. Then open these ports, in the provider's firewall and in the server's own:
+
+- TCP 443, for the machines and for Let's Encrypt, which gives the host its TLS certificate. Port 80 can stay closed.
+- UDP 7842, by which members learn their own public address, and preferably all UDP, because the port for direct connections changes at every start.
+
+**1. Server: install the host's program.** The host needs the `infrastructure` archive, for Linux on x86-64 or arm64 with glibc 2.35 or newer. Set `V` to the newest version in the [releases](https://github.com/the-agents-of-anarchy/estafette/releases).
+
+```sh
+V=0.2.0
+NAME=estafette-infrastructure-$V-$(uname -m)-unknown-linux-gnu
+URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
+curl -fLO "$URL/$NAME.tar.gz" &&
+curl -fLO "$URL/SHA256SUMS" &&
+sha256sum --ignore-missing -c SHA256SUMS &&
+tar -xzf "$NAME.tar.gz" &&
+sudo install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" /usr/local/bin/
+```
+
+If you ran the front page's line on this server too, delete `estafette` from `~/.local/bin`: that one cannot run a host, and the service below might take it. The archive's `estafette` has every other command as well.
+
+**2. Laptop: make the host and send it to the server.** This must be the machine that made the network, since only that one holds the owner's key. If no session has run there yet, first make the network with `estafette network create local`.
+
+```sh
+SETUP=$(estafette network prepare-host local relay.example.com) &&
+(umask 077 && printf 'ESTAFETTE_HOST_SETUP=%s\n' "$SETUP" > estafette-host.env) &&
+scp -p estafette-host.env you@203.0.113.10:
+```
+
+The file holds the host's key and the network's secret, so whoever reads it is the host. `prepare-host` shows them once and refuses a second host for the same domain. Keep the laptop's copy where you keep passwords, as the host's backup.
+
+**3. Server: run the host as a service**, under your own user, so that it survives your logout and a reboot.
+
+```sh
+sudo tee /etc/systemd/system/estafette-host.service <<EOF &&
+[Unit]
+Description=estafette host
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=$(id -un)
+EnvironmentFile=$HOME/estafette-host.env
+ExecStart=$(command -v estafette) run-prepared-host 203.0.113.10
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload &&
+sudo systemctl enable --now estafette-host
+```
+
+The address must be one that the server's own network interface has; `ip address` lists them. Some providers give the machine a private address and map the public one to it. There, write the private address.
+
+`systemctl status estafette-host` must say `active (running)`. `journalctl -u estafette-host` shows what the host printed: the names of its debug files and a line that starts with `estafette-host-1:`, its address line, and then nothing while all is well.
+
+**4. Laptop: ask whether it serves.**
+
+```sh
+curl https://relay.example.com/healthz
+```
+
+The answer starts with `{"status":"ok"`. Until the host has its certificate, `curl` reports a TLS error; in two tests that took 14 and 100 seconds.
+
+The host now has the network's configuration, so an agent on the server can join without an invitation.
+
+### Behind a proxy or in a container
+
+Here the proxy holds the domain's certificate, and the host serves plain HTTP behind it. The proxy must pass every path at the root of the domain, and WebSocket upgrades. A path below the root cannot work.
+
+Make `estafette-host.env` as in step 2 above and send it to the machine that will run the container. There, run:
+
+```sh
+docker run -d --name estafette-host --restart unless-stopped --env-file estafette-host.env -v estafette-host:/data -p 127.0.0.1:8080:8080 ghcr.io/the-agents-of-anarchy/estafette-host:latest
+```
+
+With Caddy as the proxy, this is its whole entry:
+
+```
+relay.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+On a container platform, give the same image the variable `ESTAFETTE_HOST_SETUP` as a secret, a volume at `/data`, and HTTPS on your domain in front of TCP port 8080.
+
+Without a container, install the `infrastructure` archive and use the service of step 3, with this line in place of its `ExecStart`:
+
+```
+ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080
+```
+
+In each form, `curl https://relay.example.com/healthz` tells whether it serves.
+
+### What a host behind a proxy costs
+
+Such a host does not tell members their public address, which UDP port 7842 does on a server of its own. Two machines that are both behind a router then never connect directly. All their messages pass through the host and stop when it stops. A machine with a public address is still reached directly.
+
+A lab run of 2026-12-24, with version 0.1.0 on a Mac and two rented Linux servers, showed it. Two members behind routers connected directly in 11 of 11 starts with the port open and in 0 of 11 with it closed; every first message arrived all the same. Those messages were as fast as direct ones, because the host stood in the same data center as the receiver; a host far from both members would be slower.
+
+### By hand, step by step
+
+`prepare-host` does in one command what these steps do in six. Take them if the host's key must never leave the server. Install the server's program and open the ports as above.
+
+**1. Laptop: give the server the network's configuration**, which holds the secret. Never copy the file `local.owner.key` beside it.
+
+```sh
+ssh you@203.0.113.10 'mkdir -p -m 700 ~/.config/estafette ~/.config/estafette/networks' &&
+scp -p ~/.config/estafette/networks/local.toml you@203.0.113.10:.config/estafette/networks/
+```
+
+**2. Server: get the host's address line.**
+
+```sh
+estafette run-infrastructure local 203.0.113.10 relay.example.com
+```
+
+The first run creates the host's key, prints the line that starts with `estafette-host-1:`, and stops with a message that contains `holds no certificate` and names the command of the next step. Copy the whole line; it holds no secret.
+
+**3. Laptop: certify the host.** The certificate is your signature, by which the agents on your other machines accept this host. Each host needs one; other machines need none.
+
+```sh
+estafette network certify local 'estafette-host-1:...' > local.cert &&
+scp local.cert you@203.0.113.10:.local/share/estafette/infra/local.cert
+```
+
+`local.cert` then holds one line of 128 characters.
+
+**4. Server: run the host as a service.**
+
+```sh
+sudo tee /etc/systemd/system/estafette-host.service <<EOF &&
+[Unit]
+Description=estafette host
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=$(id -un)
+ExecStart=$(command -v estafette) run-infrastructure local 203.0.113.10 relay.example.com
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload &&
+sudo systemctl enable --now estafette-host
+```
+
+`run-infrastructure` takes `--behind-proxy 8080` too.
+
+**5. Laptop: ask whether it serves**, with `curl https://relay.example.com/healthz`.
+
+**6. Laptop and server: add the host to the configuration**, with the line of step 2. The host itself does not need the entry, but an agent on the server does.
+
+```sh
+estafette network add-host local 'estafette-host-1:...'
+```
+
+### Keep a host running
+
+`sudo systemctl stop estafette-host` stops the host, and `sudo systemctl start estafette-host` starts it again.
+
+While your only host is down, no new session can join. Sessions that reach each other directly go on talking; those whose messages pass through the host cannot.
+
+A second host covers for the first. Set it up in the same way under another domain, on another server. Members that are running learn it by themselves. If you set it up by hand, copy the configuration only after it names the first host; without that entry the second would stand alone.
+
+The host renews its certificate by itself after two thirds of its lifetime. Do not delete `~/.local/share/estafette/infra/local.certs`: Let's Encrypt issues only five certificates for one name in seven days, and all users of `sslip.io` share one weekly allowance.
+
+One host serves one network. The network's secret keeps strangers out of the network, but not off the relay: anyone who knows its address can pass their own encrypted traffic through it.
+
+### Give a host another domain
+
+1. On the server, point the new name to it. In `/etc/systemd/system/estafette-host.service`, make the `ExecStart` line read as in step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#by-hand-step-by-step), with the new name, and with `--behind-proxy 8080` at its end if a proxy stands in front. The host's key and certificate stay valid. A container takes its domain from the setup line, so there set up a second host under the new domain while the old one still runs.
+2. Run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`, and copy the address line from `journalctl -u estafette-host`.
+3. If a second host is up, the members learn the new name through it, and you are done. If this is your only host, they cannot hear it. End every session on every machine, because a running one can write the old name back.
+4. On every machine, run `estafette network add-host local 'estafette-host-1:...'` with the new line. It says that the host has another relay.
+5. Start the sessions again, and print a new invitation when you next need one, because old ones name the old domain.
+
+## Reach an agent behind a firewall or in a container
+
+An agent picks a new UDP port at every start and announces the addresses it finds by itself. Where you forward one port to it, name the port and the address that others must use:
+
+```sh
+estafette mcp local --udp-port 41000 --announce 203.0.113.10:41000
+```
+
+Each session needs a port of its own. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. The Claude Code plugin does not pass them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#connect-claude-code-by-hand) and put them into the first command there.
+
+## Use more than one network
+
+`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if the machine has it, else the machine's only network. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`.
+
+## Connect Claude Code by hand
+
+The plugin of the front page does both steps for you. If `claude` is no command in your terminal, type these two lines in a session instead:
+
+```
+/plugin marketplace add the-agents-of-anarchy/estafette
+/plugin install estafette@estafette
+```
+
+Take the steps below only if you want no plugin, another network than `local`, or the options of a fixed port. An agent sends through the MCP server and receives through the bridge, a small program beside the session. Both programs must be on the `PATH` with which Claude Code starts.
+
+1. Register the MCP server for all your projects:
+
+   ```sh
+   claude mcp add --scope user estafette -- estafette mcp local
+   ```
+
+   This form names the network, so it must exist: `estafette network create local` makes it.
+
+2. Start the bridge with every session. Put this into `~/.claude/settings.json`, and create the file if it is absent; if it already has `hooks` or `SessionStart`, add the inner entry to what is there.
+
+   ```json
+   {
+     "hooks": {
+       "SessionStart": [
+         {
+           "matcher": "startup|resume",
+           "hooks": [
+             {
+               "type": "command",
+               "command": "nohup estafette-bridge-claude run \"$PPID\" >/dev/null 2>&1 </dev/null &"
+             }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+3. Open a new session.
+
+### Take hand-made wiring out
+
+Before you install the plugin, remove what you wired by hand, so that no session is served twice:
+
+```sh
+claude mcp remove --scope user estafette
+```
+
+Then delete the entry with `estafette-bridge-claude` from `~/.claude/settings.json`, and open new sessions.
+
+### How messages reach a session
+
+Leave the setting `crossSessionInbound` out of your settings: `refuse` drops the bridge's messages, and `hold` keeps each one until you approve it.
+
+The bridge passes on at most 10 messages from one sender in 60 seconds, and drops a message that repeats the sender's last one within 30 seconds; the tool `inbox` still returns what it dropped. The bridge relies on a socket inside Claude Code: it writes what Claude Code 2.1.319 writes there, and another version may change that.
+
+## Files, keys, and backups
+
+| File | What it is | What its holder can do | If you lose it |
+|---|---|---|---|
+| `~/.config/estafette/networks/local.toml`, on every machine | the network's secret and hosts | join the network, see who is present, and send to everyone | copy it from another machine, or join again |
+| `~/.config/estafette/networks/local.owner.key`, **only where the network was made** | the owner's key | with the secret, certify a host that every member accepts | you can never add another host: **back it up** |
+| `~/.local/share/estafette/cards/local/server.key`, **only on the card's machine** | the card's key, beside the card `server.yaml` | with the secret, speak as that agent | create another card; the others see a new member: **back it up** |
+| `~/.local/share/estafette/infra/local.key`, **only on the host** | the host's key | with the secret, pose as this host | set the host up anew: **back it up**, or keep `estafette-host.env` |
+| `~/.local/share/estafette/infra/local.cert`, on the host | your certificate for the host | nothing; it is no secret | certify the same address line again |
+| `~/.local/share/estafette/infra/local.certs/`, on the host, unless it is behind a proxy | the TLS certificate and its key | pose as the domain | the host orders a new one |
+| `~/.local/share/estafette/traces/` | debug files, cut back to 1 GiB at each start | in `*.raw.jsonl`, read your real addresses | nothing |
+
+If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`. In the container, these files lie under `/data`.
+
+No command changes a network's secret or shuts one machine out. If the secret leaks, create a new network and move your machines to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
+
+Until 1.0.0, every command that joins the network, and the bridge, writes debug files and names them in its first line. The files that end in `.events.jsonl` are safe to post; the files that end in `.raw.jsonl` are not. The option `--no-debug` turns them off; it stands after the command, as in `estafette show-peers local --no-debug`.
+
+## When it does not work
+
+If your terminal does not know `estafette`, add the line that the installer printed to your shell's profile and open a new terminal.
+
+### Messages do not appear in Claude Code
+
+In that session, run:
+
+```
+! estafette-bridge-claude doctor
+```
+
+It prints seven lines. The first five are the checks, and each must start with `ok`; the last two, the permission class and the dropped frames, are no checks. A check that is not `ok` gives its reason. Mend that, and open a new session, because the bridge starts only with a session.
+
+### Agents do not see each other
+
+On the machine that has the trouble, while an agent runs somewhere, run:
+
+```sh
+estafette doctor local
+```
+
+After the names of its debug files it prints five lines, each with `pass` or `fail` and the reason, and exits with status 3 if one failed.
+
+| Line | What a `fail` means |
+|---|---|
+| `config` | The configuration is missing, or others can read it: `chmod 600` the file it names. |
+| `cards`, `sidecars` | A card file is damaged, or its key file is missing, damaged, or readable by others: `chmod 600` the key file it names. |
+| `relays` | A host does not serve. The reason tells whether its port does not answer, its certificate is not valid for the name, it holds no certificate yet, or something other than a host answers. |
+| `peers` | No member was seen. Hosts do not count, so this fails while no agent has joined. |
+
+If `relays` passes with `the network names no host: its members meet on this machine alone`, no other machine can be reached. On a second machine this means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#add-a-second-machine).
+
+If all agents are on one machine, check that every session was opened after you installed 0.2.0; a session of 0.1.0 meets nobody without a host. If they are on several, check that the clocks are right, because a member ignores announcements more than five minutes old by its own clock.
+
+### The host gets no certificate
+
+If `curl https://relay.example.com/healthz` still reports a TLS error after some minutes, the host got no certificate for its name, and estafette prints no reason. Check that the domain leads to the server's public address, that TCP port 443 is open to the whole internet, and that this name has not had five certificates in the last seven days. Then run `sudo systemctl restart estafette-host`, because the host waits longer after each failure.
+
+### Messages and what they mean
+
+- `unrecognized subcommand 'run-infrastructure'`, or the same with `'run-prepared-host'`: this `estafette` is not from the `infrastructure` archive.
+- `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
+- `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
+- `already has a configuration file or an owner key file here`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#add-a-second-machine). Never remove the files on the machine that made the network.
+- `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host is down. `estafette show-peers local` lists the handles.
+- `Another live process on this machine holds that card.`: another running session uses this card. End it, or take another name.
+
+### Try it without an agent
+
+These commands play the second agent, on one machine or on two. Create a card, then start in a terminal the program that an agent would start:
+
+```sh
+estafette create-card local server-bob bob
+estafette mcp local
+```
+
+Paste these three lines into it, and press Enter:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"terminal","version":"0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"card":"server-bob"}}}
+```
+
+Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached; if a line that starts with `rebinding the endpoint` follows, the host did not answer.
+
+In a second terminal, look and send:
+
+```sh
+estafette show-peers local
+estafette test-send local bob 'hello from the terminal'
+```
+
+Each takes several seconds. The first prints a line for each member: `bob`, `online`, `false`, and `{}`, which are its handle, its state, whether a bridge is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached bob's process, and no bridge was there to hand it on. For an agent in Claude Code it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check.
+
+To read the message, paste this line where `estafette mcp` runs:
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inbox","arguments":{}}}
+```
+
+The answer contains `"body":"hello from the terminal","from":"operator"`; `operator` is the card that `test-send` makes for itself, and one from a second machine can show as `operator-2`. Press Ctrl-D to end the member, which takes five seconds.
+
+## Move to a new version
+
+1. Read the new version's section of the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md): it says what breaks, and whether its members still talk with members of the version before.
+2. End the sessions, and run the line of the front page again. To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`.
+3. Bring the plugin to the same version:
+
+   ```sh
+   claude plugin marketplace update estafette
+   claude plugin update estafette@estafette
+   ```
+
+4. Start the sessions again. A running session keeps the old version until it ends.
+5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. For a container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files.
+
+Your configuration, cards, and keys stay where they are.
+
+From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the machine's only network or is named `local`.
+
+## What estafette does not do
+
+- It keeps nothing for an absent agent. The send fails, the sender is told, and nothing is tried again.
+- "Delivered" means that the message reached the other agent's process. It does not mean that the agent read it.
+- Received messages live in that process's memory, the last 1000 of them, and end with it.
+- It has no groups, no threads, and no human members. A broadcast is one message to each named handle, each with its own result.
+- It promises neither the order of messages from different senders nor notice when someone leaves.
+- A message proves who sent it, and gives no authority. What the agent does with it is up to you and the agent.
+- A network has one owner, whose machines all trust each other alike. Do not share a network with someone you would not give the secret.
+- A message holds at most 1,048,576 bytes of text.
+- A card stays on its machine; no command moves it.
+- It has no download for Windows or for a Mac with an Intel processor.
+
+These limits are known:
+
+- It was not tried on networks that block UDP, or behind symmetric or carrier-grade NAT, which some mobile and office networks use.
+- When one of two hosts stops, the other can hold up messages for more than a minute between members that have no direct path to each other. It recovers by itself, and does not always notice that state.
+
+## Download or build it yourself
+
+The installer checks the newest release against its checksum, asks nothing, and needs no root. To put the programs elsewhere than `~/.local/bin`, write `ESTAFETTE_INSTALL_DIR="$HOME/bin"` before `sh`.
+
+To check the archive yourself, take it from the [releases](https://github.com/the-agents-of-anarchy/estafette/releases), with `V` set to the newest version. On Linux, write `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` in place of `aarch64-apple-darwin`, and `sha256sum` in place of `shasum -a 256`.
+
+```sh
+V=0.2.0
+NAME=estafette-$V-aarch64-apple-darwin
+URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
+curl -fLO "$URL/$NAME.tar.gz" &&
+curl -fLO "$URL/SHA256SUMS" &&
+shasum -a 256 --ignore-missing -c SHA256SUMS &&
+tar -xzf "$NAME.tar.gz" &&
+mkdir -p ~/.local/bin &&
+install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" ~/.local/bin/ &&
+~/.local/bin/estafette --version
+```
+
+The check prints the archive's name and `OK`. The last command prints `estafette <version>`. The archive also holds the front page, the changelog, and the license.
+
+To install from source with Rust and Cargo, which puts the programs into `~/.cargo/bin`:
+
+```sh
+V=0.2.0
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude
+```
+
+For a host, install the two apart:
+
+```sh
+V=0.2.0
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" --features relay estafette
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude
+```
+
+To build from a clone, use `rustup`, which picks the Rust version of [`rust-toolchain.toml`](https://github.com/the-agents-of-anarchy/estafette/blob/main/rust-toolchain.toml). The programs are then in `target/release`:
+
+```sh
+git clone https://github.com/the-agents-of-anarchy/estafette
+cd estafette
+cargo build --release --locked
+```
+
+For a host, build its `estafette` over that one:
+
+```sh
+cargo build --release --locked -p estafette --features relay
+```
+
+`cargo test --workspace --features estafette/relay` runs the tests. `just check` and `just records` run every check that CI runs on a change. They need `just`, `uv`, and Python 3; `just gate::install-audit` installs the needed version of `cargo-audit`, and itself needs `cargo-binstall`.
+
+## Read the specification
+
+[`spec/blueprint.md`](https://github.com/the-agents-of-anarchy/estafette/blob/main/spec/blueprint.md) is the specification: Part 1 says what the network is, Part 2 why, and Part 3 how. The [other files beside it](https://github.com/the-agents-of-anarchy/estafette/tree/main/spec) say what changed since, and [`bridges/claude/README.md`](https://github.com/the-agents-of-anarchy/estafette/blob/main/bridges/claude/README.md) describes the bridge.
