@@ -14,12 +14,13 @@ use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::cards::{CardRegistryReader, RegistryArgs, card_files_in, card_name_of};
 use crate::cli::lines::tab_separated_line;
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
+use crate::cli::relay_check::{RelayAnswer, RelayCheck};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::{ConfigError, NetworkConfig};
 use crate::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
 use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
-use crate::node::{NodeError, RelayProbe, known_host_addresses};
+use crate::node::{NodeError, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
 use crate::stream_items::join_all;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
@@ -160,7 +161,7 @@ pub async fn run(
     directories: &Directories,
     filesystem: &(impl DoctorFilesystem + Sync),
     effects: ObserverEffects,
-    probe_relay: RelayProbe,
+    check_relay: RelayCheck,
     stdout: &mut impl Write,
 ) -> Result<ExitStatus, DoctorError> {
     let network = &arguments.registry.network;
@@ -179,7 +180,7 @@ pub async fn run(
     )?;
     report.record(
         Check::KnownRelays,
-        &known_relays_verdict(filesystem, &config_path, &probe_relay, &*effects.monotonic).await,
+        &known_relays_verdict(filesystem, &config_path, &check_relay, &*effects.monotonic).await,
     )?;
     let started =
         observer::join_as_the_doctors_observer(directories, network, effects, filesystem).await;
@@ -343,11 +344,11 @@ async fn sidecars_verdict(
     )
 }
 
-/// Fails naming each known relay that does not answer within the relay deadline.
+/// Fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead.
 async fn known_relays_verdict(
     filesystem: &(impl FileTextReader + Sync),
     config_path: &Path,
-    probe_relay: &RelayProbe,
+    check_relay: &RelayCheck,
     clock: &dyn MonotonicTime,
 ) -> Verdict {
     let relays = match known_relays(filesystem, config_path) {
@@ -358,16 +359,32 @@ async fn known_relays_verdict(
     let answers = join_all(
         relays
             .iter()
-            .map(|relay| before_deadline(clock, Some(deadline), probe_relay(relay.clone()))),
+            .map(|relay| before_deadline(clock, Some(deadline), check_relay(relay.clone()))),
     )
     .await;
-    let silent: Vec<String> = relays
+    let failures: Vec<String> = relays
         .iter()
         .zip(answers)
-        .filter(|(_relay, answer)| !matches!(answer, Some(true)))
-        .map(|(relay, _answer)| format!("{relay} does not answer"))
+        .filter_map(|(relay, answer)| relay_failure(relay, answer))
         .collect();
-    Verdict::of_failures(format!("relays answering: {}", relays.len()), &silent)
+    Verdict::of_failures(format!("relays answering: {}", relays.len()), &failures)
+}
+
+/// The reason the relay fails the check, none for one that answered as a relay.
+fn relay_failure(relay: &RelayUrl, answer: Option<RelayAnswer>) -> Option<String> {
+    match answer {
+        Some(RelayAnswer::Relay) => None,
+        None => Some(format!(
+            "{relay} does not answer within {RELAY_ANSWER_DEADLINE:?}"
+        )),
+        Some(RelayAnswer::Silent(cause)) => Some(format!("{relay} does not answer: {cause}")),
+        Some(RelayAnswer::CertificateRefused(cause)) => Some(format!(
+            "{relay} presents a certificate that is not valid for its name: {cause}"
+        )),
+        Some(RelayAnswer::NotARelay(cause)) => {
+            Some(format!("{relay} answers, but not as a relay: {cause}"))
+        }
+    }
 }
 
 /// The relays of the known hosts of the network configuration.
@@ -413,14 +430,25 @@ async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    #[cfg(feature = "relay")]
+    use std::net::Ipv4Addr;
+    use std::net::SocketAddr;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use iroh::dns::DnsResolver;
     use iroh::{EndpointAddr, SecretKey};
+    #[cfg(feature = "relay")]
+    use iroh_relay::server::{CertConfig, RelayConfig, Server, ServerConfig, TlsConfig};
+    use iroh_relay::tls::{CaTlsConfig, default_provider};
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
     use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio_rustls::TlsAcceptor;
 
     use super::*;
     use crate::cli::observer::ObserverEffects;
@@ -428,6 +456,7 @@ mod tests {
         LAGGED_TOPIC_MESSAGE, LaggedObservation, SPEC_OBSERVER_WAIT, lagged_observation,
         outcome_after_the_topic_failure,
     };
+    use crate::cli::relay_check::relay_check_as_a_member;
     use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
@@ -588,6 +617,16 @@ mod tests {
                 .unwrap();
         }
 
+        /// Writes the network file anew with one host, at the relay.
+        fn name_the_relay_alone(&self, relay: &RelayUrl) {
+            let config = NetworkConfig {
+                hosts: vec![configured_host(MEMBER_SEED, relay.as_str())],
+                ..network_config_with_three_hosts_on_two_relays()
+            };
+            let text = config.validated_text(&self.config_path()).unwrap();
+            fs::write(self.config_path(), text).unwrap();
+        }
+
         fn write_card(&self, name: &str, seed: [u8; SEED_BYTES]) {
             let cards = self
                 .directories
@@ -650,7 +689,7 @@ mod tests {
             self
         }
 
-        fn effects(&self) -> (ObserverEffects, RelayProbe) {
+        fn effects(&self) -> (ObserverEffects, RelayCheck) {
             let member_addresses: Vec<EndpointAddr> = self
                 .member
                 .iter()
@@ -683,19 +722,19 @@ mod tests {
                 report: record_dropping_every_event(),
                 interrupted: Box::pin(std::future::pending()),
             };
-            let probe_relay: RelayProbe = Arc::new(|_relay| Box::pin(async { true }));
-            (effects, probe_relay)
+            let check_relay: RelayCheck = Arc::new(|_relay| Box::pin(async { RelayAnswer::Relay }));
+            (effects, check_relay)
         }
 
         async fn diagnose(&self) -> (ExitStatus, Vec<String>) {
-            let (effects, probe_relay) = self.effects();
-            self.diagnose_with(effects, probe_relay).await
+            let (effects, check_relay) = self.effects();
+            self.diagnose_with(effects, check_relay).await
         }
 
         async fn diagnose_with(
             &self,
             effects: ObserverEffects,
-            probe_relay: RelayProbe,
+            check_relay: RelayCheck,
         ) -> (ExitStatus, Vec<String>) {
             let mut output = Vec::new();
             let status = run(
@@ -708,7 +747,7 @@ mod tests {
                 &self.directories,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
                 effects,
-                probe_relay,
+                check_relay,
                 &mut output,
             )
             .await
@@ -998,12 +1037,12 @@ mod tests {
             observer_start_noted.store(true, Ordering::SeqCst);
             bind_endpoint(key, gate_key, relays, monotonic)
         });
-        let silent_probe: RelayProbe = Arc::new(|relay| {
+        let silent_check: RelayCheck = Arc::new(|relay| {
             Box::pin(async move {
                 if relay.to_string() == SECOND_RELAY {
                     std::future::pending::<()>().await;
                 }
-                true
+                RelayAnswer::Relay
             })
         });
 
@@ -1011,7 +1050,7 @@ mod tests {
             answered_within(
                 DIAGNOSIS_WITHIN,
                 "end of the doctor's diagnosis once the test moved every wait it asked",
-                lab.diagnose_with(effects, silent_probe),
+                lab.diagnose_with(effects, silent_check),
             ),
             async {
                 clock
@@ -1036,9 +1075,157 @@ mod tests {
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
-        assert!(detail_of_check(&lines, "relays").contains(SECOND_RELAY));
+        assert_eq!(
+            detail_of_check(&lines, "relays"),
+            format!("{SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}")
+        );
         assert!(!detail_of_check(&lines, "relays").contains(LIVE_RELAY));
         assert_eq!(verdict_word_of_check(&lines, "peers"), "pass");
+    }
+
+    /// The name a certificate is issued for when the test's relay is to hold one for another name.
+    const ANOTHER_NAME: &str = "another.estafette.invalid";
+    /// The address the test's relays listen on, and the name a certificate valid for them carries.
+    const LOOPBACK_NAME: &str = "127.0.0.1";
+    /// What a web server that serves every path answers any request.
+    const WEB_PAGE_ANSWER: &str =
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const REQUEST_READ_BYTES: usize = 4096;
+
+    /// A self-signed certificate for the name, with the TLS server configuration that presents it.
+    fn certificate_for(name: &str) -> (CertificateDer<'static>, rustls::ServerConfig) {
+        let issued = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
+        let certificate = issued.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
+        let server = rustls::ServerConfig::builder_with_provider(default_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key.into())
+            .unwrap();
+        (certificate, server)
+    }
+
+    /// An HTTPS web server on this machine that answers every request with a page, holding a certificate for the name.
+    async fn web_server_certified_for(name: &str) -> (RelayUrl, CertificateDer<'static>) {
+        let (certificate, server) = certificate_for(name);
+        let listener = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
+        let url = https_url_at(listener.local_addr().unwrap());
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+        tokio::spawn(async move {
+            while let Ok((stream, _from)) = listener.accept().await {
+                if let Ok(mut secured) = acceptor.accept(stream).await {
+                    let mut request = [0; REQUEST_READ_BYTES];
+                    assert_ne!(secured.read(&mut request).await.unwrap(), 0);
+                    secured.write_all(WEB_PAGE_ANSWER.as_bytes()).await.unwrap();
+                    secured.shutdown().await.unwrap();
+                }
+            }
+        });
+        (url, certificate)
+    }
+
+    /// The HTTPS relay URL of a server listening at the address.
+    fn https_url_at(address: SocketAddr) -> RelayUrl {
+        format!("https://{address}/").parse().unwrap()
+    }
+
+    /// The relays line of a diagnosis of a network naming the one relay, the relay checked for real while trusting the certificate alone.
+    async fn relays_line_for(
+        test_name: &str,
+        relay: &RelayUrl,
+        trusted: CertificateDer<'static>,
+    ) -> (ExitStatus, String, String) {
+        let lab = Lab::without_peers(test_name).await;
+        lab.name_the_relay_alone(relay);
+        let (effects, _) = lab.effects();
+        let check = relay_check_as_a_member(
+            &CaTlsConfig::custom_roots([trusted]),
+            DnsResolver::new(),
+            || secret_key(OBSERVER_SEED),
+        )
+        .unwrap();
+
+        let (status, lines) = lab.diagnose_with(effects, check).await;
+        drop(lab);
+
+        (
+            status,
+            verdict_word_of_check(&lines, "relays").to_owned(),
+            detail_of_check(&lines, "relays").to_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn doctor_says_a_port_with_nothing_listening_does_not_answer() {
+        let vacated = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
+        let relay = https_url_at(vacated.local_addr().unwrap());
+        drop(vacated);
+        let (certificate, _server) = certificate_for(LOOPBACK_NAME);
+
+        let (status, verdict, detail) =
+            relays_line_for("closed-relay-port", &relay, certificate).await;
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict, "fail");
+        assert!(
+            detail.starts_with(&format!("{relay} does not answer: ")),
+            "{detail}"
+        );
+    }
+
+    #[tokio::test]
+    async fn doctor_says_a_certificate_for_another_name_is_not_valid_for_the_relays_name() {
+        let (relay, certificate) = web_server_certified_for(ANOTHER_NAME).await;
+
+        let (status, verdict, detail) =
+            relays_line_for("certificate-for-another-name", &relay, certificate).await;
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict, "fail");
+        assert!(
+            detail.starts_with(&format!(
+                "{relay} presents a certificate that is not valid for its name: "
+            )),
+            "{detail}"
+        );
+    }
+
+    #[tokio::test]
+    async fn doctor_says_a_web_server_with_a_valid_certificate_is_no_relay() {
+        let (relay, certificate) = web_server_certified_for(LOOPBACK_NAME).await;
+
+        let (status, verdict, detail) =
+            relays_line_for("web-server-for-a-relay", &relay, certificate).await;
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict, "fail");
+        assert!(
+            detail.starts_with(&format!("{relay} answers, but not as a relay: ")),
+            "{detail}"
+        );
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn doctor_passes_a_relay_that_answers_over_https_with_a_certificate_for_its_name() {
+        let (certificate, server_config) = certificate_for(LOOPBACK_NAME);
+        let mut relay_config = RelayConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        relay_config.tls = Some(TlsConfig::new(
+            (Ipv4Addr::LOCALHOST, 0),
+            CertConfig::Manual { server_config },
+        ));
+        let mut config = ServerConfig::default();
+        config.relay = Some(relay_config);
+        let server = Server::spawn(config).await.unwrap();
+        let relay = https_url_at(server.https_addr().unwrap());
+
+        let (_status, verdict, detail) = relays_line_for("https-relay", &relay, certificate).await;
+
+        assert_eq!(
+            (verdict.as_str(), detail.as_str()),
+            ("pass", "relays answering: 1")
+        );
     }
 
     #[tokio::test]

@@ -23,6 +23,7 @@ use estafette::cli::network::{self, NetworkCommand, NetworkCommandError};
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
+use estafette::cli::relay_check::relay_check_as_a_member;
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::config::{ConfigError, NetworkConfig};
 use estafette::crypto::GateKey;
@@ -48,8 +49,10 @@ use estafette::trace::{
     TraceEffects, TraceRefused, TraceStop,
 };
 use estafette::wire::Nonce;
+use iroh::dns::DnsResolver;
 use iroh::endpoint::BindError;
 use iroh::{RelayUrl, SecretKey};
+use iroh_relay::tls::CaTlsConfig;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
@@ -152,6 +155,7 @@ enum CommandLineFailure {
     #[cfg(feature = "relay")]
     Infrastructure(InfrastructureCommandError),
     Doctor(DoctorError),
+    RelayTrust(io::Error),
     Trace(TraceRefused),
     IrohLines(IrohLinesRefused),
 }
@@ -175,6 +179,10 @@ impl fmt::Display for CommandLineFailure {
             ),
             #[cfg(feature = "relay")]
             Self::Infrastructure(source) => write!(formatter, "{source}"),
+            Self::RelayTrust(source) => write!(
+                formatter,
+                "cannot set up TLS for the relays check: {source}"
+            ),
             Self::Doctor(source) => write!(formatter, "{source}"),
             Self::Trace(source) => write!(formatter, "{source}"),
             Self::IrohLines(source) => write!(formatter, "{source}"),
@@ -877,15 +885,21 @@ fn run_doctor_command(
         directories,
         runtime,
         effects,
-        operator_effects,
+        operator_effects: _,
     } = observer_runtime(directories, process, doctor::INTERRUPTION)?;
+    let check_relay = relay_check_as_a_member(
+        &CaTlsConfig::default(),
+        DnsResolver::new(),
+        SecretKey::generate,
+    )
+    .map_err(CommandLineFailure::RelayTrust)?;
     runtime
         .block_on(doctor::run(
             arguments,
             &directories,
             &filesystem,
             effects,
-            operator_effects.probe_relay,
+            check_relay,
             result,
         ))
         .map_err(CommandLineFailure::Doctor)
