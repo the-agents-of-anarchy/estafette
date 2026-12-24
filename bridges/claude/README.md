@@ -26,6 +26,10 @@ The bridge exits when the session ends. A second start for the same session, as 
 
 Until v1.0.0, `run` writes a debug trace by default, as the hook starts it: one file per run, readable by you alone, named `<start>-<run>-bridge.events.jsonl` under `traces/` in the data directory (`$XDG_DATA_HOME/estafette`, or `~/.local/share/estafette`), the directory `estafette` keeps its own traces in. The first line on stderr names the file. It holds the bridge's typed events: its start, an alive line at least once every 60 seconds while it runs, each inbox connection opened, closed and lost, each frame received (message id and frame number; every event that names a message names it by the key `message`, as the events of `estafette` do), each permission class read and where from, each notice written or not, each frame dropped and why, and an event for each line the bridge writes to stderr, by name without its text. It never holds a message body, sender name, token, socket path or error text, so it is safe to post. `estafette-bridge-claude run --help` states its size bounds. `estafette-bridge-claude run <harness-pid> --no-debug` writes no trace and leaves stderr as it is without one; a trace that cannot start refuses the run, naming why.
 
+## Version
+
+`estafette-bridge-claude --version` prints `estafette-bridge-claude <version>` on stdout and exits 0.
+
 ## Doctor
 
 Run it inside the session (the Bash tool, or `!` at the prompt) so the session's environment is present:
