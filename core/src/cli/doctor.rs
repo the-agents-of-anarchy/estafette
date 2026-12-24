@@ -20,6 +20,7 @@ use crate::config::{ConfigError, NetworkConfig};
 use crate::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
 use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
+use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
 use crate::stream_items::join_all;
@@ -161,6 +162,7 @@ pub async fn run(
     directories: &Directories,
     filesystem: &(impl DoctorFilesystem + Sync),
     effects: ObserverEffects,
+    way_to_relays: &WayToRelays,
     check_relay: RelayCheck,
     stdout: &mut impl Write,
 ) -> Result<ExitStatus, DoctorError> {
@@ -184,6 +186,7 @@ pub async fn run(
             network,
             filesystem,
             &config_path,
+            way_to_relays,
             &check_relay,
             &*effects.monotonic,
         )
@@ -351,11 +354,12 @@ async fn sidecars_verdict(
     )
 }
 
-/// Fails a network that names no host, or naming each known relay that does not answer as a relay within the relay deadline, with what it did instead.
+/// Fails a network that names no host, or naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes.
 async fn known_relays_verdict(
     network: &Handle,
     filesystem: &(impl FileTextReader + Sync),
     config_path: &Path,
+    way_to_relays: &WayToRelays,
     check_relay: &RelayCheck,
     clock: &dyn MonotonicTime,
 ) -> Verdict {
@@ -369,19 +373,34 @@ async fn known_relays_verdict(
             network.as_str()
         ));
     }
+    let web_proxy = way_to_relays.web_proxy_to(&relays);
     let deadline = later_by(clock.now(), RELAY_ANSWER_DEADLINE);
-    let answers = join_all(
-        relays
-            .iter()
-            .map(|relay| before_deadline(clock, Some(deadline), check_relay(relay.clone()))),
-    )
+    let answers = join_all(relays.iter().map(|relay| {
+        before_deadline(clock, Some(deadline), check_relay(relay.clone(), web_proxy))
+    }))
     .await;
-    let failures: Vec<String> = relays
+    let mut failures: Vec<String> = relays
         .iter()
         .zip(answers)
         .filter_map(|(relay, answer)| relay_failure(relay, answer))
         .collect();
-    Verdict::of_failures(format!("relays answering: {}", relays.len()), &failures)
+    let way_taken = web_proxy.map_or_else(
+        || String::from("directly"),
+        |web_proxy| format!("through {web_proxy}"),
+    );
+    if !failures.is_empty() {
+        failures.push(format!("tried {way_taken}"));
+        failures.extend(
+            way_to_relays
+                .authorities_unread()
+                .iter()
+                .map(|cause| format!("certificate authorities not read: {cause}")),
+        );
+    }
+    Verdict::of_failures(
+        format!("relays answering: {}, reached {way_taken}", relays.len()),
+        &failures,
+    )
 }
 
 /// The reason the relay fails the check, none for one that answered as a relay.
@@ -751,7 +770,8 @@ mod tests {
                 report: record_dropping_every_event(),
                 interrupted: Box::pin(std::future::pending()),
             };
-            let check_relay: RelayCheck = Arc::new(|_relay| Box::pin(async { RelayAnswer::Relay }));
+            let check_relay: RelayCheck =
+                Arc::new(|_relay, _web_proxy| Box::pin(async { RelayAnswer::Relay }));
             (effects, check_relay)
         }
 
@@ -776,6 +796,7 @@ mod tests {
                 &self.directories,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
                 effects,
+                &Arc::<WayToRelays>::default(),
                 check_relay,
                 &mut output,
             )
@@ -856,7 +877,10 @@ mod tests {
         }
         assert_eq!(detail_of_check(&lines, "cards"), "cards valid: 3");
         assert_eq!(detail_of_check(&lines, "sidecars"), "sidecars matching: 3");
-        assert_eq!(detail_of_check(&lines, "relays"), "relays answering: 2");
+        assert_eq!(
+            detail_of_check(&lines, "relays"),
+            "relays answering: 2, reached directly"
+        );
         assert_eq!(
             detail_of_check(&lines, "peers"),
             "peers seen by the observer: 1"
@@ -1066,7 +1090,7 @@ mod tests {
             observer_start_noted.store(true, Ordering::SeqCst);
             bind_endpoint(key, gate_key, relays, monotonic)
         });
-        let silent_check: RelayCheck = Arc::new(|relay| {
+        let silent_check: RelayCheck = Arc::new(|relay, _web_proxy| {
             Box::pin(async move {
                 if relay.to_string() == SECOND_RELAY {
                     std::future::pending::<()>().await;
@@ -1106,7 +1130,9 @@ mod tests {
         assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
         assert_eq!(
             detail_of_check(&lines, "relays"),
-            format!("{SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}")
+            format!(
+                "{SECOND_RELAY} does not answer within {BUILT_RELAY_ANSWER_DEADLINE:?}; tried directly"
+            )
         );
         assert!(!detail_of_check(&lines, "relays").contains(LIVE_RELAY));
         assert_eq!(verdict_word_of_check(&lines, "peers"), "pass");
@@ -1328,7 +1354,7 @@ mod tests {
 
         assert_eq!(
             (verdict.as_str(), detail.as_str()),
-            ("pass", "relays answering: 1")
+            ("pass", "relays answering: 1, reached directly")
         );
     }
 

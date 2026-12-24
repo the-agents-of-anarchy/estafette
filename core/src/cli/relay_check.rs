@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
-use iroh_relay::client::{ClientBuilder, ConnectError};
+use iroh_relay::client::ConnectError;
 use iroh_relay::tls::{CaTlsConfig, default_provider};
+
+use crate::net::way_to_relays::{WebProxy, relay_client};
 
 /// What answered a connection to a relay, each failure with its cause.
 #[derive(Debug)]
@@ -20,9 +22,12 @@ pub enum RelayAnswer {
     NotARelay(String),
 }
 
-/// Says what answers at a relay URL, the doctor's side effect of reaching a relay.
-pub type RelayCheck =
-    Arc<dyn Fn(RelayUrl) -> Pin<Box<dyn Future<Output = RelayAnswer> + Send>> + Send + Sync>;
+/// Says what answers at a relay URL, reached through the web proxy when one is given, the doctor's side effect of reaching a relay.
+pub type RelayCheck = Arc<
+    dyn Fn(RelayUrl, Option<&WebProxy>) -> Pin<Box<dyn Future<Output = RelayAnswer> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// The check that connects to a relay as a member does, trusting the roots, under a key of its own for each connection.
 ///
@@ -35,9 +40,14 @@ pub fn relay_check_as_a_member(
     fresh_key: impl Fn() -> SecretKey + Send + Sync + 'static,
 ) -> io::Result<RelayCheck> {
     let trust = roots.client_config(default_provider())?;
-    Ok(Arc::new(move |relay| {
-        let connection = ClientBuilder::new(relay, fresh_key(), resolver.clone())
-            .tls_client_config(trust.clone());
+    Ok(Arc::new(move |relay, web_proxy| {
+        let connection = relay_client(
+            relay,
+            fresh_key(),
+            resolver.clone(),
+            trust.clone(),
+            web_proxy,
+        );
         Box::pin(async move {
             connection
                 .connect()

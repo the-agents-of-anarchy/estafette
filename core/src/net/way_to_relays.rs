@@ -36,6 +36,7 @@ pub struct WayToRelays {
     web_proxy: Option<WebProxy>,
     exempt_hosts: Vec<String>,
     authorities: CaTlsConfig,
+    authorities_unread: Vec<String>,
 }
 
 /// The web proxy a variable of the environment names, printed without the user name and the password its address may hold.
@@ -106,6 +107,11 @@ impl WayToRelays {
             web_proxy,
             exempt_hosts,
             authorities: CaTlsConfig::embedded().with_extra_roots(system_authorities.certs),
+            authorities_unread: system_authorities
+                .errors
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         })
     }
 
@@ -113,6 +119,12 @@ impl WayToRelays {
     #[must_use]
     pub const fn authorities(&self) -> &CaTlsConfig {
         &self.authorities
+    }
+
+    /// Why each part of the system's certificate authorities that was not read was not.
+    #[must_use]
+    pub fn authorities_unread(&self) -> &[String] {
+        &self.authorities_unread
     }
 
     /// The web proxy a node with these relays reaches all of them through, none when the environment names none or exempts every one of them.
