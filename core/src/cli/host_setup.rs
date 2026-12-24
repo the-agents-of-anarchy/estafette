@@ -173,12 +173,32 @@ impl PreparedHost {
     }
 }
 
+/// A field of a setup line whose value this program cannot use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupField {
+    NetworkName,
+    Domain,
+    OwnerKey,
+    OtherHosts,
+}
+
+impl fmt::Display for SetupField {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NetworkName => "network name",
+            Self::Domain => "domain",
+            Self::OwnerKey => "owner key",
+            Self::OtherHosts => "list of other hosts",
+        })
+    }
+}
+
 /// Why the value of the setup line's variable makes no host, saying how to make a line that does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetupLineRefused {
     NotSet,
     NotDecoded(InviteError),
-    UnusableField(&'static str),
+    UnusableField(SetupField),
     CertificateNotVerified,
 }
 
@@ -223,11 +243,11 @@ pub fn prepared_host_in(value: Option<OsString>) -> Result<PreparedHost, SetupLi
     let network = setup
         .network
         .parse()
-        .map_err(|_refusal| SetupLineRefused::UnusableField("network name"))?;
+        .map_err(|_refusal| SetupLineRefused::UnusableField(SetupField::NetworkName))?;
     let domain = parse_relay_domain(&setup.domain)
-        .map_err(|_refusal| SetupLineRefused::UnusableField("domain"))?;
+        .map_err(|_refusal| SetupLineRefused::UnusableField(SetupField::Domain))?;
     let owner = PublicKey::from_bytes(setup.owner.as_bytes())
-        .map_err(|_refusal| SetupLineRefused::UnusableField("owner key"))?;
+        .map_err(|_refusal| SetupLineRefused::UnusableField(SetupField::OwnerKey))?;
     let hosts = setup
         .hosts
         .iter()
@@ -237,7 +257,7 @@ pub fn prepared_host_in(value: Option<OsString>) -> Result<PreparedHost, SetupLi
                 .filter(|host| host_relay_url(&host.relay).is_some())
         })
         .collect::<Option<_>>()
-        .ok_or(SetupLineRefused::UnusableField("list of other hosts"))?;
+        .ok_or(SetupLineRefused::UnusableField(SetupField::OtherHosts))?;
     let key = SecretKey::from_bytes(setup.key.as_bytes());
     let certificate = Signature::from_bytes(&setup.certificate.0);
     verify_host_certificate(&owner, &key.public(), &certificate)
@@ -390,12 +410,12 @@ mod tests {
         assert_eq!(refusal_of(&certified_setup()), None);
         assert_eq!(
             refusal_of(&without_owner),
-            Some(SetupLineRefused::UnusableField("owner key"))
+            Some(SetupLineRefused::UnusableField(SetupField::OwnerKey))
         );
         for setup in [with_a_host_of_no_key, with_a_host_over_http] {
             assert_eq!(
                 refusal_of(&setup),
-                Some(SetupLineRefused::UnusableField("list of other hosts"))
+                Some(SetupLineRefused::UnusableField(SetupField::OtherHosts))
             );
         }
     }
