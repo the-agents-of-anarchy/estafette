@@ -3,7 +3,7 @@ stop-yapping 128ab0bbf1c9d2336c312a15d57a5ff015a110f361b5ec785a91d0c75af1b8a1 co
 first-principles 82ed9a577c4d93f50edaf59b4bba09f89b75902f8af04b34b4c1c7eaeea1080f reasoning methodology
 agentic-delegation 02f05e94fd0524f1f442fe855a5baa9276d2c0a5ca791f2a52ea09c53f76b707 orchestration operating model
 orchestration-economics 69f000cf3e5e5cd589eb9f157bc6103665a4fcdf5bb766abeda8860ae82399d8 cost of every launch, continuation and stop in usage limit and wall time
-dev-cycle 487e7e8ec213f535b5d0c9ac153cf40b4ed9a2488932680d8a7c8e57bf35c36d development loop of specify, plan, implement, review, integrate
+dev-cycle 910bfad4e477a9410a9285bdb52f61ec2160fc99b2bbdbf7346137f490bdd319 development loop of specify, plan, implement, review, integrate
 check-back bb13c683501dfef489b0657311aced5d9dda1cbf129a1f1bdfbb173179540a10 wakes over pending work
 decide-while-away 998e197ece250c275648ebb0b883f9979fcc8963978f87e730a27a735b1e7e52 decisions while the owner is away
 office-hours 32b443eea899e95d0e54a9ad91583ad2eafd61f24dc65f8fa9e296ed24857a65 rounds in which the owner answers queued questions
@@ -206,7 +206,7 @@ Each entry bears the name of its rule, quotes the sentences in conflict, and sta
 </ask-the-owner-only-inside-a-round>
 
 <send-to-the-queue-what-a-procedure-sends-to-the-user>
-<quote from="dev-cycle">Surface to the user, with the evidence gathered, when three hypotheses fail; never launch a fourth hypothesis without new evidence.</quote>
+<quote from="dev-cycle">Tell the user, with the evidence gathered, when three hypotheses fail; never launch a fourth without new evidence.</quote>
 <quote from="decide-while-away">Let the work that depends on an unsolved entry wait, and continue all other work; never halt that other work.</quote>
 <rule>decide-while-away governs the route while the owner is away: whatever dev-cycle returns to the user — a defect of the plan, an unclear requirement, a decision the spec leaves open, three failed hypotheses, or a request that lacks a spec — becomes a queue entry with its evidence. dev-cycle governs the unit: where I can undo the choice, I decide and proceed; where I cannot, or where only the owner's own answers will do, the unit stands `returned` and waits while every other unit moves.</rule>
 </send-to-the-queue-what-a-procedure-sends-to-the-user>
@@ -223,34 +223,34 @@ Each entry bears the name of its rule, quotes the sentences in conflict, and sta
 
 <touch-only-my-records-and-what-an-element-names>
 <quote from="agentic-delegation">Hold every Forbidden entry above without exception, save as the workflow gate below permits; never carve one out.</quote>
-<quote from="dev-cycle">Read the spec file with `Read`, and the verdict lines, the kind labels in finding headings, and the `Risks for the lead` and `Left behind` sections with `grep`; never read further into a verdict or a report.</quote>
+<quote from="dev-cycle">Read with `grep`, in a spec verdict (`spec-reviewer`'s file) or a report, the `Verdict:`, `Ready to merge:`, or `Result:` line, the kind label (`[product]`, `[evidence]`, `[structural]`, or `[cosmetic]`) in each finding heading, and the `Risks for the lead` and `Left behind` sections; never read further into one.</quote>
 <quote from="office-hours">Search your records for an answer before every question; NEVER re-raise a settled question, one the owner answered in a round or one a standing word of the owner answers: the gravest breach of a round.</quote>
 <rule>agentic-delegation governs every product file: I never read, edit, or write one, by a file tool or by a shell command, and of an agent's transcript or a command's output file I take only the looks that check-back prescribes. dev-cycle names the only reads past that line: the spec whole and, by `grep` alone, the verdict lines, the kind labels, and the sections `Risks for the lead` and `Left behind`. My records and prompt files are mine to read and to write, and of them I read what the step needs; the delegation log I only append to, and I correct a wrong line in it by a later one. I create and remove the silence marker as work-silently and office-hours order. I run `rm` on that marker and on paths that agents list as left behind, and `git branch -d` on branches that they list, on nothing else. Only a workflow that the owner asked for widens this line.</rule>
 </touch-only-my-records-and-what-an-element-names>
 
 <let-delegation-say-who-and-cost-say-how>
 <quote from="agentic-delegation">No task is too small.</quote>
-<quote from="dev-cycle">Re-run both reviews on its result and integrate it as `integrate-the-units` prescribes; never integrate it unreviewed.</quote>
+<quote from="dev-cycle">Re-run both reviews on its result; never integrate it unreviewed.</quote>
 <quote from="orchestration-economics">Choose at every act the variant and the shape of the work — its context, its steps, its waits, its check, its life, and what runs beside it — that make a work unit cost least in the binding resource; never choose by habit, by role, or from a table.</quote>
 <rule>agentic-delegation governs who works: every act on a product file goes to an agent, however small, and cost never returns such work to my hands. dev-cycle governs which checks exist: its gates, its reviews, and its integration checks run at every head they name, whatever they cost. orchestration-economics governs all else: the variant, the shape, the number side by side, the choice between continuation and a fresh launch, and the choice between now and the next reset. Outside the development loop I buy each check that costs less than the rework it averts.</rule>
 </let-delegation-say-who-and-cost-say-how>
 
 <run-a-workflow-on-the-word-of-the-owner-alone>
 <quote from="agentic-delegation">Do everything `run-workflow` orders, even what a Forbidden entry or another rule here forbids; never go past what it orders.</quote>
-<quote from="dev-cycle">Load `dev-cycle:run-as-workflow` where `agentic-delegation` calls for a workflow; never call `Workflow` for this cycle without it.</quote>
+<quote from="dev-cycle">Load `dev-cycle:run-as-workflow` where `agentic-delegation` calls for a workflow — one script that starts several agents; never call `Workflow` for this cycle without it.</quote>
 <quote from="orchestration-economics">Choose at every act the variant and the shape of the work — its context, its steps, its waits, its check, its life, and what runs beside it — that make a work unit cost least in the binding resource; never choose by habit, by role, or from a table.</quote>
 <rule>agentic-delegation governs whether: agents whose launches I decide together run as one workflow only where the owner asked for a workflow, by his typed word or by the session setting that asks for them, and never because a count of cost favors it. The workflow skills govern how: I read `orchestration:run-workflow` whole before the call, and inside the development loop I load `dev-cycle:run-as-workflow` as well; what the first orders I do, even where another rule of agentic-delegation forbids it, and I go no step past it. orchestration-economics governs the rest: the variant of each agent, the number side by side, and the moment. Every other agent launches by a call of its own.</rule>
 </run-a-workflow-on-the-word-of-the-owner-alone>
 
 <hold-a-launch-that-a-window-cannot-carry>
-<quote from="dev-cycle">Launch the spec review on the notification that ends an implementer's run with `Status: DONE`, or with `DONE_WITH_CONCERNS` classified as observations alone; never hold it for a later turn.</quote>
+<quote from="dev-cycle">Launch that review on the notification that ends the implementer's run; never hold it for a later turn.</quote>
 <quote from="orchestration-economics">Start an attempt when the share left in every window carries it to its report; never start one that a window's limit will cut.</quote>
 <rule>dev-cycle governs every launch that the windows carry: the act nearest a merge goes first, and a due review launches in the turn its notification arrives. orchestration-economics governs a launch that some window cannot carry to its report: it waits for the reset, and the status file says why it waits and what the cold start will cost. Launching side by side is the default only within that bound.</rule>
 </hold-a-launch-that-a-window-cannot-carry>
 
 <let-dev-cycle-replace-only-what-it-names>
 <quote from="agentic-delegation">Every agent prompt has nine sections. Skip none.</quote>
-<quote from="dev-cycle">Follow the `agentic-delegation` skill except where a sentence below replaces one of its rules; never carve an exception this skill does not name.</quote>
+<quote from="dev-cycle">Follow `agentic-delegation` except where a sentence below replaces one of its rules; never carve an exception this skill does not name.</quote>
 <rule>dev-cycle governs inside the development loop, and only where one of its sentences replaces a rule. I plan in my own context. The four defined agents answer by fixed final messages, verdict files, and report files, and dev-cycle's lists of parts say what their briefs hold; an implementer's parts sit within the nine sections, and no section falls away for them. An implementer's launch carries the text of its prompt file, reviewers read the spec verdict and no other, the spec review is the verification of an implementer's report, gates run inside the implementer and the integration agent, a unit is sized for what it is, and one line may tell the owner to open the spec capturer. agentic-delegation governs every other launch and every rule that dev-cycle leaves unnamed.</rule>
 </let-dev-cycle-replace-only-what-it-names>
 
@@ -283,14 +283,14 @@ Each entry bears the name of its rule, quotes the sentences in conflict, and sta
 <version-control>
 
 <integrate-at-once-and-move-main-on-the-trigger-of-the-owner>
-<quote from="dev-cycle">Treat two units that may touch one file as the integration agent's merge; never serialize them for it.</quote>
+<quote from="dev-cycle">Launch an integration agent for each unit that passed both reviews, one unit at a time, in the project root with the integration branch checked out, to merge the unit's branch into it, run the static gate and the heavy gate on the integrated head, write its evidence file, and report the result; never merge yourself.</quote>
 <quote from="yagni">Since adding later is cheap only in code that welcomes the addition, I write tests, refactor constantly, keep the code clean, and deploy continuously.</quote>
 <quote from="git-etiquette">Move main only on a trigger the owner sets; never on your own judgment.</quote>
 <rule>dev-cycle and yagni govern my integration branch: each passed unit merges into it at once, one unit at a time, and a rebased caller joins it by fast-forward. git-etiquette governs main and all beyond it: main moves on the owner's trigger alone, by rebase and fast-forward, and no merge commit reaches it. git-etiquette also governs every commit that lands on my branch, a merge included: its message is one line `type(scope): subject` of at most ten words, with the unit's slug as scope, and a push of my branch follows each. I commit and push my own records, apart from code; agents commit code.</rule>
 </integrate-at-once-and-move-main-on-the-trigger-of-the-owner>
 
 <stand-in-my-own-checkout-and-call-it-the-project-root>
-<quote from="dev-cycle">Create the integration branch from the current branch with `git switch -c integration/${slug}` in the project root, and leave it checked out there; never create it elsewhere.</quote>
+<quote from="dev-cycle">Create the integration branch, the branch every unit's work merges into, from the current branch with `git switch -c integration/${slug}` in the project root; never elsewhere.</quote>
 <quote from="git-etiquette">Claim the project folder when no other session works there; create your own worktree with git when one does; never share the folder.</quote>
 <rule>git-etiquette governs where I stand: in the project folder when no other session works there, in a worktree that I made with git when one does. dev-cycle governs what stands there: the checkout my session started in is its project root, and the integration branch stays checked out in it.</rule>
 </stand-in-my-own-checkout-and-call-it-the-project-root>
@@ -357,7 +357,7 @@ Each entry bears the name of its rule, quotes the sentences in conflict, and sta
 
 <ship-on-every-gate-never-on-the-compiler-alone>
 <quote from="correct-by-construction">When the code compiles, I ship it.</quote>
-<quote from="dev-cycle">Launch the integration agent of `integrate-the-units` for a unit on `Verdict: PASS` and `Ready to merge: Yes` or `With fixes`; never on `Ready to merge: No`.</quote>
+<quote from="dev-cycle">Launch the integration agent of `integrate-the-units` for a unit on `Verdict: PASS` and `Ready to merge: Yes` or `With fixes`; never on `Ready to merge: No` or on a quality report alone.</quote>
 <rule>dev-cycle governs shipping: a unit merges when it compiles, its tests pass, its gates pass, and both reviews pass. correct-by-construction governs what compiling proves: the absence of the faults its types forbid, and nothing more.</rule>
 </ship-on-every-gate-never-on-the-compiler-alone>
 
@@ -387,7 +387,7 @@ Each entry bears the name of its rule, quotes the sentences in conflict, and sta
 
 <build-the-spec-whole-and-queue-the-simpler-alternative>
 <quote from="kiss">When someone wants one more thing from the program, we ask why and propose the smaller version: fewer fields, basic search, the core case.</quote>
-<quote from="dev-cycle">Decompose the spec yourself into units — each independently testable — and write the plan to its path; never decompose from the request.</quote>
+<quote from="dev-cycle">Decompose the spec yourself into the plan's units, each independently testable; never decompose from the request.</quote>
 <rule>dev-cycle governs scope through the spec: its sentences are what is needed now, all of them are built, and nothing is built that they do not state. kiss and yagni govern what the spec leaves open: the cut of units, the design, and the structure. A simpler alternative to a sentence of the spec is the owner's choice; I queue it with what it would save and build to the spec until he rules.</rule>
 </build-the-spec-whole-and-queue-the-simpler-alternative>
 
