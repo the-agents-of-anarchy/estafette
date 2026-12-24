@@ -496,12 +496,19 @@ impl PresenceLoop {
         }
     }
 
-    /// Strips the relays found down from every address queued while the old endpoint still served, so no event the loop takes on the fresh one puts such a relay back.
+    /// Strips the relays found down from every other member's address queued while the old endpoint still served, so no event the loop takes on the fresh one puts such a relay back; the address of a host or an observer, which no table lists, stays as sent.
     fn strip_relays_from_queued_addresses(&mut self, down: &BTreeSet<RelayUrl>) {
         let queued: Vec<LoopEvent> =
             std::iter::from_fn(|| self.from_hosts.try_recv().ok()).collect();
+        let now_ms = self.state.now_ms();
+        let is_listed = |card: &wire::WirePublicKey| {
+            self.state
+                .rows
+                .read(|table| table.handle_of(*card, now_ms).is_some())
+        };
         for event in queued {
-            self.state.hand_to_loop(event_without_relays(event, down));
+            self.state
+                .hand_to_loop(event_without_relays(event, down, &is_listed));
         }
     }
 
@@ -591,13 +598,17 @@ async fn bound_once_its_port_is_free(
     }
 }
 
-/// The event with every address it carries less the relays found down, all else as it was.
-fn event_without_relays(event: LoopEvent, down: &BTreeSet<RelayUrl>) -> LoopEvent {
+/// The event with every member's address it carries less the relays found down, all else as it was: a member is a card the table lists, or one whose ack names its handle and so enters the table once the loop takes it.
+fn event_without_relays(
+    event: LoopEvent,
+    down: &BTreeSet<RelayUrl>,
+    is_listed: &impl Fn(&wire::WirePublicKey) -> bool,
+) -> LoopEvent {
     match event {
         LoopEvent::Effects { effects } => LoopEvent::Effects {
             effects: effects
                 .into_iter()
-                .map(|effect| effect_without_relays(effect, down))
+                .map(|effect| effect_without_relays(effect, down, is_listed))
                 .collect(),
         },
         LoopEvent::Answered {
@@ -606,7 +617,7 @@ fn event_without_relays(event: LoopEvent, down: &BTreeSet<RelayUrl>) -> LoopEven
                     card,
                     answer: Ok(ack),
                 },
-        } => LoopEvent::Answered {
+        } if ack.handle.is_some() || is_listed(&card) => LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card,
                 answer: Ok(IntroduceAck {
@@ -619,14 +630,21 @@ fn event_without_relays(event: LoopEvent, down: &BTreeSet<RelayUrl>) -> LoopEven
     }
 }
 
-/// The effect with the address it carries less the relays found down, or as it was when it carries none.
-fn effect_without_relays(effect: Effect, down: &BTreeSet<RelayUrl>) -> Effect {
+/// The effect with the address it carries for a card the table lists less the relays found down, or as it was when it carries none.
+fn effect_without_relays(
+    effect: Effect,
+    down: &BTreeSet<RelayUrl>,
+    is_listed: &impl Fn(&wire::WirePublicKey) -> bool,
+) -> Effect {
     match effect {
-        Effect::ReplaceLookupEntry { card, addr } => Effect::ReplaceLookupEntry {
-            card,
-            addr: carried_address_without_relays(&addr, down),
-        },
-        Effect::SendIntroduce(_)
+        Effect::ReplaceLookupEntry { card, addr } if is_listed(&card) => {
+            Effect::ReplaceLookupEntry {
+                card,
+                addr: carried_address_without_relays(&addr, down),
+            }
+        }
+        Effect::ReplaceLookupEntry { .. }
+        | Effect::SendIntroduce(_)
         | Effect::DropHeldConnection(_)
         | Effect::SendProbe(_)
         | Effect::BroadcastUnreachable(_) => effect,
@@ -3121,6 +3139,130 @@ mod tests {
             entry.ip_addrs().copied().collect::<Vec<_>>(),
             vec![direct_address]
         );
+        drop(scratch);
+    }
+
+    /// How an address reaches the loop's queue: in an Introduce the direct server served, or in the ack of an Introduce this node sent.
+    #[derive(Clone, Copy, Debug)]
+    enum QueuedIn {
+        ServedIntroduce,
+        IntroduceAck,
+    }
+
+    /// The relays the seed's lookup entry holds after a rebind that finds the dead relay down, the node's introduction with both relays, under the handle given, queued before it, and the loop that rebind leaves.
+    async fn relays_after_a_rebind_with_an_introduction_queued(
+        presence_loop: Box<PresenceLoop>,
+        seed: u8,
+        handle: Option<&str>,
+        queued_in: QueuedIn,
+    ) -> (Vec<String>, Box<PresenceLoop>) {
+        let introduction = Introduce {
+            handle: handle.map(str::to_owned),
+            ..peer_introduction(Addr::from_endpoint_report(
+                [DEAD_RELAY.to_owned(), LIVE_RELAY.to_owned()],
+                [LOOPBACK_ANY_PORT.parse().unwrap()],
+            ))
+        };
+        match queued_in {
+            QueuedIn::ServedIntroduce => {
+                drop(
+                    presence_loop
+                        .state
+                        .receive_introduce(card(seed), introduction),
+                );
+            }
+            QueuedIn::IntroduceAck => presence_loop.state.hand_to_loop(LoopEvent::Answered {
+                answer: DirectAnswer::Introduce {
+                    card: card(seed),
+                    answer: Ok(IntroduceAck::from(introduction)),
+                },
+            }),
+        }
+        let ControlFlow::Continue(mut presence_loop) =
+            presence_loop.rebind(RebindCause::Deaf).await
+        else {
+            panic!("the rebind stopped the loop");
+        };
+        while let Ok(event) = presence_loop.from_hosts.try_recv() {
+            presence_loop.take_loop_event(event).await;
+        }
+        let entry = presence_loop
+            .endpoint
+            .address_of(secret_key(seed).public())
+            .unwrap();
+        (relays_of(&entry), presence_loop)
+    }
+
+    /// A member's presence loop that knows a host whose relay is down and one whose relay answers.
+    async fn presence_loop_with_one_relay_down(scratch: &Scratch) -> Box<PresenceLoop> {
+        let mut presence_loop = idle_presence_loop(
+            scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(Arc::new(
+                |relay: RelayUrl| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
+            )),
+        )
+        .await;
+        presence_loop.known_hosts = Arc::new(KnownHosts::new(
+            config_with_hosts(vec![
+                configured_host_of(card(DEAD_HOST_SEED), DEAD_RELAY),
+                configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY),
+            ]),
+            std::path::PathBuf::new(),
+        ));
+        presence_loop
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_3_a_known_host_and_an_observer_keep_the_relay_found_down_in_the_address_queued_through_the_rebind()
+     {
+        for (node, seed) in [("host", DEAD_HOST_SEED), ("observer", WITNESS_SEED)] {
+            for queued_in in [QueuedIn::ServedIntroduce, QueuedIn::IntroduceAck] {
+                let scratch = Scratch::new("no-host-spared").await;
+                let presence_loop = presence_loop_with_one_relay_down(&scratch).await;
+
+                let (relays, _presence_loop) = relays_after_a_rebind_with_an_introduction_queued(
+                    presence_loop,
+                    seed,
+                    None,
+                    queued_in,
+                )
+                .await;
+
+                assert_eq!(
+                    relays,
+                    vec![DEAD_RELAY.to_owned(), LIVE_RELAY.to_owned()],
+                    "the relays of the {node} after an address queued in {queued_in:?}"
+                );
+                drop(scratch);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_3_a_listed_member_loses_the_relay_found_down_though_its_introduce_ack_carries_no_handle()
+     {
+        let scratch = Scratch::new("no-host-unnamed").await;
+        let mut presence_loop = presence_loop_with_one_relay_down(&scratch).await;
+
+        for (handle, queued_in) in [
+            (Some(PEER_HANDLE), QueuedIn::ServedIntroduce),
+            (None, QueuedIn::IntroduceAck),
+        ] {
+            let relays;
+            (relays, presence_loop) = relays_after_a_rebind_with_an_introduction_queued(
+                presence_loop,
+                PEER_SEED,
+                handle,
+                queued_in,
+            )
+            .await;
+
+            assert_eq!(
+                relays,
+                vec![LIVE_RELAY.to_owned()],
+                "the relays of the member after an address queued in {queued_in:?}"
+            );
+        }
         drop(scratch);
     }
 
