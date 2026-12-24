@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use estafette_bridge_claude::discover::{
-    BinarySocket, POLL_INTERVAL, Pid, ProcessTable, ProcessTableError, PsProcessTable,
-    RuntimeDirectoryInputs, follow_binary_sockets, runtime_directory,
+    BinarySocket, POLL_INTERVAL, Pid, ProcessTable, ProcessTableError, RuntimeDirectoryInputs,
+    SystemProcessTable, follow_binary_sockets, runtime_directory,
 };
 use estafette_bridge_claude::doctor::{
     BRIDGE_EXECUTABLE_NAME, DoctorInputs, MESSAGING_SOCKET_VARIABLE, MessagingSocket,
@@ -1134,7 +1134,7 @@ fn main() -> ExitCode {
                 },
                 errors,
                 |record| bridge_effects(&environment, files, record),
-                &PsProcessTable,
+                &SystemProcessTable,
             ),
         },
         Some(Command::RunHelp) => {
@@ -1161,7 +1161,7 @@ fn main() -> ExitCode {
                     &environment,
                     &working_dir,
                     &files,
-                    &PsProcessTable,
+                    &SystemProcessTable,
                     &mut std::io::stdout(),
                 )
             });

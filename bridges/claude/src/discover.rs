@@ -1,11 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(target_os = "macos", test))]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt;
 #[cfg(any(target_os = "linux", test))]
 use std::io::ErrorKind;
 use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+#[cfg(target_os = "macos")]
+use std::process::Command;
+use std::process::ExitStatus;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -16,17 +20,26 @@ const MCP_MODE_ARGUMENT: &str = "mcp";
 const RUNTIME_DIRECTORY_PREFIX: &str = "estafette-";
 const SOCKET_FILE_SUFFIX: &str = ".sock";
 const PS_PROGRAM: &str = "ps";
+#[cfg(target_os = "macos")]
 const PS_ALL_PROCESSES_FLAG: &str = "-A";
+#[cfg(target_os = "macos")]
 const PS_OUTPUT_FORMAT_FLAG: &str = "-o";
+#[cfg(target_os = "macos")]
 const PS_COMMAND_LINE_COLUMNS: &str = "pid=,ppid=,args=";
 #[cfg(target_os = "macos")]
 const PS_EXECUTABLE_PATH_COLUMNS: &str = "pid=,comm=";
 #[cfg(any(target_os = "linux", test))]
 const PROC_DIRECTORY: &str = "/proc";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 const EXECUTABLE_LINK_NAME: &str = "exe";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 const COMMAND_LINE_FILE_NAME: &str = "cmdline";
+#[cfg(any(target_os = "linux", test))]
+const STATUS_FILE_NAME: &str = "stat";
+#[cfg(any(target_os = "linux", test))]
+const COMMAND_NAME_CLOSER: char = ')';
+#[cfg(any(target_os = "linux", test))]
+const PARENT_PID_FIELD_AFTER_COMMAND_NAME: usize = 1;
 #[cfg(any(target_os = "linux", test))]
 const NO_SUCH_PROCESS_ERROR_NUMBER: i32 = 3;
 #[cfg(any(target_os = "linux", test))]
@@ -139,24 +152,25 @@ mod executable_path {
 
 pub use executable_path::ExecutablePath;
 
-/// What the system gives for one process beyond its listing line: the executable and, where it delimits them, the arguments.
-struct ProcessImage {
-    executable: ExecutablePath,
-    arguments: Option<Vec<String>>,
-}
+/// The process table of the operating system: read from `/proc` on Linux and asked of `ps` on macOS.
+pub struct SystemProcessTable;
 
-/// The process table read through `ps` and, on Linux, through `/proc`.
-pub struct PsProcessTable;
+impl ProcessTable for SystemProcessTable {
+    #[cfg(target_os = "linux")]
+    fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+        entries_under_proc_directory(Path::new(PROC_DIRECTORY))
+    }
 
-impl ProcessTable for PsProcessTable {
+    #[cfg(target_os = "macos")]
     fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
         let command_lines = run_ps(PS_COMMAND_LINE_COLUMNS)?;
-        let images = process_images()?;
-        entries_from_command_lines(&command_lines, &images)
+        let executables = executables_from_listing(&run_ps(PS_EXECUTABLE_PATH_COLUMNS)?)?;
+        entries_from_command_lines(&command_lines, &executables)
     }
 }
 
 /// Runs `ps` over every process with the given output columns and gives its standard output as text.
+#[cfg(target_os = "macos")]
 fn run_ps(columns: &str) -> Result<String, ProcessTableError> {
     let listing = Command::new(PS_PROGRAM)
         .args([PS_ALL_PROCESSES_FLAG, PS_OUTPUT_FORMAT_FLAG, columns])
@@ -170,69 +184,110 @@ fn run_ps(columns: &str) -> Result<String, ProcessTableError> {
     Ok(String::from_utf8_lossy(&listing.stdout).into_owned())
 }
 
-/// Lists the executable of every process through `ps`.
-#[cfg(target_os = "macos")]
-fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
-    images_from_executable_listing(&run_ps(PS_EXECUTABLE_PATH_COLUMNS)?)
-}
-
-/// Reads the `pid path` lines of a process listing into images, leaving out a process whose path is empty.
+/// Reads the `pid path` lines of a process listing into executables, leaving out a process whose path is empty.
 #[cfg(any(target_os = "macos", test))]
-fn images_from_executable_listing(
+fn executables_from_listing(
     listing: &str,
-) -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
-    let mut images = BTreeMap::new();
+) -> Result<BTreeMap<Pid, ExecutablePath>, ProcessTableError> {
+    let mut executables = BTreeMap::new();
     for line in listing.lines().filter(|line| !line.trim().is_empty()) {
         let (pid_text, path) = split_first_token(line);
         let Ok(pid) = pid_text.parse() else {
             return Err(ProcessTableError::MalformedListingLine);
         };
         if let Some(executable) = ExecutablePath::from_path_unless_empty(path.trim().to_owned()) {
-            images.insert(
-                pid,
-                ProcessImage {
-                    executable,
-                    arguments: None,
-                },
-            );
+            executables.insert(pid, executable);
         }
     }
-    Ok(images)
+    Ok(executables)
 }
 
-/// Lists the executable and the delimited arguments of every process under `/proc`.
-#[cfg(target_os = "linux")]
-fn process_images() -> Result<BTreeMap<Pid, ProcessImage>, ProcessTableError> {
-    let mut paths = BTreeMap::new();
-    for process_directory in
-        std::fs::read_dir(PROC_DIRECTORY).map_err(ProcessTableError::ProcDirectoryUnreadable)?
+/// Reads every process of a process table laid out as `/proc` is.
+#[cfg(any(target_os = "linux", test))]
+fn entries_under_proc_directory(
+    proc_directory: &Path,
+) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+    let mut entries = Vec::new();
+    for directory in
+        std::fs::read_dir(proc_directory).map_err(ProcessTableError::ProcDirectoryUnreadable)?
     {
-        let process_directory =
-            process_directory.map_err(ProcessTableError::ProcDirectoryUnreadable)?;
-        let Some(pid) = process_directory
+        let directory = directory.map_err(ProcessTableError::ProcDirectoryUnreadable)?;
+        let Some(pid) = directory
             .file_name()
             .to_str()
             .and_then(|name| name.parse().ok())
         else {
             continue;
         };
-        let process_path = process_directory.path();
-        let Some(executable) = executable_of_process_directory(&process_path)? else {
-            continue;
-        };
-        paths.insert(
-            pid,
-            ProcessImage {
-                executable,
-                arguments: delimited_arguments_of(&process_path),
-            },
-        );
+        entries.extend(entry_of_process_directory(&directory.path(), pid)?);
     }
-    Ok(paths)
+    Ok(entries)
+}
+
+/// Reads one process from its directory, giving none for a process that ended or whose status is withheld.
+#[cfg(any(target_os = "linux", test))]
+fn entry_of_process_directory(
+    process_directory: &Path,
+    pid: Pid,
+) -> Result<Option<ProcessEntry>, ProcessTableError> {
+    let executable = executable_of_process_directory(process_directory)?;
+    let command_line =
+        bytes_unless_ended_or_withheld(&process_directory.join(COMMAND_LINE_FILE_NAME))?
+            .unwrap_or_default();
+    let status_path = process_directory.join(STATUS_FILE_NAME);
+    let Some(status) = bytes_unless_ended_or_withheld(&status_path)? else {
+        return Ok(None);
+    };
+    let parent_pid = parent_pid_in_status(&status).ok_or_else(|| {
+        ProcessTableError::ProcDirectoryUnreadable(std::io::Error::new(
+            ErrorKind::InvalidData,
+            format!("{} names no parent process", status_path.display()),
+        ))
+    })?;
+    let arguments = arguments_of_command_line(
+        &command_line,
+        executable.as_ref().map(ExecutablePath::as_str),
+    );
+    Ok(Some(ProcessEntry {
+        pid,
+        parent_pid,
+        executable,
+        arguments,
+    }))
+}
+
+/// Reads a file of a process directory, giving none for a process that ended or is withheld.
+#[cfg(any(target_os = "linux", test))]
+fn bytes_unless_ended_or_withheld(path: &Path) -> Result<Option<Vec<u8>>, ProcessTableError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) => skip_process_unless_proc_unreadable(error).map(|()| None),
+    }
+}
+
+/// Reads the parent's pid from a status line, whose command name in parentheses may hold spaces and parentheses of its own.
+#[cfg(any(target_os = "linux", test))]
+fn parent_pid_in_status(status: &[u8]) -> Option<Pid> {
+    let status = String::from_utf8_lossy(status);
+    let (_, after_command_name) = status.rsplit_once(COMMAND_NAME_CLOSER)?;
+    after_command_name
+        .split_whitespace()
+        .nth(PARENT_PID_FIELD_AFTER_COMMAND_NAME)?
+        .parse()
+        .ok()
+}
+
+/// Gives the arguments after the program name, kept whole where the command line delimits them and split on whitespace where a process rewrote it.
+#[cfg(any(target_os = "linux", test))]
+fn arguments_of_command_line(command_line: &[u8], executable: Option<&str>) -> Vec<String> {
+    arguments_after_program_name(command_line).unwrap_or_else(|| {
+        let command_line = String::from_utf8_lossy(command_line).replace('\0', " ");
+        arguments_after_executable(&command_line, executable)
+    })
 }
 
 /// Reads the executable link of a process directory, giving none for a process that ended, is withheld or links nothing.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn executable_of_process_directory(
     process_directory: &Path,
 ) -> Result<Option<ExecutablePath>, ProcessTableError> {
@@ -259,13 +314,6 @@ fn skip_process_unless_proc_unreadable(error: std::io::Error) -> Result<(), Proc
     }
 }
 
-/// Reads the arguments after the program name from the kernel's command line of a process, each kept whole.
-#[cfg(target_os = "linux")]
-fn delimited_arguments_of(process_directory: &Path) -> Option<Vec<String>> {
-    let command_line = std::fs::read(process_directory.join(COMMAND_LINE_FILE_NAME)).ok()?;
-    arguments_after_program_name(&command_line)
-}
-
 /// Splits a command line the kernel terminated each word of with a zero byte, and drops its program name.
 #[cfg(any(target_os = "linux", test))]
 fn arguments_after_program_name(command_line: &[u8]) -> Option<Vec<String>> {
@@ -287,10 +335,11 @@ fn split_first_token(text: &str) -> (&str, &str) {
         .unwrap_or((trimmed, ""))
 }
 
-/// Reads the `pid ppid args` lines of a process listing into entries, each joined to its process image.
+/// Reads the `pid ppid args` lines of a process listing into entries, each joined to its executable.
+#[cfg(any(target_os = "macos", test))]
 fn entries_from_command_lines(
     listing: &str,
-    images: &BTreeMap<Pid, ProcessImage>,
+    executables: &BTreeMap<Pid, ExecutablePath>,
 ) -> Result<Vec<ProcessEntry>, ProcessTableError> {
     let mut entries = Vec::new();
     for line in listing.lines().filter(|line| !line.trim().is_empty()) {
@@ -304,16 +353,11 @@ fn entries_from_command_lines(
             .parse()
             .ok()
             .ok_or(ProcessTableError::MalformedListingLine)?;
-        let image = images.get(&pid);
-        let executable = image.map(|image| image.executable.clone());
-        let arguments = image
-            .and_then(|image| image.arguments.clone())
-            .unwrap_or_else(|| {
-                arguments_after_executable(
-                    command_line,
-                    image.map(|image| image.executable.as_str()),
-                )
-            });
+        let executable = executables.get(&pid).cloned();
+        let arguments = arguments_after_executable(
+            command_line,
+            executable.as_ref().map(ExecutablePath::as_str),
+        );
         entries.push(ProcessEntry {
             pid,
             parent_pid,
@@ -507,6 +551,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     const INVALID_ARGUMENT_ERROR_NUMBER: i32 = 22;
     const ESRCH_ERROR_NUMBER: i32 = 3;
+    const NO_SUCH_FILE_ERROR_NUMBER: i32 = 2;
     const MOST_ERROR_NUMBER_PROBED: i32 = 4095;
     const SKIPPED_ERROR_NUMBERS: [i32; 4] = [1, 2, ESRCH_ERROR_NUMBER, 13];
 
@@ -564,7 +609,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn spec_3_12_step_2_the_process_table_gives_the_running_test_process_its_own_executable() {
-        let entries = PsProcessTable.list().unwrap();
+        let entries = SystemProcessTable.list().unwrap();
         let own_entry = entries
             .iter()
             .find(|entry| entry.pid == Pid(std::process::id()))
@@ -598,6 +643,194 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A directory laid out as `/proc` is, removed when the test ends.
+    struct FakeProc(PathBuf);
+
+    impl FakeProc {
+        fn new() -> Self {
+            Self(
+                crate::this_process_directory::fresh_directory_of_this_process_in(
+                    &std::env::temp_dir(),
+                    "estafette-discover-proc",
+                )
+                .unwrap(),
+            )
+        }
+
+        fn process(&self, pid: u32, parent_pid: u32, executable: &str, command_line: &[u8]) {
+            self.process_named(pid, parent_pid, "a name", executable, command_line);
+        }
+
+        fn process_named(
+            &self,
+            pid: u32,
+            parent_pid: u32,
+            command_name: &str,
+            executable: &str,
+            command_line: &[u8],
+        ) {
+            let directory = self.0.join(pid.to_string());
+            std::fs::create_dir(&directory).unwrap();
+            std::fs::write(
+                directory.join("stat"),
+                format!("{pid} ({command_name}) S {parent_pid} {pid} {pid} 0 -1"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(executable, directory.join("exe")).unwrap();
+            std::fs::write(directory.join("cmdline"), command_line).unwrap();
+        }
+
+        fn listed(&self) -> Vec<(u32, u32, Option<String>, Vec<String>)> {
+            let mut listed: Vec<_> = entries_under_proc_directory(&self.0)
+                .unwrap()
+                .into_iter()
+                .map(|entry| {
+                    (
+                        entry.pid.0,
+                        entry.parent_pid.0,
+                        entry.executable_path().map(str::to_owned),
+                        entry.arguments,
+                    )
+                })
+                .collect();
+            listed.sort();
+            listed
+        }
+    }
+
+    impl Drop for FakeProc {
+        fn drop(&mut self) {
+            crate::scratch_removal::remove_when_the_test_ends(&self.0);
+        }
+    }
+
+    fn listed_process(
+        pid: u32,
+        parent_pid: u32,
+        executable: Option<&str>,
+        arguments: &[&str],
+    ) -> (u32, u32, Option<String>, Vec<String>) {
+        (
+            pid,
+            parent_pid,
+            executable.map(str::to_owned),
+            arguments.iter().map(|word| (*word).to_owned()).collect(),
+        )
+    }
+
+    #[test]
+    fn spec_3_12_step_2_each_numbered_proc_directory_is_a_process_with_its_parent_executable_and_whole_arguments()
+     {
+        let proc = FakeProc::new();
+        proc.process(100, 1, "/usr/bin/claude", b"claude\0");
+        proc.process_named(
+            101,
+            100,
+            "odd ) (name) R 7",
+            "/home/Jo Doe/bin/estafette",
+            b"estafette\0mcp\0a b\0\0",
+        );
+        std::fs::create_dir(proc.0.join("sys")).unwrap();
+        std::fs::write(proc.0.join("uptime"), "1.0 2.0").unwrap();
+
+        assert_eq!(
+            proc.listed(),
+            [
+                listed_process(100, 1, Some("/usr/bin/claude"), &[]),
+                listed_process(
+                    101,
+                    100,
+                    Some("/home/Jo Doe/bin/estafette"),
+                    &["mcp", "a b", ""]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_process_whose_executable_link_cannot_be_read_keeps_its_place_in_the_table()
+     {
+        let proc = FakeProc::new();
+        proc.process(102, 100, "/usr/bin/sudo", b"sudo\0estafette\0");
+        std::fs::rename(proc.0.join("102/exe"), proc.0.join("102/unlinked")).unwrap();
+
+        assert_eq!(
+            proc.listed(),
+            [listed_process(102, 100, None, &["estafette"])]
+        );
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_process_that_ended_between_the_reads_of_its_directory_is_not_listed() {
+        let proc = FakeProc::new();
+        proc.process(103, 100, "/usr/bin/estafette", b"estafette\0mcp\0");
+        std::fs::rename(proc.0.join("103/stat"), proc.0.join("103/gone")).unwrap();
+        std::fs::create_dir(proc.0.join("104")).unwrap();
+
+        assert_eq!(proc.listed(), []);
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_rewritten_command_line_without_its_terminator_is_split_on_whitespace() {
+        let proc = FakeProc::new();
+        proc.process(105, 1, "/usr/bin/claude", b"claude --settings x.json");
+
+        assert_eq!(
+            proc.listed(),
+            [listed_process(
+                105,
+                1,
+                Some("/usr/bin/claude"),
+                &["--settings", "x.json"]
+            )]
+        );
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_process_table_directory_that_cannot_be_read_is_refused_with_the_cause() {
+        let proc = FakeProc::new();
+
+        let refusal = entries_under_proc_directory(&proc.0.join("absent")).unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "cannot read /proc: {}",
+                std::io::Error::from_raw_os_error(NO_SUCH_FILE_ERROR_NUMBER)
+            )
+        );
+    }
+
+    #[test]
+    fn spec_3_12_step_2_a_process_status_naming_no_parent_is_refused_by_its_path() {
+        let proc = FakeProc::new();
+        proc.process(106, 1, "/usr/bin/claude", b"claude\0");
+        std::fs::write(proc.0.join("106/stat"), "106 (claude) S").unwrap();
+
+        let refusal = entries_under_proc_directory(&proc.0).unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "cannot read /proc: {} names no parent process",
+                proc.0.join("106/stat").display()
+            )
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spec_3_12_step_2_the_first_process_is_listed_whether_or_not_its_executable_may_be_read() {
+        let entries = SystemProcessTable.list().unwrap();
+        let first = entries
+            .iter()
+            .find(|entry| entry.pid == Pid(1))
+            .expect("the first process is listed");
+        let readable = std::fs::read_link("/proc/1/exe").is_ok();
+        assert_eq!(first.parent_pid, Pid(0));
+        assert_eq!(first.executable.is_some(), readable);
     }
 
     const NON_PID_TOKENS: [&str; 6] = ["abc", "-5", "1.5", "4294967296", "0x10", "12a"];
@@ -804,13 +1037,10 @@ mod tests {
         }
     }
 
-    fn executable_table(pid: u32, executable: &str) -> BTreeMap<Pid, ProcessImage> {
+    fn executable_table(pid: u32, executable: &str) -> BTreeMap<Pid, ExecutablePath> {
         BTreeMap::from([(
             Pid(pid),
-            ProcessImage {
-                executable: ExecutablePath::from_path_unless_empty(executable.to_owned()).unwrap(),
-                arguments: None,
-            },
+            ExecutablePath::from_path_unless_empty(executable.to_owned()).unwrap(),
         )])
     }
 
@@ -819,13 +1049,6 @@ mod tests {
             panic!("exactly one entry expected, got {entries:?}");
         };
         entry
-    }
-
-    fn image_with_delimited_arguments(executable: &str, arguments: &[&str]) -> ProcessImage {
-        ProcessImage {
-            executable: ExecutablePath::from_path_unless_empty(executable.to_owned()).unwrap(),
-            arguments: Some(arguments.iter().map(|word| (*word).to_owned()).collect()),
-        }
     }
 
     const MOST_DELIMITED_ARGUMENTS: usize = 5;
@@ -862,30 +1085,6 @@ mod tests {
     fn spec_3_12_step_2_a_kernel_command_line_without_its_terminator_is_not_trusted() {
         assert_eq!(arguments_after_program_name(b"program\0mcp"), None);
         assert_eq!(arguments_after_program_name(b""), None);
-    }
-
-    #[test]
-    fn spec_3_12_step_2_arguments_the_os_delimits_keep_their_spaces_and_empty_entries() {
-        let images = BTreeMap::from([(
-            Pid(81),
-            image_with_delimited_arguments("/usr/bin/estafette", &["mcp", "a b", ""]),
-        )]);
-        let entries =
-            entries_from_command_lines("  81     1 /usr/bin/estafette mcp a b \n", &images)
-                .expect("parsed");
-        assert_eq!(only_entry(&entries).arguments, ["mcp", "a b", ""]);
-    }
-
-    #[test]
-    fn spec_3_12_step_2_binary_started_through_a_link_under_a_path_with_a_space_is_found() {
-        let images = BTreeMap::from([(
-            Pid(82),
-            image_with_delimited_arguments("/home/Jo Doe/bin/estafette", &["mcp"]),
-        )]);
-        let entries =
-            entries_from_command_lines("  82     1 /home/Jo Doe/lnk/estafette mcp\n", &images)
-                .expect("parsed");
-        assert!(runs_binary_in_mcp_mode(only_entry(&entries)));
     }
 
     #[test]
@@ -930,19 +1129,18 @@ mod tests {
 
     #[test]
     fn spec_3_12_step_2_a_listing_line_with_an_empty_executable_path_is_skipped() {
-        let images =
-            images_from_executable_listing("  41 /usr/bin/claude\n  42 \n  43 /opt/x y/bin\n")
-                .unwrap();
-        let paths: Vec<(u32, &str)> = images
+        let executables =
+            executables_from_listing("  41 /usr/bin/claude\n  42 \n  43 /opt/x y/bin\n").unwrap();
+        let paths: Vec<(u32, &str)> = executables
             .iter()
-            .map(|(pid, image)| (pid.0, image.executable.as_str()))
+            .map(|(pid, executable)| (pid.0, executable.as_str()))
             .collect();
         assert_eq!(paths, [(41, "/usr/bin/claude"), (43, "/opt/x y/bin")]);
     }
 
     #[test]
     fn spec_3_12_step_2_a_listing_line_with_no_pid_is_refused() {
-        let outcome = images_from_executable_listing("abc /usr/bin/claude\n");
+        let outcome = executables_from_listing("abc /usr/bin/claude\n");
         assert!(matches!(
             outcome,
             Err(ProcessTableError::MalformedListingLine)
@@ -1129,10 +1327,10 @@ mod tests {
      {
         for seed in 0..PROPERTY_CASES {
             let (listing, expected) = generated_executable_listing(&mut SeededGenerator(seed));
-            let images = images_from_executable_listing(&listing).expect("a rendered listing");
-            let paths: BTreeMap<u32, String> = images
+            let executables = executables_from_listing(&listing).expect("a rendered listing");
+            let paths: BTreeMap<u32, String> = executables
                 .iter()
-                .map(|(pid, image)| (pid.0, image.executable.as_str().to_owned()))
+                .map(|(pid, executable)| (pid.0, executable.as_str().to_owned()))
                 .collect();
             assert_eq!(paths, expected, "seed {seed}: {listing:?}");
         }
@@ -1159,7 +1357,7 @@ mod tests {
             };
             assert!(
                 matches!(
-                    images_from_executable_listing(&listing),
+                    executables_from_listing(&listing),
                     Err(ProcessTableError::MalformedListingLine)
                 ),
                 "seed {seed}: {listing:?}"
@@ -1326,17 +1524,17 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_steps_2_5_6_ps_table_finds_mcp_binaries_in_a_real_process_tree_and_stops_with_harness()
+    fn spec_3_12_steps_2_5_6_process_table_finds_mcp_binaries_in_a_real_process_tree_and_stops_with_harness()
      {
-        assert_ps_table_finds_mcp_binaries_installed_in("estafette-discover");
+        assert_process_table_finds_mcp_binaries_installed_in("estafette-discover");
     }
 
     #[test]
-    fn spec_3_12_step_2_ps_table_finds_a_binary_installed_under_a_path_with_a_space() {
-        assert_ps_table_finds_mcp_binaries_installed_in("discover with space");
+    fn spec_3_12_step_2_process_table_finds_a_binary_installed_under_a_path_with_a_space() {
+        assert_process_table_finds_mcp_binaries_installed_in("discover with space");
     }
 
-    fn assert_ps_table_finds_mcp_binaries_installed_in(directory_label: &str) {
+    fn assert_process_table_finds_mcp_binaries_installed_in(directory_label: &str) {
         let mut tree = FakeProcessTree::start(directory_label);
         let mut expected_pids = tree.mcp_pids.clone();
         expected_pids.sort_unstable();
@@ -1349,7 +1547,7 @@ mod tests {
         follow_binary_sockets(
             harness_pid,
             &runtime_inputs(),
-            &PsProcessTable,
+            &SystemProcessTable,
             &mut |_| tree.stop_harness(),
             &mut |sockets| matched.set(matched.get() || sockets == expected),
         )
