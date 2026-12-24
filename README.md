@@ -18,50 +18,49 @@ Every [release](https://github.com/the-agents-of-anarchy/estafette/releases) car
 
 A host is the machine through which your other machines find each other; the next section explains it. A host needs the `infrastructure` archive because only its `estafette` has the command `run-infrastructure`. That `estafette` has every other command too. The Linux binaries need glibc 2.35 or newer, which Ubuntu has had since 22.04.
 
-Download the archive and the checksums, check the archive, and copy both programs to a directory on your `PATH`:
+Download the archive and the checksums, check the archive, and copy both programs to a directory on your `PATH`. Set `V` to the version you want, and `NAME` to your archive's name without `.tar.gz`. On Linux, write `sha256sum` in place of `shasum -a 256`.
 
 ```sh
-V=<version>                                       # for example 0.1.0
-NAME=estafette-$V-aarch64-apple-darwin            # the archive of your machine, without .tar.gz
+V=0.1.0
+NAME=estafette-$V-aarch64-apple-darwin
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
-curl -fLO "$URL/$NAME.tar.gz"
-curl -fLO "$URL/SHA256SUMS"
-shasum -a 256 --ignore-missing -c SHA256SUMS      # on Linux: sha256sum --ignore-missing -c SHA256SUMS
-tar -xzf "$NAME.tar.gz"
-sudo mkdir -p /usr/local/bin
-sudo install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" /usr/local/bin/
+curl -fLO "$URL/$NAME.tar.gz" &&
+curl -fLO "$URL/SHA256SUMS" &&
+shasum -a 256 --ignore-missing -c SHA256SUMS &&
+tar -xzf "$NAME.tar.gz" &&
+sudo mkdir -p /usr/local/bin &&
+sudo install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" /usr/local/bin/ &&
 estafette --version
 ```
 
 The check prints the archive's name and `OK`. The last command prints `estafette <version>`.
 
-To install from source instead, with Rust and Cargo:
+To install from source instead, with Rust and Cargo, name the version in the tag:
 
 ```sh
-URL=https://github.com/the-agents-of-anarchy/estafette
-cargo install --locked --git $URL --tag v<version> estafette estafette-bridge-claude
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag v0.1.0 estafette estafette-bridge-claude
 ```
 
 For a host, install the two apart:
 
 ```sh
-cargo install --locked --git $URL --tag v<version> --features relay estafette
-cargo install --locked --git $URL --tag v<version> estafette-bridge-claude
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag v0.1.0 --features relay estafette
+cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag v0.1.0 estafette-bridge-claude
 ```
 
-Cargo puts the programs into `~/.cargo/bin`. Rust 1.99.1 builds the releases; the older Rust 1.91.1 built version 0.1.0 too.
+Cargo puts the programs into `~/.cargo/bin`. The releases are built with Rust 1.99.1.
 
 ## Start a network of two machines
 
 A **network** is the set of your machines that share one secret. At least one of them is a **host**: a machine with a public address where the others meet, and which passes their encrypted traffic on when two of them cannot connect directly. Machines behind home routers cannot find each other without one. A host stores no message.
 
-These steps use a *laptop*, which owns the network, and a Linux *server*, which is the host. Install estafette on both first, on the server from the `infrastructure` archive. If neither of your two machines has a public address, rent a small Linux server as the host and add your second machine by [invitation](#add-another-machine).
+These steps use a *laptop*, which owns the network, and a Linux *server*, which is the host. Install estafette on both first, on the server from the `infrastructure` archive. If neither of your two machines has a public address, rent a small Linux server as the host and add your second machine by [invitation](#add-another-machine), one line with all that a machine needs to join.
 
 Replace these names throughout:
 
 - `mynet` is the network's name: lowercase letters, digits, and hyphens, a letter first, at most 32 characters.
 - `203.0.113.10` is the server's public address, and `you` is your user there.
-- `relay.example.com` is a domain name that points to that address. If you own no domain, use the address with hyphens under `sslip.io`, a public service that needs no registration: `203-0-113-10.sslip.io`. A bare address is refused, because the host proves its name with a TLS certificate.
+- `relay.example.com` is a domain name that points to that address. If you own no domain, use the address with hyphens under `sslip.io`, a public service that needs no registration: `mynet.203-0-113-10.sslip.io`. Keep the word in front: Let's Encrypt limits the certificates for each name, and an earlier user of the address may have used up those for the name without it. A bare address is refused, because the host proves its name with a TLS certificate.
 
 Before you start, point the domain to the server, and let TCP port 443 and all UDP ports into the server. Nothing else may use port 443 there.
 
@@ -76,9 +75,11 @@ It prints `created network mynet: it names no host yet, so it has no invitation 
 **2. Laptop: give the server the network's configuration**, which holds the secret. Never copy the file `mynet.owner.key` beside it.
 
 ```sh
-ssh you@203.0.113.10 'mkdir -p -m 700 ~/.config/estafette ~/.config/estafette/networks'
+ssh you@203.0.113.10 'mkdir -p -m 700 ~/.config/estafette ~/.config/estafette/networks' &&
 scp -p ~/.config/estafette/networks/mynet.toml you@203.0.113.10:.config/estafette/networks/
 ```
+
+`ssh` prints nothing, and `scp` shows the file at 100%.
 
 **3. Server: get the host's address line.**
 
@@ -90,17 +91,19 @@ The first run names its debug files, creates the host's key, prints a line that 
 
 The address in this command must be one that the server's own network interface has; `ip address` lists them. Some providers give the machine a private address and map the public one to it. There, use the private address in this command and in step 5.
 
-**4. Laptop: certify the host.** The certificate is your signature, by which members accept this host. Each host needs one; other machines need none.
+**4. Laptop: certify the host.** The certificate is your signature, by which the agents on your other machines accept this host. Each host needs one; other machines need none.
 
 ```sh
 estafette network certify mynet 'estafette-host-1:...' > mynet.cert
 scp mynet.cert you@203.0.113.10:.local/share/estafette/infra/mynet.cert
 ```
 
+`certify` prints nothing here, because its output goes into the file; `mynet.cert` then holds one line of 128 characters. `scp` shows the file at 100%.
+
 **5. Server: run the host as a service**, under your own user, so that it survives your logout and a reboot.
 
 ```sh
-sudo tee /etc/systemd/system/estafette-mynet.service <<EOF
+sudo tee /etc/systemd/system/estafette-mynet.service <<EOF &&
 [Unit]
 Description=estafette host of mynet
 Wants=network-online.target
@@ -116,11 +119,11 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
-sudo systemctl daemon-reload
+sudo systemctl daemon-reload &&
 sudo systemctl enable --now estafette-mynet
 ```
 
-The host prints the names of its debug files and its address line, and then nothing while it serves. To see that it serves, ask it from the laptop:
+The host prints the names of its debug files and its address line, and then nothing while all is well. To see that it serves, ask it from the laptop:
 
 ```sh
 curl https://relay.example.com/healthz
@@ -154,7 +157,7 @@ Paste these three lines into it, and press Enter:
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"card":"bob"}}}
 ```
 
-Within about ten seconds the second answer contains `"status":"claimed"`. Leave it running.
+Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached. If a line that starts with `rebinding the endpoint` follows, bob is alone: check step 5 with `curl`, and step 6 on this machine. Leave the member running.
 
 **8. Laptop: look, then send.**
 
@@ -264,9 +267,11 @@ The host gets its TLS certificate from Let's Encrypt and renews it by itself, wh
 
 One `run-infrastructure` serves one network and takes port 443 of its address. The network's secret keeps strangers out of the network, but not off the relay: anyone who knows its address can pass their own encrypted traffic through it.
 
+The first of these commands says `active (running)` while the host serves, and the second shows what it printed:
+
 ```sh
-systemctl status estafette-mynet       # "active (running)" while it serves
-journalctl -u estafette-mynet          # what it printed
+systemctl status estafette-mynet
+journalctl -u estafette-mynet
 ```
 
 To add a second host, repeat steps 2 to 6 with the new server's address and domain, after step 6 is done on the laptop. The configuration you copy then names the first host, and the new host joins through it; without that entry it would stand alone. Members that are running learn the new host by themselves.
@@ -281,7 +286,7 @@ To add a second host, repeat steps 2 to 6 with the new server's address and doma
 | `~/.local/share/estafette/infra/mynet.key`, **only on the host** | the host's key | with the secret, pose as this host | the host gets a new line, and steps 3 to 6 start again: **back it up** |
 | `~/.local/share/estafette/infra/mynet.cert`, on the host | your certificate for the host | nothing; it is no secret | certify the same line again |
 | `~/.local/share/estafette/infra/mynet.certs/`, on the host | the TLS certificate and its key | pose as the domain | the host orders a new one |
-| `~/.local/share/estafette/traces/` | debug files, at most about 1 GiB | in `*.raw.jsonl`, read your real addresses | nothing |
+| `~/.local/share/estafette/traces/` | debug files, cut back to 1 GiB at each start | in `*.raw.jsonl`, read your real addresses | nothing |
 
 If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`.
 
@@ -302,13 +307,15 @@ It prints five lines, each with `pass` or `fail` and the reason, and exits with 
 | Line | What a `fail` means |
 |---|---|
 | `config` | The configuration is missing, or others can read it: `chmod 600` the file it names. |
-| `cards`, `sidecars` | A card or its key file is damaged, missing, or readable by others. |
+| `cards`, `sidecars` | A card file is damaged, or its key file is missing, damaged, or readable by others: `chmod 600` the key file it names. |
 | `relays` | A host's port 443 does not answer: the host is down, a firewall is in the way, or the domain does not lead to it. |
 | `peers` | No member was seen. Hosts do not count, so this fails while no agent has called `init`. |
 
 `relays` tests only that the port answers. If it passes and `peers` fails although a member runs elsewhere, test the certificate with `curl https://relay.example.com/healthz`. A member also ignores announcements more than five minutes old by its own clock, so check that both clocks are right.
 
-**The host got another domain.** On the host, put the new name into `/etc/systemd/system/estafette-mynet.service`, and run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-mynet`. The members keep the old name, cannot reach the host, and so never hear the new name. `relays` can still pass, since the old name may point to the same server, and `estafette mcp`, started in a terminal as in step 7, repeats `rebinding the endpoint: no gossip payload was heard`. On every machine that has the network, end all sessions, because a running one can write the old name back. Then change `relay = "https://relay.example.com/"` in `~/.config/estafette/networks/mynet.toml` to the new name, and start again. `network add-host` with the new line does not do this: once a machine has heard from the host, the command keeps the old name and says nothing. The host's certificate from step 4 stays valid. Invitations printed earlier name the old domain; print a new one.
+**The host got another domain.** On the host, put the new name into `/etc/systemd/system/estafette-mynet.service`, and run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-mynet`. If a second host is up, the members on each machine whose configuration names that one learn the new name through it, and you need do no more. If this is your only host, the members keep the old name, cannot reach the host, and so never hear the new one. `relays` can still pass, since the old name may point to the same server, and `estafette mcp`, started in a terminal as in step 7, repeats `rebinding the endpoint: no gossip payload was heard`. On every machine that has the network, end all sessions, because a running one can write the old name back. Then change `relay = "https://relay.example.com/"` in `~/.config/estafette/networks/mynet.toml` to the new name, and start again. `network add-host` with the new line does not do this: once a machine has heard from the host, the command keeps the old name and says nothing. The host's certificate from step 4 stays valid. Invitations printed earlier name the old domain; print a new one.
+
+**`curl https://relay.example.com/healthz` still reports a TLS error after some minutes.** The host got no certificate, and estafette prints no reason. Check that the domain leads to the server's public address, that TCP port 443 is open to the whole internet, and that this name has not had five certificates in the last seven days. Then run `sudo systemctl restart estafette-mynet`, because the host waits longer after each failure.
 
 Other messages:
 
@@ -355,10 +362,15 @@ To build from a clone, with `rustup`, which picks the Rust version of [`rust-too
 ```sh
 git clone https://github.com/the-agents-of-anarchy/estafette
 cd estafette
-cargo build --release --locked                                    # members and the bridge
-cargo build --release --locked -p estafette --features relay      # a host
+cargo build --release --locked
 ```
 
-The programs are in `target/release`. `cargo test --workspace --features estafette/relay` runs the tests. `just check` runs every check that a change must pass; it needs `just` and the version of `cargo-audit` that `just gate::install-audit` installs.
+For a host, build its `estafette` over that one:
+
+```sh
+cargo build --release --locked -p estafette --features relay
+```
+
+The programs are in `target/release`. `cargo test --workspace --features estafette/relay` runs the tests. `just check` and `just records` run every check that CI runs on a change. They need `just`, `uv`, and Python 3; `just gate::install-audit` installs the needed version of `cargo-audit`, and itself needs `cargo-binstall`.
 
 License: MIT, in the file LICENSE.
