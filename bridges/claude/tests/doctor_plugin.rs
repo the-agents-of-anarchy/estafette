@@ -447,3 +447,30 @@ fn claude_code_plugin_7_a_broken_record_that_two_enabled_plugins_need_is_reporte
         ))
     );
 }
+
+#[test]
+fn claude_code_plugin_7_a_marketplace_added_by_its_json_file_passes_by_the_hooks_file_read_in_place()
+ {
+    let session = Session::new().unwrap();
+    session.enable_for_the_user().unwrap();
+    let listing_file = session.checkout().join(".claude-plugin/marketplace.json");
+    let hooks_file = session
+        .add_local_marketplace(
+            "file",
+            &listing_file,
+            SHIPPED_MARKETPLACE,
+            SHIPPED_PLUGIN_DIRECTORY,
+        )
+        .unwrap();
+
+    for cached_hooks in [r#"{"hooks":{}}"#, SHIPPED_PLUGIN_HOOKS] {
+        session
+            .install_for_the_user_with_hooks(cached_hooks)
+            .unwrap();
+        assert_eq!(
+            session.hook_line().unwrap(),
+            passed_by_the_plugin(&hooks_file),
+            "with the cached copy {cached_hooks}"
+        );
+    }
+}
