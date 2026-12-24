@@ -327,29 +327,42 @@ fn stale_sockets_in(
         let Some(process_id) = socket_owner_process_id(directories, &path) else {
             continue;
         };
-        if process_id == own_process_id && StandardUnixStream::connect(&path).is_ok() {
-            return Err(InboxSocketError::SocketNameHeld {
-                path,
-                directory: directories.runtime_directory().to_path_buf(),
-            });
+        let is_own = process_id == own_process_id;
+        if !is_own && processes.is_running(process_id).unwrap_or(false) {
+            continue;
         }
-        let is_left_behind =
-            process_id == own_process_id || !processes.is_running(process_id).unwrap_or(false);
-        if is_left_behind && refuses_connections(&path) {
-            stale_sockets.push(path);
+        match listener_at(&path) {
+            Listener::Answers if is_own => {
+                return Err(InboxSocketError::SocketNameHeld {
+                    path,
+                    directory: directories.runtime_directory().to_path_buf(),
+                });
+            }
+            Listener::Nobody => stale_sockets.push(path),
+            Listener::Answers | Listener::Unknown => {}
         }
     }
     Ok(stale_sockets)
 }
 
-/// Whether a connection to the path proves that nobody listens there, as a refusal does and as any failure does for a file that is no socket.
-fn refuses_connections(path: &Path) -> bool {
+/// What a connection to a socket path shows about who listens there.
+enum Listener {
+    Answers,
+    Nobody,
+    Unknown,
+}
+
+/// Connects to the path once, finding nobody where the connection is refused or the file is no socket.
+fn listener_at(path: &Path) -> Listener {
     match StandardUnixStream::connect(path) {
-        Ok(_) => false,
-        Err(failure) => {
-            failure.kind() == io::ErrorKind::ConnectionRefused
-                || !fs::metadata(path).is_ok_and(|file| file.file_type().is_socket())
+        Ok(_) => Listener::Answers,
+        Err(failure)
+            if failure.kind() == io::ErrorKind::ConnectionRefused
+                || !fs::metadata(path).is_ok_and(|file| file.file_type().is_socket()) =>
+        {
+            Listener::Nobody
         }
+        Err(_) => Listener::Unknown,
     }
 }
 
