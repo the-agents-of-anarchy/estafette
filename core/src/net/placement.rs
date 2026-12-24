@@ -10,6 +10,9 @@ use iroh::endpoint::{BindError, Builder, InvalidSocketAddr};
 
 use crate::wire::{MAX_DIRECT_ADDRS_PER_ADDR, is_link_local_v6};
 
+/// The number of the operating system's error for an address family it does not have, `EAFNOSUPPORT`.
+const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = if cfg!(target_os = "linux") { 97 } else { 47 };
+
 /// Where a node's endpoint is bound and what it announces, as its user chose it; the default leaves every port to the operating system and announces what the endpoint finds by itself.
 #[derive(Debug, Clone, Default)]
 pub struct EndpointPlacement {
@@ -120,10 +123,11 @@ impl fmt::Display for HeldPort {
     }
 }
 
-/// Why an endpoint was not bound: its chosen port is held, or iroh refused the bind for another reason.
+/// Why an endpoint was not bound: its chosen port is held, whether this machine has IPv6 could not be learned, or iroh refused the bind for another reason.
 #[derive(Debug)]
 pub enum EndpointNotBound {
     PortHeld(HeldPort),
+    Ipv6Unknown(io::Error),
     AddressRefused(InvalidSocketAddr),
     Refused(BindError),
 }
@@ -132,6 +136,12 @@ impl fmt::Display for EndpointNotBound {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PortHeld(held) => held.fmt(formatter),
+            Self::Ipv6Unknown(source) => {
+                write!(
+                    formatter,
+                    "whether this machine has IPv6 is not known: {source}"
+                )
+            }
             Self::AddressRefused(source) => source.fmt(formatter),
             Self::Refused(source) => source.fmt(formatter),
         }
@@ -139,8 +149,12 @@ impl fmt::Display for EndpointNotBound {
 }
 
 impl EndpointPlacement {
-    /// The builder told each announced address and bound to the chosen port on IPv4 and, where this machine has it, on IPv6, both of them required, or to any port when none is chosen.
-    pub(super) fn place(&self, builder: Builder) -> Result<Builder, EndpointNotBound> {
+    /// The builder told each announced address and bound to the chosen port on IPv4 and, where a probe finds IPv6 on this machine, on IPv6, both of them required, or to any port, unprobed, when none is chosen.
+    pub(super) fn place(
+        &self,
+        builder: Builder,
+        probe_ipv6: impl FnOnce() -> io::Result<()>,
+    ) -> Result<Builder, EndpointNotBound> {
         let builder = self
             .announced
             .0
@@ -149,13 +163,16 @@ impl EndpointPlacement {
         let Some(port) = self.udp_port else {
             return Ok(builder);
         };
-        let on_ipv4 = builder.bind_addr((Ipv4Addr::UNSPECIFIED, port.get()));
-        if machine_has_ipv6() {
-            on_ipv4.and_then(|builder| builder.bind_addr((Ipv6Addr::UNSPECIFIED, port.get())))
-        } else {
+        let on_ipv4 = builder
+            .bind_addr((Ipv4Addr::UNSPECIFIED, port.get()))
+            .map_err(EndpointNotBound::AddressRefused)?;
+        if has_ipv6(probe_ipv6()).map_err(EndpointNotBound::Ipv6Unknown)? {
             on_ipv4
+                .bind_addr((Ipv6Addr::UNSPECIFIED, port.get()))
+                .map_err(EndpointNotBound::AddressRefused)
+        } else {
+            Ok(on_ipv4)
         }
-        .map_err(EndpointNotBound::AddressRefused)
     }
 
     /// Why the bind iroh refused failed: the chosen port is held, or whatever iroh says.
@@ -171,7 +188,88 @@ impl EndpointPlacement {
     }
 }
 
-/// Whether this machine has IPv6, learned by binding any free port on it and releasing it at once.
-fn machine_has_ipv6() -> bool {
-    UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok()
+/// Binds any free port on IPv6 and releases it at once, which a machine without IPv6 refuses.
+pub(super) fn bind_any_ipv6_port() -> io::Result<()> {
+    UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).map(drop)
+}
+
+/// Whether the machine has IPv6, by what a probe of it answered: an error that names no missing address family or address says nothing of it, and stays an error.
+fn has_ipv6(probed: io::Result<()>) -> io::Result<bool> {
+    match probed {
+        Ok(()) => Ok(true),
+        Err(refusal)
+            if refusal.raw_os_error() == Some(ADDRESS_FAMILY_NOT_SUPPORTED)
+                || refusal.kind() == io::ErrorKind::AddrNotAvailable =>
+        {
+            Ok(false)
+        }
+        Err(refusal) => Err(refusal),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::Endpoint;
+    use iroh::endpoint::presets;
+
+    use super::*;
+    use crate::udp_port_for_one_test::udp_port_for_one_test;
+
+    /// The numbers of the operating system's errors for an address family it does not have and for an address no interface has, `EAFNOSUPPORT` and `EADDRNOTAVAIL`.
+    const IPV6_ABSENT_ERRORS: [i32; 2] = if cfg!(target_os = "linux") {
+        [97, 99]
+    } else {
+        [47, 49]
+    };
+    /// The numbers of the operating system's errors, all of macOS's and most of Linux's.
+    const ERROR_NUMBERS: std::ops::RangeInclusive<i32> = 1..=106;
+
+    fn placement_on(port: NonZeroU16) -> EndpointPlacement {
+        EndpointPlacement {
+            udp_port: Some(port),
+            ..EndpointPlacement::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn member_wishes_decision_6_a_machine_without_ipv6_binds_the_port_on_ipv4_alone() {
+        for number in IPV6_ABSENT_ERRORS {
+            let port = udp_port_for_one_test();
+
+            let endpoint = placement_on(port)
+                .place(Endpoint::builder(presets::Minimal), || {
+                    Err(io::Error::from_raw_os_error(number))
+                })
+                .unwrap()
+                .bind()
+                .await
+                .unwrap();
+
+            let on_the_port: Vec<SocketAddr> = endpoint
+                .bound_sockets()
+                .into_iter()
+                .filter(|bound| bound.port() == port.get())
+                .collect();
+            assert_eq!(
+                on_the_port,
+                [SocketAddr::from((Ipv4Addr::UNSPECIFIED, port.get()))],
+                "error {number}"
+            );
+        }
+    }
+
+    #[test]
+    fn member_wishes_decision_6_a_probe_error_that_does_not_say_ipv6_is_absent_refuses_the_bind() {
+        for number in ERROR_NUMBERS.filter(|number| !IPV6_ABSENT_ERRORS.contains(number)) {
+            let placed = placement_on(udp_port_for_one_test())
+                .place(Endpoint::builder(presets::Minimal), || {
+                    Err(io::Error::from_raw_os_error(number))
+                });
+
+            assert!(
+                matches!(&placed, Err(EndpointNotBound::Ipv6Unknown(source)) if source.raw_os_error() == Some(number)),
+                "error {number} was taken for a machine without IPv6"
+            );
+        }
+    }
 }
