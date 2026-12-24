@@ -70,6 +70,7 @@ impl Forger {
             host.relay_urls().cloned(),
             |_closing| {},
             unrecorded_connections(),
+            estafette::net::placement::EndpointPlacement::default(),
         );
         let host_id = host.id;
         endpoint.replace_address(host);

@@ -1086,7 +1086,7 @@ mod tests {
     };
     use crate::net::endpoint::DIRECT_ALPN;
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
-    use crate::net::placement::EndpointPlacement;
+    use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::seeded_draws::Draws;
     use crate::sidecar;
@@ -3286,10 +3286,10 @@ mod tests {
         machine.create_card("amy-card", "amy", AMY_SEED);
         let (record, mut recorded) = recorded_events();
         let (holders, mut held) = mpsc::unbounded_channel();
-        let placement = EndpointPlacement {
+        let placement = EndpointPlacement::OnEveryAddress(ChosenPlacement {
             udp_port: Some(udp_port_for_one_test()),
-            ..EndpointPlacement::default()
-        };
+            ..ChosenPlacement::default()
+        });
         let mut client = start_server(
             &machine,
             ServerPlan {

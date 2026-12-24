@@ -25,7 +25,8 @@ use super::gate::{
     FillGateNonce, GATE_REFUSAL_REASON, GateNonce, NetworkSecretGate, ReportGateClosing,
 };
 use super::placement::{
-    AnnouncedAddresses, EndpointNotBound, EndpointPlacement, PortsHad, bind_any_ipv6_port,
+    AnnouncedAddresses, ChosenPlacement, EndpointNotBound, EndpointPlacement, PortsHad,
+    bind_on_loopback,
 };
 use super::way_to_relays::{WayOut, WayToRelays, WebProxy};
 use crate::crypto::GateKey;
@@ -107,12 +108,7 @@ impl NodeEndpoint {
         drop(self.endpoint);
         queued_socket_closes_started().await;
         Binding {
-            ports_had: self
-                .binding
-                .placement
-                .udp_port
-                .is_none()
-                .then_some(ports_had),
+            ports_had: self.binding.placement.lets_a_rebind_keep(ports_had),
             ..self.binding
         }
     }
@@ -346,32 +342,49 @@ async fn queued_socket_closes_started() {
 }
 
 impl Binding {
-    /// Binds an endpoint on the ports the last one had, taking any port at once in place of one that is held, or where the placement says when there was none.
+    /// Binds an endpoint where the placement says, on every address keeping the ports the last one had.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
     pub(crate) async fn bind(&self) -> Result<NodeEndpoint, EndpointNotBound> {
+        let bound = match &self.placement {
+            EndpointPlacement::OnEveryAddress(chosen) => self.bind_on_every_address(chosen).await,
+            EndpointPlacement::OnLoopbackAlone => {
+                bind_on_loopback(&self.secret_key.public(), || self.unplaced_builder()).await
+            }
+        }?;
+        Ok(NodeEndpoint {
+            endpoint: BoundEndpoint::of(bound, self.placement.announced()),
+            binding: self.clone(),
+        })
+    }
+
+    /// Binds an endpoint on every address of the machine, on the ports the last one had, taking any port at once in place of one that is held, or where its user chose when there was none.
+    ///
+    /// # Errors
+    /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
+    async fn bind_on_every_address(
+        &self,
+        chosen: &ChosenPlacement,
+    ) -> Result<Endpoint, EndpointNotBound> {
         for ports in self
             .ports_had
             .into_iter()
             .flat_map(PortsHad::both_then_each_alone)
         {
-            if let Ok(endpoint) = self.bind_placed(|builder| ports.place(builder)).await {
+            if let Ok(endpoint) = chosen
+                .bind(self.unplaced_builder(), |builder| ports.place(builder))
+                .await
+            {
                 return Ok(endpoint);
             }
             queued_socket_closes_started().await;
         }
-        self.bind_placed(Ok).await
+        chosen.bind(self.unplaced_builder(), Ok).await
     }
 
-    /// Binds an endpoint with the key, gate, relay map and way to the relays, the lookup as its only address source, where the placement says and then the ports given.
-    ///
-    /// # Errors
-    /// `EndpointNotBound` when a port asked for is held or no socket can be bound.
-    async fn bind_placed(
-        &self,
-        on_ports: impl FnOnce(Builder) -> Result<Builder, EndpointNotBound>,
-    ) -> Result<NodeEndpoint, EndpointNotBound> {
+    /// The builder of an endpoint with the key, gate, relay map and way to the relays, and the lookup as its only address source, bound nowhere yet.
+    fn unplaced_builder(&self) -> Builder {
         let gate = NetworkSecretGate::new(
             self.gate_key,
             self.secret_key.public(),
@@ -379,7 +392,7 @@ impl Binding {
             Arc::clone(&self.report_gate_closing),
             self.connections.clone(),
         );
-        let builder = self.way_to_relays.taken_by(
+        self.way_to_relays.taken_by(
             Endpoint::builder(presets::Minimal)
                 .secret_key(self.secret_key.clone())
                 .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
@@ -388,15 +401,7 @@ impl Binding {
                 .address_lookup(self.address_lookup.clone())
                 .hooks(gate),
             &self.relay_map.urls::<Vec<_>>(),
-        );
-        let bound = on_ports(self.placement.place(builder, bind_any_ipv6_port)?)?
-            .bind()
-            .await
-            .map_err(|refusal| self.placement.not_bound(refusal))?;
-        Ok(NodeEndpoint {
-            endpoint: BoundEndpoint::of(bound, self.placement.announced.clone()),
-            binding: self.clone(),
-        })
+        )
     }
 }
 
@@ -1722,10 +1727,10 @@ pub(crate) mod tests {
             |nonce: &mut [u8; KEY_LEN]| *nonce = drawn_nonce(0),
             |_ignored_reason: GateFailure| {},
             crate::net::direct::tests::unrecorded_register(),
-            EndpointPlacement {
+            EndpointPlacement::OnEveryAddress(ChosenPlacement {
                 announced: AnnouncedAddresses::try_from(announced).unwrap(),
-                ..EndpointPlacement::default()
-            },
+                ..ChosenPlacement::default()
+            }),
         )
         .await
         .unwrap();

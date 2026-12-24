@@ -720,7 +720,7 @@ mod tests {
     };
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::gossip::{GossipEvent, NetworkTopic};
-    use crate::net::placement::EndpointPlacement;
+    use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::LoopEvent;
@@ -1676,10 +1676,10 @@ mod tests {
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                 .with_report(report)
                 .with_monotonic(clock.monotonic())
-                .placed(EndpointPlacement {
+                .placed(EndpointPlacement::OnEveryAddress(ChosenPlacement {
                     udp_port: Some(port),
-                    ..EndpointPlacement::default()
-                }),
+                    ..ChosenPlacement::default()
+                })),
         )
         .await;
         let old_endpoint_holding_the_port = presence_loop.endpoint.endpoint().clone();

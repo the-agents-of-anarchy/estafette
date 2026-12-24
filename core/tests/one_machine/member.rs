@@ -32,6 +32,7 @@ const IPV6_SOCKET_TYPE: &str = "IPv6";
 const LSOF_TYPE_FIELD: char = 't';
 /// What starts a line of the open files command that names a socket by its address and port.
 pub const LSOF_NAME_FIELD: char = 'n';
+const LSOF_PROTOCOL_FIELD: char = 'P';
 const PORT_SEPARATOR: char = ':';
 /// The address of this machine that its members reach one another on.
 pub const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -162,6 +163,11 @@ impl Member {
         udp_ports_of(self.process_id, IPV6_SOCKET_TYPE)
     }
 
+    /// Every internet socket this process holds now, of any protocol and family, each as its protocol and its local address and port.
+    pub fn internet_sockets(&self) -> Vec<String> {
+        internet_sockets_of(self.process_id)
+    }
+
     /// The id of the member's process, which names its inbox socket.
     pub const fn process_id(&self) -> u32 {
         self.process_id
@@ -250,6 +256,24 @@ pub fn loopback_address_of(node: &ScriptedNode) -> EndpointAddr {
 /// The ports of the IPv4 UDP sockets the process holds, as the open files command lists them.
 pub fn ipv4_udp_ports_of(process_id: u32) -> Vec<u16> {
     udp_ports_of(process_id, IPV4_SOCKET_TYPE)
+}
+
+/// Every internet socket the process holds, as its protocol, a blank and the name the open files command lists it by.
+fn internet_sockets_of(process_id: u32) -> Vec<String> {
+    let listing = Command::new(OPEN_FILES_COMMAND)
+        .args(["-nP", "-a", "-p", &process_id.to_string(), "-i", "-FPn"])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+    let mut protocol = String::new();
+    let mut sockets = Vec::new();
+    for field in String::from_utf8(listing.stdout).unwrap().lines() {
+        if let Some(listed_protocol) = field.strip_prefix(LSOF_PROTOCOL_FIELD) {
+            listed_protocol.clone_into(&mut protocol);
+        } else if let Some(name) = field.strip_prefix(LSOF_NAME_FIELD) {
+            sockets.push(format!("{protocol} {name}"));
+        }
+    }
+    sockets
 }
 
 /// The ports of the UDP sockets of that type the process holds, as the open files command lists them.

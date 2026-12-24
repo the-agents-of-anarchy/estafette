@@ -5,6 +5,7 @@ use std::time::Duration;
 use estafette::crypto::GateKey;
 use estafette::net::endpoint::DIRECT_ALPN;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, StartedRouter};
+use estafette::net::placement::EndpointPlacement;
 use estafette::stream_items::StreamExt;
 use estafette::wire::WIRE_LIMIT_BYTES;
 use iroh::address_lookup::MemoryLookup;
@@ -60,14 +61,6 @@ enum Reach {
 }
 
 impl Reach {
-    /// The id the node is reached by.
-    fn id(&self) -> EndpointId {
-        match self {
-            Self::Gated(node_endpoint) => node_endpoint.endpoint().id(),
-            Self::Ungated { endpoint, .. } => endpoint.id(),
-        }
-    }
-
     /// The address the node is reached at.
     fn addr(&self) -> EndpointAddr {
         match self {
@@ -155,12 +148,19 @@ pub struct ScriptedNode {
 }
 
 impl ScriptedNode {
-    /// Starts the node under the key on the topic, behind the gate of the gate key, accepting gossip only from the nodes it admits.
-    pub fn start(key: SecretKey, gate_key: GateKey, topic: TopicId) -> Self {
-        Self::start_gated(key, gate_key, topic, None, |_endpoint| |router| router)
+    /// Starts the node under the key on the topic, behind the gate of the gate key and at the placement, accepting gossip only from the nodes it admits.
+    pub fn start(
+        key: SecretKey,
+        gate_key: GateKey,
+        topic: TopicId,
+        placement: EndpointPlacement,
+    ) -> Self {
+        Self::start_gated(key, gate_key, topic, None, placement, |_endpoint| {
+            |router| router
+        })
     }
 
-    /// Starts the node as `start` does, homed on the relay.
+    /// Starts the node as `start` does, on every address and homed on the relay.
     #[cfg(feature = "relay")]
     pub fn start_at_relay(
         key: SecretKey,
@@ -168,9 +168,14 @@ impl ScriptedNode {
         topic: TopicId,
         relay: RelayUrl,
     ) -> Self {
-        Self::start_gated(key, gate_key, topic, Some(relay), |_endpoint| {
-            |router| router
-        })
+        Self::start_gated(
+            key,
+            gate_key,
+            topic,
+            Some(relay),
+            EndpointPlacement::default(),
+            |_endpoint| |router| router,
+        )
     }
 
     /// Starts the node as `start` does, also answering the direct protocol with the handler it builds on the node's endpoint.
@@ -178,9 +183,10 @@ impl ScriptedNode {
         key: SecretKey,
         gate_key: GateKey,
         topic: TopicId,
+        placement: EndpointPlacement,
         direct: impl FnOnce(&NodeEndpoint) -> P,
     ) -> Self {
-        Self::start_gated(key, gate_key, topic, None, |endpoint| {
+        Self::start_gated(key, gate_key, topic, None, placement, |endpoint| {
             let handler = direct(endpoint);
             move |router: RouterBuilder| router.accept(DIRECT_ALPN, handler)
         })
@@ -218,6 +224,7 @@ impl ScriptedNode {
         gate_key: GateKey,
         topic: TopicId,
         relay: Option<RelayUrl>,
+        placement: EndpointPlacement,
         extension_on: impl FnOnce(&NodeEndpoint) -> Extension,
     ) -> Self {
         let driven = DrivenRuntime::start();
@@ -229,6 +236,7 @@ impl ScriptedNode {
             relay,
             |_closing: GateFailure| {},
             unrecorded_connections(),
+            placement,
         );
         let extension = {
             let _inside_runtime = runtime.enter();
@@ -336,11 +344,6 @@ impl ScriptedNode {
             .ok()
             .flatten()
         })
-    }
-
-    /// The id the node is reached by.
-    pub fn id(&self) -> EndpointId {
-        self.reach.id()
     }
 
     /// The address the node is reached at.
