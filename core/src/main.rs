@@ -93,7 +93,7 @@ struct ProcessSetup<'effects> {
 
 /// The command line of the program.
 #[derive(Debug, Parser)]
-#[command(name = "estafette", about = PROGRAM_PURPOSE, long_about = PROGRAM_PURPOSE)]
+#[command(name = "estafette", version, about = PROGRAM_PURPOSE, long_about = PROGRAM_PURPOSE)]
 struct EstafetteArguments {
     #[command(subcommand)]
     command: Command,
