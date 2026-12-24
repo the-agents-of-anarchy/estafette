@@ -112,20 +112,29 @@ impl LocalNetwork {
 
     /// Adds by the binary's own command a configured host whose relay never answers, so a member always knows a host and may rebind.
     pub fn add_host_that_never_answers(&self) {
-        self.add_host_named(wire::WirePublicKey::from(SecretKey::generate().public()));
+        self.add_host_named(
+            wire::WirePublicKey::from(SecretKey::generate().public()),
+            SILENT_RELAY,
+        );
     }
 
     /// Adds by the binary's own command the stand-in host as a configured host whose relay never answers, so every member sends it its join.
     pub fn add_stand_in_host_to_the_configuration(&self, host: &ScriptedNode) {
-        self.add_host_named(wire::WirePublicKey::from(host.id()));
+        self.add_host_named(wire::WirePublicKey::from(host.id()), SILENT_RELAY);
     }
 
-    /// Adds by the binary's own command a configured host of that node id whose relay never answers.
-    fn add_host_named(&self, id: wire::WirePublicKey) {
+    /// Adds by the binary's own command the stand-in host as a configured host reached at the relay.
+    #[cfg(feature = "relay")]
+    pub fn add_stand_in_host_reached_at(&self, host: &ScriptedNode, relay: &str) {
+        self.add_host_named(wire::WirePublicKey::from(host.id()), relay);
+    }
+
+    /// Adds by the binary's own command a configured host of that node id and relay.
+    fn add_host_named(&self, id: wire::WirePublicKey, relay: &str) {
         let host_line = render_host_line(&HostAddr {
             v: Version::CURRENT,
             id,
-            relay: WireRelayUrl::try_from(SILENT_RELAY.to_owned()).unwrap(),
+            relay: WireRelayUrl::try_from(relay.to_owned()).unwrap(),
         })
         .unwrap();
         self.machine

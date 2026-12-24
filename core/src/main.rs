@@ -429,7 +429,7 @@ struct ProcessRecord {
     way_to_relays: Arc<WayToRelays>,
 }
 
-/// Runs the named command that starts an endpoint, traced unless `--no-debug`, and says how the process ends, a usage error before anything is written when the environment names a web proxy by no address of one.
+/// Runs the named command that starts an endpoint, traced unless `--no-debug`, and says how the process ends, a usage error before anything is written when the environment names a web proxy by an address that cannot be read.
 fn run_traced<StandardError: Write + Send + 'static>(
     command_name: &'static str,
     tracing: Tracing,
@@ -468,6 +468,9 @@ fn run_traced<StandardError: Write + Send + 'static>(
         }
         .into(),
     );
+    for variable in process.way_to_relays.passed_over() {
+        (process.record)(ProcessEvent::ProxyPassedOver { variable }.into());
+    }
     let outcome = outcome_of_command(
         environment,
         cards_directory_override,

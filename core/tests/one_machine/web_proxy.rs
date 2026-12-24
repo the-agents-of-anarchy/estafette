@@ -93,7 +93,12 @@ impl WebProxy {
 
     /// The proxy's address as an environment names it, its user name and password in it.
     pub fn url_with_password(&self) -> String {
-        format!("http://{PROXY_USER}:{PROXY_PASSWORD}@{}", self.address)
+        format!("http://{}", self.address_with_password())
+    }
+
+    /// The proxy's address with its user name and password in it and no scheme.
+    pub fn address_with_password(&self) -> String {
+        format!("{PROXY_USER}:{PROXY_PASSWORD}@{}", self.address)
     }
 
     /// The proxy's address as an environment names it, with no user name and no password.
@@ -105,6 +110,50 @@ impl WebProxy {
     pub fn tunnels(&self) -> Vec<String> {
         self.tunnels.lock().unwrap().clone()
     }
+}
+
+/// A web server on this machine that holds a certificate and passes what it reads to one plain HTTP server, as the reverse proxy of a host does.
+pub struct TlsFront {
+    pub port: u16,
+    _runtime: DrivenRuntime,
+}
+
+impl TlsFront {
+    /// Starts the front before the plain HTTP server, under the authority's certificate.
+    pub fn started_before(server: SocketAddr, authority: &ProxyAuthority) -> Self {
+        let runtime = DrivenRuntime::start();
+        let listener = runtime
+            .handle()
+            .block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acceptor = authority.acceptor.clone();
+        runtime.handle().spawn(async move {
+            while let Ok((client, _from)) = listener.accept().await {
+                tokio::spawn(pass_opened(
+                    BufReader::new(client),
+                    server,
+                    acceptor.clone(),
+                ));
+            }
+        });
+        Self {
+            port,
+            _runtime: runtime,
+        }
+    }
+}
+
+/// Opens the client's TLS and passes every byte between the client and the server until either ends.
+async fn pass_opened(
+    client: BufReader<TcpStream>,
+    server: SocketAddr,
+    acceptor: TlsAcceptor,
+) -> std::io::Result<()> {
+    let mut opened = acceptor.accept(client).await?;
+    let mut passed_to = TcpStream::connect(server).await?;
+    tokio::io::copy_bidirectional(&mut opened, &mut passed_to).await?;
+    Ok(())
 }
 
 /// Reads one request, opens the tunnel it asks for when it gives the password, and passes every byte between the client and the server until either ends.
@@ -137,9 +186,7 @@ async fn serve(
     {
         tunnels.lock().unwrap().push(target.to_owned());
         client.write_all(TUNNEL_OPENED.as_bytes()).await?;
-        let mut opened = acceptor.accept(client).await?;
-        let mut passed_to = TcpStream::connect(server).await?;
-        tokio::io::copy_bidirectional(&mut opened, &mut passed_to).await?;
+        pass_opened(client, server, acceptor).await?;
     }
     Ok(())
 }

@@ -28,6 +28,7 @@ const LINE_FIELD: &str = "line";
 const CARD_FIELD: &str = "card";
 const SIGNAL_FIELD: &str = "signal";
 const WAIT_FIELD: &str = "wait_ms";
+const VARIABLE_FIELD: &str = "variable";
 
 /// How the process ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,7 @@ super::event_names! {
         TraceNotCut => "process.trace_not_cut",
         TraceLossUnreported => "process.trace_loss_unreported",
         Started => "process.started",
+        ProxyPassedOver => "process.proxy_passed_over",
         Exited => "process.exited",
         Panicked => "process.panicked",
         Claimed => "process.claimed",
@@ -118,6 +120,8 @@ pub enum ProcessEvent {
     },
     /// The process started the command of that name, which starts an endpoint.
     Started { command: &'static str },
+    /// The environment variable names a proxy that is no web proxy, so the way to the relays is chosen without it.
+    ProxyPassedOver { variable: &'static str },
     /// The process ends with the exit status.
     Exited { status: ExitStatus },
     /// A thread panicked at the source location, its message left out.
@@ -265,6 +269,7 @@ impl AreaEvent for ProcessEvent {
             Self::TraceNotCut { .. } => ProcessEventName::TraceNotCut,
             Self::TraceLossUnreported { .. } => ProcessEventName::TraceLossUnreported,
             Self::Started { .. } => ProcessEventName::Started,
+            Self::ProxyPassedOver { .. } => ProcessEventName::ProxyPassedOver,
             Self::Exited { .. } => ProcessEventName::Exited,
             Self::Panicked(_) => ProcessEventName::Panicked,
             Self::Claimed(_) => ProcessEventName::Claimed,
@@ -312,6 +317,9 @@ impl AreaEvent for ProcessEvent {
                 } else {
                     KEEPING_AN_UNRECORDED_SETUP_LINE
                 }
+            )),
+            Self::ProxyPassedOver { variable } => Some(format!(
+                "the environment variable {variable} is passed over: the proxy it names is not of the kind http://"
             )),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
@@ -365,6 +373,7 @@ impl AreaEvent for ProcessEvent {
                 (VERSION_FIELD, Value::from(env!("CARGO_PKG_VERSION"))),
                 (COMMAND_FIELD, Value::from(*command)),
             ],
+            Self::ProxyPassedOver { variable } => vec![(VARIABLE_FIELD, Value::from(*variable))],
             Self::Exited { status } => vec![(STATUS_FIELD, Value::from(u8::from(*status)))],
             Self::Panicked(location) => vec![
                 (FILE_FIELD, Value::from(location.file.as_str())),

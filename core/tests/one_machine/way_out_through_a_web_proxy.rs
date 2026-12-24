@@ -17,12 +17,16 @@ use crate::message_body::BODY;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::{Card, KeptFilesPolicy};
 use crate::scripted_node::ScriptedNode;
-use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, WebProxy, password_as_sent};
+use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, TlsFront, WebProxy, password_as_sent};
 
 /// The name of the stand-in host's relay, which no resolver answers, so that a member reaches it through the web proxy alone.
 const RELAY_NAME: &str = "relay.estafette.invalid";
 /// The variable that names the web proxy for HTTPS.
 const HTTPS_PROXY: &str = "HTTPS_PROXY";
+/// The variable that names the proxy for every scheme.
+const ALL_PROXY: &str = "ALL_PROXY";
+/// The name of this machine that a relay on it is reached at with no proxy between.
+const THIS_MACHINE: &str = "localhost";
 /// The variable that names the hosts reached without the web proxy.
 const NO_PROXY: &str = "NO_PROXY";
 /// The URL of the stand-in host's relay as the network's configuration names it.
@@ -72,22 +76,52 @@ impl RunningRelay {
     }
 }
 
-/// A network whose one host is reached at its relay alone, and that relay through a web proxy alone, by its name.
+/// The address of a proxy that speaks SOCKS and not HTTP, as programs for private networks set it, with a password.
+fn socks_proxy_address() -> OsString {
+    format!("socks5://session:{PROXY_PASSWORD}@127.0.0.1:1080").into()
+}
+
+/// What standard error says of a variable that names a proxy that speaks no HTTP.
+fn passed_over_line(variable: &str) -> String {
+    format!(
+        "the environment variable {variable} is passed over: the proxy it names is not of the kind http://"
+    )
+}
+
+/// A network whose one host is reached at its relay alone, and that relay through a web proxy by its name, or past every proxy.
 struct NetworkBehindAWebProxy {
     host: ScriptedNode,
     network: LocalNetwork,
     proxy: WebProxy,
+    _front: TlsFront,
     relay: RunningRelay,
 }
 
 impl NetworkBehindAWebProxy {
     /// Starts the relay, the host, the web proxy, and a machine whose environment trusts the proxy's authority and names no proxy yet.
     fn start(test_tag: &str) -> Self {
+        Self::with_its_relay_named(test_tag, RELAY_NAME, |_front| RELAY_URL.to_owned())
+    }
+
+    /// Starts the same network with its relay reached at a port of this machine, past every proxy.
+    fn start_reached_directly(test_tag: &str) -> Self {
+        Self::with_its_relay_named(test_tag, THIS_MACHINE, |front| {
+            format!("https://{THIS_MACHINE}:{}/", front.port)
+        })
+    }
+
+    /// Starts the network with the relay under the name and at the URL the closure gives of the front before it.
+    fn with_its_relay_named(
+        test_tag: &str,
+        relay_name: &str,
+        relay_url: impl FnOnce(&TlsFront) -> String,
+    ) -> Self {
         let relay = RunningRelay::start();
         let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
         let host = network.stand_in_host_at_relay(relay.url_beside_it());
-        network.add_stand_in_host_to_the_configuration(&host);
-        let authority = ProxyAuthority::certifying(RELAY_NAME);
+        let authority = ProxyAuthority::certifying(relay_name);
+        let front = TlsFront::started_before(relay.address, &authority);
+        network.add_stand_in_host_reached_at(&host, &relay_url(&front));
         let proxy = WebProxy::started_before(relay.address, &authority);
         let authorities = network.machine().root.join("authorities.pem");
         fs::write(&authorities, &authority.pem).unwrap();
@@ -96,6 +130,7 @@ impl NetworkBehindAWebProxy {
             host,
             network,
             proxy,
+            _front: front,
             relay,
         }
     }
@@ -202,6 +237,75 @@ fn assert_holds_no_password(written: &[u8], origin: &str) {
 }
 
 #[test]
+fn session_from_what_it_is_handed_decision_8_members_whose_environment_names_a_socks_proxy_alone_meet_past_it_and_each_says_once_that_it_passed_it_over()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp11");
+    network
+        .network
+        .set_variable(ALL_PROXY, socks_proxy_address());
+
+    let (mut amy, mut bob) = network.amy_and_bob_met();
+    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+
+    assert!(call_succeeded(&sent), "{sent}");
+    assert_eq!(bob.inbox_bodies(), [BODY]);
+    let said: Vec<usize> = network
+        .network
+        .machine()
+        .run_records()
+        .unwrap()
+        .iter()
+        .map(|run_record| {
+            let said = fs::read_to_string(run_record).unwrap();
+            said.lines()
+                .filter(|line| *line == passed_over_line(ALL_PROXY))
+                .count()
+        })
+        .collect();
+    assert_eq!(said, [1, 1]);
+    network.assert_no_file_holds_the_password();
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_web_proxy_named_without_its_scheme_behind_two_variables_passed_over_is_used_and_no_output_holds_a_value()
+ {
+    let network = NetworkBehindAWebProxy::start("wp12");
+    let machine = &network.network;
+    machine.set_variable(HTTPS_PROXY, socks_proxy_address());
+    machine.set_variable(
+        "https_proxy",
+        format!("https://session:{PROXY_PASSWORD}@127.0.0.1:3129").into(),
+    );
+    machine.set_variable(ALL_PROXY, network.proxy.address_with_password().into());
+
+    let diagnosed = network.diagnosed();
+
+    let report = String::from_utf8(diagnosed.stdout).unwrap();
+    assert!(
+        report.contains(&format!(
+            "relays\tpass\trelays answering: 1, reached through the web proxy {} that ALL_PROXY names\n",
+            network.proxy.url()
+        )),
+        "{report}"
+    );
+    let said = String::from_utf8(diagnosed.stderr).unwrap();
+    let passed_over: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("passed over"))
+        .collect();
+    assert_eq!(
+        passed_over,
+        [
+            passed_over_line(HTTPS_PROXY),
+            passed_over_line("https_proxy")
+        ]
+    );
+    assert_holds_no_password(report.as_bytes(), "the doctor's standard output");
+    assert_holds_no_password(said.as_bytes(), "the doctor's standard error");
+    network.assert_no_file_holds_the_password();
+}
+
+#[test]
 fn session_from_what_it_is_handed_decision_11_a_member_with_a_proxy_named_still_takes_a_direct_path_where_udp_passes()
  {
     let network = NetworkBehindAWebProxy::start("wp2").with_the_proxy_named();
@@ -235,12 +339,12 @@ fn session_from_what_it_is_handed_decision_8_a_proxys_password_stands_in_no_outp
 }
 
 #[test]
-fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_no_http_address_is_a_usage_error_of_every_command_that_starts_an_endpoint_and_writes_nothing()
+fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_an_http_address_that_cannot_be_read_is_a_usage_error_of_every_command_that_starts_an_endpoint_and_writes_nothing()
  {
     let network = LocalNetwork::create("wp4", &KeptFilesPolicy::from_environment());
     network.set_variable(
         HTTPS_PROXY,
-        OsString::from(format!("socks5://session:{PROXY_PASSWORD}@127.0.0.1:1080")),
+        format!("http://session:{PROXY_PASSWORD}@127.0.0.1:port").into(),
     );
     let files_before = network.base_directory_files();
     let commands: [&[&str]; 6] = [
@@ -271,7 +375,7 @@ fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_no_http_address_is
         );
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "the environment variable HTTPS_PROXY must be the address of a web proxy, such as http://proxy.example.com:3128, and is something else, not shown here since it may hold a password\n",
+            "the environment variable HTTPS_PROXY names a web proxy by an address that cannot be read, not shown here since it may hold a password; such an address reads http://proxy.example.com:3128\n",
             "{command:?}"
         );
     }
@@ -282,7 +386,7 @@ fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_no_http_address_is
 fn session_from_what_it_is_handed_decision_8_a_command_that_starts_no_endpoint_runs_whatever_the_proxy_variable_holds()
  {
     let network = LocalNetwork::create("wp5", &KeptFilesPolicy::from_environment());
-    network.set_variable(HTTPS_PROXY, "socks5://127.0.0.1:1080".into());
+    network.set_variable(HTTPS_PROXY, "http://127.0.0.1:port".into());
 
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
 
