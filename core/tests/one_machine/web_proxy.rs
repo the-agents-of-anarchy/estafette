@@ -96,6 +96,11 @@ impl WebProxy {
         format!("http://{PROXY_USER}:{PROXY_PASSWORD}@{}", self.address)
     }
 
+    /// The proxy's address as an environment names it, with no user name and no password.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
     /// The server each tunnel opened so far was asked to, by host and port, in order.
     pub fn tunnels(&self) -> Vec<String> {
         self.tunnels.lock().unwrap().clone()

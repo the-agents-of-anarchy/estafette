@@ -58,7 +58,6 @@ use estafette::trace::{
 use estafette::wire::Nonce;
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
-use iroh_relay::tls::CaTlsConfig;
 use rustls_native_certs::load_native_certs;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -1039,7 +1038,7 @@ fn run_doctor_command(
         operator_effects: _,
     } = observer_runtime(directories, process, doctor::INTERRUPTION)?;
     let check_relay = relay_check_as_a_member(
-        &CaTlsConfig::default(),
+        process.way_to_relays.authorities(),
         DnsResolver::new(),
         SecretKey::generate,
     )
@@ -1050,6 +1049,7 @@ fn run_doctor_command(
             &directories,
             &filesystem,
             effects,
+            &process.way_to_relays,
             check_relay,
             result,
         ))

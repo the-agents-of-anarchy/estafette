@@ -23,6 +23,10 @@ use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, WebProxy, password_as_sen
 const RELAY_NAME: &str = "relay.estafette.invalid";
 /// The variable that names the web proxy for HTTPS.
 const HTTPS_PROXY: &str = "HTTPS_PROXY";
+/// The variable that names the hosts reached without the web proxy.
+const NO_PROXY: &str = "NO_PROXY";
+/// The URL of the stand-in host's relay as the network's configuration names it.
+const RELAY_URL: &str = "https://relay.estafette.invalid/";
 /// The host and port a tunnel to the relay is asked to.
 const RELAY_TARGET: &str = "relay.estafette.invalid:443";
 /// The event a member records for each path it selects (spec/observability.md decision 9).
@@ -111,6 +115,17 @@ impl NetworkBehindAWebProxy {
             .args(["doctor", NETWORK])
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap()
+    }
+
+    /// The relays line of a doctor run on the machine.
+    #[track_caller]
+    fn relays_line(&self) -> String {
+        let report = String::from_utf8(self.diagnosed().stdout).unwrap();
+        report
+            .lines()
+            .find(|line| line.starts_with("relays\t"))
+            .unwrap_or_else(|| panic!("no relays line: {report}"))
+            .to_owned()
     }
 
     /// Requires no file under the machine's scratch root to hold the proxy's password, as it is or as it is sent.
@@ -288,4 +303,80 @@ fn session_from_what_it_is_handed_decision_8_the_rebinds_relay_probe_finds_a_rel
     assert!(call_succeeded(&claim), "{claim}");
     let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
     assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_10_the_doctor_passes_a_relay_the_proxy_reaches_and_names_the_proxy_without_its_password()
+ {
+    let network = NetworkBehindAWebProxy::start("wp7").with_the_proxy_named();
+
+    assert_eq!(
+        network.relays_line(),
+        format!(
+            "relays\tpass\trelays answering: 1, reached through the web proxy {} that HTTPS_PROXY names",
+            network.proxy.url()
+        )
+    );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_10_the_doctor_fails_a_relay_behind_a_proxy_whose_authority_nothing_names_as_the_member_is_refused_there()
+ {
+    let network = NetworkBehindAWebProxy::start("wp8").with_the_proxy_named();
+    let missing = network.network.machine().root.join("missing.pem");
+    network
+        .network
+        .set_variable(SSL_CERT_FILE, missing.clone().into_os_string());
+
+    let line = network.relays_line();
+
+    assert!(
+        line.starts_with(&format!(
+            "relays\tfail\t{RELAY_URL} presents a certificate that is not valid for its name: "
+        )),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "; tried through the web proxy {} that HTTPS_PROXY names; certificate authorities not read: ",
+            network.proxy.url()
+        )),
+        "{line}"
+    );
+    assert!(line.contains(&missing.display().to_string()), "{line}");
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_10_the_doctor_fails_a_relay_behind_a_proxy_that_refuses_the_tunnel()
+ {
+    let network = NetworkBehindAWebProxy::start("wp9");
+    network
+        .network
+        .set_variable(HTTPS_PROXY, network.proxy.url().into());
+
+    assert_eq!(
+        network.relays_line(),
+        format!(
+            "relays\tfail\t{RELAY_URL} does not answer: Failed proxy connection: 407 Proxy Authentication Required; tried through the web proxy {} that HTTPS_PROXY names",
+            network.proxy.url()
+        )
+    );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decisions_8_and_10_a_relay_no_proxy_names_is_reached_past_the_proxy()
+ {
+    let network = NetworkBehindAWebProxy::start("wp10").with_the_proxy_named();
+    network
+        .network
+        .set_variable(NO_PROXY, "localhost,.estafette.invalid".into());
+
+    let line = network.relays_line();
+
+    assert!(
+        line.starts_with(&format!("relays\tfail\t{RELAY_URL} does not answer: ")),
+        "{line}"
+    );
+    assert!(line.ends_with("; tried directly"), "{line}");
+    assert_eq!(network.proxy.tunnels(), Vec::<String>::new());
 }
