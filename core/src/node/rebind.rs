@@ -288,7 +288,7 @@ impl PresenceLoop {
             &binding,
             &*self.monotonic,
             &*self.report,
-            self.snapshot_due,
+            &mut self.snapshot_due,
         )
         .await;
         self.endpoint = match bound {
@@ -467,12 +467,12 @@ impl PresenceLoop {
     }
 }
 
-/// Binds the endpoint, trying again every port retry interval for as long as the port chosen for it is held, recording the wait once and a snapshot of no counters whenever one falls due.
+/// Binds the endpoint, trying again every port retry interval for as long as the port chosen for it is held, recording the wait once, and a snapshot of no counters whenever one falls due on the member's own schedule.
 async fn bound_once_its_port_is_free(
     binding: &Binding,
     monotonic: &dyn MonotonicTime,
     report: &(dyn Fn(Event) + Send + Sync),
-    mut snapshot_due: Instant,
+    snapshot_due: &mut Instant,
 ) -> Result<NodeEndpoint, EndpointNotBound> {
     let mut wait_recorded = false;
     loop {
@@ -492,12 +492,12 @@ async fn bound_once_its_port_is_free(
         }
         paused_for(monotonic, PORT_RETRY_INTERVAL).await;
         let now = monotonic.now();
-        if now >= snapshot_due {
+        if now >= *snapshot_due {
             report(
                 StateEvent::Counters(CounterSnapshot::without_endpoint(SnapshotMoment::Interval))
                     .into(),
             );
-            snapshot_due = snapshot_due_after(now);
+            *snapshot_due = snapshot_due_after(now);
         }
     }
 }
@@ -1484,10 +1484,11 @@ mod tests {
             .await;
     }
 
-    /// What became of a rebind on a chosen port that the test held for some tries: the port, the loop on its fresh endpoint and every event recorded.
+    /// What became of a rebind on a chosen port that the test held for some tries: the port, the loop on its fresh endpoint, when it was bound and every event recorded.
     struct ReboundOnItsPort {
         port: std::num::NonZeroU16,
         presence_loop: Box<PresenceLoop>,
+        bound_at: Instant,
         kept: Vec<KeptEvent>,
     }
 
@@ -1527,6 +1528,7 @@ mod tests {
         ReboundOnItsPort {
             port,
             presence_loop,
+            bound_at: clock.now(),
             kept,
         }
     }
@@ -1570,6 +1572,10 @@ mod tests {
 
         let rebound = rebound_once_its_port_was_held_for(&scratch, TRIES_IN_A_MINUTE).await;
 
+        assert!(
+            rebound.presence_loop.snapshot_due > rebound.bound_at,
+            "the member owes a second snapshot as soon as it is bound"
+        );
         let interval_snapshots: Vec<EventFields> = rebound
             .kept
             .into_iter()
