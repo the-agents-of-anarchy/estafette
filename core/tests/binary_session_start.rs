@@ -538,4 +538,18 @@ mod a_session_that_names_no_network {
             "{refused}"
         );
     }
+
+    #[test]
+    fn makes_with_the_tool_a_card_whose_key_no_other_machine_has_decision_10() {
+        let public_keys = ["first-key", "second-key"].map(|tag| {
+            let home = Home::empty(tag);
+            let mut session = home.start_session("session", &[]);
+            session.shake_hands();
+            let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+            made["result"]["public_key"].as_str().unwrap().to_owned()
+        });
+
+        let [first, second] = public_keys;
+        assert_ne!(first, second);
+    }
 }
