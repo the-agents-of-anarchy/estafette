@@ -384,4 +384,106 @@ mod a_session_that_names_no_network {
         );
         home.assert_owner_key_belongs_to(LOCAL);
     }
+    #[test]
+    fn makes_a_card_with_the_tool_before_init_as_the_command_does_and_claims_nothing_decision_10() {
+        let home = Home::empty("create-card");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+
+        let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
+        let public_key = made["result"]["public_key"].as_str().unwrap_or_default();
+        assert_eq!(
+            made,
+            json!({
+                "ok": true,
+                "you": {"card": null, "handle": null, "status": "unclaimed"},
+                "result": {"handle": "ana", "public_key": public_key}
+            })
+        );
+        assert_eq!(listed, format!("mine\tana\t{public_key}\n"));
+        assert_eq!(
+            session.call("list_cards", &json!({}))["result"],
+            json!({"cards": [{"name": "mine", "handle": "ana", "held": false}]})
+        );
+    }
+    /// The one line the command that failed wrote to standard error first, with no line end.
+    fn first_line_told(refused: &Output) -> String {
+        assert!(!refused.status.success(), "{refused:?}");
+        String::from_utf8_lossy(&refused.stderr)
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn is_refused_a_card_by_the_tool_in_the_words_of_the_command_decision_10() {
+        let home = Home::empty("refused-card");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let first = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        assert_eq!(first["ok"], json!(true), "{first}");
+
+        let again = session.call("create_card", &json!({"card": "mine", "handle": "bob"}));
+
+        assert_eq!(
+            again["error"],
+            json!({
+                "code": "card_not_created",
+                "message": first_line_told(&home.run(&["create-card", LOCAL, "mine", "bob"]))
+            })
+        );
+        assert_eq!(
+            session.call("list_cards", &json!({}))["result"],
+            json!({"cards": [{"name": "mine", "handle": "ana", "held": false}]})
+        );
+    }
+
+    #[test]
+    fn is_refused_by_the_tool_a_name_or_handle_outside_the_grammar_in_the_words_of_the_command_decision_10()
+     {
+        let home = Home::empty("refused-name");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        for (card, handle) in [
+            ("Mine", "ana"),
+            ("../up", "ana"),
+            ("mine", "Ana"),
+            ("mine", ""),
+        ] {
+            let refused = session.call("create_card", &json!({"card": card, "handle": handle}));
+
+            let told = first_line_told(&home.run(&["create-card", LOCAL, card, handle]))
+                .replace("error: ", "")
+                .replace("<CARD>", "card")
+                .replace("<HANDLE>", "handle");
+            assert_eq!(
+                refused["error"],
+                json!({"code": "bad_request", "message": told})
+            );
+        }
+        assert_eq!(session.listed_cards(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn is_refused_a_card_by_the_tool_in_the_words_of_the_command_when_its_directory_cannot_be_made_decision_10()
+     {
+        let home = Home::empty("blocked-card");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let cards = home.root.join(".local/share/estafette/cards");
+        fs::write(&cards, "a file where the cards directory belongs").unwrap();
+
+        let refused = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+
+        let told = first_line_told(&home.run(&["create-card", LOCAL, "mine", "ana"]));
+        assert!(told.starts_with("cannot create "), "{told}");
+        assert_eq!(
+            refused["error"],
+            json!({"code": "card_not_created", "message": told})
+        );
+    }
 }

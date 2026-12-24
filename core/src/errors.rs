@@ -1,4 +1,4 @@
-use crate::handle::{Handle, LocalHandle};
+use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
@@ -52,19 +52,36 @@ pub enum Envelope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
     NotClaimed,
-    CardNotFound { network: Handle },
+    CardNotFound {
+        network: Handle,
+    },
     CardHeld,
     CardInvalid,
+    CardNotCreated {
+        reason: String,
+    },
     SidecarInvalid,
     UnknownHandle,
-    AmbiguousHandle { candidates: Vec<String> },
+    AmbiguousHandle {
+        candidates: Vec<String>,
+    },
     Unreachable,
-    NetworkUnopened { network: Handle },
-    OwnPortHeld { network: Handle, held: HeldPort },
+    NetworkUnopened {
+        network: Handle,
+    },
+    OwnPortHeld {
+        network: Handle,
+        held: HeldPort,
+    },
     Timeout,
     Refused,
     TooLarge,
     BadRequest,
+    ArgumentNotAHandle {
+        argument: &'static str,
+        value: String,
+        rule: HandleError,
+    },
 }
 
 impl fmt::Display for ErrorCode {
@@ -99,6 +116,7 @@ impl ErrorCode {
             Self::CardNotFound { .. } => "card_not_found",
             Self::CardHeld => "card_held",
             Self::CardInvalid => "card_invalid",
+            Self::CardNotCreated { .. } => "card_not_created",
             Self::SidecarInvalid => "sidecar_invalid",
             Self::UnknownHandle => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
@@ -108,7 +126,7 @@ impl ErrorCode {
             Self::Timeout => "timeout",
             Self::Refused => "refused",
             Self::TooLarge => "too_large",
-            Self::BadRequest => "bad_request",
+            Self::BadRequest | Self::ArgumentNotAHandle { .. } => "bad_request",
         }
     }
 
@@ -124,6 +142,7 @@ impl ErrorCode {
                 "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it.",
             ),
             Self::CardInvalid => Cow::Borrowed("The card file did not pass validation."),
+            Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
             Self::SidecarInvalid => Cow::Borrowed(
                 "The sidecar is absent, unreadable, has wrong permissions, or does not match the card.",
             ),
@@ -157,6 +176,11 @@ impl ErrorCode {
                 }
                 .message()
             )),
+            Self::ArgumentNotAHandle {
+                argument,
+                value,
+                rule,
+            } => Cow::Owned(format!("invalid value '{value}' for '{argument}': {rule}")),
         }
     }
 }
@@ -342,6 +366,13 @@ mod tests {
                 "The card file did not pass validation.",
             ),
             (
+                ErrorCode::CardNotCreated {
+                    reason: "the reason alone".to_owned(),
+                },
+                "card_not_created",
+                "the reason alone",
+            ),
+            (
                 ErrorCode::SidecarInvalid,
                 "sidecar_invalid",
                 "The sidecar is absent, unreadable, has wrong permissions, or does not match the card.",
@@ -389,6 +420,15 @@ mod tests {
                 ErrorCode::BadRequest,
                 "bad_request",
                 "The input did not match the tool schema.",
+            ),
+            (
+                ErrorCode::ArgumentNotAHandle {
+                    argument: "card",
+                    value: "Ana".to_owned(),
+                    rule: HandleError::NotAHandle,
+                },
+                "bad_request",
+                "invalid value 'Ana' for 'card': handle must match ^[a-z][a-z0-9-]*$, at most 32 characters",
             ),
         ];
         for (error, code, message) in expected {

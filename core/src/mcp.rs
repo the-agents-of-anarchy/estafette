@@ -1,4 +1,4 @@
-//! The MCP server of spec 3.10: six static tools over standard input and output, each answered with the envelope that names the caller.
+//! The MCP server of spec 3.10: seven static tools over standard input and output, each answered with the envelope that names the caller.
 
 use std::fmt;
 use std::future::Future;
@@ -20,11 +20,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::card::Card;
-use crate::cli::cards::CardRegistryReader;
+use crate::cli::cards::{CardRegistryReader, NewCard, SeedSource, create_card_with_fresh_key};
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{CARD_EXTENSION, Directories};
+use crate::dirs::{CARD_EXTENSION, Directories, DirectoryFilesystem};
 use crate::errors::{Envelope, ErrorCode, You, create_card_command};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -32,6 +32,7 @@ use crate::event::{
 };
 use crate::handle::{AnnouncedHandle, Handle, MAX_LOCAL_LENGTH};
 use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
+use crate::keys::render_public_key;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
@@ -69,6 +70,8 @@ const SCHEMA_ARRAY_TYPE: &str = "array";
 const SCHEMA_INTEGER_TYPE: &str = "integer";
 /// The argument naming the card, spec 3.10.
 const CARD_ARGUMENT: &str = "card";
+/// The argument naming the handle a new card carries, spec/network-on-one-machine.md decision 10.
+const HANDLE_ARGUMENT: &str = "handle";
 /// The argument carrying the member's description, spec 3.10.
 const DESCRIPTION_ARGUMENT: &str = "description";
 /// The argument naming the receiving handles, spec 3.10.
@@ -100,6 +103,10 @@ pub struct ServerEffects {
     pub registry: Arc<dyn CardRegistryReader + Send + Sync>,
     /// Whether a sidecar's lock is taken, learned by trying it and releasing it at once.
     pub is_card_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+    /// Makes the directory a new card is written in.
+    pub card_directories: Arc<dyn DirectoryFilesystem + Send + Sync>,
+    /// Fills the seed of a new card's key from a secure random source.
+    pub fill_card_seed: SeedSource,
 }
 
 /// Why the card registry of the network could not be read.
@@ -120,7 +127,7 @@ impl fmt::Display for RegistryFailure {
     }
 }
 
-/// Serves the six tools over the standard streams until the end of standard input or a signal, then says how the process is to end.
+/// Serves the seven tools over the standard streams until the end of standard input or a signal, then says how the process is to end.
 pub async fn serve(
     standard_input: impl AsyncRead + Unpin + Send + 'static,
     standard_output: impl AsyncWrite + Unpin + Send + 'static,
@@ -197,7 +204,7 @@ async fn answer_until_closed(
     }
 }
 
-/// The handler of the six tools for the one session of this process.
+/// The handler of the seven tools for the one session of this process.
 struct Server {
     session: Arc<Session>,
     init_gate: tokio::sync::Mutex<()>,
@@ -238,7 +245,31 @@ impl Server {
             ToolName::Send => self.send(input_of(arguments)?).await,
             ToolName::Broadcast => self.broadcast(input_of(arguments)?).await,
             ToolName::Inbox => self.inbox(input_of::<InboxInput>(arguments)?.since),
+            ToolName::CreateCard => self.create_card(&input_of(arguments)?),
         }
+    }
+
+    /// Makes a card with a fresh key in the served network's registry, claiming nothing.
+    fn create_card(&self, input: &CreateCardInput) -> Result<ToolResult, ErrorCode> {
+        let card = handle_argument(CARD_ARGUMENT, &input.card)?;
+        let handle = handle_argument(HANDLE_ARGUMENT, &input.handle)?;
+        let public_key = create_card_with_fresh_key(
+            &self.served.directories,
+            self.effects.card_directories.as_ref(),
+            &self.served.network,
+            NewCard {
+                file_name: &card,
+                handle: &handle,
+            },
+            |seed| (self.effects.fill_card_seed)(seed),
+        )
+        .map_err(|refusal| ErrorCode::CardNotCreated {
+            reason: refusal.to_string(),
+        })?;
+        Ok(ToolResult::CreatedCard {
+            handle: handle.as_str().to_owned(),
+            public_key: render_public_key(&public_key),
+        })
     }
 
     /// Sends the body to the one member the input names, by the send algorithm of spec 3.10.
@@ -599,6 +630,15 @@ fn card_name(card: &str, network: &Handle) -> Result<Handle, ErrorCode> {
         })
 }
 
+/// The argument's value as a handle, refused in the words of the command line when it is none.
+fn handle_argument(argument: &'static str, value: &str) -> Result<Handle, ErrorCode> {
+    value.parse().map_err(|rule| ErrorCode::ArgumentNotAHandle {
+        argument,
+        value: value.to_owned(),
+        rule,
+    })
+}
+
 /// The card's public mapping as the bytes Presence carries, with the description under `public.description`, `bad_request` past the cap.
 fn public_with_description(card: Card, description: Option<&str>) -> Result<Vec<u8>, ErrorCode> {
     match description {
@@ -631,6 +671,14 @@ struct NoInput {}
 struct InitInput {
     card: String,
     description: Option<String>,
+}
+
+/// The arguments of `create_card`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateCardInput {
+    card: String,
+    handle: String,
 }
 
 /// The arguments of `send`.
@@ -708,6 +756,10 @@ enum ToolResult {
     Inbox {
         messages: Vec<InboxFrame>,
         last_seq: u64,
+    },
+    CreatedCard {
+        handle: String,
+        public_key: String,
     },
 }
 
@@ -860,7 +912,7 @@ fn present_peers(
 /// Declares the tool enum and the list of every tool from one list of tool names.
 macro_rules! declared_tools {
     ($($tool:ident),+ $(,)?) => {
-        /// The six tools of spec 3.10 (D28), the same before and after init.
+        /// The six tools of spec 3.10 (D28) and `create_card` of spec/network-on-one-machine.md decision 10, the same before and after init.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum ToolName {
             $($tool),+
@@ -873,7 +925,7 @@ macro_rules! declared_tools {
     };
 }
 
-declared_tools!(ListCards, Init, Peers, Send, Broadcast, Inbox);
+declared_tools!(ListCards, Init, Peers, Send, Broadcast, Inbox, CreateCard);
 
 impl ToolName {
     /// The tool a client calls by this name, if any.
@@ -890,6 +942,7 @@ impl ToolName {
             Self::Send => "send",
             Self::Broadcast => "broadcast",
             Self::Inbox => "inbox",
+            Self::CreateCard => "create_card",
         }
     }
 
@@ -914,6 +967,9 @@ impl ToolName {
             Self::Inbox => {
                 "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones."
             }
+            Self::CreateCard => {
+                "Create an identity card on this machine, with the handle others will see. Then call init with it."
+            }
         }
     }
 
@@ -931,6 +987,10 @@ impl ToolName {
             Self::Init => object_schema(
                 vec![(CARD_ARGUMENT, text()), (DESCRIPTION_ARGUMENT, text())],
                 &[CARD_ARGUMENT],
+            ),
+            Self::CreateCard => object_schema(
+                vec![(CARD_ARGUMENT, text()), (HANDLE_ARGUMENT, text())],
+                &[CARD_ARGUMENT, HANDLE_ARGUMENT],
             ),
             Self::Send => object_schema(
                 vec![(TO_ARGUMENT, recipient()), (BODY_ARGUMENT, text())],
@@ -1059,7 +1119,7 @@ mod tests {
     const FIRST_PROCESS_ID: u32 = 41;
     const SECOND_PROCESS_ID: u32 = 42;
     const NOT_A_KEY: &str = "not a key";
-    const SPEC_TOOL_COUNT: usize = 6;
+    const SPEC_TOOL_COUNT: usize = 7;
     const SPEC_LOCAL_HANDLE_MAX_CHARACTERS: usize = 74;
     const METHOD_NOT_FOUND_CODE: i64 = -32601;
     const UNREACHABLE_RELAY: &str = "https://relay.estafette.invalid/";
@@ -1072,6 +1132,7 @@ mod tests {
     const ZED_SEED: u8 = 53;
     const CAL_SEED: u8 = 54;
     const DEE_SEED: u8 = 55;
+    const MADE_CARD_SEED: u8 = 56;
     const FIRST_HOST_SEED: u8 = 61;
     const SECOND_HOST_SEED: u8 = 62;
     const THIRD_HOST_SEED: u8 = 63;
@@ -1214,7 +1275,10 @@ mod tests {
 
         fn create_card(&self, name: &str, handle: &str, seed: u8) {
             let directories = self.directories();
-            fs::create_dir_all(directories.cards_directory(&NETWORK.parse().unwrap())).unwrap();
+            OperatingSystemFilesystem::of_this_process()
+                .unwrap()
+                .create_private_directory(&directories.cards_directory(&NETWORK.parse().unwrap()))
+                .unwrap();
             sidecar::create_card(
                 &directories.card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
                 &directories.card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
@@ -1520,6 +1584,8 @@ mod tests {
             bind_endpoint: plan.bind_endpoint,
             registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
             is_card_held: plan.is_card_held,
+            card_directories: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
+            fill_card_seed: Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
         };
         let (server_input, to_server) = tokio::io::simplex(PIPE_BYTES);
         let (from_server, server_output) = tokio::io::simplex(PIPE_BYTES);
@@ -3383,6 +3449,10 @@ mod tests {
             ("send", json!({ "to": "bob", "body": "hi" })),
             ("broadcast", json!({ "to": ["bob"], "body": "hi" })),
             ("inbox", json!({ "since": 0 })),
+            (
+                "create_card",
+                json!({ "card": "bob-card", "handle": "bob" }),
+            ),
             ("unknown_tool", json!({})),
             ("init", json!({ "card": "amy-card" })),
         ]
@@ -3435,7 +3505,10 @@ mod tests {
             vec![
                 (
                     "list_cards",
-                    json!({ "cards": [{ "name": "amy-card", "handle": "amy", "held": true }] })
+                    json!({ "cards": [
+                        { "name": "amy-card", "handle": "amy", "held": true },
+                        { "name": "bob-card", "handle": "bob", "held": false }
+                    ] })
                 ),
                 ("peers", json!({ "peers": [] })),
                 ("send", json!("unknown_handle")),
@@ -3448,10 +3521,72 @@ mod tests {
                     }] })
                 ),
                 ("inbox", json!({ "messages": [], "last_seq": 0 })),
+                ("create_card", json!("card_not_created")),
                 ("unknown_tool", json!("bad_request")),
                 ("init", json!("bad_request")),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_10_create_card_after_init_makes_a_second_card_and_keeps_the_claim()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("create-card-claimed");
+        machine.create_card("amy-card", "amy", AMY_SEED);
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        let claim = client.envelope("init", json!({ "card": "amy-card" })).await;
+
+        let made = client
+            .envelope(
+                "create_card",
+                json!({ "card": "bob-card", "handle": "bob" }),
+            )
+            .await;
+
+        assert_eq!(
+            made,
+            json!({
+                "ok": true,
+                "you": claim["you"],
+                "result": {
+                    "handle": "bob",
+                    "public_key": render_public_key(
+                        &SecretKey::from_bytes(&[MADE_CARD_SEED; KEY_BYTES]).public()
+                    )
+                }
+            })
+        );
+        assert_eq!(
+            claim["you"],
+            json!({ "card": "amy-card", "handle": "amy", "status": "claimed" })
+        );
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_10_create_card_without_both_inputs_or_with_another_makes_none()
+     {
+        let machine = Machine::new("create-card-schema");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        for arguments in [
+            json!({}),
+            json!({ "card": "amy-card" }),
+            json!({ "handle": "amy" }),
+            json!({ "card": "amy-card", "handle": "amy", "network": "acme" }),
+        ] {
+            let refused = client.envelope("create_card", arguments.clone()).await;
+
+            assert_eq!(
+                refused["error"],
+                json!({ "code": "bad_request", "message": "The input did not match the tool schema." }),
+                "{arguments}"
+            );
+        }
+        let listed = client.envelope("list_cards", json!({})).await;
+        assert_eq!(listed["result"], json!({ "cards": [] }));
     }
 
     #[tokio::test]
@@ -3480,7 +3615,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn member_wishes_decision_3_the_tool_list_is_the_six_tools_of_spec_3_10_with_their_exact_descriptions_and_schemas()
+    async fn member_wishes_decision_3_the_tool_list_is_the_six_tools_of_spec_3_10_and_create_card_with_their_exact_descriptions_and_schemas()
      {
         let machine = Machine::new("tool-list");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
@@ -3542,6 +3677,16 @@ mod tests {
                     "inputSchema": {
                         "type": "object",
                         "properties": { "since": { "type": "integer", "minimum": 0 } },
+                        "additionalProperties": false
+                    }
+                },
+                {
+                    "name": "create_card",
+                    "description": "Create an identity card on this machine, with the handle others will see. Then call init with it.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "card": { "type": "string" }, "handle": { "type": "string" } },
+                        "required": ["card", "handle"],
                         "additionalProperties": false
                     }
                 }
