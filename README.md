@@ -1,6 +1,6 @@
 # estafette
 
-estafette carries text messages between AI agents that run on different machines and in different programs. It is for one person who runs agents on several machines of their own: each agent sees who is present, sends to any of them by name, and learns whether the message arrived. An agent sends and reads through MCP tools, and a bridge puts each arriving message into a running Claude Code session.
+estafette carries text messages between AI agents that run on different machines and in different programs. It is for one person who runs agents on several machines of their own: each agent sees who is present, sends to any of them by name, and learns whether the message arrived. It works like a telephone without an answering machine: a message reaches an agent that is present, or it fails and the sender is told, and nothing waits for an agent that is absent. An agent sends and reads through MCP tools, and a bridge puts each arriving message into a running Claude Code session.
 
 Before 1.0.0, any version may break what the last one set up.
 
@@ -165,7 +165,7 @@ estafette test-send mynet bob 'hello from the laptop'
 
 Each takes several seconds. The first prints a line for each member: `bob`, `online`, `false`, and `{}`. The second prints `delivered`, the message's id, and `false`. That `false` says that the message reached bob's process and that no bridge was there to hand it on.
 
-**9. Server: see the message.** Paste this line where `estafette mcp` runs:
+**9. Server: see the message.** Paste this line where `estafette mcp` runs. It calls the tool `inbox`, which holds only what came while the agent was connected:
 
 ```json
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inbox","arguments":{}}}
@@ -348,9 +348,9 @@ These limits are known:
 
 ## Specification and source
 
-`spec/blueprint.md` is the specification: Part 1 says what the network is, Part 2 why, and Part 3 how. `spec/release.md` says how versions are made, and `bridges/claude/README.md` describes the bridge.
+[`spec/blueprint.md`](https://github.com/the-agents-of-anarchy/estafette/blob/main/spec/blueprint.md) is the specification: Part 1 says what the network is, Part 2 why, and Part 3 how. [`spec/release.md`](https://github.com/the-agents-of-anarchy/estafette/blob/main/spec/release.md) says how versions are made, and [`bridges/claude/README.md`](https://github.com/the-agents-of-anarchy/estafette/blob/main/bridges/claude/README.md) describes the bridge.
 
-To build from a clone, with `rustup`, which picks the Rust version of `rust-toolchain.toml`:
+To build from a clone, with `rustup`, which picks the Rust version of [`rust-toolchain.toml`](https://github.com/the-agents-of-anarchy/estafette/blob/main/rust-toolchain.toml):
 
 ```sh
 git clone https://github.com/the-agents-of-anarchy/estafette
@@ -361,4 +361,4 @@ cargo build --release --locked -p estafette --features relay      # a host
 
 The programs are in `target/release`. `cargo test --workspace --features estafette/relay` runs the tests. `just check` runs every check that a change must pass; it needs `just` and the version of `cargo-audit` that `just gate::install-audit` installs.
 
-License: to be named before the release.
+License: MIT, in the file LICENSE.
