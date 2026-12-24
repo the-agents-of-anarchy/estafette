@@ -361,3 +361,89 @@ fn claude_code_plugin_7_a_broken_neighbouring_plugin_does_not_hide_the_one_that_
         passed_by_the_plugin(&session.cached_plugin().join("hooks/hooks.json"))
     );
 }
+
+impl Session {
+    fn checkout(&self) -> PathBuf {
+        self.root.join("local-marketplace")
+    }
+
+    fn add_local_marketplace(
+        &self,
+        source: &str,
+        location: &Path,
+        listing: &str,
+        plugin_directory: &str,
+    ) -> io::Result<PathBuf> {
+        Self::write(
+            &self.config().join("plugins/known_marketplaces.json"),
+            &format!(
+                r#"{{"estafette":{{"source":{{"source":"{source}","path":"{0}"}},"installLocation":"{0}"}}}}"#,
+                location.display()
+            ),
+        )?;
+        Self::write(
+            &self.checkout().join(".claude-plugin/marketplace.json"),
+            listing,
+        )?;
+        let hooks_file = self
+            .checkout()
+            .join(plugin_directory)
+            .join("hooks/hooks.json");
+        Self::write(&hooks_file, SHIPPED_PLUGIN_HOOKS)?;
+        Ok(hooks_file)
+    }
+}
+
+const SHIPPED_PLUGIN_DIRECTORY: &str = "bridges/claude/plugin";
+
+#[test]
+fn claude_code_plugin_7_a_local_marketplace_plugin_passes_the_hook_check_without_an_installation_record_for_this_project()
+ {
+    let session = Session::new().unwrap();
+    session.enable_for_the_user().unwrap();
+    let checkout = session.checkout();
+    let hooks_file = session
+        .add_local_marketplace(
+            "directory",
+            &checkout,
+            SHIPPED_MARKETPLACE,
+            SHIPPED_PLUGIN_DIRECTORY,
+        )
+        .unwrap();
+    let another_project = format!(
+        r#""scope":"project","projectPath":"{}""#,
+        session.root.join("another-project").display()
+    );
+
+    assert_eq!(
+        session.hook_line().unwrap(),
+        passed_by_the_plugin(&hooks_file),
+        "with no installation record"
+    );
+    session.record_installation(&another_project).unwrap();
+    assert_eq!(
+        session.hook_line().unwrap(),
+        passed_by_the_plugin(&hooks_file),
+        "with a record for another project alone"
+    );
+}
+
+#[test]
+fn claude_code_plugin_7_a_broken_record_that_two_enabled_plugins_need_is_reported_once() {
+    let session = Session::new().unwrap();
+    Session::write(
+        &session.config().join("settings.json"),
+        &format!(r#"{{"enabledPlugins":{{"a-neighbour@elsewhere":true,"{PLUGIN}":true}}}}"#),
+    )
+    .unwrap();
+    let record = session.config().join("plugins/installed_plugins.json");
+    Session::write(&record, "{").unwrap();
+
+    assert_eq!(
+        session.hook_line().unwrap(),
+        unverified_the_hook_check(&format!(
+            "{} does not hold the JSON expected of it",
+            record.display()
+        ))
+    );
+}
