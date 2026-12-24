@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
-use crate::mcp_server::{INIT_TOOL, UNREACHABLE_CODE, call_succeeded, init_arguments};
+use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
+use crate::mcp_server::{
+    INIT_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, init_arguments, online,
+};
 use crate::member::Member;
 use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
@@ -17,6 +19,8 @@ const UDP_PORT_FLAG: &str = "--udp-port";
 const REBOUND_MOMENT: &str = "rebound";
 /// The close of the old endpoint (at most 5000 ms), the relay probe (1000 ms) and the tries a second apart of spec/member-wishes.md decision 8, with slack.
 const REBOUND_WITHIN: Duration = Duration::from_secs(30);
+/// The deaf timeout of spec 3.14 (15 s), then the close of the old endpoint (at most 5000 ms) and the relay probe (1000 ms), with slack.
+const REBOUND_ONCE_DEAF_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error.
 const USAGE_ERROR_CODE: i32 = 2;
 
@@ -122,4 +126,30 @@ fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the
     amy.counters_snapshot_of_moment(REBOUND_MOMENT, REBOUND_WITHIN);
 
     assert_holds_the_port(&amy, port);
+}
+
+#[test]
+fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_it_was_given() {
+    let network = LocalNetwork::create("p8t", &KeptFilesPolicy::from_environment());
+    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let host = network.stand_in_host();
+    let mut amy = network.start_member();
+    amy.init_through(&amy_card, &host);
+    let port = udp_port_for_one_test();
+    let mut bob = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
+    bob.init_through(&bob_card, &host);
+    amy.server_mut()
+        .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
+    bob.server_mut()
+        .peer_within(AMY_HANDLE, PRESENCE_WAIT, online);
+    let sent_by_amy = amy.server_mut().send(BOB_HANDLE, "from amy");
+    assert!(call_succeeded(&sent_by_amy), "{sent_by_amy}");
+    let sent_by_bob = bob.server_mut().send(AMY_HANDLE, "from bob");
+    assert!(call_succeeded(&sent_by_bob), "{sent_by_bob}");
+
+    host.vanish();
+
+    bob.counters_snapshot_of_moment(REBOUND_MOMENT, REBOUND_ONCE_DEAF_WITHIN);
+    assert_holds_the_port(&bob, port);
 }
