@@ -24,7 +24,9 @@ use super::direct::{HeldConnections, SUPERSEDED_CONNECTION_CLOSE_REASON};
 use super::gate::{
     FillGateNonce, GATE_REFUSAL_REASON, GateNonce, NetworkSecretGate, ReportGateClosing,
 };
-use super::placement::{AnnouncedAddresses, EndpointNotBound, EndpointPlacement};
+use super::placement::{
+    AnnouncedAddresses, EndpointNotBound, EndpointPlacement, bind_any_ipv6_port,
+};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
@@ -337,7 +339,7 @@ impl Binding {
             .hooks(gate);
         let bound = self
             .placement
-            .place(builder)?
+            .place(builder, bind_any_ipv6_port)?
             .bind()
             .await
             .map_err(|refusal| self.placement.not_bound(refusal))?;

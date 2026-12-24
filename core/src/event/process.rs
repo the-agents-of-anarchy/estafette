@@ -189,7 +189,9 @@ impl AnsweredFailure for ClaimFailure {
             Self::NetworkRefused(network, _)
             | Self::EndpointUnbound(
                 network,
-                EndpointNotBound::AddressRefused(_) | EndpointNotBound::Refused(_),
+                EndpointNotBound::Ipv6Unknown(_)
+                | EndpointNotBound::AddressRefused(_)
+                | EndpointNotBound::Refused(_),
             )
             | Self::NodeNotStarted(network, _) => ErrorCode::NetworkUnopened {
                 network: network.clone(),
