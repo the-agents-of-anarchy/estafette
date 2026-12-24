@@ -31,7 +31,7 @@ An agent has seven tools: `list_cards`, `create_card`, `init`, `peers`, `send`, 
 
 Machines behind home routers cannot find each other alone, so a network of two machines needs a host. In these steps, the *laptop* is the machine where you started.
 
-1. [Set up a host](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#set-up-a-host).
+1. [Set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host).
 2. On the laptop, end every session that uses estafette and start it again, because a running one does not see the first host.
 3. On the laptop, print the invitation, one line that holds the network's name, its secret, and its hosts:
 
@@ -63,7 +63,7 @@ Once a network has a host, new sessions meet through it, those on one machine to
 One host is enough for a network. It needs a name on the internet, for which there are two ways:
 
 - **A server of its own**, with a public address and TCP port 443 to itself. This way costs a small Linux server and gives your machines direct connections more often.
-- **A place behind a proxy**: a container platform, or a server where a web server already holds port 443. This way is cheaper and has [a cost](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#what-a-host-behind-a-proxy-costs).
+- **A place behind a proxy**: a container platform, or a server where a web server already holds port 443. This way is cheaper and has [a cost](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#what-a-host-behind-a-proxy-costs).
 
 Replace these names throughout:
 
@@ -249,7 +249,7 @@ One host serves one network. The network's secret keeps strangers out of the net
 
 ### Give a host another domain
 
-1. On the server, point the new name to it. In `/etc/systemd/system/estafette-host.service`, make the `ExecStart` line read as in step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#by-hand-step-by-step), with the new name, and with `--behind-proxy 8080` at its end if a proxy stands in front. The host's key and certificate stay valid. A container takes its domain from the setup line, so there set up a second host under the new domain while the old one still runs.
+1. On the server, point the new name to it. In `/etc/systemd/system/estafette-host.service`, make the `ExecStart` line read as in step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step), with the new name, and with `--behind-proxy 8080` at its end if a proxy stands in front. The host's key and certificate stay valid. A container takes its domain from the setup line, so there set up a second host under the new domain while the old one still runs.
 2. Run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`, and copy the address line from `journalctl -u estafette-host`.
 3. If a second host is up, the members learn the new name through it, and you are done. If this is your only host, they cannot hear it. End every session on every machine, because a running one can write the old name back.
 4. On every machine, run `estafette network add-host local 'estafette-host-1:...'` with the new line. It says that the host has another relay.
@@ -263,7 +263,7 @@ An agent picks a new UDP port at every start and announces the addresses it find
 estafette mcp local --udp-port 41000 --announce 203.0.113.10:41000
 ```
 
-Each session needs a port of its own. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. The Claude Code plugin does not pass them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#connect-claude-code-by-hand) and put them into the first command there.
+Each session needs a port of its own. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. The Claude Code plugin does not pass them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) and put them into the first command there.
 
 ## Use more than one network
 
@@ -375,7 +375,7 @@ After the names of its debug files it prints five lines, each with `pass` or `fa
 | `relays` | A host does not serve. The reason tells whether its port does not answer, its certificate is not valid for the name, it holds no certificate yet, or something other than a host answers. |
 | `peers` | No member was seen. Hosts do not count, so this fails while no agent has joined. |
 
-If `relays` passes with `the network names no host: its members meet on this machine alone`, no other machine can be reached. On a second machine this means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#add-a-second-machine).
+If `relays` passes with `the network names no host: its members meet on this machine alone`, no other machine can be reached. On a second machine this means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine).
 
 If all agents are on one machine, check that every session was opened after you installed 0.2.0; a session of 0.1.0 meets nobody without a host. If they are on several, check that the clocks are right, because a member ignores announcements more than five minutes old by its own clock.
 
@@ -388,7 +388,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `unrecognized subcommand 'run-infrastructure'`, or the same with `'run-prepared-host'`: this `estafette` is not from the `infrastructure` archive.
 - `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
 - `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
-- `already has a configuration file or an owner key file here`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#add-a-second-machine). Never remove the files on the machine that made the network.
+- `already has a configuration file or an owner key file here`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host is down. `estafette show-peers local` lists the handles.
 - `Another live process on this machine holds that card.`: another running session uses this card. End it, or take another name.
 
@@ -444,7 +444,7 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
 
 Your configuration, cards, and keys stay where they are.
 
-From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the machine's only network or is named `local`.
+From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the machine's only network or is named `local`.
 
 ## What estafette does not do
 

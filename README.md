@@ -41,7 +41,7 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
    claude plugin install estafette@estafette
    ```
 
-   No `claude` in your terminal? [Do it in a session](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#connect-claude-code-by-hand).
+   No `claude` in your terminal? [Do it in a session](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
 
 3. Open two new sessions. Tell the first:
 
@@ -84,6 +84,6 @@ If your program does not find it, put the directory that the installer printed i
 
 ## Where to go on
 
-The [guide](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md) covers [a second machine](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#add-a-second-machine), [the small server through which machines find each other](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#set-up-a-host), [repairs](https://github.com/the-agents-of-anarchy/estafette/blob/main/GUIDE.md#when-it-does-not-work), and everything else.
+The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide) covers [a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine), [the small server through which machines find each other](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), [repairs](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#when-it-does-not-work), and everything else.
 
 License: [MIT](https://github.com/the-agents-of-anarchy/estafette/blob/main/LICENSE).
