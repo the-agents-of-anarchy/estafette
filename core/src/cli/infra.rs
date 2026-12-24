@@ -64,7 +64,8 @@ const LINE_END: char = '\n';
 const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
-const CERTIFY_COMMAND: &str = "`estafette network certify <network> '<host address line>'`";
+const NETWORK_PLACEHOLDER: &str = "<network>";
+const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
@@ -75,10 +76,16 @@ fn behind_proxy_long_help() -> String {
     )
 }
 
+/// The command that certifies the host of that address line for the network, as it is typed.
+fn certify_command(network: &str, host_line: &str) -> String {
+    format!("`estafette network certify {network} '{host_line}'`")
+}
+
 /// The long help of the run command.
 fn run_long_about() -> String {
     format!(
-        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of {CERTIFY_COMMAND}; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        "Run this host's embedded relay and bootstrap node for a network until interrupted.\n\nReads: the network configuration file; the host key, created on the first run; the host certificate, written from the output of {}; the last record counter.\nProduces: the host address line on stdout at start; HTTPS on TCP {HTTPS_PORT}, which also answers the ACME challenge, and QUIC address discovery on UDP {QUIC_ADDRESS_DISCOVERY_PORT} of the bind address, and an ephemeral loopback HTTP port for the relay library's captive-portal check, with a Let's Encrypt certificate for the domain, or, with --behind-proxy, plain HTTP on that TCP port of the bind address alone, with no certificate ordered; this host's signed record on the network when it joins and every {} seconds after; the hosts it learns, saved to the configuration; the run record on stderr.\nRefuses: a network with no configuration file here; a missing certificate, or one the owner key did not sign for this host, after printing the host address line; a domain {RelayDomainRefused}.",
+        certify_command(NETWORK_PLACEHOLDER, HOST_LINE_PLACEHOLDER),
         INFRASTRUCTURE_RECORD_INTERVAL.as_secs()
     )
 }
@@ -257,12 +264,15 @@ enum Failure {
     HostLine(InviteError),
     CertificateMissing {
         path: PathBuf,
+        certify_command: String,
     },
     CertificateMalformed {
         path: PathBuf,
+        certify_command: String,
     },
     CertificateNotForThisHost {
         path: PathBuf,
+        certify_command: String,
     },
     LastRecordUnreadable {
         path: PathBuf,
@@ -318,19 +328,28 @@ impl fmt::Display for Failure {
             Self::HostLine(source) => {
                 write!(formatter, "cannot render the host address line: {source}")
             }
-            Self::CertificateMissing { path } => write!(
+            Self::CertificateMissing {
+                path,
+                certify_command,
+            } => write!(
                 formatter,
-                "{} holds no certificate: run {CERTIFY_COMMAND} with the host address line above on the owner's machine and write its output there",
+                "{} holds no certificate: run {certify_command} on the machine that made the network and write its output there",
                 path.display()
             ),
-            Self::CertificateMalformed { path } => write!(
+            Self::CertificateMalformed {
+                path,
+                certify_command,
+            } => write!(
                 formatter,
-                "{}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as {CERTIFY_COMMAND} prints it",
+                "{}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as {certify_command} prints it on the machine that made the network",
                 path.display()
             ),
-            Self::CertificateNotForThisHost { path } => write!(
+            Self::CertificateNotForThisHost {
+                path,
+                certify_command,
+            } => write!(
                 formatter,
-                "{}: the certificate is not the network owner's signature of this host's node id: run {CERTIFY_COMMAND} with the host address line above on the owner's machine and write its output there",
+                "{}: the certificate is not the network owner's signature of this host's node id: run {certify_command} on the machine that made the network and write its output there",
                 path.display()
             ),
             Self::LastRecordUnreadable { path } => write!(
@@ -537,13 +556,14 @@ fn read_host_files(
     let network_keys = Network::new(config, config_file).map_err(Failure::Node)?;
     let key_file = directories.infrastructure_key_file(network);
     let key = host_key(&key_file, filesystem, fill_from_secure_source)?;
-    print_host_line(&key.public(), relay, result)?;
+    let host_line = print_host_line(&key.public(), relay, result)?;
     let certificate_file = directories.infrastructure_certificate_file(network);
     let certificate = certifying_certificate(
         &certificate_file,
         filesystem,
         &network_keys.owner(),
         &key.public(),
+        certify_command(network.as_str(), &host_line),
     )?;
     let counter_file = directories.infrastructure_last_record_timestamp_file(network);
     let last_record = LastRecord::read(counter_file, filesystem)?;
@@ -612,19 +632,20 @@ fn create_host_key(
     Ok(key)
 }
 
-/// Writes the host address line of the host's node id and relay.
+/// Writes the host address line of the host's node id and relay, and returns it.
 fn print_host_line(
     host: &iroh::PublicKey,
     relay: &wire::WireRelayUrl,
     result: &mut impl Write,
-) -> Result<(), Failure> {
+) -> Result<String, Failure> {
     let line = render_host_line(&HostAddr {
         v: Version::CURRENT,
         id: wire::WirePublicKey::from(*host),
         relay: relay.clone(),
     })
     .map_err(Failure::HostLine)?;
-    writeln!(result, "{line}").map_err(Failure::Output)
+    writeln!(result, "{line}").map_err(Failure::Output)?;
+    Ok(line)
 }
 
 /// The certificate from its file, refusing one that is missing, malformed, or not the owner's signature of this host's node id.
@@ -633,24 +654,30 @@ fn certifying_certificate(
     filesystem: &impl NetworkFilesystem,
     owner: &iroh::PublicKey,
     host: &iroh::PublicKey,
+    certify_command: String,
 ) -> Result<Signature, Failure> {
-    let text = filesystem
-        .read_text(path)
-        .map_err(|source| match source.kind() {
-            io::ErrorKind::NotFound => Failure::CertificateMissing {
+    let text = match filesystem.read_text(path) {
+        Ok(text) => text,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(Failure::CertificateMissing {
                 path: path.to_owned(),
-            },
-            _ => io_failure(path)(source),
-        })?;
-    let certificate =
-        parse_host_certificate(&text).ok_or_else(|| Failure::CertificateMalformed {
-            path: path.to_owned(),
-        })?;
-    verify_host_certificate(owner, host, &certificate).map_err(|_mismatch| {
-        Failure::CertificateNotForThisHost {
-            path: path.to_owned(),
+                certify_command,
+            });
         }
-    })?;
+        Err(source) => return Err(io_failure(path)(source)),
+    };
+    let Some(certificate) = parse_host_certificate(&text) else {
+        return Err(Failure::CertificateMalformed {
+            path: path.to_owned(),
+            certify_command,
+        });
+    };
+    if verify_host_certificate(owner, host, &certificate).is_err() {
+        return Err(Failure::CertificateNotForThisHost {
+            path: path.to_owned(),
+            certify_command,
+        });
+    }
     Ok(certificate)
 }
 
@@ -1637,8 +1664,10 @@ mod tests {
     #[tokio::test]
     async fn spec_3_14_without_a_valid_certificate_the_host_line_is_printed_and_the_run_fails_before_serving()
      {
-        const TYPED_CERTIFY_COMMAND: &str =
-            "`estafette network certify <network> '<host address line>'`";
+        let filled_certify_command = format!(
+            "`estafette network certify lab '{}'`",
+            spec_host_line(HOST_SEED).trim_end()
+        );
         let scratch = Scratch::new("invalid-certificate");
         scratch.configure_network();
         let seen = Seen::default();
@@ -1679,7 +1708,7 @@ mod tests {
             assert_eq!(printed, spec_host_line(HOST_SEED));
             let refusal = outcome.unwrap_err().to_string();
             assert!(refusal.contains(refusal_names), "{refusal}");
-            assert!(refusal.contains(TYPED_CERTIFY_COMMAND), "{refusal}");
+            assert!(refusal.contains(&filled_certify_command), "{refusal}");
         }
         assert!(seen.relay_sites.lock().unwrap().is_empty());
         assert!(seen.bound.borrow().is_empty());
