@@ -470,6 +470,7 @@ fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
     use crate::seeded::next_below;
     use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader};
@@ -1214,12 +1215,14 @@ mod tests {
     fn copy_executable_in_a_child_process(executable: &Path, copy: &Path) {
         let copied = Command::new(COPY_PROGRAM)
             .args([executable, copy])
-            .status()
+            .output_within(COMMAND_ENDS_WITHIN)
             .expect("run cp");
         assert!(
-            copied.success(),
-            "copying {} ended with {copied}",
-            executable.display()
+            copied.status.success(),
+            "copying {} ended with {}: {}",
+            executable.display(),
+            copied.status,
+            String::from_utf8_lossy(&copied.stderr)
         );
     }
 
@@ -1240,7 +1243,7 @@ mod tests {
             let fake_binary = directory.join(BINARY_EXECUTABLE_NAME);
             let perl_path = Command::new(WHICH_PROGRAM)
                 .arg(PERL_PROGRAM)
-                .output()
+                .output_within(COMMAND_ENDS_WITHIN)
                 .expect("run which")
                 .stdout;
             let perl_path = String::from_utf8(perl_path).expect("utf8 path");
