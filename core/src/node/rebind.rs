@@ -247,7 +247,12 @@ impl Rebinding {
 
     /// Whether the topic may hold a gossip neighbor: one is noted, or the topic lagged since it was joined.
     pub(super) fn may_hold_a_neighbor(&self) -> bool {
-        self.topic_lagged || !self.neighbors.is_empty()
+        self.topic_lagged || self.notes_a_neighbor()
+    }
+
+    /// Whether a gossip neighbor is noted.
+    pub(super) fn notes_a_neighbor(&self) -> bool {
+        !self.neighbors.is_empty()
     }
 
     /// How many of the members are gossip neighbors, none when no member is.
@@ -718,7 +723,7 @@ mod tests {
         BoundEndpoint, DIRECT_ALPN, LocationHash, NodeEndpoint, RebindCause, SHUTDOWN_BOUND,
         StartedRouter, TransportRecord,
     };
-    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
+    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL};
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::node::direct_requests::DirectAnswer;
@@ -1921,7 +1926,9 @@ mod tests {
                     .or_fail_the_test();
                 let mut at_the_intervals = Vec::new();
                 let mut asked = deadline_of_the_gossip_join_timeout(&clock);
+                asked.insert(clock.now());
                 for interval in ["first", "second"] {
+                    asked.insert(later_by(clock.now(), SPEC_REGISTRY_ROUND_INTERVAL));
                     let (_, snapshot) = counters_snapshot_one_interval_on(
                         &clock,
                         &mut events,

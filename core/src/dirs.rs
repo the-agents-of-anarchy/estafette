@@ -155,7 +155,7 @@ pub enum CardsDirectoryOverride {
 }
 
 /// The three base directories and the cards directory of one run, and every path derived from them.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Directories {
     config: PathBuf,
     data: PathBuf,

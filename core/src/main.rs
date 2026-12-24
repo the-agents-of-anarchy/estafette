@@ -50,7 +50,8 @@ use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::second_start::{SecondStart, variables_passed_over};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{
-    Exit, Network, NodeEffects, NodeError, RelayProbe, ShutdownSignal, relay_answers,
+    Exit, Network, NodeEffects, NodeError, ReadRegistryKeys, RelayProbe, ShutdownSignal,
+    relay_answers,
 };
 use estafette::sidecar;
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
@@ -853,13 +854,24 @@ fn serve_mcp(
         )
         .map_err(CommandLineFailure::InboxSocket)?;
         let signals = forward_shutdown_signals()?;
+        let read_registry_keys: ReadRegistryKeys = {
+            let directories = directories.clone();
+            let network = network.clone();
+            Arc::new(move || mcp::registry_keys(&directories, &network, &filesystem))
+        };
         let served = ServedNetwork {
             directories,
             network,
             config,
             config_path,
         };
-        let effects = server_effects(Arc::new(inbox), process, placement, filesystem)?;
+        let effects = server_effects(
+            Arc::new(inbox),
+            process,
+            placement,
+            filesystem,
+            read_registry_keys,
+        )?;
         Ok(mcp::serve(
             tokio::io::stdin(),
             tokio::io::stdout(),
@@ -925,6 +937,7 @@ fn server_effects(
     process: ProcessRecord,
     placement: EndpointPlacement,
     filesystem: OperatingSystemFilesystem,
+    read_registry_keys: ReadRegistryKeys,
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {
@@ -934,6 +947,7 @@ fn server_effects(
             report: Arc::clone(&process.record),
             inbox,
             probe_relay: relay_probe_of(&process)?,
+            read_registry_keys,
         },
         bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
             recorded_endpoint(

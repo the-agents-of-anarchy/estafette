@@ -590,6 +590,22 @@ fn registry_cards(
         .collect())
 }
 
+/// The key of every card of the network's registry whose name and text are valid.
+///
+/// # Errors
+/// `RegistryFailure` when the registry's directory exists and cannot be read.
+pub fn registry_keys(
+    directories: &Directories,
+    network: &Handle,
+    registry: &(dyn CardRegistryReader + Send + Sync),
+) -> Result<Vec<PublicKey>, RegistryFailure> {
+    Ok(registry_cards(directories, network, registry)?
+        .iter()
+        .filter_map(|(_name, card)| card.check_usable_on(network.as_str()).ok())
+        .map(|usable| usable.public_key)
+        .collect())
+}
+
 /// The card at the path with its name, when the path is a card file whose stem is a card name and whose text is a card usable on the network.
 fn registry_card_at(
     registry: &(dyn CardRegistryReader + Send + Sync),
@@ -1072,7 +1088,7 @@ mod tests {
 
     use super::*;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
-    use crate::clock::{MonotonicTime, RuntimeClock};
+    use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
@@ -1085,7 +1101,7 @@ mod tests {
         counters_snapshot_one_interval_on, was_taken_at,
     };
     use crate::net::endpoint::DIRECT_ALPN;
-    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
+    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::seeded_draws::Draws;
@@ -1189,7 +1205,7 @@ mod tests {
                 .move_forward(deadline.saturating_duration_since(self.standing.now()));
         }
 
-        /// Drives the clock through every wait the two inits make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout.
+        /// Drives the clock through every wait the two inits make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout but its next round of dials.
         async fn moved_through_the_waits_of_the_two_inits(&self) -> Infallible {
             self.standing.moved_through_the_claim_pauses().await;
             self.moved_to_the_wake_asked_a_span_past_a_reading(
@@ -1197,11 +1213,16 @@ mod tests {
                 SPEC_JOIN_TIMEOUT,
             )
             .await;
-            let deadlines_through_the_join_timeout = self.standing.asked_deadlines();
+            let now = self.standing.now();
+            let mut deadlines_through_the_join_timeout = self.standing.asked_deadlines();
+            deadlines_through_the_join_timeout.insert(later_by(now, SPEC_REGISTRY_ROUND_INTERVAL));
             self.asks
                 .subscribe()
                 .wait_for(|()| {
-                    self.standing.asked_deadlines() != deadlines_through_the_join_timeout
+                    self.standing
+                        .asked_deadlines()
+                        .difference(&deadlines_through_the_join_timeout)
+                        .any(|deadline| *deadline > now)
                 })
                 .await
                 .expect("the clock holds the sender of its asks");
@@ -1571,6 +1592,7 @@ mod tests {
                 report: plan.report,
                 inbox,
                 probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                read_registry_keys: Arc::new(|| Ok(Vec::new())),
             },
             bind_endpoint: plan.bind_endpoint,
             registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),

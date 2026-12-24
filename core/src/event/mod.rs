@@ -264,7 +264,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 76] = [
+    const PINNED_EVENT_NAMES: [&str; 77] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
@@ -300,6 +300,7 @@ mod tests {
         "gossip.payload_dropped",
         "gossip.payload_broadcast",
         "gossip.presence_deferred",
+        "gossip.registry_unreadable",
         "peers.entry_created",
         "peers.entry_changed",
         "peers.entry_removed",
