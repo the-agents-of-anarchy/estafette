@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use crate::events_lines::{KIND_FIELD, PEER_FIELD, short_id_of_node};
 use crate::host_behind_a_proxy::{
-    ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, DOMAIN_LEADING_NOWHERE, FAILURE_EXIT_CODE,
-    HEALTH_PATH, HOST_LABEL, HTTP_OK, RunningHost, USAGE_ERROR_EXIT_CODE, free_tcp_port,
-    status_line_of,
+    ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, CertifiedHost, DOMAIN_LEADING_NOWHERE,
+    FAILURE_EXIT_CODE, HEALTH_PATH, HOST_LABEL, HTTP_OK, RunningHost, USAGE_ERROR_EXIT_CODE,
+    free_tcp_port, status_line_of,
 };
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
 use crate::member::{LOOPBACK, loopback_address, terminate};
@@ -138,6 +138,7 @@ fn host_from_one_line_decision_5_a_fresh_machine_given_the_line_serves_a_relay_a
             })
             .then_some(())
     });
+    require_clean_end_on_sigterm(running);
 }
 
 /// Sends the host a SIGTERM and requires it to end with status 0 within the time spec decision 9 gives it.
@@ -367,4 +368,14 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
             Vec::<std::path::PathBuf>::new()
         );
     }
+}
+
+#[test]
+fn host_from_one_line_decision_9_a_host_run_by_run_infrastructure_ends_with_status_0_on_sigterm() {
+    let host = CertifiedHost::on_a_fresh_machine("o8");
+    let port = free_tcp_port();
+    let running = host.started_behind_a_proxy(LOOPBACK, port);
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+
+    require_clean_end_on_sigterm(running);
 }
