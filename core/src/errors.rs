@@ -49,7 +49,7 @@ pub enum Envelope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
     NotClaimed,
-    CardNotFound,
+    CardNotFound { network: Handle },
     CardHeld,
     CardInvalid,
     SidecarInvalid,
@@ -91,7 +91,7 @@ impl ErrorCode {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NotClaimed => "not_claimed",
-            Self::CardNotFound => "card_not_found",
+            Self::CardNotFound { .. } => "card_not_found",
             Self::CardHeld => "card_held",
             Self::CardInvalid => "card_invalid",
             Self::SidecarInvalid => "sidecar_invalid",
@@ -109,7 +109,10 @@ impl ErrorCode {
     fn message(&self) -> Cow<'static, str> {
         match self {
             Self::NotClaimed => Cow::Borrowed("Claim a card with init first."),
-            Self::CardNotFound => Cow::Borrowed("No card with that name in the registry."),
+            Self::CardNotFound { network } => Cow::Owned(format!(
+                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `{}`.",
+                create_card_command(network)
+            )),
             Self::CardHeld => Cow::Borrowed("That card has a live holder."),
             Self::CardInvalid => Cow::Borrowed("The card file did not pass validation."),
             Self::SidecarInvalid => Cow::Borrowed(
@@ -272,9 +275,11 @@ mod tests {
                 "Claim a card with init first.",
             ),
             (
-                ErrorCode::CardNotFound,
+                ErrorCode::CardNotFound {
+                    network: "acme".parse().unwrap(),
+                },
                 "card_not_found",
-                "No card with that name in the registry.",
+                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `estafette create-card acme <card> <handle>`.",
             ),
             (
                 ErrorCode::CardHeld,

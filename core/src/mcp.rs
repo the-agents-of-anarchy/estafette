@@ -288,7 +288,7 @@ impl Server {
         input: InitInput,
     ) -> Result<(Handle, Node, HeldSidecar), InitRefusal> {
         self.refuse_a_second_claim()?;
-        let name = card_name(&input.card)?;
+        let name = card_name(&input.card, &self.served.network)?;
         let card = self.registry_card(&name)?;
         let usable = card
             .check_usable_on(self.served.network.as_str())
@@ -327,7 +327,9 @@ impl Server {
             .read_text(&card_path)
             .map_err(|failure| {
                 if failure.kind() == io::ErrorKind::NotFound {
-                    ErrorCode::CardNotFound
+                    ErrorCode::CardNotFound {
+                        network: self.served.network.clone(),
+                    }
                 } else {
                     ErrorCode::CardInvalid
                 }
@@ -582,10 +584,12 @@ fn input_of<Input: DeserializeOwned>(arguments: JsonObject) -> Result<Input, Err
     serde_json::from_value(Value::Object(arguments)).map_err(|_mismatch| ErrorCode::BadRequest)
 }
 
-/// The card name the input gives, `card_not_found` for a name no registry can hold.
-fn card_name(card: &str) -> Result<Handle, ErrorCode> {
+/// The card name the input gives, `card_not_found` for a name no registry of the network can hold.
+fn card_name(card: &str, network: &Handle) -> Result<Handle, ErrorCode> {
     card.parse()
-        .map_err(|_not_a_card_name| ErrorCode::CardNotFound)
+        .map_err(|_not_a_card_name| ErrorCode::CardNotFound {
+            network: network.clone(),
+        })
 }
 
 /// The card's public mapping as the bytes Presence carries, with the description under `public.description`, `bad_request` past the cap.
@@ -2303,7 +2307,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_init_of_a_name_the_registry_does_not_hold_is_card_not_found() {
+    async fn member_wishes_decision_2_init_of_a_name_the_registry_does_not_hold_says_how_to_make_the_card()
+     {
         let machine = Machine::new("not-found");
         machine.create_card("amy-card", "amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
@@ -2312,7 +2317,14 @@ mod tests {
         for name in ["nobody-card", "../acme/amy-card", "Amy-card"] {
             let refused = client.envelope("init", json!({ "card": name })).await;
 
-            assert_eq!(refused["error"]["code"], "card_not_found", "{name}");
+            assert_eq!(
+                refused["error"],
+                json!({
+                    "code": "card_not_found",
+                    "message": "No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `estafette create-card acme <card> <handle>`."
+                }),
+                "{name}"
+            );
             assert_eq!(refused["you"], unclaimed(), "{name}");
         }
     }
