@@ -19,6 +19,7 @@ mod a_session_that_names_no_network {
     use std::fs::{self, File};
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, UdpSocket};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Output, Stdio};
     use std::sync::mpsc::{self, Receiver};
@@ -46,6 +47,9 @@ mod a_session_that_names_no_network {
     const LOCAL: &str = "local";
     /// An address of the documentation range, which nothing answers at.
     const ANNOUNCED_ADDRESS: &str = "203.0.113.7:4242";
+    /// The mode of a directory its owner can write in but not list.
+    const UNLISTABLE_MODE: u32 = 0o300;
+    const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
 
     /// The home of a person who may never have run estafette, removed when dropped.
@@ -297,6 +301,29 @@ mod a_session_that_names_no_network {
         );
         assert_eq!(home.network_file_names(), files_before);
     }
+    #[test]
+    fn on_a_machine_whose_networks_cannot_be_listed_fails_naming_their_directory_and_makes_none_decision_8()
+     {
+        let home = Home::empty("unlistable");
+        home.create_network_told_by_its_card("garden");
+        let networks = home.networks_directory();
+        fs::set_permissions(&networks, fs::Permissions::from_mode(UNLISTABLE_MODE)).unwrap();
+
+        let refused = home.run(&["mcp", NO_DEBUG]);
+
+        fs::set_permissions(
+            &networks,
+            fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
+        )
+        .unwrap();
+        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            format!("{}: Permission denied (os error 13)\n", networks.display())
+        );
+        assert!(!home.network_file(LOCAL).exists());
+    }
+
     #[test]
     fn whose_command_names_a_missing_network_makes_nothing_whatever_the_machine_has_decision_8() {
         let networks_of_each_home: [&[&str]; 3] = [&[], &["society"], &["society", "work"]];
