@@ -74,6 +74,20 @@ jobs:
                           fi
                       done <<< "$lines"
                   done
+                  python3 -I - <<'EOF' || status=1
+                  import json, os, sys
+                  version = os.environ["VERSION"]
+                  plugin_file = "bridges/claude/plugin/.claude-plugin/plugin.json"
+                  market_file = ".claude-plugin/marketplace.json"
+                  market = json.load(open(market_file))
+                  named = [(plugin_file, json.load(open(plugin_file)).get("version"))]
+                  holders = [market, market.get("metadata", {}), *market["plugins"]]
+                  named += [(market_file, holder["version"]) for holder in holders if "version" in holder]
+                  wrong = [(file, found) for file, found in named if found != version]
+                  for file, found in wrong:
+                      print(f"::error file={file}::{file} names version {found or 'none'}, the workspace version is {version}")
+                  sys.exit(bool(wrong))
+                  EOF
                   exit $status
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
