@@ -389,12 +389,11 @@ impl NodeState {
         self.hand_to_loop(LoopEvent::Effects { effects });
     }
 
-    /// Sets the peer Online after a send to it was acknowledged, and wakes the presence loop, since an Online peer lets this member rebind.
+    /// Sets the peer Online after a send to it was acknowledged.
     pub(super) fn contact_succeeded(&self, card: wire::WirePublicKey) {
         let now_ms = self.now_ms();
         self.rows
             .change(|table| table.direct_contact_succeeded(card, now_ms, ContactSucceeded::Send));
-        self.hand_to_loop(LoopEvent::PeerReached);
     }
 
     /// The full current address of this node's endpoint, or its last while a rebind has bound no fresh one, within the caps of spec 3.6.
@@ -527,7 +526,6 @@ impl DirectRequester for LoopRequests {
 enum LoopEvent {
     Depart { stopped_at_ms: u64 },
     Effects { effects: Vec<Effect> },
-    PeerReached,
     Answered { answer: DirectAnswer },
 }
 
@@ -928,7 +926,6 @@ impl PresenceLoop {
         match event {
             LoopEvent::Depart { stopped_at_ms } => self.depart(stopped_at_ms).await,
             LoopEvent::Effects { effects } => self.perform(effects).await,
-            LoopEvent::PeerReached => {}
             LoopEvent::Answered { answer } => {
                 #[cfg(test)]
                 let answered = answer.answered();

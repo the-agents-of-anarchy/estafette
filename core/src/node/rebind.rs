@@ -31,7 +31,7 @@ use crate::peers::{Effect, Status};
 use crate::stream_items::join_all;
 use crate::wire::{self, Addr, IntroduceAck};
 
-/// Silence after which a member that knows another node is deaf and rebinds (spec:781, spec:1016, D46).
+/// Silence after which a member that knows a host is deaf and rebinds (spec:781, spec:1016, D46).
 const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
 /// The least time between any two rebinds (spec:781, spec:786, spec:1017).
 const REBIND_INTERVAL: Duration = Duration::from_secs(20);
@@ -286,10 +286,9 @@ impl Rebinding {
 }
 
 impl PresenceLoop {
-    /// Whether this member may rebind: it knows another node, a known host or an Online peer, and is not stopping.
+    /// Whether this member may rebind: it knows a host and is not stopping, since silence in a network without a host means that nobody else is there (`spec/network-on-one-machine.md` decision 5).
     pub(super) fn may_rebind(&self) -> bool {
-        !self.state.is_stopping()
-            && (!self.known_hosts.is_empty() || !self.peers_with_status(Status::Online).is_empty())
+        !self.state.is_stopping() && !self.known_hosts.is_empty()
     }
 
     /// When this member next rebinds or looks at the rebind it holds back, and why: a rebind held back waits for its next look only while another member is a gossip neighbor; none for a member that may not rebind.
@@ -639,7 +638,6 @@ fn event_without_relays(
             },
         },
         LoopEvent::Depart { .. }
-        | LoopEvent::PeerReached
         | LoopEvent::Answered {
             answer: DirectAnswer::Introduce { .. } | DirectAnswer::Probe { .. },
         } => event,
@@ -2305,33 +2303,65 @@ mod tests {
         drop(scratch);
     }
 
-    #[tokio::test]
-    async fn d46_an_online_peer_is_another_node_so_a_join_without_a_neighbor_ends_in_a_rebind_that_joins_through_it()
-     {
-        let scratch = Scratch::new("online").await;
-        let rebinds = RebindLog::default();
-        let started = Instant::now();
-        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+    /// How many state snapshot intervals, each four times the deaf timeout, a test keeps a member silent.
+    const SILENT_SNAPSHOT_INTERVALS: usize = 5;
+    /// The longest a member takes to record its counters once its clock reads that they are due.
+    const SILENT_SNAPSHOT_RECORDED_WITHIN: Duration = Duration::from_secs(10);
 
+    /// The rebinds of a member with the hosts, and with an Online peer when asked, that hears nothing while the clock it is handed reads one state snapshot interval after another.
+    async fn rebinds_through_a_long_silence(hosts: &[u8], beside_an_online_peer: bool) -> usize {
+        let scratch = Scratch::new("silence").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (record, mut events) = recorded_events();
         let (member_endpoint, starting) = spawn_member(
             &scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(rebinds.sink()),
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_hosts(hosts)
+                .with_report(record)
+                .with_monotonic(clock.monotonic()),
         )
         .await;
-        peer.introduce_to(&member_endpoint).await;
-        let _member = starting.await.unwrap();
-        let rebound = rebinds
-            .nth_within(0, SPEC_JOIN_TIMEOUT + REBIND_SLACK)
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        if beside_an_online_peer {
+            peer.introduce_to(&member_endpoint).await;
+        }
+        clock
+            .moved_by_the_span_a_waiter_waits("the join timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+        let member = starting.await.unwrap();
+        if beside_an_online_peer {
+            status_within(
+                &member,
+                PEER_SEED,
+                "peer listed online",
+                |status| status == Status::Online,
+                PAYLOAD_WAIT,
+            )
             .await
             .or_fail_the_test();
-        let joined_through_the_peer = peer
-            .first_neighbor_up_of(FIRST_SEED, IROH_DOCUMENTED_CLOSE_LATENCY + REBIND_SLACK)
+        }
+        let mut rebinds = 0;
+        for _interval in 0..SILENT_SNAPSHOT_INTERVALS {
+            clock.move_forward(SPEC_STATE_SNAPSHOT_INTERVAL);
+            let (before_the_snapshot, _snapshot) = recorded_until(
+                &mut events,
+                STATE_COUNTERS,
+                is_snapshot_after_the_start,
+                SILENT_SNAPSHOT_RECORDED_WITHIN,
+            )
             .await
             .or_fail_the_test();
+            rebinds = rebinds_among(&before_the_snapshot).saturating_add(rebinds);
+        }
+        rebinds
+    }
 
-        assert!(rebound.duration_since(started) >= SPEC_JOIN_TIMEOUT);
-        assert!(joined_through_the_peer > rebound);
-        drop(scratch);
+    #[tokio::test]
+    async fn network_on_one_machine_decision_5_a_member_without_a_host_never_rebinds_on_silence_alone_or_not_and_one_with_a_host_does()
+     {
+        assert_eq!(rebinds_through_a_long_silence(&[], false).await, 0);
+        assert_eq!(rebinds_through_a_long_silence(&[], true).await, 0);
+        assert!(rebinds_through_a_long_silence(&[HOST_SEED], false).await > 0);
     }
 
     #[tokio::test]
@@ -2594,74 +2624,6 @@ mod tests {
                 &asked,
             )
             .await;
-        drop(scratch);
-    }
-
-    #[tokio::test]
-    async fn spec_3_8_a_send_that_turns_its_unreachable_peer_online_lets_a_long_deaf_member_rebind_at_once()
-     {
-        let scratch = Scratch::new("reached").await;
-        let (record, mut events) = recorded_events();
-        let member = start_members(
-            &scratch,
-            vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record)],
-        )
-        .await
-        .pop()
-        .unwrap();
-        let peer = QuietNode::answering(PEER_SEED, &[]).await;
-        peer.introduce_to(&member.endpoint).await;
-        entry_meeting_within(
-            &member,
-            PEER_SEED,
-            "peer's entry showing the ack of its own Introduce applied",
-            |listed| listed.attached == ATTACHED_ONLY_IN_THE_PEERS_ACK,
-            PAYLOAD_WAIT,
-        )
-        .await
-        .unwrap_or_else(|missed| {
-            panic!("the member never applied the ack of its own Introduce to the peer: {missed}")
-        });
-        let witness = Witness::joined_through(WITNESS_SEED, None, &member.endpoint).await;
-        witness
-            .broadcast_as(
-                WITNESS_SEED,
-                unreachable_about(PEER_SEED, WITNESS_SEED, wall_clock_ms()),
-            )
-            .await;
-        status_within(
-            &member,
-            PEER_SEED,
-            "peer listed as unreachable",
-            |status| status == Status::Unreachable,
-            PAYLOAD_WAIT,
-        )
-        .await
-        .or_fail_the_test();
-        let no_peer_online_since = Instant::now();
-        let (while_no_peer_was_online, _snapshot) = recorded_until(
-            &mut events,
-            STATE_COUNTERS,
-            is_snapshot_after_the_start,
-            INTERVAL_SNAPSHOT_WITHIN,
-        )
-        .await
-        .or_fail_the_test();
-        assert_eq!(
-            rebinds_among(&while_no_peer_was_online),
-            0,
-            "the member rebound while no peer was online: {while_no_peer_was_online:?}"
-        );
-        assert!(no_peer_online_since.elapsed() >= SPEC_DEAF_TIMEOUT + REBIND_SLACK);
-
-        member.node.send(PEER_HANDLE, SENT_BODY).await.unwrap();
-        let reached = Instant::now();
-        let (_before_the_rebind, _cause) =
-            recorded_until(&mut events, REBINDING, |_fields| true, REBIND_SLACK)
-                .await
-                .or_fail_the_test();
-
-        assert!(reached.elapsed() < REBIND_SLACK);
         drop(scratch);
     }
 
