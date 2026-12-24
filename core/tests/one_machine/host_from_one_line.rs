@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use data_encoding::HEXLOWER;
 use estafette::cli::host_setup::{HOST_SETUP_VARIABLE, RUN_PREPARED_HOST_COMMAND};
 use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
@@ -14,7 +15,8 @@ use serde_json::Value;
 use crate::events_lines::{KIND_FIELD, PEER_FIELD, short_id_of_node};
 use crate::host_behind_a_proxy::{
     ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, DOMAIN_LEADING_NOWHERE, FAILURE_EXIT_CODE,
-    HEALTH_PATH, HOST_LABEL, HTTP_OK, RunningHost, free_tcp_port, status_line_of,
+    HEALTH_PATH, HOST_LABEL, HTTP_OK, RunningHost, USAGE_ERROR_EXIT_CODE, free_tcp_port,
+    status_line_of,
 };
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
 use crate::member::{LOOPBACK, loopback_address, terminate};
@@ -38,6 +40,10 @@ const MILLIS_IN_A_SECOND: u64 = 1000;
 const SECOND_DOMAIN: &str = "second.estafette.invalid";
 /// A certificate file that certifies no host.
 const OTHER_CERTIFICATE: &str = "00\n";
+/// The text a setup line starts with.
+const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
+/// What every refusal of a setup line ends with.
+const HOW_TO_MAKE_A_LINE: &str = ": make a line with `estafette network prepare-host <network> <domain>` on the machine that holds the network's owner key, and put it in ESTAFETTE_HOST_SETUP\n";
 
 /// A network on its owner's machine with one host prepared for it, and the fresh machine that host is to run on.
 struct PreparedHost {
@@ -269,4 +275,96 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_certificate_writes_n
     );
     assert!(!directories.network_config_file(&network).exists());
     assert!(!directories.infrastructure_key_file(&network).exists());
+}
+
+/// Flips the last hexadecimal digit of the line, which is the last of its certificate.
+fn with_another_certificate(line: &str) -> String {
+    let (kept, last) = line.split_at(line.len().saturating_sub(1));
+    format!("{kept}{}", if last == "0" { "1" } else { "0" })
+}
+
+/// Writes the second text in the line in place of the first, which is as long.
+#[track_caller]
+fn with_text_replaced(line: &str, replaced: &str, with: &str) -> String {
+    let encoded = HEXLOWER.encode(replaced.as_bytes());
+    assert!(line.contains(&encoded), "the line holds no {replaced}");
+    line.replacen(&encoded, &HEXLOWER.encode(with.as_bytes()), 1)
+}
+
+/// Writes the version after the line's own in place of it.
+fn of_another_version(line: &str) -> String {
+    line.replacen(
+        &format!("{SETUP_LINE_PREFIX}01"),
+        &format!("{SETUP_LINE_PREFIX}02"),
+        1,
+    )
+}
+
+#[test]
+fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_a_false_certificate_are_usage_errors()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("o7");
+    let line = &prepared.setup_line;
+    let cases = [
+        (None, "ESTAFETTE_HOST_SETUP is not set"),
+        (
+            Some("not a setup line".to_owned()),
+            "ESTAFETTE_HOST_SETUP holds no setup line: the text must start with `estafette-host-setup-1:`",
+        ),
+        (
+            Some(format!("{line}0")),
+            "ESTAFETTE_HOST_SETUP holds no setup line: after the prefix come lowercase hexadecimal digits 0-9 and a-f only, in pairs",
+        ),
+        (
+            Some(of_another_version(line)),
+            "ESTAFETTE_HOST_SETUP holds no setup line: ",
+        ),
+        (
+            Some(with_text_replaced(line, NETWORK, "9cme")),
+            "ESTAFETTE_HOST_SETUP holds a setup line whose network name is not usable",
+        ),
+        (
+            Some(with_text_replaced(
+                line,
+                DOMAIN_LEADING_NOWHERE,
+                "relay/estafette.invalid",
+            )),
+            "ESTAFETTE_HOST_SETUP holds a setup line whose domain is not usable",
+        ),
+        (
+            Some(with_another_certificate(line)),
+            "ESTAFETTE_HOST_SETUP holds a setup line whose certificate does not verify",
+        ),
+    ];
+
+    for (value, reason) in cases {
+        let mut command = prepared.command(free_tcp_port());
+        match &value {
+            Some(value) => command.env(HOST_SETUP_VARIABLE, value),
+            None => command.env_remove(HOST_SETUP_VARIABLE),
+        };
+
+        let refused = command.output_within(COMMAND_ENDS_WITHIN).unwrap();
+
+        assert_eq!(
+            refused.status.code(),
+            Some(USAGE_ERROR_EXIT_CODE),
+            "{refused:?}"
+        );
+        assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+        let standard_error = String::from_utf8(refused.stderr).unwrap();
+        assert!(
+            standard_error.starts_with(reason),
+            "{reason}: {standard_error}"
+        );
+        assert!(
+            standard_error.ends_with(HOW_TO_MAKE_A_LINE),
+            "{reason}: {standard_error}"
+        );
+        assert_eq!(standard_error.lines().count(), 1, "{reason}");
+        assert_eq!(
+            prepared.machine.base_directory_files().unwrap(),
+            Vec::<std::path::PathBuf>::new()
+        );
+    }
 }
