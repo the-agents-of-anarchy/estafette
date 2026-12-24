@@ -5,6 +5,7 @@ use super::{AreaEvent, EventFields, HANDLE_FIELD, KIND_FIELD};
 use crate::config::ConfigError;
 use crate::crypto::SignedPayloadKind;
 use crate::handle::LocalHandle;
+use crate::mcp::RegistryFailure;
 use crate::net::gossip::GossipError;
 use crate::payload::{PayloadDropRule, PayloadFacts, PayloadStamp};
 
@@ -27,6 +28,7 @@ super::event_names! {
         PayloadDropped => "gossip.payload_dropped",
         PayloadBroadcast => "gossip.payload_broadcast",
         PresenceDeferred => "gossip.presence_deferred",
+        RegistryUnreadable => "gossip.registry_unreadable",
     }
 }
 
@@ -162,6 +164,8 @@ pub enum GossipEvent {
     PayloadBroadcast(SentPayload),
     /// The node put off the Presence it owes for a changed address until the re-announce interval ends, by this many milliseconds of its monotonic clock.
     PresenceDeferred { deferred_ms: u64 },
+    /// The node could not read the cards of its machine, so it dials none of them until its next round.
+    RegistryUnreadable(RegistryFailure),
 }
 
 impl AreaEvent for GossipEvent {
@@ -180,6 +184,7 @@ impl AreaEvent for GossipEvent {
             Self::PayloadDropped { .. } => GossipEventName::PayloadDropped,
             Self::PayloadBroadcast(_) => GossipEventName::PayloadBroadcast,
             Self::PresenceDeferred { .. } => GossipEventName::PresenceDeferred,
+            Self::RegistryUnreadable(_) => GossipEventName::RegistryUnreadable,
         }
     }
 
@@ -189,6 +194,9 @@ impl AreaEvent for GossipEvent {
             Self::KnownHostsNotSaved(source) => {
                 Some(format!("the known hosts were not saved: {source}"))
             }
+            Self::RegistryUnreadable(source) => Some(format!(
+                "the other members of this machine were not dialed: {source}"
+            )),
             Self::TopicFailed(source) => Some(format!("the gossip topic failed: {source}")),
             Self::TopicClosed => {
                 Some("the gossip topic closed, so this node announces nothing more".to_owned())
@@ -209,6 +217,7 @@ impl AreaEvent for GossipEvent {
             | Self::TopicFailed(_)
             | Self::TopicClosed
             | Self::KnownHostsNotSaved(_)
+            | Self::RegistryUnreadable(_)
             | Self::TopicJoined => Vec::new(),
             Self::NeighborUp(peer) | Self::NeighborDown(peer) => vec![peer.field()],
             Self::PayloadAccepted(payload) => payload.fields(),

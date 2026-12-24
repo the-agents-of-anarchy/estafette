@@ -236,6 +236,8 @@ pub(crate) mod tests {
     const DELIVERY_WAIT: Duration = Duration::from_secs(60);
     /// The 5 s a gossip topic waits for a neighbor before its join timeout (spec 3.14).
     pub const SPEC_JOIN_TIMEOUT: Duration = Duration::from_millis(5000);
+    /// The time from one round of dials of the registry's cards to the next (`spec/network-on-one-machine.md` decision 3).
+    pub const SPEC_REGISTRY_ROUND_INTERVAL: Duration = Duration::from_millis(3000);
     const JOIN_TIMEOUT_SLACK: Duration = Duration::from_millis(1000);
     const JUST_UNDER: Duration = Duration::from_millis(1);
     /// How long past its join timeout the outsider is shown to take nothing more from the topic.

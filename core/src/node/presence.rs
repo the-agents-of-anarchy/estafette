@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use iroh::endpoint::RelayStatus;
+use iroh::endpoint::{Connection, RelayStatus};
 use iroh::{EndpointAddr, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::sync::{mpsc, oneshot};
@@ -56,6 +56,8 @@ use crate::wire::{
 };
 use rebind::Rebinding;
 pub use rebind::{RelayProbe, relay_answers};
+pub use registry_meeting::ReadRegistryKeys;
+use registry_meeting::{RegistryMeeting, card_answered};
 
 /// The longest a node goes without a snapshot of its counters, so a live process writes its events file at least this often (`spec/observability.md` decisions 9 and 13).
 const STATE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
@@ -141,6 +143,8 @@ pub struct NodeEffects {
     pub inbox: Arc<InboxSocket>,
     /// Whether a relay answers the way the node goes to it: in production `relay_answers` past every web proxy, and the doctor's check through one; the node gives it the relay probe timeout.
     pub probe_relay: RelayProbe,
+    /// Reads the keys of this machine's cards of the network, which a node of a network without a host dials.
+    pub read_registry_keys: ReadRegistryKeys,
 }
 
 /// A running member: joined to the topic, serving the direct protocol, keeping its peer table by spec 3.8, and rebinding when it falls deaf.
@@ -554,6 +558,8 @@ enum Wake {
     RebindDue(RebindCause),
     MemberJoinDue,
     SnapshotDue,
+    RegistryRoundDue,
+    CardAnswered(Connection),
 }
 
 /// The one task that owns the topic and performs every effect of the events/actions table of spec 3.8, the rebind included.
@@ -580,6 +586,7 @@ struct PresenceLoop {
     relay_loss: RelayLossWatch,
     known_hosts: Arc<KnownHosts>,
     rebinding: Rebinding,
+    registry_meeting: Option<RegistryMeeting>,
     departure_hold: DepartureHold,
     fill_probe_nonce: ProbeNonceSource,
     monotonic: MonotonicClock,
@@ -637,6 +644,9 @@ impl PresenceLoop {
             relay_loss: RelayLossWatch::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
             rebinding: Rebinding::new(subscribed, effects.probe_relay),
+            registry_meeting: hosts
+                .is_empty()
+                .then(|| RegistryMeeting::starting_at(subscribed, effects.read_registry_keys)),
             departure_hold: DepartureHold::Released,
             fill_probe_nonce: effects.fill_probe_nonce,
             monotonic: effects.monotonic,
@@ -670,6 +680,7 @@ impl PresenceLoop {
         let relay_loss_due = self.relay_loss.next_deadline();
         let next_rebind = self.next_rebind();
         let member_join_due = self.rebinding.next_ask();
+        let registry_round_due = self.registry_round_due();
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -689,6 +700,8 @@ impl PresenceLoop {
             cause = rebind_cause_once_due(&*self.monotonic, next_rebind) => Wake::RebindDue(cause),
             () = deadline_reached(&*self.monotonic, member_join_due) => Wake::MemberJoinDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
+            () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
+            answered = card_answered(self.registry_meeting.as_mut()) => Wake::CardAnswered(answered),
         }
     }
 
@@ -726,6 +739,8 @@ impl PresenceLoop {
             Wake::RebindDue(cause) => return self.rebind(cause).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
+            Wake::RegistryRoundDue => self.dial_registry_cards(),
+            Wake::CardAnswered(connection) => self.join_through(connection).await,
         }
         ControlFlow::Continue(self)
     }
@@ -744,6 +759,7 @@ impl PresenceLoop {
             }
             GossipEvent::NeighborDown(node) => {
                 self.rebinding.neighbor_down(node);
+                self.owe_a_registry_round();
                 let effects = self.state.rows.take_neighbor_down(node, now_ms);
                 self.perform(effects).await;
             }
@@ -955,8 +971,9 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it, then records the stop's counters.
+    /// Takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it and dialing no card of the registry any more, then records the stop's counters.
     async fn depart(&mut self, stopped_at_ms: u64) {
+        self.registry_meeting = None;
         let seq = self.announcer.next_seq(stopped_at_ms);
         if self.rebinding.may_hold_a_neighbor() {
             self.broadcast_departure(seq).await;
@@ -1130,6 +1147,8 @@ async fn rebind_cause_once_due(
 
 #[path = "rebind.rs"]
 mod rebind;
+#[path = "registry_meeting.rs"]
+mod registry_meeting;
 
 #[cfg(test)]
 #[path = "presence_events_tests.rs"]
@@ -1329,7 +1348,7 @@ pub(super) mod tests {
 
     pub(in crate::node) struct Scratch {
         root: PathBuf,
-        directories: Directories,
+        pub(super) directories: Directories,
         _slot: tokio::sync::SemaphorePermit<'static>,
     }
 
@@ -1492,6 +1511,7 @@ pub(super) mod tests {
         report: RunRecord,
         inbox: Option<Arc<InboxSocket>>,
         probe_relay: RelayProbe,
+        read_registry_keys: ReadRegistryKeys,
         register: HeldConnections,
         placement: EndpointPlacement,
     }
@@ -1510,6 +1530,7 @@ pub(super) mod tests {
                 report: record_dropping_every_event(),
                 inbox: None,
                 probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                read_registry_keys: Arc::new(|| Ok(Vec::new())),
                 register: HeldConnections::new(
                     Arc::new(RuntimeClock),
                     crate::net::direct::tests::dropping_transport(),
@@ -1540,6 +1561,13 @@ pub(super) mod tests {
         pub(in crate::node) fn with_relay_probe(self, probe_relay: RelayProbe) -> Self {
             Self {
                 probe_relay,
+                ..self
+            }
+        }
+
+        pub(in crate::node) fn with_registry(self, read_registry_keys: ReadRegistryKeys) -> Self {
+            Self {
+                read_registry_keys,
                 ..self
             }
         }
@@ -1681,6 +1709,7 @@ pub(super) mod tests {
                 report: plan.report,
                 inbox,
                 probe_relay: plan.probe_relay,
+                read_registry_keys: plan.read_registry_keys,
             },
         )
         .await?;
@@ -1725,6 +1754,7 @@ pub(super) mod tests {
             report: plan.report,
             inbox: scratch.inbox(plan.seed),
             probe_relay: plan.probe_relay,
+            read_registry_keys: plan.read_registry_keys,
         };
         let DirectParts {
             client,
@@ -4838,18 +4868,35 @@ pub(super) mod tests {
         events: UnboundedReceiver<RecordedEvent>,
     }
 
-    /// The deadlines a member alone on a standing clock with a local home relay holds once the clock has read the join timeout and the member took its relay for lost: the relay loss wait of the start, the join timeout, the relay loss wait now asked, and the snapshot.
+    /// The rounds of dials a member alone in a network without a host asks for on a clock moved once, from its start to now: the first, the one after it, and the one after the round the move made due.
+    #[cfg(feature = "relay")]
+    fn rounds_of_a_member_alone(
+        started: tokio::time::Instant,
+        now: tokio::time::Instant,
+    ) -> BTreeSet<tokio::time::Instant> {
+        use crate::net::gossip::tests::SPEC_REGISTRY_ROUND_INTERVAL;
+
+        BTreeSet::from([
+            started,
+            later_by(started, SPEC_REGISTRY_ROUND_INTERVAL),
+            later_by(now, SPEC_REGISTRY_ROUND_INTERVAL),
+        ])
+    }
+
+    /// The deadlines a member alone on a standing clock with a local home relay holds once the clock has read the join timeout and the member took its relay for lost: the relay loss wait of the start, the join timeout, the relay loss wait now asked, the rounds of dials, and the snapshot.
     #[cfg(feature = "relay")]
     fn deadlines_of_a_member_on_a_local_relay(
         started: tokio::time::Instant,
         now: tokio::time::Instant,
     ) -> BTreeSet<tokio::time::Instant> {
-        BTreeSet::from([
+        let mut deadlines = rounds_of_a_member_alone(started, now);
+        deadlines.extend([
             later_by(started, SPEC_RELAY_LOSS_WAIT),
             later_by(started, SPEC_JOIN_TIMEOUT),
             later_by(now, SPEC_RELAY_LOSS_WAIT),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
-        ])
+        ]);
+        deadlines
     }
 
     /// The deadlines a member alone with a configured host on a standing clock holds once the clock has read the join timeout, a witness has spoken and the member took its relay for lost: the observer wait, the join timeout, the relay loss wait now asked, the end of the reannounce interval, the deaf timeout from the start and from now, and the snapshot.
@@ -4869,18 +4916,20 @@ pub(super) mod tests {
         ])
     }
 
-    /// The deadlines an announced member alone on a standing clock holds once its address changed: the join timeout, the relay loss wait now asked, the end of the reannounce interval, and the snapshot.
+    /// The deadlines an announced member alone on a standing clock holds once its address changed: the join timeout, the relay loss wait now asked, the end of the reannounce interval, the rounds of dials, and the snapshot.
     #[cfg(feature = "relay")]
     fn deadlines_of_an_announced_member(
         started: tokio::time::Instant,
         now: tokio::time::Instant,
     ) -> BTreeSet<tokio::time::Instant> {
-        BTreeSet::from([
+        let mut deadlines = rounds_of_a_member_alone(started, now);
+        deadlines.extend([
             later_by(started, SPEC_JOIN_TIMEOUT),
             later_by(now, SPEC_RELAY_LOSS_WAIT),
             later_by(now, SPEC_REANNOUNCE_INTERVAL),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
-        ])
+        ]);
+        deadlines
     }
 
     /// Starts a member alone on the clock whose only relay is a local one, ending its init by moving the clock past the join timeout once the relay is its home relay.
