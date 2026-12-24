@@ -309,6 +309,53 @@ mod network_commands {
         );
     }
 
+    fn files_beneath(directory: &Path) -> Vec<PathBuf> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .flat_map(|path| {
+                if path.is_dir() {
+                    files_beneath(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
+
+    fn holds(contents: &[u8], sought: &[u8]) -> bool {
+        contents.windows(sought.len()).any(|part| part == sought)
+    }
+
+    #[test]
+    fn host_from_one_line_decision_1_prepare_host_writes_the_host_key_nowhere_on_the_owners_machine()
+     {
+        let machine = Machine::fresh("prepare-host-key");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+
+        let printed =
+            stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
+
+        let hexadecimal = printed.trim_end().strip_prefix(SETUP_LINE_PREFIX).unwrap();
+        let bytes = HEXLOWER.decode(hexadecimal.as_bytes()).unwrap();
+        let key_end = bytes.len() - BYTES_AFTER_THE_HOST_KEY;
+        let key = &bytes[key_end - 32..key_end];
+        let lower = HEXLOWER.encode(key);
+        let forms = [
+            key.to_vec(),
+            lower.to_uppercase().into_bytes(),
+            lower.into_bytes(),
+        ];
+        for path in files_beneath(&machine.root) {
+            let contents = fs::read(&path).unwrap();
+            assert!(
+                !forms.iter().any(|form| holds(&contents, form)),
+                "{}",
+                path.display()
+            );
+        }
+    }
+
     #[test]
     fn spec_3_13_create_network_writes_owner_only_config_and_owner_key_that_agree() {
         let machine = Machine::fresh("create");
