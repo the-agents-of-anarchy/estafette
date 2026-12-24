@@ -37,3 +37,11 @@ Unit `a-container-image-of-a-host`.
 10. The release publishes `ghcr.io/the-agents-of-anarchy/estafette-host:<version>` and `:latest`, for `linux/amd64` and `linux/arm64`, holding the very `estafette` of that release's archives that can serve a relay. It publishes them after the archives, by the same workflow, with the repository's own token.
 11. The image runs `estafette run-prepared-host 0.0.0.0 --behind-proxy 8080` as a user without privileges. It needs `ESTAFETTE_HOST_SETUP`, one volume at `/data`, and TCP 8080 behind a proxy that holds the domain's certificate. Its health check asks the relay's `/healthz` from inside, so it carries a program that can.
 12. It is proved in three steps, each before the next: a run on one machine that serves two members, a run on mothership at `estafette-lab.airwiggler.com` behind its Caddy with a throwaway network, and an hour of silence there on one member's connection.
+
+## The owner key is handed too
+
+Unit `the-owner-key-is-handed-like-the-invitation`, on the head of `a-host-starts-from-one-line`. It rests on the owner's words of 2026-12-25: "the network should not be tied up into machine-dependency at all." Today a relay can be added only where the network was created, since the owner key lies in a file there; whoever loses that disk can add none.
+
+13. `estafette network show-owner-key <network>` prints the owner key as one line, `estafette-owner-1:` and 64 lowercase hexadecimal characters, where its file stands. Standard error says that whoever reads it can add a relay to the network, and that it belongs where passwords are kept.
+14. `estafette network prepare-host` takes the owner key from the environment variable `ESTAFETTE_OWNER_KEY` where no file of it stands, and the network from `ESTAFETTE_INVITATION` where the network's file is missing. A key whose public half is not the network's owner is refused. It is written to no disk, and stands in no trace, error or debug text.
+15. Members that are already in learn a new relay from the network itself, as today; `prepare-host` prints the new invitation's command, for those who come later. Closest alternative to this unit: a line in the guide that the file may be copied by hand.
