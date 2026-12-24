@@ -413,6 +413,7 @@ mod network_commands {
         machine
     }
 
+    /// Runs add-host for the moved host with the relay in its line.
     fn add_host_of(machine: &Machine, relay: &str) -> Output {
         let line = host_line(&host_address(MOVED_HOST_SEED, relay));
         machine.run(&["network", "add-host", NETWORK, &line])
