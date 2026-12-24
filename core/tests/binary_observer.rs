@@ -1,7 +1,7 @@
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::ExitStatusExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,10 @@ const SIGINT_NUMBER: i32 = 2;
 const DATA_HOME: &str = "data";
 const NODE_RUNS_WITHIN: Duration = Duration::from_secs(10);
 const COMMAND_LABEL: &str = "the command";
+/// A process id above the largest any system hands out, so no process table holds it.
+const PROCESS_ID_NOBODY_HAS: u32 = 4_000_000_000;
+/// The directory of a `PATH` under which no program is found, `ps` among them.
+const NO_PROGRAMS_DIRECTORY: &str = "no-programs";
 /// The `kill` flag of SIGINT, the signal whose prompt end spec 3.13 asks of an interrupted command.
 const INTERRUPT_SIGNAL_FLAG: &str = "-INT";
 
@@ -607,6 +611,49 @@ fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3
         "{events_when_connected:?}"
     );
     assert_eq!(ended.map(|status| status.code()), Some(Some(0)));
+}
+
+#[test]
+fn binary_mcp_starts_where_a_killed_session_left_its_socket_and_no_program_lists_processes() {
+    let scratch = ScratchRemovedOnDrop {
+        path: short_scratch_root("mcp_no_ps").unwrap(),
+    };
+    let root = scratch.path.as_path();
+    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
+    let left_behind = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap();
+    drop(UnixListener::bind(&left_behind).unwrap());
+    let no_programs = root.join(NO_PROGRAMS_DIRECTORY);
+    std::fs::create_dir(&no_programs).unwrap();
+
+    let served = binary(root)
+        .env("PATH", &no_programs)
+        .args(["mcp", NETWORK, NO_DEBUG])
+        .stdin(Stdio::null())
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(served.status.code(), Some(0), "{served:?}");
+    assert!(!left_behind.exists());
+}
+
+#[test]
+fn binary_mcp_leaves_a_listening_socket_of_a_process_its_table_does_not_hold() {
+    let scratch = ScratchRemovedOnDrop {
+        path: short_scratch_root("mcp_neighbor").unwrap(),
+    };
+    let root = scratch.path.as_path();
+    assert_eq!(create_network(root).unwrap().status.code(), Some(0));
+    let neighbor = inbox_socket_of(root, PROCESS_ID_NOBODY_HAS).unwrap();
+    let _listening = UnixListener::bind(&neighbor).unwrap();
+
+    let served = binary(root)
+        .args(["mcp", NETWORK, NO_DEBUG])
+        .stdin(Stdio::null())
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(served.status.code(), Some(0), "{served:?}");
+    UnixStream::connect(&neighbor).unwrap();
 }
 
 #[test]

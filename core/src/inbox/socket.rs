@@ -1,7 +1,8 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::UnixStream as StandardUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -325,14 +326,36 @@ fn stale_sockets_in(
             continue;
         };
         let is_stale = process_id == own_process_id
-            || !processes
-                .is_running(process_id)
-                .map_err(|source| InboxSocketError::QueryProcessTable { process_id, source })?;
+            || (!may_be_running(processes, process_id)? && refuses_connections(&path));
         if is_stale {
             stale_sockets.push(path);
         }
     }
     Ok(stale_sockets)
+}
+
+/// Whether the process table holds the process, which it does not where the program that reads it is missing.
+fn may_be_running(
+    processes: &impl ProcessTable,
+    process_id: u32,
+) -> Result<bool, InboxSocketError> {
+    match processes.is_running(process_id) {
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        answer => {
+            answer.map_err(|source| InboxSocketError::QueryProcessTable { process_id, source })
+        }
+    }
+}
+
+/// Whether a connection to the path proves that nobody listens there, as a refusal does and as any failure does for a file that is no socket.
+fn refuses_connections(path: &Path) -> bool {
+    match StandardUnixStream::connect(path) {
+        Ok(_) => false,
+        Err(failure) => {
+            failure.kind() == io::ErrorKind::ConnectionRefused
+                || !fs::metadata(path).is_ok_and(|file| file.file_type().is_socket())
+        }
+    }
 }
 
 /// The error that names the runtime directory and the failure met while clearing it.
@@ -451,6 +474,7 @@ mod tests {
 
     const OWN_PROCESS_ID: u32 = 4_242;
     const DEAD_PROCESS_ID: u32 = 7_001;
+    const NO_PERMISSION_BITS: u32 = 0o000;
     const READ_DEADLINE: Duration = Duration::from_secs(5);
 
     struct RunningProcesses(Vec<u32>);
@@ -771,6 +795,18 @@ mod tests {
         assert!(live.exists());
         assert!(unrelated.iter().all(|path| path.exists()));
         UnixStream::connect(&own).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn spec_3_3_start_keeps_a_socket_it_may_not_connect_to_since_nothing_shows_it_is_dead() {
+        let directories = scratch_directories("closed-to-us");
+        let closed = directories.inbox_socket_file(DEAD_PROCESS_ID);
+        let _listening = std::os::unix::net::UnixListener::bind(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(NO_PERMISSION_BITS)).unwrap();
+
+        let _socket = started(&directories);
+
+        assert!(closed.exists());
     }
 
     struct TableWhoseQueryLetsAnotherStartRemoveTheSocket {
