@@ -394,6 +394,28 @@ pub enum LocationKind {
     Other,
 }
 
+impl LocationKind {
+    /// The kind of the path that leads to a transport address.
+    #[must_use]
+    pub(crate) const fn of(address: &TransportAddr) -> Self {
+        match address {
+            TransportAddr::Ip(_) => Self::Direct,
+            TransportAddr::Relay(_) => Self::Relay,
+            _ => Self::Other,
+        }
+    }
+
+    /// The word the events file and the peers tool write the kind as.
+    #[must_use]
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Relay => "relay",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// A network location as an events file may carry it: its kind, its port, and its salted hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
@@ -406,22 +428,15 @@ impl Location {
     /// The location of a transport address, hashed under the salt.
     #[must_use]
     pub fn of(address: &TransportAddr, salt: &LocationSalt) -> Self {
-        match address {
-            TransportAddr::Ip(socket) => Self {
-                kind: LocationKind::Direct,
-                port: Some(socket.port()),
-                hash: LocationHash::of(salt, &socket.to_string()),
-            },
-            TransportAddr::Relay(relay) => Self {
-                kind: LocationKind::Relay,
-                port: relay.port_or_known_default(),
-                hash: LocationHash::of(salt, relay.as_str()),
-            },
-            other => Self {
-                kind: LocationKind::Other,
-                port: None,
-                hash: LocationHash::of(salt, &format!("{other:?}")),
-            },
+        let (port, text) = match address {
+            TransportAddr::Ip(socket) => (Some(socket.port()), socket.to_string()),
+            TransportAddr::Relay(relay) => (relay.port_or_known_default(), relay.to_string()),
+            other => (None, format!("{other:?}")),
+        };
+        Self {
+            kind: LocationKind::of(address),
+            port,
+            hash: LocationHash::of(salt, &text),
         }
     }
 }

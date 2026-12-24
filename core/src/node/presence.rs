@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::addresses::{lookup_replaced_event, replace_lookup_entry, wire_addr};
+use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry, wire_addr};
 use super::announcements::{
     Announcer, HeardPresenceRequests, ReannounceStep, RequestSeqs, rumor_admission,
 };
@@ -39,8 +39,8 @@ use crate::inbox::socket::{Attached, InboxSocket};
 use crate::keys::{parse_network_secret, parse_public_key};
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer, HeldConnections};
 use crate::net::endpoint::{
-    BoundEndpoint, CounterSnapshot, DIRECT_ALPN, NodeEndpoint, RebindCause, SnapshotMoment,
-    StartedRouter,
+    BoundEndpoint, CounterSnapshot, DIRECT_ALPN, LocationKind, NodeEndpoint, RebindCause,
+    SnapshotMoment, StartedRouter,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::payload::{
@@ -211,6 +211,12 @@ impl Node {
         self.state
             .rows
             .read(|table| table.peers(now_ms).cloned().collect())
+    }
+
+    /// How the path of the connection the next send to the card would use reaches it, none when no open one with a selected path is held.
+    #[must_use]
+    pub(crate) fn held_path_kind(&self, card: &wire::WirePublicKey) -> Option<LocationKind> {
+        endpoint_id(card).and_then(|id| self.client.held_path_kind(id))
     }
 
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.

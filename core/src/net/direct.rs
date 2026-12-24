@@ -17,8 +17,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::endpoint::{
-    BoundEndpoint, Close, CloseReason, ConnectionId, DIRECT_ALPN, Direction, NodeEndpoint,
-    PathChange, Protocol, QUIC_KEEP_ALIVE_INTERVAL, TransportRecord,
+    BoundEndpoint, Close, CloseReason, ConnectionId, DIRECT_ALPN, Direction, LocationKind,
+    NodeEndpoint, PathChange, Protocol, QUIC_KEEP_ALIVE_INTERVAL, TransportRecord,
 };
 use crate::clock::{MonotonicClock, before_deadline, later_by};
 use crate::crypto::NetworkKeys;
@@ -1249,6 +1249,22 @@ impl DirectClient {
             .await
             .map_err(|_failure| DirectError::Unreachable)?;
         Ok((held.insert(dialed).clone(), ConnectionSource::Dialed))
+    }
+
+    /// How the selected path of the connection held for the next request to the peer reaches it, none while none is held, one is being dialed or no path is selected.
+    pub(crate) fn held_path_kind(&self, to: EndpointId) -> Option<LocationKind> {
+        let slot = self
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&to)
+            .cloned()?;
+        let held = slot.try_lock().ok()?;
+        held.as_ref()?
+            .paths()
+            .iter()
+            .find(iroh::endpoint::Path::is_selected)
+            .map(|path| LocationKind::of(path.remote_addr()))
     }
 
     /// Empties the peer's slot, so the next request to the peer dials afresh.

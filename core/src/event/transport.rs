@@ -7,7 +7,7 @@ use super::short_id::ShortId;
 use super::{AreaEvent, CAUSE_FIELD, CODE_FIELD, EventFields, KIND_FIELD};
 use crate::net::endpoint::{
     Close, CloseReason, ConnectionId, Direction, GateFailure, GateFailureReason, Location,
-    LocationKind, PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
+    PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
 };
 use crate::node::{HostUnparsed, SkippedHost};
 
@@ -338,15 +338,6 @@ const fn close_side_text(close: Close) -> &'static str {
     }
 }
 
-/// The kind of a network location as the events file writes it.
-const fn location_kind_text(kind: LocationKind) -> &'static str {
-    match kind {
-        LocationKind::Direct => "direct",
-        LocationKind::Relay => "relay",
-        LocationKind::Other => "other",
-    }
-}
-
 /// The one field of a router shutdown left at its bound: the bound in whole milliseconds.
 fn bound_fields(bound: Duration) -> EventFields {
     vec![(
@@ -376,7 +367,7 @@ fn close_fields(close: Close) -> EventFields {
 
 /// A network location as fields: its kind, its port when it has one, and its salted hash.
 fn location_fields(location: Location) -> EventFields {
-    let mut fields = vec![(KIND_FIELD, Value::from(location_kind_text(location.kind)))];
+    let mut fields = vec![(KIND_FIELD, Value::from(location.kind.word()))];
     fields.extend(location.port.map(|port| (PORT_FIELD, Value::from(port))));
     fields.push((LOCATION_FIELD, Value::from(location.hash.hex())));
     fields
@@ -392,7 +383,7 @@ mod tests {
         bind_failure_on_a_taken_socket, cancelled_task_failure, run_record_of,
     };
     use crate::net::direct::tests::test_salt;
-    use crate::net::endpoint::LocationHash;
+    use crate::net::endpoint::{LocationHash, LocationKind};
 
     const SPEC_SUPERSEDED_CLOSE_CODE: u64 = 410;
     const UNLISTED_REASON_BYTES: usize = 37;
