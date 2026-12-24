@@ -12,7 +12,7 @@ use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::cards::{CardRegistryReader, RegistryArgs, card_files_in, card_name_of};
-use crate::cli::lines::tab_separated_line;
+use crate::cli::lines::{HOST_LINE_PLACEHOLDER, tab_separated_line};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::cli::relay_check::{RelayAnswer, RelayCheck};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
@@ -365,7 +365,7 @@ async fn known_relays_verdict(
     };
     if relays.is_empty() {
         return Verdict::Failed(format!(
-            "the network names no host: run `estafette network add-host {} '<host address line>'`",
+            "the network names no host: run `estafette network add-host {} '{HOST_LINE_PLACEHOLDER}'`",
             network.as_str()
         ));
     }

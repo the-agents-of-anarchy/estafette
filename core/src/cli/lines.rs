@@ -1,5 +1,7 @@
 const FIELD_SEPARATOR: char = '\t';
 const LINE_END: &str = "\n";
+/// Stands in a printed command for the host address line the reader has to supply.
+pub(super) const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
 
 /// Joins the fields into one tab-separated line.
 pub fn tab_separated_line(fields: &[&str]) -> String {
