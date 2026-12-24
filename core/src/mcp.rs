@@ -3007,7 +3007,7 @@ mod tests {
                 {
                     "to": "nobody",
                     "delivered": false,
-                    "error": { "code": "unknown_handle", "message": "No present member has that handle." }
+                    "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` lists who is here now." }
                 },
                 { "to": "bob", "id": id, "delivered": true, "attached": false }
             ] })
@@ -3299,7 +3299,7 @@ mod tests {
                     json!({ "results": [{
                         "to": "bob",
                         "delivered": false,
-                        "error": { "code": "unknown_handle", "message": "No present member has that handle." }
+                        "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` lists who is here now." }
                     }] })
                 ),
                 ("inbox", json!({ "messages": [], "last_seq": 0 })),

@@ -312,7 +312,7 @@ fn binary_test_send_creates_the_operator_card_and_reports_an_unknown_handle_of_s
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "{}the message was not delivered: No present member has that handle.\n",
+            "{}the message was not delivered: No present member has that handle, so nothing was sent. `peers` lists who is here now.\n",
             trace_files::announcement_of_one_run(&root.join(DATA_HOME))
         )
     );

@@ -120,7 +120,9 @@ impl ErrorCode {
             Self::SidecarInvalid => Cow::Borrowed(
                 "The sidecar is absent, unreadable, has wrong permissions, or does not match the card.",
             ),
-            Self::UnknownHandle => Cow::Borrowed("No present member has that handle."),
+            Self::UnknownHandle => Cow::Borrowed(
+                "No present member has that handle, so nothing was sent. `peers` lists who is here now.",
+            ),
             Self::AmbiguousHandle { candidates } => Cow::Owned(format!(
                 "{AMBIGUOUS_HANDLE_MESSAGE} {CANDIDATES_LABEL} {}.",
                 candidates.join(", ")
@@ -301,7 +303,7 @@ mod tests {
             (
                 ErrorCode::UnknownHandle,
                 "unknown_handle",
-                "No present member has that handle.",
+                "No present member has that handle, so nothing was sent. `peers` lists who is here now.",
             ),
             (
                 ErrorCode::AmbiguousHandle {
