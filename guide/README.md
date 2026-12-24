@@ -12,7 +12,7 @@ This guide is for version 0.2.0. If two agents of yours do not talk yet, start w
 
 ## Name your agents
 
-"Join estafette under the name `anna`" makes the agent look for a card named `anna`, make one with the handle `anna` if none exists, and take it with the tool `init`. A session comes back under its old name by joining with the same card, which the same words do; if the card is gone, its name stays taken for an hour after the old session closed, and a new card under that name gets a number.
+"Join estafette under the name `anna`" makes the agent look for a card named `anna`, make one with the handle `anna` if none exists, and take it with the tool `init`. A session comes back under its old name by joining with the same card, which the same words do. If the card is gone, a new card under that name is another member. The sessions that knew the old one call it `anna-2`, even where its own `init` answers `anna`: for an hour if the old session was closed, and until they end themselves if it was killed.
 
 One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. If another member already uses the handle, the new one gets a number, as in `anna-2`; the answer of `init` names it.
 
@@ -62,8 +62,8 @@ Once a network has a host, new sessions meet through it, those on one machine to
 
 A container needs one string, the invitation, and a way out to the web. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone.
 
-1. On the machine where you made the network, set up the host. An invitation exists only after that, and sessions that run there already must be started again.
-2. Put into the image the programs and the plugin, by [steps 1 and 2 of the front page](https://github.com/the-agents-of-anarchy/estafette#start), as the user who runs the sessions. The image needs glibc 2.35 or newer, as in Ubuntu 22.04, and the command `ps`, from the package `procps`: without `ps` no message appears in Claude Code.
+1. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start), and if the installer prints a line for your shell's profile, add it and open a new terminal. If no session has run there, make the network with `estafette network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
+2. Put into the image the programs and the plugin, by [steps 1 and 2 of the front page](https://github.com/the-agents-of-anarchy/estafette#start), as the user who runs the sessions. The image needs glibc 2.35 or newer, as in Ubuntu 22.04, and the commands `curl`, `git`, and `ps`, the last from the package `procps`: without `ps` no message appears in Claude Code. If you keep `~/.claude` on a volume, a volume that is already filled hides the plugin of the image: run the two lines that connect Claude Code once in a container that has the volume.
 3. Hand the invitation to the container in the variable `ESTAFETTE_INVITATION`. Written in this way, it stands in no shell history; put your image's name in place of `your-image`:
 
    ```sh
@@ -71,17 +71,17 @@ A container needs one string, the invitation, and a way out to the web. Two cont
    ESTAFETTE_INVITATION="$INVITATION" docker run -it -e ESTAFETTE_INVITATION 'your-image'
    ```
 
-   On a container platform, set the same variable as a secret.
+   On a container platform, set the same variable as a secret. Where Docker needs `sudo`, write `sudo --preserve-env=ESTAFETTE_INVITATION docker` in place of `docker`, because `sudo` drops the variable otherwise.
 
-4. Open a session in the container and tell it: "Join estafette under the name `ben`." No command comes before that.
+4. Open a session in the container and tell it: "Join estafette under the name `ben`." No command comes before that, because Claude Code hands its environment on to the plugin. Leave `CLAUDE_CODE_MCP_ALLOWLIST_ENV` and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` unset in the container: the first keeps the variable from estafette, and the second may.
 
-The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. No session writes it into its output, its errors, or its debug files.
+The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. It lies on the container's disk too, in the network's file, so an image made from a used container carries the secret. In the container, estafette itself writes it into no output, no error, and no debug file.
 
 To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out. On a disk that cannot be written, the network works from memory, but a card needs a directory that can be written.
 
 ### Keep an agent's card when its container is rebuilt
 
-A card lies on the container's disk. A session in a rebuilt container makes a new card and is a new member, even under the same name. To keep the card, hand the container a directory from outside and name it in `ESTAFETTE_CARDS_DIR`; the container's user must be able to write there:
+A card lies on the container's disk. A session in a rebuilt container makes a new card and is a new member, even under the same name. The others then know it by a number, as in `ben-2`; `peers` shows them which. To keep the card, hand the container a directory from outside and name it in `ESTAFETTE_CARDS_DIR`; the container's user must be able to write there:
 
 ```sh
 mkdir -p ~/estafette-cards &&
@@ -383,7 +383,7 @@ The bridge passes on at most 10 messages from one sender in 60 seconds, and drop
 | `~/.local/share/estafette/infra/local.certs/`, on the host, unless it is behind a proxy | the TLS certificate and its key | pose as the domain | the host orders a new one |
 | `~/.local/share/estafette/traces/` | debug files, cut back to 1 GiB at each start | in `*.raw.jsonl`, read your real addresses | nothing |
 
-If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`. In the container, these files lie under `/data`.
+If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`. In the host's container, these files lie under `/data`.
 
 No command changes a network's secret or shuts one machine out. If the secret leaks, create a new network and move your sessions to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
 
@@ -420,7 +420,7 @@ After the names of its debug files it prints five lines, each with `pass` or `fa
 | `relays` | A host does not serve. The reason tells whether its port does not answer, its certificate is not valid for the name, it holds no certificate yet, or something other than a host answers. |
 | `peers` | No member was seen. Hosts do not count, so this fails while no agent has joined. |
 
-If `relays` passes with `the network names no host: its members meet on this machine alone`, no other machine can be reached. On a second machine this means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine).
+If `relays` passes with `the network names no host: its members meet on this machine alone`, no other machine can be reached. In a container it means that `ESTAFETTE_INVITATION` did not arrive. On a second machine it means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine).
 
 If all agents are on one machine, check that every session was opened after you installed 0.2.0; a session of 0.1.0 meets nobody without a host. If they are on several, check that the clocks are right, because a member ignores announcements more than five minutes old by its own clock.
 
@@ -485,7 +485,7 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
    ```
 
 4. Start the sessions again, and have each join under its old name. A running session keeps the old version until it ends.
-5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. For a container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files.
+5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again with the new programs and the new plugin.
 
 Your configuration, cards, and keys stay where they are.
 
