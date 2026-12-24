@@ -497,3 +497,22 @@ fn standard_error_file_of(machine: &ScratchMachine) -> PathBuf {
         .unwrap()
         .join("host.stderr")
 }
+
+#[test]
+fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_line_is_and_where_it_goes()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("ob");
+
+    let help = prepared.machine.run(&[RUN_PREPARED_HOST_COMMAND, "--help"]);
+
+    for statement in [
+        "Whoever reads the line is the host and holds the network's secret",
+        "It was shown once",
+        HOST_SETUP_VARIABLE,
+        BEHIND_PROXY_OPTION,
+        "writing nothing",
+        "Refuses:",
+    ] {
+        assert!(help.contains(statement), "{statement}: {help}");
+    }
+}
