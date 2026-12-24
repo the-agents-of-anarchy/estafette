@@ -25,13 +25,13 @@ use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{CARD_EXTENSION, Directories};
-use crate::errors::{Envelope, ErrorCode, You};
+use crate::errors::{Envelope, ErrorCode, You, create_card_command};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
 };
 use crate::handle::{AnnouncedHandle, Handle, MAX_LOCAL_LENGTH};
-use crate::inbox::buffer::InboxFrame;
+use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
@@ -452,6 +452,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+            .with_instructions(instructions(&self.served.network))
     }
 
     fn list_tools(
@@ -479,6 +480,19 @@ impl ServerHandler for Server {
             .map_err(|error| unserializable(&error))?;
         tool_result(&envelope).map(CallToolResponse::from)
     }
+}
+
+/// What `initialize` tells an agent that serves on the network, as decision 1 of spec/member-wishes.md words it.
+fn instructions(network: &Handle) -> String {
+    format!(
+        concat!(
+            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine. If there is none for you, run `{create_card}` in a shell. Then call `init` with the card's name, once.\n\n",
+            "Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.\n\n",
+            "`inbox` returns what this server has been handed for you since `init`, the last {kept_messages} messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
+        ),
+        create_card = create_card_command(network),
+        kept_messages = INBOX_BUFFER_CAPACITY,
+    )
 }
 
 /// The tool result of spec 3.10: the envelope as text and as structured content, an error exactly when the envelope is not ok.
@@ -3272,6 +3286,20 @@ mod tests {
 
         assert_eq!(response["result"]["serverInfo"]["name"], "estafette");
         assert!(response["result"]["capabilities"]["tools"].is_object());
+    }
+
+    #[tokio::test]
+    async fn member_wishes_decision_1_initialize_tells_an_agent_how_to_take_part_on_the_served_network()
+     {
+        let machine = Machine::new("instructions");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+
+        let response = client.initialize().await;
+
+        assert_eq!(
+            response["result"]["instructions"],
+            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine. If there is none for you, run `estafette create-card acme <card> <handle>` in a shell. Then call `init` with the card's name, once.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
+        );
     }
 
     #[tokio::test]
