@@ -26,17 +26,12 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const FRAME_TERMINATOR: u8 = b'\n';
 const PROCESS_STATUS_PROGRAM: &str = "ps";
 const PROCESS_FOUND_EXIT_CODE: i32 = 0;
-const PROCESS_ABSENT_EXIT_CODE: i32 = 1;
 const PROCESS_STATUS_PROCESS_ID_FLAG: &str = "-p";
 
 /// Answers whether a process with a given id exists, supplied by the composition root.
 pub trait ProcessTable {
-    /// Whether a process with this id is running.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the table could not be queried, which says nothing about the process.
-    fn is_running(&self, process_id: u32) -> io::Result<bool>;
+    /// Whether a process with this id is known to be running, which it is not where the table does not tell.
+    fn is_known_to_run(&self, process_id: u32) -> bool;
 }
 
 /// The inbox socket could not be made ready.
@@ -86,19 +81,13 @@ impl std::error::Error for InboxSocketError {}
 pub struct OperatingSystemProcessTable;
 
 impl ProcessTable for OperatingSystemProcessTable {
-    fn is_running(&self, process_id: u32) -> io::Result<bool> {
-        let status = Command::new(PROCESS_STATUS_PROGRAM)
+    fn is_known_to_run(&self, process_id: u32) -> bool {
+        Command::new(PROCESS_STATUS_PROGRAM)
             .args([PROCESS_STATUS_PROCESS_ID_FLAG, &process_id.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()?;
-        match status.code() {
-            Some(PROCESS_FOUND_EXIT_CODE) => Ok(true),
-            Some(PROCESS_ABSENT_EXIT_CODE) => Ok(false),
-            _ => Err(io::Error::other(format!(
-                "{PROCESS_STATUS_PROGRAM} ended with {status}"
-            ))),
-        }
+            .status()
+            .is_ok_and(|status| status.code() == Some(PROCESS_FOUND_EXIT_CODE))
     }
 }
 
@@ -328,7 +317,7 @@ fn stale_sockets_in(
             continue;
         };
         let is_own = process_id == own_process_id;
-        if !is_own && processes.is_running(process_id).unwrap_or(false) {
+        if !is_own && processes.is_known_to_run(process_id) {
             continue;
         }
         match listener_at(&path) {
@@ -488,16 +477,8 @@ mod tests {
     struct RunningProcesses(Vec<u32>);
 
     impl ProcessTable for RunningProcesses {
-        fn is_running(&self, process_id: u32) -> io::Result<bool> {
-            Ok(self.0.contains(&process_id))
-        }
-    }
-
-    struct TableThatTellsNothing;
-
-    impl ProcessTable for TableThatTellsNothing {
-        fn is_running(&self, _process_id: u32) -> io::Result<bool> {
-            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        fn is_known_to_run(&self, process_id: u32) -> bool {
+            self.0.contains(&process_id)
         }
     }
 
@@ -823,9 +804,9 @@ mod tests {
     }
 
     impl ProcessTable for TableWhoseQueryLetsAnotherStartRemoveTheSocket {
-        fn is_running(&self, _process_id: u32) -> io::Result<bool> {
-            fs::remove_file(&self.socket_removed_by_the_other_start)?;
-            Ok(false)
+        fn is_known_to_run(&self, _process_id: u32) -> bool {
+            fs::remove_file(&self.socket_removed_by_the_other_start).unwrap();
+            false
         }
     }
 
@@ -1129,7 +1110,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_3_start_lets_the_refusal_alone_decide_when_the_process_table_does_not_tell() {
+    async fn spec_3_3_start_lets_the_refusal_alone_decide_for_a_process_not_known_to_run() {
         const LISTENING: u32 = 7_002;
         let directories = scratch_directories("silent-table");
         let dead = directories.inbox_socket_file(DEAD_PROCESS_ID);
@@ -1140,7 +1121,7 @@ mod tests {
         let _socket = InboxSocket::start(
             &directories,
             OWN_PROCESS_ID,
-            &TableThatTellsNothing,
+            &RunningProcesses(Vec::new()),
             Arc::new(RuntimeClock),
             |_failure| {},
         )

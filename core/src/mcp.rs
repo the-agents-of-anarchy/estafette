@@ -1059,7 +1059,6 @@ mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
     use std::fs;
-    use std::io;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1240,8 +1239,8 @@ mod tests {
     struct EveryProcessRuns;
 
     impl ProcessTable for EveryProcessRuns {
-        fn is_running(&self, _process_id: u32) -> io::Result<bool> {
-            Ok(true)
+        fn is_known_to_run(&self, _process_id: u32) -> bool {
+            true
         }
     }
 
