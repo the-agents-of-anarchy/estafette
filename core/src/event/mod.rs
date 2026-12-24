@@ -263,7 +263,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 73] = [
+    const PINNED_EVENT_NAMES: [&str; 74] = [
         "process.command_failed",
         "process.network_created",
         "process.clock_before_unix_epoch",
@@ -306,6 +306,7 @@ mod tests {
         "direct.request_sent",
         "direct.request_served",
         "transport.rebinding",
+        "transport.rebind_held",
         "transport.router_shutdown_failed",
         "transport.router_shutdown_left_at_its_bound",
         "transport.rebind_failed",
@@ -352,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_3_the_relay_map_edit_the_deferral_and_the_skipped_host_add_no_line_to_standard_error()
+    fn observability_decision_3_the_relay_map_edit_the_deferral_the_skipped_host_and_the_held_rebind_add_no_line_to_standard_error()
      {
         let relay = crate::net::endpoint::Location {
             kind: crate::net::endpoint::LocationKind::Relay,
@@ -362,7 +363,7 @@ mod tests {
                 "https://relay.example/",
             ),
         };
-        let events: [Event; 3] = [
+        let events: [Event; 4] = [
             TransportEvent::RelayMapEdited {
                 edit: crate::net::endpoint::RelayMapEdit::Added,
                 host: None,
@@ -376,6 +377,10 @@ mod tests {
             .into(),
             GossipEvent::PresenceDeferred {
                 deferred_ms: DEFERRED_MS,
+            }
+            .into(),
+            TransportEvent::RebindHeld {
+                member_neighbors: std::num::NonZeroUsize::MIN,
             }
             .into(),
         ];

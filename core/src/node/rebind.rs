@@ -186,6 +186,11 @@ impl Rebinding {
         self.held_back_at = Some(looked_at);
     }
 
+    /// Whether a rebind is held back.
+    const fn is_holding_back(&self) -> bool {
+        self.held_back_at.is_some()
+    }
+
     /// When a rebind held back is looked at again, if one is.
     fn next_look(&self) -> Option<Instant> {
         self.held_back_at
@@ -293,14 +298,17 @@ impl PresenceLoop {
         mut self: Box<Self>,
         cause: RebindCause,
     ) -> ControlFlow<(), Box<Self>> {
-        if self.member_neighbors().is_none() {
+        let Some(member_neighbors) = self.member_neighbors() else {
             self.close_for_rebind(cause).await;
             let probed = self.probe_known_relays().await;
             return self.rejoin_on_a_fresh_endpoint(probed).await;
-        }
+        };
         let looked_at = self.monotonic.now();
         let probed = self.probe_known_relays().await;
         if !probed.iter().any(|(_, answered)| *answered) {
+            if !self.rebinding.is_holding_back() {
+                (self.report)(TransportEvent::RebindHeld { member_neighbors }.into());
+            }
             self.rebinding.held_back(looked_at);
             return ControlFlow::Continue(self);
         }
@@ -625,11 +633,11 @@ mod tests {
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED,
         Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_WAIT, PEER,
         PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SEQ,
-        SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, bind, card, config_with_hosts,
-        entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop,
-        joined_and_asked_for_presence, keys, lookup_entry, presence_from, presence_request_by,
-        relay_url, short_peer_id, spawn_member, start_members, start_members_reaching,
-        status_within, unreachable_about,
+        SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card,
+        config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
+        idle_presence_loop, joined_and_asked_for_presence, keys, lookup_entry, presence_from,
+        presence_request_by, relay_url, short_peer_id, spawn_member, start_members,
+        start_members_reaching, status_within, unreachable_about,
     };
     use crate::payload::ZERO_MAC;
     use crate::peers::Status;
@@ -2552,6 +2560,9 @@ mod tests {
         drop(scratch);
     }
 
+    const SPEC_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
+    const LOOKS_AT_ONE_HOLD: u32 = 3;
+    const REBIND_HELD: &str = "transport.rebind_held";
     const CONNECTION_OPENED: &str = "transport.connection_opened";
     const CONNECTION_CLOSED: &str = "transport.connection_closed";
     const CONNECTION: &str = "connection";
@@ -2604,13 +2615,19 @@ mod tests {
 
         /// The rebinds, the neighbors gone and the close of the connection to the member neighbor among the events the member recorded and no wait consumed yet.
         fn partings_recorded(&mut self) -> Vec<RecordedEvent> {
-            std::iter::from_fn(|| self.events.try_recv().ok())
+            self.events_recorded()
+                .into_iter()
                 .filter(|(name, fields)| {
                     [REBINDING, NEIGHBOR_DOWN].contains(name)
                         || (*name == CONNECTION_CLOSED
                             && field(fields, CONNECTION) == Some(&self.neighbor_connection))
                 })
                 .collect()
+        }
+
+        /// Every event the member recorded and no wait consumed yet, in order.
+        fn events_recorded(&mut self) -> Vec<RecordedEvent> {
+            std::iter::from_fn(|| self.events.try_recv().ok()).collect()
         }
     }
 
@@ -2737,6 +2754,51 @@ mod tests {
         assert!(
             sent.is_ok() && partings.iter().all(Vec::is_empty),
             "the members parted: the send ended {sent:?}; they recorded {partings:?}"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_4_a_rebind_held_back_over_several_looks_is_recorded_once_with_the_count_of_member_neighbors()
+     {
+        let scratch = Scratch::new("no-host-record").await;
+        let (mut first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+        let _member_witness =
+            Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &first.member.endpoint)
+                .await;
+        recorded_until_about(&mut first.events, NEIGHBOR_UP, WITNESS_SEED).await;
+        let _observer = Witness::joined_through(PEER_SEED, None, &first.member.endpoint).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_UP, PEER_SEED).await;
+        status_within(
+            &first.member,
+            WITNESS_SEED,
+            "witness listed online",
+            |status| status == Status::Online,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        for _look in 0..LOOKS_AT_ONE_HOLD {
+            first
+                .waits_for("the next look at the rebind held back", SPEC_LOOK_INTERVAL)
+                .await;
+            first.clock.move_forward(SPEC_LOOK_INTERVAL);
+        }
+
+        let recorded: Vec<RecordedEvent> = first
+            .events_recorded()
+            .into_iter()
+            .filter(|(name, _fields)| [REBINDING, REBIND_HELD, RELAY_PROBED].contains(name))
+            .collect();
+        assert_eq!(
+            recorded,
+            vec![(
+                REBIND_HELD,
+                vec![("member_neighbors", serde_json::Value::from(2))]
+            )]
         );
         drop(scratch);
     }

@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use iroh::endpoint::PathId;
@@ -29,11 +30,13 @@ const ANSWERED_FIELD: &str = "answered";
 const PORT_FIELD: &str = "port";
 const LOCATION_FIELD: &str = "location";
 const BOUND_FIELD: &str = "bound_ms";
+const MEMBER_NEIGHBORS_FIELD: &str = "member_neighbors";
 
 super::event_names! {
     /// The names of the transport events.
     TransportEventName {
         Rebinding => "transport.rebinding",
+        RebindHeld => "transport.rebind_held",
         ConnectionOpened => "transport.connection_opened",
         ConnectionClosing => "transport.connection_closing",
         ConnectionClosed => "transport.connection_closed",
@@ -57,6 +60,8 @@ super::event_names! {
 pub enum TransportEvent {
     /// The node rebinds its endpoint: no gossip payload was heard for the deaf timeout, or the join gained no neighbor.
     Rebinding(RebindCause),
+    /// The node began to hold a due rebind back: no known host's relay answers, and this many other members are gossip neighbors.
+    RebindHeld { member_neighbors: NonZeroUsize },
     /// The gate let a connection through: this side dialed it or accepted it, for one protocol.
     ConnectionOpened {
         connection: ConnectionId,
@@ -122,6 +127,7 @@ impl AreaEvent for TransportEvent {
     fn name(&self) -> TransportEventName {
         match self {
             Self::Rebinding(_) => TransportEventName::Rebinding,
+            Self::RebindHeld { .. } => TransportEventName::RebindHeld,
             Self::ConnectionOpened { .. } => TransportEventName::ConnectionOpened,
             Self::ConnectionClosing { .. } => TransportEventName::ConnectionClosing,
             Self::ConnectionClosed { .. } => TransportEventName::ConnectionClosed,
@@ -147,7 +153,8 @@ impl AreaEvent for TransportEvent {
 
     fn run_record_line(&self) -> Option<String> {
         Some(match self {
-            Self::ConnectionOpened { .. }
+            Self::RebindHeld { .. }
+            | Self::ConnectionOpened { .. }
             | Self::ConnectionClosing { .. }
             | Self::ConnectionClosed { .. }
             | Self::PathChanged { .. }
@@ -184,6 +191,7 @@ impl AreaEvent for TransportEvent {
     fn fields(&self) -> EventFields {
         match self {
             Self::Rebinding(cause) => vec![(CAUSE_FIELD, Value::from(cause_text(*cause)))],
+            Self::RebindHeld { member_neighbors } => member_neighbors_fields(*member_neighbors),
             Self::RouterShutdownFailed(_) | Self::RebindFailed(_) => Vec::new(),
             Self::RouterShutdownLeftAtItsBound { bound } => bound_fields(*bound),
             Self::PortAwaited { held, .. } => vec![(PORT_FIELD, Value::from(held.0.get()))],
@@ -262,13 +270,7 @@ impl AreaEvent for TransportEvent {
                 vec![(ANSWERED_FIELD, Value::from(*answered))],
             ]
             .concat(),
-            Self::KnownHostSkipped(skipped) => vec![
-                (INDEX_FIELD, Value::from(skipped.index)),
-                (
-                    REASON_FIELD,
-                    Value::from(host_unparsed_text(skipped.reason)),
-                ),
-            ],
+            Self::KnownHostSkipped(skipped) => skipped_host_fields(*skipped),
             Self::RelayMapEdited {
                 edit,
                 host,
@@ -352,6 +354,22 @@ const fn close_side_text(close: Close) -> &'static str {
         Close::IdleTimeout => "idle_timeout",
         Close::TransportFailure => "transport_failure",
     }
+}
+
+/// A configured host a rebind left out as fields: its place in the configuration and the part of it refused.
+fn skipped_host_fields(skipped: SkippedHost) -> EventFields {
+    vec![
+        (INDEX_FIELD, Value::from(skipped.index)),
+        (
+            REASON_FIELD,
+            Value::from(host_unparsed_text(skipped.reason)),
+        ),
+    ]
+}
+
+/// The one field of a rebind held back: how many other members are gossip neighbors.
+fn member_neighbors_fields(member_neighbors: NonZeroUsize) -> EventFields {
+    vec![(MEMBER_NEIGHBORS_FIELD, Value::from(member_neighbors.get()))]
 }
 
 /// The one field of a router shutdown left at its bound: the bound in whole milliseconds.

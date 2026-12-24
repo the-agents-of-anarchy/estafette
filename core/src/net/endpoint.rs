@@ -2425,6 +2425,13 @@ pub(crate) mod tests {
                 "transport.rebinding",
             ),
             (
+                TransportEvent::RebindHeld {
+                    member_neighbors: std::num::NonZeroUsize::MIN,
+                }
+                .into(),
+                "transport.rebind_held",
+            ),
+            (
                 TransportEvent::ConnectionOpened {
                     connection: ConnectionId(TESTED_CONNECTION),
                     peer: ShortId::from(tested_peer()),
