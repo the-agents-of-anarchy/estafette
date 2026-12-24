@@ -886,11 +886,11 @@ impl ToolName {
         }
     }
 
-    /// The description given to the harness, exactly as spec 3.10 words it.
+    /// The description given to the harness, exactly as spec 3.10 words it, or decision 3 of spec/member-wishes.md where that replaces it.
     const fn description(self) -> &'static str {
         match self {
             Self::ListCards => {
-                "List the identity cards on this machine and whether each is in use."
+                "List the identity cards on this machine and whether each is in use. If the list is empty, create one with `estafette create-card`."
             }
             Self::Init => {
                 "Claim one card for this session. Returns the handle you must use. Call once."
@@ -899,13 +899,13 @@ impl ToolName {
                 "List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens."
             }
             Self::Send => {
-                "Send a text message to one member by handle. Returns whether it was delivered."
+                "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away."
             }
             Self::Broadcast => {
                 "Send one text message to several members by handle. Returns one result per member."
             }
             Self::Inbox => {
-                "Read messages that arrived for you. Use `since` to read only newer ones."
+                "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones."
             }
         }
     }
@@ -3335,7 +3335,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_the_tool_list_is_the_six_tools_with_their_exact_descriptions_and_schemas() {
+    async fn member_wishes_decision_3_the_tool_list_is_the_six_tools_of_spec_3_10_with_their_exact_descriptions_and_schemas()
+     {
         let machine = Machine::new("tool-list");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -3349,7 +3350,7 @@ mod tests {
             json!([
                 {
                     "name": "list_cards",
-                    "description": "List the identity cards on this machine and whether each is in use.",
+                    "description": "List the identity cards on this machine and whether each is in use. If the list is empty, create one with `estafette create-card`.",
                     "inputSchema": no_input
                 },
                 {
@@ -3369,7 +3370,7 @@ mod tests {
                 },
                 {
                     "name": "send",
-                    "description": "Send a text message to one member by handle. Returns whether it was delivered.",
+                    "description": "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "to": recipient, "body": { "type": "string" } },
@@ -3392,7 +3393,7 @@ mod tests {
                 },
                 {
                     "name": "inbox",
-                    "description": "Read messages that arrived for you. Use `since` to read only newer ones.",
+                    "description": "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "since": { "type": "integer", "minimum": 0 } },
