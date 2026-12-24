@@ -336,3 +336,37 @@ fn write_private_file(
         .create_new_owner_only_file(path, contents)
         .map_err(io_failure(path))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::NetworkSecret;
+    use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
+    use crate::seeded_draws::Draws;
+
+    #[test]
+    fn host_from_one_line_decision_3_the_debug_text_of_a_setup_prints_neither_the_secret_nor_the_key()
+     {
+        for seed in 0..SECRET_DEBUG_CASES {
+            let mut draws = Draws::seeded(seed);
+            let secret: [u8; KEY_LEN] = std::array::from_fn(|_| draws.byte());
+            let key: [u8; KEY_LEN] = std::array::from_fn(|_| draws.byte());
+            let setup = HostSetup {
+                v: Version::CURRENT,
+                network: "acme".to_owned(),
+                secret: NetworkSecret::from_bytes(secret),
+                owner: WirePublicKey::from_bytes([0; KEY_LEN]),
+                hosts: Vec::new(),
+                domain: "relay.estafette.invalid".to_owned(),
+                key: HostKeySeed::from_bytes(key),
+                certificate: SignatureBytes([0; Signature::LENGTH]),
+            };
+
+            let text = format!("{setup:?}");
+
+            for form in [text_forms_of(&secret), text_forms_of(&key)].concat() {
+                assert!(!text.contains(&form), "seed {seed}: {text}");
+            }
+        }
+    }
+}
