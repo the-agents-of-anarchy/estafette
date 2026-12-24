@@ -27,6 +27,8 @@ Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no
 
    Where a message carries a detail today, such as the reason of a refusal, the detail stays.
 
+   `init` answers `unreachable` too, when it cannot open this machine's endpoint or join, and there the message speaks of no member: `Could not open this machine's connection to the network {network}. Run estafette doctor {network} in a shell to see why.`, with backticks around the command.
+
 3. These tool descriptions change:
 
    - `list_cards`: List the identity cards on this machine and whether each is in use. If the list is empty, create one with `estafette create-card`.
@@ -39,7 +41,7 @@ The holder of a held card is not named: spec 3.16 bars a file of process ids, an
 
 Unit `peers-show-whether-a-path-is-direct-or-relayed`.
 
-4. Each entry of the `peers` tool's result gains one field, `path`: `"direct"` or `"relay"`, by the selected path of the connection the next send to that peer would use, and `null` when this process holds no open connection to it or no path of it is selected. The field is always present. It is read when the tool is called and stored nowhere.
+4. Each entry of the `peers` tool's result gains one field, `path`: `"direct"` or `"relay"`, by the selected path of the connection the next send to that peer would use, and `null` when this process holds no open connection to it or no path of it is selected. The field is always present. It is read when the tool is called and stored nowhere. The tool's description says so: `List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens.`
 5. `show-peers` and `doctor` gain nothing: each joins as an observer of its own, and its paths are not those of any member. Why a path is relayed is not told: iroh reads both causes behind an unstable feature. Closest alternative: that feature turned on.
 
 ## A fixed port and announced addresses
