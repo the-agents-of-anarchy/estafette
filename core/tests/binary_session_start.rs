@@ -552,4 +552,18 @@ mod a_session_that_names_no_network {
         let [first, second] = public_keys;
         assert_ne!(first, second);
     }
+
+    #[test]
+    fn makes_a_network_whose_secret_no_other_machine_has_decision_8() {
+        let [first, second] = ["first-secret", "second-secret"].map(|tag| {
+            let home = Home::empty(tag);
+            let mut session = home.start_session("session", &[]);
+            session.shake_hands();
+            NetworkConfig::load(&home.network_file(LOCAL))
+                .unwrap()
+                .secret
+        });
+
+        assert!(first != second, "two machines made the same secret");
+    }
 }
