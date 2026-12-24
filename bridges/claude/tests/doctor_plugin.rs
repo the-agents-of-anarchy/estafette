@@ -474,3 +474,23 @@ fn claude_code_plugin_7_a_marketplace_added_by_its_json_file_passes_by_the_hooks
         );
     }
 }
+
+#[test]
+fn claude_code_plugin_7_a_bare_plugin_name_passes_by_the_hooks_file_under_the_plugin_root() {
+    let session = Session::new().unwrap();
+    session.enable_for_the_user().unwrap();
+    let checkout = session.checkout();
+    let hooks_file = session
+        .add_local_marketplace(
+            "directory",
+            &checkout,
+            r#"{"metadata":{"pluginRoot":"./plugins"},"plugins":[{"name":"estafette","source":"estafette"}]}"#,
+            "plugins/estafette",
+        )
+        .unwrap();
+
+    assert_eq!(
+        session.hook_line().unwrap(),
+        passed_by_the_plugin(&hooks_file)
+    );
+}

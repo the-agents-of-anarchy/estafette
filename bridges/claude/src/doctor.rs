@@ -43,6 +43,8 @@ const DIRECTORY_SOURCE: &str = "directory";
 const FILE_SOURCE: &str = "file";
 const LEVELS_FROM_MARKETPLACE_FILE_TO_ROOT: usize = 2;
 const MARKETPLACE_SEPARATOR: char = '@';
+const MARKETPLACE_ROOT_SOURCE: &str = ".";
+const PATH_SEPARATOR: char = '/';
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Check {
@@ -654,13 +656,30 @@ struct MarketplaceSource {
 
 #[derive(Deserialize)]
 struct MarketplaceListing {
+    #[serde(default)]
+    metadata: MarketplaceMetadata,
     plugins: Vec<ListedPlugin>,
+}
+
+#[derive(Default, Deserialize)]
+struct MarketplaceMetadata {
+    #[serde(rename = "pluginRoot", default)]
+    plugin_root: PathBuf,
 }
 
 #[derive(Deserialize)]
 struct ListedPlugin {
     name: String,
     source: serde_json::Value,
+}
+
+/// Names the directory of a relative source within its marketplace, a bare name standing under the plugin root.
+fn source_directory(source: &str, plugin_root: &Path) -> PathBuf {
+    if source == MARKETPLACE_ROOT_SOURCE || source.contains(PATH_SEPARATOR) {
+        PathBuf::from(source)
+    } else {
+        plugin_root.join(source)
+    }
 }
 
 struct LocalMarketplace {
@@ -708,11 +727,12 @@ fn plugin_root(
     };
     let listing: Option<MarketplaceListing> =
         read_record(&marketplace.listing_file, read_text_file)?;
-    let Some(listed) = listing.and_then(|listing| {
-        listing
+    let Some((metadata, listed)) = listing.and_then(|listing| {
+        let listed = listing
             .plugins
             .into_iter()
-            .find(|listed| listed.name == name)
+            .find(|listed| listed.name == name)?;
+        Some((listing.metadata, listed))
     }) else {
         return Ok(None);
     };
@@ -720,7 +740,13 @@ fn plugin_root(
         .source
         .as_str()
         .map_or_else(installed_copy, |source| {
-            Ok(Some(marketplace.root.join(source).components().collect()))
+            Ok(Some(
+                marketplace
+                    .root
+                    .join(source_directory(source, &metadata.plugin_root))
+                    .components()
+                    .collect(),
+            ))
         })
 }
 
