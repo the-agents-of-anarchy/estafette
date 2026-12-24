@@ -188,7 +188,7 @@ impl NodeEndpoint {
             .cloned()
     }
 
-    /// Whether the relay takes a relay client of this node that comes through the web proxy, whether or not the endpoint is closed.
+    /// Whether the relay takes a relay client that comes through the web proxy, under a key of its own so the relay goes on serving this endpoint's connection.
     pub(crate) async fn relay_answers_through(
         &self,
         web_proxy: &WebProxy,
@@ -196,7 +196,7 @@ impl NodeEndpoint {
     ) -> bool {
         relay_client(
             relay,
-            self.binding.secret_key.clone(),
+            SecretKey::generate(),
             DnsResolver::new(),
             self.endpoint.iroh.tls_config().clone(),
             Some(web_proxy),
