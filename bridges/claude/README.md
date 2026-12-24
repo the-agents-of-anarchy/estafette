@@ -6,7 +6,7 @@ Delivers estafette inbox messages into a running Claude Code session as notices.
 
 1. Build with `cargo build --release -p estafette-bridge-claude` and copy `target/release/estafette-bridge-claude` to a directory on `PATH`.
 2. Merge `bridges/claude/hooks/session-start.json` into `~/.claude/settings.json`, or into `.claude/settings.json` of a project. The hook starts `estafette-bridge-claude run "$PPID"` detached at session start and resume. `$PPID` is the Claude Code process, the one the bridge serves and exits with.
-3. Leave `crossSessionInbound` unset. `refuse` drops every frame the bridge injects, `hold` parks each one for the user's approval, and `accept` would also admit the native messages of every other local session.
+3. Leave `crossSessionInbound` unset. `refuse` drops every frame the bridge injects, `hold` shows a notice for each and delivers none until the setting becomes `accept`, and `accept` would also admit the native messages of every other local session.
 
 The bridge reads `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` from its environment. Claude Code exports both before any hook runs, and the hook passes them on by inheritance, so the token never appears in a process listing.
 
