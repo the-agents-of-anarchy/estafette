@@ -72,7 +72,8 @@ A container needs one string, the invitation, and a way out to the web. Two cont
     && curl -fsSL https://claude.ai/install.sh | bash \
     && curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh \
     && claude plugin marketplace add the-agents-of-anarchy/estafette#main \
-    && claude plugin install estafette@estafette
+    && claude plugin install estafette@estafette \
+    && estafette --version
    ```
 
    If you keep `~/.claude` on a volume, a volume that is already filled hides the plugin of the image: run the two `claude plugin` lines once in a container that has the volume.
