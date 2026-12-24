@@ -250,6 +250,65 @@ mod network_commands {
         assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
     }
 
+    const LINE_AS_AN_ARGUMENT_REFUSAL: &str = "error: an argument holds a setup line, which makes whoever reads it the host: put it in ESTAFETTE_HOST_SETUP on the machine that runs `estafette run-prepared-host <bind IP>`, never on a command line";
+    const LINE_PART_SEARCHED_FOR: usize = 16;
+
+    fn holds_no_part_of_the_line(text: &str, line: &str) -> bool {
+        let past_the_prefix = line.strip_prefix(SETUP_LINE_PREFIX).unwrap();
+        past_the_prefix
+            .as_bytes()
+            .windows(LINE_PART_SEARCHED_FOR)
+            .all(|part| !text.contains(std::str::from_utf8(part).unwrap()))
+    }
+
+    fn assert_the_line_given_as_an_argument_is_refused_unprinted(
+        test_name: &str,
+        command: &[&str],
+    ) {
+        let machine = Machine::fresh(test_name);
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let printed =
+            stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
+        let line = printed.trim_end();
+
+        let refused = machine.run(&[command, &[line]].concat());
+
+        assert_eq!(refused.status.code(), Some(2), "{command:?}");
+        assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+        let standard_error = String::from_utf8(refused.stderr).unwrap();
+        assert!(
+            holds_no_part_of_the_line(&standard_error, line),
+            "{command:?}: {standard_error}"
+        );
+        assert_eq!(
+            standard_error.lines().next(),
+            Some(LINE_AS_AN_ARGUMENT_REFUSAL)
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_3_the_line_given_to_run_prepared_host_as_an_argument_is_not_printed()
+     {
+        assert_the_line_given_as_an_argument_is_refused_unprinted(
+            "line-to-run-prepared-host",
+            &["run-prepared-host"],
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_3_the_line_given_to_mcp_as_an_argument_is_not_printed() {
+        assert_the_line_given_as_an_argument_is_refused_unprinted("line-to-mcp", &["mcp"]);
+    }
+
+    #[test]
+    fn host_from_one_line_decision_3_the_line_given_to_network_join_as_an_argument_is_not_printed()
+    {
+        assert_the_line_given_as_an_argument_is_refused_unprinted(
+            "line-to-network-join",
+            &["network", "join"],
+        );
+    }
+
     #[test]
     fn spec_3_13_create_network_writes_owner_only_config_and_owner_key_that_agree() {
         let machine = Machine::fresh("create");
