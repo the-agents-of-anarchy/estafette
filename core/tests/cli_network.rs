@@ -20,7 +20,7 @@ mod network_commands {
 
     use data_encoding::HEXLOWER;
     use estafette::cli::network::{NetworkCommand, NetworkFilesystem, run};
-    use estafette::config::{Host, HostOrigin, NetworkConfig};
+    use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
     use estafette::dirs::FileTextReader;
     use estafette::dirs::{
@@ -391,11 +391,25 @@ mod network_commands {
     const NEW_RELAY: &str = "https://new-relay.example/";
     const MOVED_HOST_SEED: u8 = 7;
     const HEARD_TS_SECONDS: u64 = 1_700_000_000;
+    const HEARD_AT_MILLIS: u64 = 1_700_000_000_000;
     const ADDED_AT_SECONDS: u64 = 1_700_000_100;
     const RELAY_MOVED_LINE: &str = "network home-lab: the host now has relay https://new-relay.example/; every running session of the network must end first, since one can write the old relay back\n";
 
-    /// A machine whose network file holds the host at the old relay, last heard with the `ts`.
+    /// The old relay as a person may write it by hand, without the closing slash.
+    const OLD_RELAY_WITHOUT_ITS_SLASH: &str = "https://old-relay.example";
+
+    /// A machine whose network file holds the configured host at the old relay, last heard with the `ts`.
     fn machine_holding_the_host_at_the_old_relay(test_name: &str, ts: Option<u64>) -> Machine {
+        machine_holding_the_host(test_name, OLD_RELAY, ts, HostOrigin::Configured)
+    }
+
+    /// A machine whose network file holds the moved host as given.
+    fn machine_holding_the_host(
+        test_name: &str,
+        relay: &str,
+        ts: Option<u64>,
+        origin: HostOrigin,
+    ) -> Machine {
         let machine = Machine::fresh(test_name);
         assert!(create_network_through(
             &machine,
@@ -405,9 +419,9 @@ mod network_commands {
         let mut config = NetworkConfig::load(&config_file).unwrap();
         config.hosts.push(Host {
             id: host_address(MOVED_HOST_SEED, OLD_RELAY).id,
-            relay: OLD_RELAY.to_owned(),
+            relay: relay.to_owned(),
             ts,
-            origin: HostOrigin::Configured,
+            origin,
         });
         config.rewrite(&config_file, HEARD_TS_SECONDS).unwrap();
         machine
@@ -441,7 +455,7 @@ mod network_commands {
     const TS_AHEAD_OF_THE_ADD_SECONDS: u64 = ADDED_AT_SECONDS + 200;
 
     #[test]
-    fn host_behind_a_proxy_decision_8_a_session_holding_the_old_relay_does_not_write_it_back_after_add_host()
+    fn host_behind_a_proxy_decision_8_a_session_holding_the_ts_the_file_held_does_not_write_the_old_relay_back()
      {
         for (case, heard, stamped) in [
             ("never-heard", None, ADDED_AT_SECONDS),
@@ -482,17 +496,76 @@ mod network_commands {
     #[test]
     fn host_behind_a_proxy_decision_8_add_host_of_the_line_the_file_already_holds_changes_nothing_and_says_nothing()
      {
-        let machine =
-            machine_holding_the_host_at_the_old_relay("add-host-equal", Some(HEARD_TS_SECONDS));
-        let config_file = machine.config_file(NETWORK);
-        let before = fs::read_to_string(&config_file).unwrap();
+        for (case, spelled) in [
+            ("add-host-equal", OLD_RELAY),
+            ("add-host-equal-no-slash", OLD_RELAY_WITHOUT_ITS_SLASH),
+        ] {
+            let machine = machine_holding_the_host(
+                case,
+                spelled,
+                Some(HEARD_TS_SECONDS),
+                HostOrigin::Configured,
+            );
+            let config_file = machine.config_file(NETWORK);
+            let before = fs::read_to_string(&config_file).unwrap();
 
-        let output = add_host_of(&machine, OLD_RELAY);
+            let output = add_host_of(&machine, OLD_RELAY);
 
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
-        assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
-        assert_eq!(fs::read_to_string(&config_file).unwrap(), before);
+            assert_eq!(output.status.code(), Some(0), "{case}: {output:?}");
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), "", "{case}");
+            assert_eq!(String::from_utf8(output.stderr).unwrap(), "", "{case}");
+            assert_eq!(fs::read_to_string(&config_file).unwrap(), before, "{case}");
+        }
+    }
+
+    #[test]
+    fn host_behind_a_proxy_decision_8_add_host_moves_a_host_learned_from_its_records_and_makes_it_configured()
+     {
+        let machine = machine_holding_the_host(
+            "add-host-learned",
+            OLD_RELAY,
+            Some(HEARD_TS_SECONDS),
+            HostOrigin::Learned {
+                heard: UnixMillis(HEARD_AT_MILLIS),
+            },
+        );
+
+        run(
+            &NetworkCommand::AddHost {
+                network: NETWORK.parse().unwrap(),
+                host_line: host_address(MOVED_HOST_SEED, NEW_RELAY),
+            },
+            &directories_of(&machine),
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+            |bytes| bytes.fill(5),
+            ADDED_AT_SECONDS,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+
+        let hosts = NetworkConfig::load(&machine.config_file(NETWORK))
+            .unwrap()
+            .hosts;
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].relay, NEW_RELAY);
+        assert_eq!(hosts[0].ts, Some(ADDED_AT_SECONDS));
+        assert_eq!(hosts[0].origin, HostOrigin::Configured);
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn host_behind_a_proxy_decision_10_the_help_of_run_infrastructure_names_the_certify_command_as_typed()
+     {
+        let machine = Machine::fresh("run-infrastructure-help");
+
+        let output = machine.run(&["run-infrastructure", "--help"]);
+
+        let help = stdout_of(&output);
+        assert!(
+            help.contains("`estafette network certify <network> '<host address line>'`"),
+            "{help}"
+        );
     }
 
     /// The invitations of the duplicate-host test, each drawn from its index.

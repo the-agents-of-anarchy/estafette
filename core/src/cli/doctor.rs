@@ -1146,7 +1146,13 @@ mod tests {
         )
         .unwrap();
 
-        let (status, lines) = lab.diagnose_with(effects, check).await;
+        let (status, lines) = answered_within(
+            DIAGNOSIS_WITHIN,
+            "end of the doctor's diagnosis with the relay checked for real",
+            lab.diagnose_with(effects, check),
+        )
+        .await
+        .or_fail_the_test();
         drop(lab);
 
         (
@@ -1209,6 +1215,25 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn host_behind_a_proxy_decision_9_doctor_says_a_certificate_from_an_untrusted_issuer_is_not_valid()
+     {
+        let (relay, _presented) = web_server_certified_for(LOOPBACK_NAME).await;
+        let (trusted, _server) = certificate_for(LOOPBACK_NAME);
+
+        let (status, verdict, detail) =
+            relays_line_for("untrusted-certificate", &relay, trusted).await;
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(verdict, "fail");
+        assert!(
+            detail.starts_with(&format!(
+                "{relay} presents a certificate that is not valid for its name: "
+            )),
+            "{detail}"
+        );
+    }
+
     #[cfg(feature = "relay")]
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_passes_a_relay_that_answers_over_https_with_a_certificate_for_its_name()
@@ -1221,7 +1246,14 @@ mod tests {
         ));
         let mut config = ServerConfig::default();
         config.relay = Some(relay_config);
-        let server = Server::spawn(config).await.unwrap();
+        let server = answered_within(
+            DIAGNOSIS_WITHIN,
+            "start of the test's relay",
+            Server::spawn(config),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
         let relay = https_url_at(server.https_addr().unwrap());
 
         let (_status, verdict, detail) = relays_line_for("https-relay", &relay, certificate).await;
