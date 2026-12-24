@@ -16,6 +16,7 @@ pub enum RelayAnswer {
     Relay,
     Silent(String),
     CertificateRefused(String),
+    HandshakeRefused(String),
     NotARelay(String),
 }
 
@@ -50,22 +51,21 @@ pub fn relay_check_as_a_member(
 fn answer_of_failure(failure: ConnectError) -> RelayAnswer {
     match failure {
         ConnectError::Dial { source, .. } => RelayAnswer::Silent(source.to_string()),
-        ConnectError::Tls { source, .. } if refuses_certificate(&source) => {
-            RelayAnswer::CertificateRefused(source.to_string())
-        }
-        ConnectError::Tls { source, .. } => {
-            RelayAnswer::NotARelay(format!("the TLS handshake failed: {source}"))
-        }
+        ConnectError::Tls { source, .. } => answer_of_failed_handshake(&source),
         other => RelayAnswer::NotARelay(other.to_string()),
     }
 }
 
-/// Says whether the TLS handshake failed because the certificate was not accepted.
-fn refuses_certificate(failure: &io::Error) -> bool {
-    matches!(
-        failure
-            .get_ref()
-            .and_then(|cause| cause.downcast_ref::<rustls::Error>()),
-        Some(rustls::Error::InvalidCertificate(_))
-    )
+/// Tells apart a refused certificate, a server that refuses the handshake by an alert, and any other handshake failure.
+fn answer_of_failed_handshake(failure: &io::Error) -> RelayAnswer {
+    match failure
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<rustls::Error>())
+    {
+        Some(rustls::Error::InvalidCertificate(_)) => {
+            RelayAnswer::CertificateRefused(failure.to_string())
+        }
+        Some(rustls::Error::AlertReceived(_)) => RelayAnswer::HandshakeRefused(failure.to_string()),
+        _ => RelayAnswer::NotARelay(format!("the TLS handshake failed: {failure}")),
+    }
 }
