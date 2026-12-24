@@ -668,7 +668,7 @@ impl PresenceLoop {
             Init::AwaitingJoin { .. } | Init::Done => None,
         };
         let relay_loss_due = self.relay_loss.next_deadline();
-        let next_rebind = self.may_rebind().then(|| self.rebinding.next_rebind());
+        let next_rebind = self.next_rebind();
         let member_join_due = self.rebinding.next_ask();
         tokio::select! {
             event = next_recorded_gossip_event(
