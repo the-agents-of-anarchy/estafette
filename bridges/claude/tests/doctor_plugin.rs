@@ -542,3 +542,88 @@ fn claude_code_plugin_7_settings_that_cannot_be_read_do_not_hide_a_hook_or_a_plu
     .unwrap();
     assert_eq!(session.hook_line().unwrap(), format!("ok    {HOOK_CHECK}"));
 }
+
+#[test]
+fn claude_code_plugin_7_a_plugin_claude_code_copies_passes_by_the_hooks_file_of_the_installed_copy()
+{
+    let session = Session::new().unwrap();
+    session.enable_for_the_user().unwrap();
+    session
+        .install_for_the_user_with_hooks(SHIPPED_PLUGIN_HOOKS)
+        .unwrap();
+    let installed_copy = passed_by_the_plugin(&session.cached_plugin().join("hooks/hooks.json"));
+    let clone = session.checkout();
+    Session::write(
+        &session.config().join("plugins/known_marketplaces.json"),
+        &format!(
+            r#"{{"estafette":{{"source":{{"source":"github","repo":"the-agents-of-anarchy/estafette"}},"installLocation":"{}"}}}}"#,
+            clone.display()
+        ),
+    )
+    .unwrap();
+    Session::write(
+        &clone.join(".claude-plugin/marketplace.json"),
+        SHIPPED_MARKETPLACE,
+    )
+    .unwrap();
+    Session::write(
+        &clone
+            .join(SHIPPED_PLUGIN_DIRECTORY)
+            .join("hooks/hooks.json"),
+        r#"{"hooks":{}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        session.hook_line().unwrap(),
+        installed_copy,
+        "of a marketplace from GitHub"
+    );
+
+    session
+        .add_local_marketplace(
+            "directory",
+            &clone,
+            r#"{"plugins":[{"name":"estafette","source":{"source":"github","repo":"the-agents-of-anarchy/estafette"}}]}"#,
+            SHIPPED_PLUGIN_DIRECTORY,
+        )
+        .unwrap();
+    assert_eq!(
+        session.hook_line().unwrap(),
+        installed_copy,
+        "of a local marketplace listing it from GitHub"
+    );
+}
+
+#[test]
+fn claude_code_plugin_7_the_installation_for_this_project_is_judged_over_the_one_for_every_project()
+{
+    let session = Session::new().unwrap();
+    session.enable_for_the_user().unwrap();
+    let for_every_project = session.root.join("for-every-project");
+    let for_this_project = session.root.join("for-this-project");
+    Session::write(
+        &for_every_project.join("hooks/hooks.json"),
+        r#"{"hooks":{}}"#,
+    )
+    .unwrap();
+    Session::write(
+        &for_this_project.join("hooks/hooks.json"),
+        SHIPPED_PLUGIN_HOOKS,
+    )
+    .unwrap();
+    Session::write(
+        &session.config().join("plugins/installed_plugins.json"),
+        &format!(
+            r#"{{"plugins":{{"{PLUGIN}":[{{"scope":"user","installPath":"{}"}},{{"scope":"project","projectPath":"{}","installPath":"{}"}}]}}}}"#,
+            for_every_project.display(),
+            session.project().display(),
+            for_this_project.display()
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        session.hook_line().unwrap(),
+        passed_by_the_plugin(&for_this_project.join("hooks/hooks.json"))
+    );
+}
