@@ -9,6 +9,7 @@ mod this_process_directory;
 
 #[cfg(test)]
 mod network_commands {
+    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::fs;
     use std::io;
@@ -21,6 +22,7 @@ mod network_commands {
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 
+    use clap::Parser;
     use data_encoding::HEXLOWER;
     use estafette::cli::cards::CardRegistryReader;
     use estafette::cli::network::{NetworkCommand, NetworkFilesystem, network_to_serve, run};
@@ -354,6 +356,174 @@ mod network_commands {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn host_from_one_line_decision_1_a_line_that_could_not_be_written_leaves_no_host_in_the_networks_file()
+     {
+        let machine = Machine::fresh("prepare-host-unprinted");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let before = fs::read(machine.config_file(NETWORK)).unwrap();
+
+        let unprinted = machine.run_with_standard_output_closed(&[
+            "network",
+            "prepare-host",
+            NETWORK,
+            PREPARED_DOMAIN,
+        ]);
+
+        assert_eq!(unprinted.status.code(), Some(1), "{unprinted:?}");
+        assert_eq!(
+            String::from_utf8(unprinted.stderr).unwrap(),
+            "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file\n"
+        );
+        assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
+        stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
+    }
+
+    #[derive(clap::Parser)]
+    struct ParsedNetworkCommand {
+        #[command(subcommand)]
+        command: NetworkCommand,
+    }
+
+    struct Unwritable;
+
+    impl io::Write for Unwritable {
+        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other(RESULT_REFUSAL))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct ReplacesOnce {
+        filesystem: OperatingSystemFilesystem,
+        replaced: Cell<bool>,
+    }
+
+    impl DirectoryFilesystem for ReplacesOnce {
+        fn create_private_directory(&self, path: &Path) -> io::Result<()> {
+            self.filesystem.create_private_directory(path)
+        }
+
+        fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
+            self.filesystem.owner_user_id(path)
+        }
+    }
+
+    impl FileTextReader for ReplacesOnce {
+        fn read_text(&self, path: &Path) -> io::Result<String> {
+            self.filesystem.read_text(path)
+        }
+    }
+
+    impl NetworkFilesystem for ReplacesOnce {
+        fn path_exists(&self, path: &Path) -> io::Result<bool> {
+            self.filesystem.path_exists(path)
+        }
+
+        fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+            self.filesystem.create_new_owner_only_file(path, contents)
+        }
+
+        fn replace_file(&self, path: &Path, contents: &str) -> io::Result<()> {
+            if self.replaced.replace(true) {
+                return Err(io::Error::other(REPLACE_REFUSAL));
+            }
+            self.filesystem.replace_file(path, contents)
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            self.filesystem.remove_file(path)
+        }
+    }
+
+    const RESULT_REFUSAL: &str = "the result is refused";
+    const REPLACE_REFUSAL: &str = "the second replace is refused";
+
+    #[test]
+    fn host_from_one_line_decision_1_a_host_that_cannot_be_taken_out_again_is_named_with_the_file_that_keeps_it()
+     {
+        let machine = Machine::fresh("prepare-host-stranded");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let filesystem = ReplacesOnce {
+            filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
+            replaced: Cell::new(false),
+        };
+        let command = ParsedNetworkCommand::try_parse_from([
+            "network",
+            "prepare-host",
+            NETWORK,
+            PREPARED_DOMAIN,
+        ])
+        .unwrap()
+        .command;
+
+        let refusal = run(
+            &command,
+            &directories_of(&machine),
+            &filesystem,
+            |bytes| bytes.fill(5),
+            1_700_000_000,
+            &mut Unwritable,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+
+        let config_file = machine.config_file(NETWORK);
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "cannot write the setup line: {RESULT_REFUSAL}; the host with the relay {PREPARED_RELAY} still stands in {}, its key lost, because the file could not be rewritten: {}: {REPLACE_REFUSAL}; remove its entry from the file",
+                config_file.display(),
+                config_file.display()
+            )
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_4_a_domain_that_ends_in_a_dot_is_a_usage_error() {
+        let machine = Machine::fresh("prepare-host-dot");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let before = fs::read(machine.config_file(NETWORK)).unwrap();
+
+        let refused = machine.run(&["network", "prepare-host", NETWORK, "relay.example."]);
+
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap().lines().next(),
+            Some(
+                "error: invalid value 'relay.example.' for '<DOMAIN>': must not end in a dot: the name with and without it is one host"
+            )
+        );
+        assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
+    }
+
+    #[test]
+    fn host_from_one_line_decision_2_the_line_carries_the_hosts_of_the_file_as_it_was_saved() {
+        let machine = Machine::fresh("prepare-host-expired");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        let config_file = machine.config_file(NETWORK);
+        let expired = wire::WirePublicKey::from(SecretKey::from_bytes(&[9; 32]).public());
+        let mut config = NetworkConfig::load(&config_file).unwrap();
+        config.hosts.push(Host {
+            id: expired,
+            relay: "https://long-gone.example/".to_owned(),
+            ts: None,
+            origin: HostOrigin::Learned {
+                heard: UnixMillis(1),
+            },
+        });
+        fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
+
+        let printed =
+            stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
+
+        assert!(!printed.contains(&HEXLOWER.encode(expired.as_bytes())));
     }
 
     #[test]

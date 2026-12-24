@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 
-use super::host_setup::{add_prepared_host, prepare_host_long_about, print_setup_line};
-use super::infra::{RelayDomain, parse_relay_domain};
+use super::host_setup::{
+    KeptHost, add_prepared_host, parse_new_host_domain, prepare_host_long_about,
+    record_prepared_host, write_setup_line,
+};
+use super::infra::RelayDomain;
 use crate::cli::cards::CardRegistryReader;
 use crate::config::{
     AcceptedValue, ConfigError, HOST_ID_FIELD, Host, HostOrigin, NetworkConfig, OWNER_FIELD,
@@ -93,7 +96,7 @@ pub enum NetworkCommand {
     #[command(about = PREPARE_HOST_ABOUT, long_about = prepare_host_long_about())]
     PrepareHost {
         network: Handle,
-        #[arg(value_parser = parse_relay_domain)]
+        #[arg(value_parser = parse_new_host_domain)]
         domain: RelayDomain,
     },
     #[command(about = CERTIFY_ABOUT, long_about = certify_long_about())]
@@ -212,6 +215,10 @@ pub(super) enum Failure {
     DiffersFromSetupLine {
         path: PathBuf,
     },
+    SetupLineNotWritten {
+        source: io::Error,
+        kept: Option<KeptHost>,
+    },
     InvitationNetworkName(HandleError),
     HostNodeIdNotAKey,
     InvitationOwnerNotAKey,
@@ -276,6 +283,23 @@ impl fmt::Display for Failure {
                 formatter,
                 "{} holds another value than the setup line, so this machine was set up from another line: give it that line again, or a data and configuration directory that holds no host; nothing was written",
                 path.display()
+            ),
+            Self::SetupLineNotWritten { source, kept: None } => write!(
+                formatter,
+                "cannot write the setup line: {source}; the host was not kept in the network's file"
+            ),
+            Self::SetupLineNotWritten {
+                source,
+                kept:
+                    Some(KeptHost {
+                        relay,
+                        config_file,
+                        refusal,
+                    }),
+            } => write!(
+                formatter,
+                "cannot write the setup line: {source}; the host with the relay {relay} still stands in {}, its key lost, because the file could not be rewritten: {refusal}; remove its entry from the file",
+                config_file.display()
             ),
             Self::InvitationNetworkName(source) => {
                 write!(
@@ -580,7 +604,7 @@ fn run_command(
         }
         NetworkCommand::Join { invitation } => join_network(invitation, directories, filesystem),
         NetworkCommand::PrepareHost { network, domain } => {
-            let setup = add_prepared_host(
+            let (setup, added) = add_prepared_host(
                 network,
                 domain,
                 directories,
@@ -588,7 +612,8 @@ fn run_command(
                 fill_from_secure_source,
                 now_unix_seconds,
             )?;
-            print_setup_line(&setup, network, domain, result, record)
+            write_setup_line(&setup, added, filesystem, result)?;
+            record_prepared_host(network, domain, record)
         }
     }
 }

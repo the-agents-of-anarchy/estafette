@@ -6,7 +6,7 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use iroh::{PublicKey, SecretKey, Signature};
+use iroh::{PublicKey, RelayUrl, SecretKey, Signature};
 
 use super::debug::DebugArgs;
 use super::infra::{
@@ -16,9 +16,9 @@ use super::infra::{
 use super::network::{
     Failure, NetworkCommandError, NetworkFilesystem, configured_host, create_parent_directory,
     invitation_naming_every_host, io_failure, load_configured_network, owner_key,
-    rewrite_network_config,
+    read_network_config, rewrite_network_config,
 };
-use crate::config::{NetworkConfig, host_relay_url};
+use crate::config::{ConfigError, NetworkConfig, host_relay_url};
 use crate::crypto::{
     HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
     verify_host_certificate,
@@ -80,20 +80,79 @@ fn run_prepared_host_long_about() -> String {
 /// The long help of the prepare-host command.
 pub(super) fn prepare_host_long_about() -> String {
     format!(
-        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file.\nProduces: the configuration file rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Set it as {HOST_SETUP_VARIABLE} on the machine that is to run `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, and keep it nowhere else.\nRefuses: a network with no configuration file here; a network with no owner key file on this machine; a domain whose relay the network's file already names. A domain {RelayDomainRefused}."
+        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file.\nProduces: the configuration file rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Set it as {HOST_SETUP_VARIABLE} on the machine that is to run `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, and keep it nowhere else.\nRefuses: a network with no configuration file here; a network with no owner key file on this machine; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}."
     )
 }
 
-/// Writes the setup line to `result`, and to the run record who it makes a host and where it goes.
-pub(super) fn print_setup_line(
+/// A host added to the network's file whose setup line is yet to be written out.
+pub(super) struct AddedHost {
+    config_file: PathBuf,
+    id: WirePublicKey,
+    relay: RelayUrl,
+}
+
+impl AddedHost {
+    /// Takes the host out of the network's file and returns why its line was not written, naming the file when it still holds the host.
+    fn taken_back_after(
+        self,
+        unwritten: io::Error,
+        filesystem: &impl NetworkFilesystem,
+    ) -> Failure {
+        let kept = self
+            .remove_from_the_file(filesystem)
+            .err()
+            .map(|refusal| KeptHost {
+                relay: self.relay,
+                config_file: self.config_file,
+                refusal: refusal.to_string(),
+            });
+        Failure::SetupLineNotWritten {
+            source: unwritten,
+            kept,
+        }
+    }
+
+    /// Rewrites the network's file without the host.
+    fn remove_from_the_file(&self, filesystem: &impl NetworkFilesystem) -> Result<(), ConfigError> {
+        let mut config = read_network_config(filesystem, &self.config_file)?;
+        config.hosts.retain(|host| host.id != self.id);
+        let text = config.validated_text(&self.config_file)?;
+        filesystem
+            .replace_file(&self.config_file, &text)
+            .map_err(|source| ConfigError::Write {
+                path: self.config_file.clone(),
+                source,
+            })
+    }
+}
+
+/// A host whose setup line was never written and which the network's file still names.
+#[derive(Debug)]
+pub(super) struct KeptHost {
+    pub(super) relay: RelayUrl,
+    pub(super) config_file: PathBuf,
+    pub(super) refusal: String,
+}
+
+/// Writes the setup line to `result`, taking the added host out of the network's file when the line cannot be written.
+pub(super) fn write_setup_line(
     setup: &HostSetup,
+    added: AddedHost,
+    filesystem: &impl NetworkFilesystem,
+    result: &mut impl Write,
+) -> Result<(), Failure> {
+    render_with_prefix(SETUP_LINE_PREFIX, setup)
+        .map_err(io::Error::other)
+        .and_then(|line| writeln!(result, "{line}").and_then(|()| result.flush()))
+        .map_err(|unwritten| added.taken_back_after(unwritten, filesystem))
+}
+
+/// Writes to the run record who the setup line makes a host and where it goes.
+pub(super) fn record_prepared_host(
     network: &Handle,
     domain: &RelayDomain,
-    result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
-    let line = render_with_prefix(SETUP_LINE_PREFIX, setup).map_err(Failure::Invitation)?;
-    writeln!(result, "{line}").map_err(Failure::Output)?;
     write_run_record(
         record,
         &ProcessEvent::HostPrepared {
@@ -107,7 +166,34 @@ pub(super) fn print_setup_line(
     .map_err(Failure::Output)
 }
 
-/// Makes a key for a new host of the domain, certifies it with the owner key and adds the host to the network's file, returning what the host starts from.
+/// Why the domain of a new host is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NewHostDomainRefused {
+    EndsInADot,
+    NoRelayDomain(RelayDomainRefused),
+}
+
+impl fmt::Display for NewHostDomainRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EndsInADot => formatter
+                .write_str("must not end in a dot: the name with and without it is one host"),
+            Self::NoRelayDomain(refusal) => write!(formatter, "{refusal}"),
+        }
+    }
+}
+
+impl std::error::Error for NewHostDomainRefused {}
+
+/// Reads the domain of a new host: a relay domain that does not end in a dot.
+pub(super) fn parse_new_host_domain(text: &str) -> Result<RelayDomain, NewHostDomainRefused> {
+    if text.ends_with('.') {
+        return Err(NewHostDomainRefused::EndsInADot);
+    }
+    parse_relay_domain(text).map_err(NewHostDomainRefused::NoRelayDomain)
+}
+
+/// Makes a key for a new host of the domain, certifies it with the owner key and adds the host to the network's file, returning what the host starts from and the host as added.
 pub(super) fn add_prepared_host(
     network: &Handle,
     domain: &RelayDomain,
@@ -115,19 +201,23 @@ pub(super) fn add_prepared_host(
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
     now_unix_seconds: u64,
-) -> Result<HostSetup, Failure> {
+) -> Result<(HostSetup, AddedHost), Failure> {
     let (config_file, mut config) = load_configured_network(network, directories, filesystem)?;
     refuse_named_relay(network, &config, domain)?;
     let owner = owner_key(network, directories, filesystem)?;
-    let others = invitation_naming_every_host(network, &config, &config_file)?;
+    let mut others = invitation_naming_every_host(network, &config, &config_file)?;
     let key = generate_secret_key(fill_from_secure_source);
+    let id = WirePublicKey::from(key.public());
     config.hosts.push(configured_host(&HostAddr {
         v: Version::CURRENT,
-        id: WirePublicKey::from(key.public()),
+        id,
         relay: domain.wire_url.clone(),
     })?);
-    rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
-    Ok(HostSetup {
+    let saved = rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
+    others
+        .hosts
+        .retain(|other| saved.hosts.iter().any(|kept| kept.id == other.id));
+    let setup = HostSetup {
         v: others.v,
         network: others.network,
         secret: others.secret,
@@ -136,7 +226,13 @@ pub(super) fn add_prepared_host(
         domain: domain.name.clone(),
         key: HostKeySeed::from_bytes(key.to_bytes()),
         certificate: SignatureBytes(sign_host_certificate(&owner, &key.public()).to_bytes()),
-    })
+    };
+    let added = AddedHost {
+        config_file,
+        id,
+        relay: domain.url.clone(),
+    };
+    Ok((setup, added))
 }
 
 /// Refuses a domain whose relay a host of the network already has.
