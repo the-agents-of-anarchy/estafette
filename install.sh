@@ -87,7 +87,7 @@ main() {
             [ -z "$others" ] || printf 'Your shell finds %s first, which hides what was just installed; remove that, or add this line to your shell profile: export PATH="%s:$PATH"\n' "$others" "$directory" ;;
         *) printf '%s is not on your PATH%s; add this line to your shell profile: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$directory" ;;
     esac
-    printf 'Next: "estafette network create <name>" starts a network and "estafette network join <invitation>" joins one; %s#readme shows both and how to connect Claude Code.\n' "$repository"
+    printf 'Next: connect Claude Code and open two sessions, as %s#start shows.\n' "$repository"
 }
 
 main
