@@ -441,19 +441,45 @@ fn create_network_unless_another_session_does(
     )?;
     match write_new_network_config(
         network,
-        &owner,
+        owner.secret(),
         &config_file,
         filesystem,
         fill_from_secure_source,
     ) {
         Ok(()) => {
             record(network_created(network));
-            keep_owner_key(network, &owner, directories, filesystem)
+            keep_owner_key(network, owner.secret(), directories, filesystem)
         }
-        Err(Failure::NetworkAlreadyExists {
-            left_behind: None, ..
-        }) => Ok(()),
+        Err(
+            lost @ Failure::NetworkAlreadyExists {
+                left_behind: None, ..
+            },
+        ) => match owner {
+            SessionOwnerKey::Written(written)
+                if names_owner(&config_file, &written, filesystem) == Some(false) =>
+            {
+                remove_owner_key(filesystem, &directories.owner_key_file(network), &lost)
+            }
+            SessionOwnerKey::Written(_) | SessionOwnerKey::Found(_) => Ok(()),
+        },
         Err(failure) => Err(failure),
+    }
+}
+
+/// The owner key a session makes a network with.
+enum SessionOwnerKey {
+    /// The session wrote it to the owner key file.
+    Written(SecretKey),
+    /// The owner key file already held it.
+    Found(SecretKey),
+}
+
+impl SessionOwnerKey {
+    /// The key itself.
+    const fn secret(&self) -> &SecretKey {
+        match self {
+            Self::Written(secret) | Self::Found(secret) => secret,
+        }
     }
 }
 
@@ -463,7 +489,7 @@ fn new_or_left_owner_key(
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-) -> Result<SecretKey, Failure> {
+) -> Result<SessionOwnerKey, Failure> {
     let owner = generate_secret_key(fill_from_secure_source);
     match write_new_owner_only_file(
         filesystem,
@@ -471,10 +497,10 @@ fn new_or_left_owner_key(
         &directories.owner_key_file(network),
         &render_secret_key(&owner),
     ) {
-        Ok(()) => Ok(owner),
+        Ok(()) => Ok(SessionOwnerKey::Written(owner)),
         Err(Failure::NetworkAlreadyExists {
             left_behind: None, ..
-        }) => read_owner_key(network, directories, filesystem),
+        }) => read_owner_key(network, directories, filesystem).map(SessionOwnerKey::Found),
         Err(failure) => Err(failure),
     }
 }
@@ -580,11 +606,11 @@ fn create_network(
         fill_from_secure_source,
     )
     .map_err(|failure| {
-        if names_owner(&config_file, &owner, filesystem) {
+        if names_owner(&config_file, &owner, filesystem) == Some(true) {
             return failure;
         }
         let failure = remove_owner_key_after(filesystem, &owner_key_file, failure);
-        if names_owner(&config_file, &owner, filesystem) {
+        if names_owner(&config_file, &owner, filesystem) == Some(true) {
             keep_owner_key(network, &owner, directories, filesystem)
                 .err()
                 .unwrap_or(failure)
@@ -615,10 +641,15 @@ fn keep_owner_key(
     }
 }
 
-/// Whether the configuration file names the owner, as it does once a session completed the network from the owner key.
-fn names_owner(config_file: &Path, owner: &SecretKey, filesystem: &impl NetworkFilesystem) -> bool {
+/// Whether the configuration file names the owner, none when the file cannot be read as a network's.
+fn names_owner(
+    config_file: &Path,
+    owner: &SecretKey,
+    filesystem: &impl NetworkFilesystem,
+) -> Option<bool> {
     read_network_config(filesystem, config_file)
-        .is_ok_and(|config| config.owner == render_public_key(&owner.public()))
+        .ok()
+        .map(|config| config.owner == render_public_key(&owner.public()))
 }
 
 /// Writes the configuration of a new network of the owner with a fresh secret and no host, whole, refusing a network that has one.
@@ -644,14 +675,25 @@ fn remove_owner_key_after(
     owner_key_file: &Path,
     failure: Failure,
 ) -> Failure {
-    match filesystem.remove_file(owner_key_file) {
+    match remove_owner_key(filesystem, owner_key_file, &failure) {
         Ok(()) => failure,
-        Err(source) => Failure::OwnerKeyLeftBehind {
+        Err(left_behind) => left_behind,
+    }
+}
+
+/// Removes the owner key file that the failed write leaves no use for, naming the file when it cannot be removed.
+fn remove_owner_key(
+    filesystem: &impl NetworkFilesystem,
+    owner_key_file: &Path,
+    failed_write: &Failure,
+) -> Result<(), Failure> {
+    filesystem
+        .remove_file(owner_key_file)
+        .map_err(|source| Failure::OwnerKeyLeftBehind {
             path: owner_key_file.to_owned(),
             source,
-            config_failure: failure.to_string(),
-        },
-    }
+            config_failure: failed_write.to_string(),
+        })
 }
 
 /// Refuses a path that exists, as a network that already exists.

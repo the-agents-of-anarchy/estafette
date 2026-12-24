@@ -1213,6 +1213,9 @@ mod network_commands {
     /// The byte the create's keys and secrets are filled with.
     const CREATE_FILL: u8 = 5;
 
+    /// The byte of the seed of the owner who invites.
+    const INVITER_SEED: u8 = 3;
+
     /// The files of a machine, held in memory.
     #[derive(Default)]
     struct Files(Mutex<BTreeMap<PathBuf, String>>);
@@ -1476,6 +1479,85 @@ mod network_commands {
                     .text(&owner_key_file)
                     .map(|text| owner_named_by(&text));
                 assert_eq!(held, named, "steps in the order {order:?}");
+            },
+        );
+    }
+
+    /// The command that joins the network `local` of another owner.
+    fn join_local_of_another() -> NetworkCommand {
+        let owner = SecretKey::from_bytes(&[INVITER_SEED; 32]).public();
+        let text = render_invitation(&Invitation {
+            v: Version::CURRENT,
+            network: LOCAL.to_owned(),
+            secret: NetworkSecret::from_bytes([INVITER_SEED; 32]),
+            owner: owner.into(),
+            hosts: vec![host_address(7, "https://relay-one.example/")],
+        })
+        .unwrap();
+        NetworkCommand::Join {
+            invitation: parse_invitation(&text).unwrap(),
+        }
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_8_a_session_beside_a_join_of_local_leaves_an_owner_key_only_for_its_own_network()
+     {
+        let machine = Machine::fresh("join-orders");
+        let directories = directories_of(&machine);
+        let network: estafette::handle::Handle = LOCAL.parse().unwrap();
+        let config_file = directories.network_config_file(&network);
+        let owner_key_file = directories.owner_key_file(&network);
+        let join = join_local_of_another();
+        let inviter = render_public_key(&SecretKey::from_bytes(&[INVITER_SEED; 32]).public());
+
+        in_every_order(
+            Files::default,
+            &[
+                (&|filesystem| run_on(&join, &directories, filesystem), None),
+                (
+                    &|filesystem| start_session_on(&directories, filesystem),
+                    None,
+                ),
+            ],
+            |files, order| {
+                let named = owner_in_the_file(files, &config_file).unwrap();
+                let held = files
+                    .text(&owner_key_file)
+                    .map(|text| owner_named_by(&text));
+                let own = Some(named).filter(|owner| *owner != inviter);
+                assert_eq!(held, own, "steps in the order {order:?}");
+            },
+        );
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_8_a_session_beside_a_join_of_local_never_removes_an_owner_key_it_found()
+     {
+        let machine = Machine::fresh("join-orders-left-key");
+        let directories = directories_of(&machine);
+        let network: estafette::handle::Handle = LOCAL.parse().unwrap();
+        let owner_key_file = directories.owner_key_file(&network);
+        let left_key = format!("{}\n", HEXLOWER.encode(&[CREATE_FILL; 32]));
+        let join = join_local_of_another();
+
+        in_every_order(
+            || {
+                let files = Files::default();
+                files.put(&owner_key_file, &left_key);
+                files
+            },
+            &[
+                (&|filesystem| run_on(&join, &directories, filesystem), None),
+                (
+                    &|filesystem| start_session_on(&directories, filesystem),
+                    None,
+                ),
+            ],
+            |files, order| {
+                assert!(
+                    files.text(&owner_key_file).as_ref() == Some(&left_key),
+                    "steps in the order {order:?}"
+                );
             },
         );
     }
