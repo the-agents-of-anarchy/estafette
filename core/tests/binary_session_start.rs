@@ -23,7 +23,7 @@ mod a_session_that_names_no_network {
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Output, Stdio};
     use std::sync::mpsc::{self, Receiver};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
 
@@ -32,13 +32,18 @@ mod a_session_that_names_no_network {
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use super::udp_port_for_one_test::udp_port_for_one_test;
     use estafette::config::NetworkConfig;
+    use estafette::invite::render_host_line;
     use estafette::keys::{parse_secret_key, render_public_key};
+    use estafette::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
+    use iroh::SecretKey;
 
     const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
     /// The parent of a scratch home, short enough for an inbox socket's path beneath it to fit a socket address.
     const SHORT_SCRATCH_PARENT: &str = "/tmp";
     const SCRATCH_PREFIX: &str = "es";
     const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
+    /// The longest two sessions of one machine take to list each other, or a delivered message to stand in its receiver's inbox.
+    const MEETS_WITHIN: Duration = Duration::from_secs(20);
     const NO_DEBUG: &str = "--no-debug";
     /// How many times two sessions start together on an empty home: chosen, not measured, so that their starts interleave in many ways.
     const STARTS_TOGETHER: usize = 60;
@@ -51,6 +56,16 @@ mod a_session_that_names_no_network {
     const UNLISTABLE_MODE: u32 = 0o300;
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
+
+    /// The relay of a host that no process runs.
+    const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
+
+    /// What a session that gives a flag of its placement is told of the network it would serve, which names no host.
+    fn flags_refused_without_a_host(network: &str) -> String {
+        format!(
+            "--udp-port and --announce serve members of other machines, and the network {network} names no host, so its members meet on this machine alone: leave them out, or add a host with estafette network add-host {network} '<host address line>'\n"
+        )
+    }
 
     /// The home of a person who may never have run estafette, removed when dropped.
     struct Home {
@@ -102,6 +117,40 @@ mod a_session_that_names_no_network {
                 let made = self.run(arguments);
                 assert!(made.status.success(), "{made:?}");
             }
+        }
+
+        /// Adds to the network a host that no process runs.
+        fn add_host_nobody_runs(&self, network: &str) {
+            let host_line = render_host_line(&HostAddr {
+                v: Version::CURRENT,
+                id: WirePublicKey::from(SecretKey::generate().public()),
+                relay: WireRelayUrl::try_from(SILENT_RELAY.to_owned()).unwrap(),
+            })
+            .unwrap();
+            let added = self.run(&["network", "add-host", network, &host_line]);
+            assert!(added.status.success(), "{added:?}");
+        }
+
+        /// Makes the base directories, as every command does before its own work.
+        fn make_base_directories(&self) {
+            self.run(&["list-cards", LOCAL]);
+        }
+
+        /// Every path under this home, in order.
+        fn paths(&self) -> Vec<PathBuf> {
+            let mut unread = vec![self.root.clone()];
+            let mut paths = Vec::new();
+            while let Some(directory) = unread.pop() {
+                for entry in fs::read_dir(directory).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_dir() {
+                        unread.push(entry.path());
+                    }
+                    paths.push(entry.path());
+                }
+            }
+            paths.sort();
+            paths
         }
 
         /// The directory of the network files.
@@ -222,6 +271,60 @@ mod a_session_that_names_no_network {
             self.request("tools/call", &json!({"name": tool, "arguments": arguments}))
                 ["structuredContent"]
                 .clone()
+        }
+
+        /// Makes a card of the handle and claims it.
+        fn take_part_as(&mut self, handle: &str) {
+            self.shake_hands();
+            let made = self.call("create_card", &json!({"card": handle, "handle": handle}));
+            assert_eq!(made["ok"], json!(true), "{made}");
+            let claimed = self.call("init", &json!({"card": handle}));
+            assert_eq!(claimed["result"]["handle"], json!(handle), "{claimed}");
+        }
+
+        /// Asks the tool until its answer meets the condition, failing with the last answer when the bound runs out.
+        fn call_until(&mut self, tool: &str, awaited: &str, condition: impl Fn(&Value) -> bool) {
+            let asked_first = Instant::now();
+            loop {
+                let answer = self.call(tool, &json!({}));
+                if condition(&answer["result"]) {
+                    return;
+                }
+                assert!(
+                    asked_first.elapsed() < MEETS_WITHIN,
+                    "no {awaited} within {MEETS_WITHIN:?}: {answer}"
+                );
+            }
+        }
+
+        /// Waits until the session lists the handle online.
+        fn wait_until_online(&mut self, handle: &str) {
+            self.call_until("peers", &format!("{handle} online"), |listed| {
+                listed["peers"].as_array().is_some_and(|peers| {
+                    peers.iter().any(|peer| {
+                        peer["handle"] == json!(handle) && peer["status"] == json!("online")
+                    })
+                })
+            });
+        }
+
+        /// Sends the other session, which holds the handle, a message that must be delivered and stand in its inbox.
+        fn delivers_to(&mut self, other: &mut Self, handle: &str) {
+            let body = format!("a first message to {handle}");
+            let sent = self.call("send", &json!({"to": handle, "body": body}));
+            assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
+            other.wait_until_received(&body);
+        }
+
+        /// Waits until the body stands in the session's inbox.
+        fn wait_until_received(&mut self, body: &str) {
+            self.call_until("inbox", &format!("{body:?} in the inbox"), |read| {
+                read["messages"].as_array().is_some_and(|messages| {
+                    messages
+                        .iter()
+                        .any(|message| message["body"] == json!(body))
+                })
+            });
         }
 
         /// The names of the cards the session lists.
@@ -564,9 +667,30 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
-    fn given_a_port_and_an_address_to_announce_answers_and_binds_that_port_member_wishes_decisions_6_and_9()
+    fn that_starts_together_with_another_on_an_empty_home_meets_it_and_each_delivers_the_other_a_message_network_on_one_machine_decisions_3_and_10()
+     {
+        let home = Home::empty("first-minute");
+        let mut ana = home.start_session("ana", &[]);
+        let mut ben = home.start_session("ben", &[]);
+
+        std::thread::scope(|together| {
+            for (session, handle) in [(&mut ana, "ana"), (&mut ben, "ben")] {
+                together.spawn(move || session.take_part_as(handle));
+            }
+        });
+
+        ana.wait_until_online("ben");
+        ben.wait_until_online("ana");
+        ana.delivers_to(&mut ben, "ben");
+        ben.delivers_to(&mut ana, "ana");
+    }
+
+    #[test]
+    fn given_a_port_and_an_address_to_announce_in_a_network_with_a_host_answers_and_binds_that_port_member_wishes_decisions_6_and_9()
      {
         let home = Home::empty("chosen-port");
+        home.create_network_told_by_its_card("garden");
+        home.add_host_nobody_runs("garden");
         let port = udp_port_for_one_test();
         let _held_by_this_process = UdpSocket::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap();
         let mut session = home.start_session(
@@ -579,16 +703,48 @@ mod a_session_that_names_no_network {
             ],
         );
         session.shake_hands();
-        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
-        assert_eq!(made["ok"], json!(true), "{made}");
 
-        let refused = session.call("init", &json!({"card": "mine"}));
+        let refused = session.call("init", &json!({"card": "garden"}));
 
         let message = refused["error"]["message"].as_str().unwrap_or_default();
         assert!(
             message.ends_with(&format!("another process holds UDP port {port}.")),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn given_a_port_or_an_address_to_announce_without_a_host_ends_as_a_usage_error_before_it_makes_anything_decision_6()
+     {
+        for (tag, networks, served) in [
+            ("flags-none", &[][..], LOCAL),
+            ("flags-only", &["garden"], "garden"),
+            ("flags-local", &["garden", LOCAL], LOCAL),
+        ] {
+            let home = Home::empty(tag);
+            for network in networks {
+                home.create_network_told_by_its_card(network);
+            }
+            home.make_base_directories();
+            let paths_before = home.paths();
+            for flags in [
+                &["--udp-port", "4242"][..],
+                &["--announce", ANNOUNCED_ADDRESS],
+                &["--udp-port", "4242", "--announce", ANNOUNCED_ADDRESS],
+            ] {
+                let refused = home.run(&[&["mcp", NO_DEBUG], flags].concat());
+
+                assert_eq!(
+                    (
+                        refused.status.code(),
+                        String::from_utf8(refused.stderr).unwrap()
+                    ),
+                    (Some(USAGE_ERROR_CODE), flags_refused_without_a_host(served)),
+                    "{tag} {flags:?}"
+                );
+                assert_eq!(home.paths(), paths_before, "{tag} {flags:?}");
+            }
+        }
     }
 
     #[test]
