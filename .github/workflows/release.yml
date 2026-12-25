@@ -213,7 +213,8 @@ jobs:
 
     image:
         needs: [refuse, build, publish]
-        if: ${{ !failure() && !cancelled() }} # a run by hand skips publish
+        # A run by hand skips publish, and so does a tag whose build was cancelled.
+        if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.publish.result) }}
         runs-on: ubuntu-latest
         permissions:
             contents: read
