@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use estafette::cli::cards::{
@@ -207,7 +208,10 @@ fn create_card_twice_refuses_and_keeps_the_first_card_of_spec_3_5() {
     assert_eq!(second.stdout, "");
     assert_eq!(
         second.stderr,
-        "the card or its sidecar already exists; create never overwrites\n"
+        format!(
+            "{} already exists; create never overwrites\n",
+            cards_file(&root, "ana-card.yaml").display()
+        )
     );
 
     let listed = execute(&root, list_cards(None).unwrap(), 0);
@@ -215,6 +219,131 @@ fn create_card_twice_refuses_and_keeps_the_first_card_of_spec_3_5() {
         listed.stdout,
         format!("ana-card\tana\t{}\n", public_key_of(7))
     );
+}
+
+/// A file of the network's cards directory beneath a scratch root.
+fn cards_file(root: &Path, file_name: &str) -> PathBuf {
+    root.join("data/estafette/cards")
+        .join(NETWORK)
+        .join(file_name)
+}
+
+/// The key file of `ana-card` with no card beside it, as a creation killed between the two leaves them.
+fn key_left_without_its_card(root: &Path, seed_byte: u8) -> io::Result<PathBuf> {
+    let creation = create_card("ana-card", "ana", None).map_err(io::Error::other)?;
+    execute(root, creation, seed_byte);
+    fs::rename(
+        cards_file(root, "ana-card.yaml"),
+        root.join("card-never-written"),
+    )?;
+    Ok(cards_file(root, "ana-card.key"))
+}
+
+#[test]
+fn create_card_writes_the_card_of_a_key_that_stands_alone_and_leaves_the_key_of_session_handed_decision_19()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "key_alone").unwrap();
+    let key = key_left_without_its_card(&root, 7).unwrap();
+    let left = (fs::read(&key).unwrap(), fs::metadata(&key).unwrap().ino());
+
+    let completed = execute(&root, create_card("ana-card", "bob", None).unwrap(), 9);
+
+    assert_eq!(completed.stderr, "");
+    assert_eq!(completed.stdout, format!("{}\n", public_key_of(7)));
+    assert_eq!(
+        execute(&root, list_cards(None).unwrap(), 0).stdout,
+        format!("ana-card\tbob\t{}\n", public_key_of(7))
+    );
+    assert!(
+        (fs::read(&key).unwrap(), fs::metadata(&key).unwrap().ino()) == left,
+        "the key that stood was replaced"
+    );
+}
+
+#[test]
+fn create_card_replaces_a_key_file_that_holds_no_key_of_session_handed_decision_19() {
+    let half_a_key = "7".repeat(31);
+    let no_key = "g".repeat(64);
+    for (case, left) in ["", &half_a_key, &no_key].into_iter().enumerate() {
+        let root = common::scratch_root(SCRATCH_PREFIX, &format!("no_key_{case}")).unwrap();
+        let key = key_left_without_its_card(&root, 7).unwrap();
+        fs::write(&key, left).unwrap();
+
+        let made = execute(&root, create_card("ana-card", "bob", None).unwrap(), 9);
+
+        assert_eq!(made.stderr, "", "{left:?}");
+        assert_eq!(made.stdout, format!("{}\n", public_key_of(9)), "{left:?}");
+        assert_eq!(
+            fs::read_to_string(&key).unwrap(),
+            format!("{}\n", "09".repeat(SEED_BYTES)),
+            "{left:?}"
+        );
+        assert_eq!(
+            execute(&root, list_cards(None).unwrap(), 0).stdout,
+            format!("ana-card\tbob\t{}\n", public_key_of(9)),
+            "{left:?}"
+        );
+    }
+}
+
+#[test]
+fn create_card_refuses_a_key_others_may_read_naming_it_and_leaves_its_mode_of_session_handed_decision_19()
+ {
+    for mode in [0o644, 0o640, 0o400] {
+        let root = common::scratch_root(SCRATCH_PREFIX, &format!("loose_key_{mode:o}")).unwrap();
+        let key = key_left_without_its_card(&root, 7).unwrap();
+        let left = fs::read(&key).unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(mode)).unwrap();
+
+        let refused = execute(&root, create_card("ana-card", "ana", None).unwrap(), 9);
+
+        assert_eq!(refused.status, ExitStatus::Failure);
+        assert_eq!(
+            refused.stderr,
+            format!(
+                "cannot use the key file {}, which stands without its card: the sidecar has permissions {mode:04o}; only 0600 is accepted\n",
+                key.display()
+            )
+        );
+        assert!(fs::read(&key).unwrap() == left, "the key was replaced");
+        assert_eq!(
+            fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+        assert!(!cards_file(&root, "ana-card.yaml").exists());
+    }
+}
+
+#[test]
+fn create_card_keeps_a_file_whose_whole_key_other_bytes_surround_and_names_it_of_session_handed_decision_19()
+ {
+    let whole_key = "07".repeat(SEED_BYTES);
+    for (case, left) in [
+        format!("{whole_key}\r\n"),
+        format!("{whole_key}\n\n"),
+        format!("\n{whole_key}\n"),
+        format!("{whole_key} the key of ana, moved here by hand\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = common::scratch_root(SCRATCH_PREFIX, &format!("noisy_key_{case}")).unwrap();
+        let key = key_left_without_its_card(&root, 7).unwrap();
+        fs::write(&key, &left).unwrap();
+
+        let refused = execute(&root, create_card("ana-card", "ana", None).unwrap(), 9);
+
+        assert_eq!(refused.status, ExitStatus::Failure, "case {case}");
+        assert_eq!(
+            refused.stderr,
+            format!(
+                "cannot use the key file {}, which stands without its card: the sidecar holds no 64 hexadecimal characters of either case, with an optional final newline\n",
+                key.display()
+            ),
+            "case {case}"
+        );
+        assert_eq!(fs::read_to_string(&key).unwrap(), left, "case {case}");
+    }
 }
 
 #[test]

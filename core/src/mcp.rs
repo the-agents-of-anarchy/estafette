@@ -649,9 +649,10 @@ fn public_with_description(card: Card, description: Option<&str>) -> Result<Vec<
 const fn claim_refusal(refusal: &SidecarError) -> ErrorCode {
     match refusal {
         SidecarError::CardHeld => ErrorCode::CardHeld,
-        SidecarError::Invalid(_) | SidecarError::AlreadyExists | SidecarError::Io(_) => {
-            ErrorCode::SidecarInvalid
-        }
+        SidecarError::Invalid(_)
+        | SidecarError::AlreadyExists { .. }
+        | SidecarError::StandingKeyUnusable { .. }
+        | SidecarError::Io(_) => ErrorCode::SidecarInvalid,
     }
 }
 

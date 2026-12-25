@@ -55,6 +55,9 @@ const KEY_FILE_UMASKS: [&str; 2] = [READ_BLOCKING_UMASK, PERMISSIVE_UMASK];
 /// The umasks a program directory must come out of owner-only (spec 3.3).
 const DIRECTORY_UMASKS: [&str; 2] = [SEARCH_BLOCKING_UMASK, PERMISSIVE_UMASK];
 
+/// A shell script that runs its command with no file allowed to grow past nothing, each write failing with an error in place of a signal.
+const RUN_WITH_EVERY_FILE_WRITE_FAILING: &str = "ulimit -f 0; trap '' XFSZ; exec \"$0\" \"$@\"";
+
 /// The program run with the environment of a scratch root alone: its configuration, data and runtime homes.
 fn command_in_scratch_environment(program: &str, root: &Path) -> Command {
     let mut command = Command::new(program);
@@ -140,7 +143,10 @@ fn binary_create_card_twice_exits_one_with_the_message_alone_of_spec_3_13() {
     assert_eq!(second.stdout, Vec::<u8>::new());
     assert_eq!(
         String::from_utf8(second.stderr).unwrap(),
-        "the card or its sidecar already exists; create never overwrites\n"
+        format!(
+            "{} already exists; create never overwrites\n",
+            cards_directory_of(&root).join("ana-card.yaml").display()
+        )
     );
 }
 
@@ -306,6 +312,25 @@ fn binary_create_card_sets_exact_file_modes_under_a_restrictive_umask_of_spec_3_
         CARD_FILE_MODE
     );
     assert_eq!(mode_of(&cards.join("ana-card.key")).unwrap(), KEY_FILE_MODE);
+}
+
+#[test]
+fn binary_create_card_whose_key_cannot_be_written_leaves_no_file_of_session_handed_decision_19() {
+    let root = common::scratch_root(SCRATCH_PREFIX, "key_write_fails").unwrap();
+    let refused = command_in_scratch_environment("sh", &root)
+        .args(["-c", RUN_WITH_EVERY_FILE_WRITE_FAILING, BINARY])
+        .args(["create-card", NETWORK, "ana-card", "ana"])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr_text(&refused));
+    let left: Vec<PathBuf> = std::fs::read_dir(cards_directory_of(&root))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(left, Vec::<PathBuf>::new());
+
+    let made = run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"]).unwrap();
+    assert_eq!(made.status.code(), Some(0), "{}", stderr_text(&made));
 }
 
 #[test]
