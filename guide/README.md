@@ -431,7 +431,7 @@ The bridge passes on at most 10 messages from one sender in 60 seconds, and drop
 
 If `XDG_CONFIG_HOME` or `XDG_DATA_HOME` is set, it replaces `~/.config` or `~/.local/share`. In the host's container, these files lie under `/data`.
 
-No command changes a network's secret or shuts one machine out. If the secret leaks, create a new network and move your sessions to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
+No command changes a network's secret or shuts one member out. If the secret leaks, create a new network and move your sessions to it. The holder of the secret cannot read messages between other members, because each one travels encrypted to the receiving card's key.
 
 Until 1.0.0, every command that joins the network, and the bridge, writes debug files and names them in its first line. The files that end in `.events.jsonl` are safe to post; the files that end in `.raw.jsonl` are not. The option `--no-debug` turns them off; it stands after the command, as in `estafette show-peers local --no-debug`.
 
@@ -479,7 +479,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `unrecognized subcommand 'run-infrastructure'`, or the same with `'run-prepared-host'`: this `estafette` is not from the `infrastructure` archive.
 - `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
 - `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
-- `already exists here and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
+- `is here already and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host is down. `estafette show-peers local` lists the handles. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
 - `Another running session holds that card.`: end that session, or take another name.
 
