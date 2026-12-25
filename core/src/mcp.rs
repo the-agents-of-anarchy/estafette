@@ -1,5 +1,6 @@
 //! The MCP server of spec 3.10: seven static tools over standard input and output, each answered with the envelope that names the caller.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 use std::io;
@@ -544,7 +545,9 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + MaybeSendFuture + '_ {
         std::future::ready(Ok(ListToolsResult::with_all_items(
-            ToolName::ALL.map(ToolName::tool).to_vec(),
+            ToolName::ALL
+                .map(|tool| tool.tool(&self.served.network))
+                .to_vec(),
         )))
     }
 
@@ -569,9 +572,9 @@ impl ServerHandler for Server {
 fn instructions() -> String {
     format!(
         concat!(
-            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine; take one that is yours and not held, or make one with `create_card`. Then call `init` with the card's name, once.\n\n",
-            "Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.\n\n",
-            "`inbox` returns what this server has been handed for you since `init`, the last {kept_messages} messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.\n\n",
+            "Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`.\n\n",
+            "`inbox` returns what this server has been handed for you since `init`, the last {kept_messages} messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
         ),
         kept_messages = INBOX_BUFFER_CAPACITY,
     )
@@ -1007,30 +1010,31 @@ impl ToolName {
         }
     }
 
-    /// The description given to the harness, exactly as spec 3.10 words it, or decision 3 of spec/member-wishes.md and decisions 10, 11 and 15 of spec/network-on-one-machine.md where they replace it.
-    const fn description(self) -> &'static str {
+    /// The description given to the harness of a server of that network, exactly as spec 3.10 words it, or decisions 3 and 4 of spec/member-wishes.md and decisions 10, 11 and 15 of spec/network-on-one-machine.md where they replace it.
+    fn description(self, network: &Handle) -> Cow<'static, str> {
         match self {
-            Self::ListCards => {
-                "List the identity cards on this machine and whether each is in use. If the list is empty, create one with create_card."
-            }
-            Self::Init => {
-                "Claim one card for this session. Returns the handle you must use. Call once. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others."
-            }
-            Self::Peers => {
-                "List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens."
-            }
-            Self::Send => {
-                "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away."
-            }
-            Self::Broadcast => {
-                "Send one text message to several members by handle. Returns one result per member."
-            }
-            Self::Inbox => {
-                "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones."
-            }
-            Self::CreateCard => {
-                "Create an identity card on this machine, with the handle others will see. Then call init with it."
-            }
+            Self::ListCards => Cow::Borrowed(
+                "List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.",
+            ),
+            Self::Init => Cow::Borrowed(
+                "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
+            ),
+            Self::Peers => Cow::Owned(format!(
+                "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, `estafette doctor {network}` in a shell tells why.",
+                network = network.as_str()
+            )),
+            Self::Send => Cow::Borrowed(
+                "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.",
+            ),
+            Self::Broadcast => Cow::Borrowed(
+                "Send one text message to several members by handle. Returns one result per member.",
+            ),
+            Self::Inbox => Cow::Borrowed(
+                "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones.",
+            ),
+            Self::CreateCard => Cow::Borrowed(
+                "Create an identity card here, with the handle others will see. Then call init with it.",
+            ),
         }
     }
 
@@ -1080,9 +1084,9 @@ impl ToolName {
         }
     }
 
-    /// The tool as the tool list advertises it.
-    fn tool(self) -> Tool {
-        Tool::new(self.name(), self.description(), self.input_schema())
+    /// The tool as the tool list of a server of that network advertises it.
+    fn tool(self, network: &Handle) -> Tool {
+        Tool::new(self.name(), self.description(network), self.input_schema())
     }
 }
 
@@ -3711,7 +3715,7 @@ mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine; take one that is yours and not held, or make one with `create_card`. Then call `init` with the card's name, once.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
         );
     }
 
@@ -3731,12 +3735,12 @@ mod tests {
             json!([
                 {
                     "name": "list_cards",
-                    "description": "List the identity cards on this machine and whether each is in use. If the list is empty, create one with create_card.",
+                    "description": "List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.",
                     "inputSchema": no_input
                 },
                 {
                     "name": "init",
-                    "description": "Claim one card for this session. Returns the handle you must use. Call once. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
+                    "description": "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "card": { "type": "string" }, "description": { "type": "string" } },
@@ -3746,7 +3750,7 @@ mod tests {
                 },
                 {
                     "name": "peers",
-                    "description": "List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens.",
+                    "description": "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, `estafette doctor acme` in a shell tells why.",
                     "inputSchema": no_input
                 },
                 {
@@ -3783,7 +3787,7 @@ mod tests {
                 },
                 {
                     "name": "create_card",
-                    "description": "Create an identity card on this machine, with the handle others will see. Then call init with it.",
+                    "description": "Create an identity card here, with the handle others will see. Then call init with it.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "card": { "type": "string" }, "handle": { "type": "string" } },
