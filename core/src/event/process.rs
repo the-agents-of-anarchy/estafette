@@ -301,7 +301,7 @@ impl AreaEvent for ProcessEvent {
                 variable,
                 command,
             } => Some(format!(
-                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {command} <bind IP>`, as {variable}, and {KEEPING_A_SETUP_LINE}.",
+                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {command} <bind IP>`, as {variable}, and {KEEPING_A_SETUP_LINE}. Those who join later need an invitation that names it: `estafette network show-invitation {network}` prints one on a machine whose network file names this host.",
                 network = network.as_str()
             )),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),

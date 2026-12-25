@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 
+use super::handed::{
+    HandedRefused, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX, owner_line_of,
+};
 use super::host_setup::{
     KeptHost, add_prepared_host, parse_new_host_domain, prepare_host_long_about,
     record_prepared_host, write_setup_line,
@@ -39,6 +42,7 @@ const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
 const ADD_HOST_ABOUT: &str = "Add a host to a configured network";
 const SHOW_INVITATION_ABOUT: &str = "Print the invitation of a configured network";
+const SHOW_OWNER_KEY_ABOUT: &str = "Print the owner key of a network created here";
 const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const PREPARE_HOST_ABOUT: &str = "Make a new host and print the line it starts from";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
@@ -68,6 +72,13 @@ fn add_host_long_about() -> String {
 
 const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a network configured here.\n\nReads: the network configuration file.\nProduces: one invitation string on stdout.\nRefuses: a network with no configuration file here; a network whose configuration names no host.";
 
+/// The long help of the show-owner-key command.
+fn show_owner_key_long_about() -> String {
+    format!(
+        "Print the owner key of a network as one line.\n\nReads: the owner key file of the network.\nProduces: one line on stdout, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters; on stderr what it is.\nWhoever reads the line can add a relay to the network, so it belongs where passwords are kept. `network prepare-host` takes it from {OWNER_KEY_VARIABLE} on a machine that holds no owner key file.\nRefuses: a network with no owner key file on this machine."
+    )
+}
+
 /// The long help of the certify command.
 fn certify_long_about() -> String {
     format!(
@@ -93,6 +104,8 @@ pub enum NetworkCommand {
     },
     #[command(about = SHOW_INVITATION_ABOUT, long_about = SHOW_INVITATION_LONG_ABOUT)]
     ShowInvitation { network: Handle },
+    #[command(about = SHOW_OWNER_KEY_ABOUT, long_about = show_owner_key_long_about())]
+    ShowOwnerKey { network: Handle },
     #[command(about = PREPARE_HOST_ABOUT, long_about = prepare_host_long_about())]
     PrepareHost {
         network: Handle,
@@ -228,8 +241,9 @@ pub(super) enum Failure {
     },
     OwnerKeyOfAnotherNetwork {
         network: Handle,
-        path: PathBuf,
+        origin: String,
     },
+    Handed(HandedRefused),
     OwnerKeyUnreadable {
         path: PathBuf,
         source: KeyError,
@@ -314,10 +328,11 @@ impl fmt::Display for Failure {
                 "network {} has no owner key file here: only the machine that created the network can certify a host",
                 network.as_str()
             ),
-            Self::OwnerKeyOfAnotherNetwork { network, path } => write!(
+            Self::Handed(refusal) => write!(formatter, "{refusal}"),
+            Self::OwnerKeyOfAnotherNetwork { network, origin } => write!(
                 formatter,
                 "{}: this owner key is not the one network {} names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written",
-                path.display(),
+                origin,
                 network.as_str()
             ),
             Self::OwnerKeyUnreadable { path, source } => {
@@ -395,7 +410,7 @@ impl From<ConfigError> for Failure {
 /// Returns [`NetworkCommandError`] naming what the operator must change.
 pub fn run(
     command: &NetworkCommand,
-    directories: &Directories,
+    sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
     now_unix_seconds: u64,
@@ -404,7 +419,7 @@ pub fn run(
 ) -> Result<(), NetworkCommandError> {
     run_command(
         command,
-        directories,
+        sources,
         filesystem,
         fill_from_secure_source,
         now_unix_seconds,
@@ -600,13 +615,14 @@ fn network_created(network: &Handle) -> Event {
 /// Runs one network command, writing its result to `result` and its run record to `record`.
 fn run_command(
     command: &NetworkCommand,
-    directories: &Directories,
+    sources: &NetworkSources<'_>,
     filesystem: &impl NetworkFilesystem,
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
     now_unix_seconds: u64,
     result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
+    let directories = sources.directories;
     match command {
         NetworkCommand::Create { network } => {
             create_network(network, directories, filesystem, fill_from_secure_source)?;
@@ -623,6 +639,9 @@ fn run_command(
         NetworkCommand::ShowInvitation { network } => {
             show_invitation(network, directories, filesystem, result)
         }
+        NetworkCommand::ShowOwnerKey { network } => {
+            show_owner_key(network, directories, filesystem, result, record)
+        }
         NetworkCommand::Certify { network, host_line } => {
             certify_host(network, host_line, directories, filesystem, result)
         }
@@ -631,7 +650,7 @@ fn run_command(
             let (setup, added) = add_prepared_host(
                 network,
                 domain,
-                directories,
+                sources,
                 filesystem,
                 fill_from_secure_source,
                 now_unix_seconds,
@@ -848,20 +867,27 @@ fn join_network(
         .map_err(Failure::InvitationNetworkName)?;
     let config_file = directories.network_config_file(&network);
     refuse_existing_file(filesystem, &network, &config_file)?;
+    let joined = configuration_of_invitation(invitation)?;
+    create_parent_directory(filesystem, &config_file)?;
+    let text = joined.validated_text(&config_file)?;
+    write_new_owner_only_file(filesystem, &network, &config_file, &text)
+}
+
+/// The configuration the invitation's network has, refusing an owner or a host node id that is no key.
+pub(super) fn configuration_of_invitation(
+    invitation: &Invitation,
+) -> Result<NetworkConfig, Failure> {
     let owner = public_key_of(&invitation.owner).ok_or(Failure::InvitationOwnerNotAKey)?;
     let hosts = invitation
         .hosts
         .iter()
         .map(configured_host)
         .collect::<Result<_, _>>()?;
-    create_parent_directory(filesystem, &config_file)?;
-    let text = NetworkConfig {
+    Ok(NetworkConfig {
         secret: render_network_secret(&invitation.secret),
         owner: render_public_key(&owner),
         hosts,
-    }
-    .validated_text(&config_file)?;
-    write_new_owner_only_file(filesystem, &network, &config_file, &text)
+    })
 }
 
 /// Adds the host as configured to the network's configuration and rewrites it, saying so when a named host took another relay.
@@ -909,6 +935,24 @@ fn show_invitation(
     let invitation = invitation_of(network, &config, &config_file)?;
     let text = render_invitation(&invitation).map_err(Failure::Invitation)?;
     writeln!(result, "{text}").map_err(Failure::Output)
+}
+
+/// Writes the owner key's line to `result` and what it is to `record`.
+fn show_owner_key(
+    network: &Handle,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    result: &mut impl Write,
+    record: &mut impl Write,
+) -> Result<(), Failure> {
+    let owner = owner_key(network, directories, filesystem)?;
+    writeln!(result, "{}", owner_line_of(&owner)).map_err(Failure::Output)?;
+    writeln!(
+        record,
+        "the line on standard output is the owner key of network {}: whoever reads it can add a relay to the network, and it belongs where passwords are kept",
+        network.as_str()
+    )
+    .map_err(Failure::Output)
 }
 
 /// Reads the network's configuration, a missing file being a network not configured.

@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
+use estafette::cli::handed::{self, HandedValues, NetworkSources};
 #[cfg(feature = "relay")]
 use estafette::cli::host_setup::{self, PreparedHostCommand};
 #[cfg(feature = "relay")]
@@ -920,13 +921,20 @@ fn run_network_command(
     result: &mut impl Write,
     record: &mut impl Write,
 ) -> Result<(), CommandLineFailure> {
+    let handed = HandedValues {
+        owner_key: environment(handed::OWNER_KEY_VARIABLE),
+        invitation: environment(handed::INVITATION_VARIABLE),
+    };
     let directories =
         Directories::establish(environment, &filesystem, CardsDirectoryOverride::NotOffered)
             .map_err(CommandLineFailure::Directories)?;
     let now_unix_seconds = unix_seconds_of(SystemTime::now())?;
     network::run(
         command,
-        &directories,
+        &NetworkSources {
+            directories: &directories,
+            handed,
+        },
         &filesystem,
         fill_with_secure_random_bytes,
         now_unix_seconds,
@@ -2663,7 +2671,10 @@ mod tests {
         .unwrap();
         network::run(
             &command,
-            &directories,
+            &NetworkSources {
+                directories: &directories,
+                handed: HandedValues::default(),
+            },
             &filesystem_of_this_process(),
             |bytes| *bytes = [SECRET_SEED_BYTE; KEY_LEN],
             SECONDS_AFTER_EPOCH,
