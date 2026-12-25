@@ -235,8 +235,8 @@ mod tests {
             Ok(())
         }
 
-        fn owner_user_id(&self, _path: &Path) -> io::Result<u32> {
-            Ok(USER)
+        fn user_id(&self) -> u32 {
+            USER
         }
     }
 

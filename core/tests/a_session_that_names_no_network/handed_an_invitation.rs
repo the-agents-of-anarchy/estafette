@@ -24,7 +24,6 @@ const FIRST_RELAY: &str = "https://relay-one.invalid/";
 const SECOND_RELAY: &str = "https://relay-two.invalid/";
 const PERMISSION_BITS: u32 = 0o777;
 const OWNER_ONLY_FILE_MODE: u32 = 0o600;
-const LOOSE_DIRECTORY_MODE: u32 = 0o755;
 const FAILED_CHECK_CODE: i32 = 3;
 /// The commands that serve the network of the invitation, by the same rules.
 const SERVING_COMMANDS: [&str; 3] = ["mcp", "doctor", "show-peers"];
@@ -377,6 +376,29 @@ fn serves_from_memory_where_the_config_directory_cannot_be_made_decision_3() {
             home.networks_directory().display()
         )
     );
+}
+
+#[test]
+fn serves_from_memory_where_only_the_runtime_directory_can_be_written_decision_3() {
+    let home = Home::empty("read-only");
+    let unwritable = home.root.join("home");
+    let home = home.with_unwritable(unwritable.clone());
+    let mut home = home.handed(&line_of(&invitation()));
+    home.variables
+        .push(("HOME", unwritable.to_str().unwrap().to_owned()));
+    let mut session = home.start_session("session", &[DEBUG]);
+
+    session.shake_hands();
+
+    assert_eq!(session.listed_cards(), Vec::<String>::new());
+    let told = session.standard_error();
+    let lines: Vec<&str> = told.lines().collect();
+    let [trace, network] = lines.as_slice() else {
+        panic!("two lines: {told}");
+    };
+    assert!(trace.starts_with("this session writes no debug trace: "));
+    assert!(network.starts_with("network handed is held in memory alone"));
+    assert_eq!(fs::read_dir(&unwritable).unwrap().count(), 0);
 }
 
 #[test]

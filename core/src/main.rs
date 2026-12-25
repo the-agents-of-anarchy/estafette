@@ -38,7 +38,7 @@ use estafette::config::ConfigError;
 use estafette::crypto::GateKey;
 use estafette::dirs::{
     CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem,
-    OperatingSystemFilesystem, ProcessUserUnknown, TraceDirectory,
+    OperatingSystemFilesystem, ProcessUserUnknown, TraceDirectory, UnwritableBase,
 };
 use estafette::event::{
     CLOCK_BEFORE_UNIX_EPOCH, Event, ExitStatus, InboxEvent, PanicLocation, ProcessEvent, RunRecord,
@@ -525,13 +525,14 @@ fn run_traced<StandardError: Write + Send + 'static>(
         }
     };
     let passed_over = variables_passed_over(&environment, setup.process_id);
+    let unwritable_data = unwritable_data_of(command_name);
     let trace = match started_trace(
         tracing,
         &environment,
         setup.filesystem,
         setup.effects,
         setup.bounds,
-        unwritable_data_of(command_name),
+        unwritable_data,
         &stderr,
     ) {
         Ok(trace) => trace,
@@ -553,6 +554,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
     let outcome = outcome_of_command(
         environment,
         cards_directory_override,
+        unwritable_data,
         setup.filesystem,
         setup.install_iroh_lines,
         &process,
@@ -566,19 +568,12 @@ fn run_traced<StandardError: Write + Send + 'static>(
     status
 }
 
-/// What a data directory that cannot be written does to a command.
-#[derive(Clone, Copy)]
-enum UnwritableData {
-    EndsTheCommand,
-    IsDoneWithout,
-}
-
 /// What a data directory that cannot be written does to the command of that name: a session, which its harness starts and nobody types, does without it.
-fn unwritable_data_of(command_name: &str) -> UnwritableData {
+fn unwritable_data_of(command_name: &str) -> UnwritableBase {
     if command_name == MCP_COMMAND {
-        UnwritableData::IsDoneWithout
+        UnwritableBase::IsDoneWithout
     } else {
-        UnwritableData::EndsTheCommand
+        UnwritableBase::EndsTheCommand
     }
 }
 
@@ -589,17 +584,17 @@ fn started_trace<StandardError: Write + Send + 'static>(
     filesystem: OperatingSystemFilesystem,
     effects: &TraceEffects,
     bounds: TraceBounds,
-    unwritable_data: UnwritableData,
+    unwritable_data: UnwritableBase,
     stderr: &Arc<Mutex<StandardError>>,
 ) -> Result<Option<Arc<Trace>>, ExitStatus> {
     let standard_error = run_record_on(stderr, None);
     start_trace(tracing, environment, filesystem, effects, bounds).or_else(|failure| {
         match (unwritable_data, failure) {
-            (UnwritableData::IsDoneWithout, CommandLineFailure::Trace(refused)) => {
+            (UnwritableBase::IsDoneWithout, CommandLineFailure::Trace(refused)) => {
                 standard_error(ProcessEvent::TraceNotStarted(refused).into());
                 Ok(None)
             }
-            (UnwritableData::IsDoneWithout | UnwritableData::EndsTheCommand, failure) => {
+            (UnwritableBase::IsDoneWithout | UnwritableBase::EndsTheCommand, failure) => {
                 Err(exit_status_after(Err(failure), standard_error.as_ref()))
             }
         }
@@ -638,19 +633,25 @@ fn announce_trace<StandardError: Write + Send + 'static>(
 fn outcome_of_command(
     environment: impl Fn(&str) -> Option<OsString>,
     cards_directory_override: CardsDirectoryOverride,
+    unwritable_data: UnwritableBase,
     filesystem: OperatingSystemFilesystem,
     install_iroh_lines: InstallIrohLines,
     process: &ProcessRecord,
     command: impl FnOnce(Directories, &ProcessRecord) -> Result<ExitStatus, CommandLineFailure>,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    Directories::establish(environment, &filesystem, cards_directory_override)
-        .map_err(CommandLineFailure::Directories)
-        .and_then(|directories| {
-            if let Some(trace) = &process.trace {
-                install_iroh_lines(Arc::clone(trace)).map_err(CommandLineFailure::IrohLines)?;
-            }
-            command(directories, process)
-        })
+    Directories::establish_with_data(
+        environment,
+        &filesystem,
+        cards_directory_override,
+        unwritable_data,
+    )
+    .map_err(CommandLineFailure::Directories)
+    .and_then(|directories| {
+        if let Some(trace) = &process.trace {
+            install_iroh_lines(Arc::clone(trace)).map_err(CommandLineFailure::IrohLines)?;
+        }
+        command(directories, process)
+    })
 }
 
 /// Empties the trace's queues within their bound, saying on standard error when a queue did not empty or its file could not be cut back to its last line.

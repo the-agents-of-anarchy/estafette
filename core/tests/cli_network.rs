@@ -937,8 +937,8 @@ mod network_commands {
             self.filesystem.create_private_directory(path)
         }
 
-        fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
-            self.filesystem.owner_user_id(path)
+        fn user_id(&self) -> u32 {
+            self.filesystem.user_id()
         }
     }
 
@@ -1109,8 +1109,8 @@ mod network_commands {
             self.filesystem.create_private_directory(path)
         }
 
-        fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
-            self.filesystem.owner_user_id(path)
+        fn user_id(&self) -> u32 {
+            self.filesystem.user_id()
         }
     }
 
@@ -1190,8 +1190,8 @@ mod network_commands {
             self.filesystem.create_private_directory(path)
         }
 
-        fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
-            self.filesystem.owner_user_id(path)
+        fn user_id(&self) -> u32 {
+            self.filesystem.user_id()
         }
     }
 
@@ -1262,8 +1262,8 @@ mod network_commands {
             self.filesystem.create_private_directory(path)
         }
 
-        fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
-            self.filesystem.owner_user_id(path)
+        fn user_id(&self) -> u32 {
+            self.filesystem.user_id()
         }
     }
 
@@ -2070,8 +2070,8 @@ mod network_commands {
             self.filesystem.create_private_directory(path)
         }
 
-        fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
-            self.filesystem.owner_user_id(path)
+        fn user_id(&self) -> u32 {
+            self.filesystem.user_id()
         }
     }
 
@@ -2236,8 +2236,8 @@ mod network_commands {
             Ok(())
         }
 
-        fn owner_user_id(&self, _path: &Path) -> io::Result<u32> {
-            Ok(0)
+        fn user_id(&self) -> u32 {
+            0
         }
     }
 
