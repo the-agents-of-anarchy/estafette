@@ -1002,6 +1002,29 @@ mod tests {
     }
 
     #[test]
+    fn create_refuses_a_link_to_nothing_at_the_keys_name_naming_it_session_handed_decision_19() {
+        let directory = fresh_directory("dangling_key_link");
+        let sidecar = directory.join("e.key");
+        std::os::unix::fs::symlink(directory.join("nothing-here"), &sidecar).unwrap();
+
+        let outcome = create_card(
+            &directory.join("e.yaml"),
+            &sidecar,
+            &scout_handle(),
+            seed_of(29),
+        );
+
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            format!(
+                "{} already exists; create never overwrites",
+                sidecar.display()
+            )
+        );
+        assert_eq!(names_in(&directory), ["e.key"]);
+    }
+
+    #[test]
     fn a_key_whose_writing_fails_leaves_no_file_session_handed_decision_19() {
         let directory = fresh_directory("create_sync_fails");
         let sync_that_fails = |_file: &File| Err(io::Error::from(io::ErrorKind::StorageFull));
