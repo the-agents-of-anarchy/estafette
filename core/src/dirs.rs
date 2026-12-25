@@ -219,8 +219,7 @@ impl Directories {
     /// The file holding the owner secret key of a network.
     #[must_use]
     pub fn owner_key_file(&self, network: &Handle) -> PathBuf {
-        self.config
-            .join(NETWORKS_SUBDIRECTORY)
+        self.networks_directory()
             .join(format!("{}.{OWNER_KEY_EXTENSION}", network.as_str()))
     }
 
