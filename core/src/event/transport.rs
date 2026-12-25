@@ -183,7 +183,7 @@ impl AreaEvent for TransportEvent {
             ),
             Self::GateClosed(GateFailure { reason: GateFailureReason::WrongProof, .. }) => "a connection was refused, since the other side does not hold this network's secret. This is unusual: it is no member of this network, or has the file of another network of the same name. It gets no messages".to_owned(),
             Self::GateClosed(failure) => format!(
-                "a connection with a host or another member ended before it was ready. This is usual for some seconds after one of them starts again. It is unusual when it goes on while none does: then the other side may hold another secret than this network's ({})",
+                "a connection ended before the other side showed that it holds this network's secret. This is usual for about half a minute after a host or another member starts again. It is unusual when it goes on while none does: then the other side is no member, or has another secret ({})",
                 failure.reason
             ),
         })

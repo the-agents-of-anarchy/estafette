@@ -1932,9 +1932,19 @@ pub(crate) mod tests {
     }
 
     /// Requires the closing to be written with its connection's id, its peer, the side that opened it and the reason's word, in that order.
+    /// What standard error says of a connection that ended before the other side proved the network's secret, up to the reason.
+    const ENDED_EARLY_OPENING: &str = "a connection ended before the other side showed that it holds this network's secret. This is usual for about half a minute after a host or another member starts again. It is unusual when it goes on while none does: then the other side is no member, or has another secret (";
+
+    /// Requires the closing's event to hold these fields and returns its line on standard error.
     #[track_caller]
-    fn assert_written_as(closing: GateFailure, peer: EndpointId, direction: &str, reason: &str) {
-        let written = crate::event::Event::from(TransportEvent::GateClosed(closing)).fields();
+    fn line_of_closing_written_as(
+        closing: GateFailure,
+        peer: EndpointId,
+        direction: &str,
+        reason: &str,
+    ) -> String {
+        let event = crate::event::Event::from(TransportEvent::GateClosed(closing));
+        let written = event.fields();
         let (connection, rest) = written.split_first().unwrap();
         assert_eq!(connection.0, "connection");
         assert!(connection.1.is_u64(), "{connection:?}");
@@ -1946,6 +1956,14 @@ pub(crate) mod tests {
                 ("reason", serde_json::Value::from(reason)),
             ]
         );
+        let mut line = Vec::new();
+        crate::event::write_run_record(&mut line, &event).unwrap();
+        String::from_utf8(line).unwrap()
+    }
+
+    #[track_caller]
+    fn assert_written_as(closing: GateFailure, peer: EndpointId, direction: &str, reason: &str) {
+        line_of_closing_written_as(closing, peer, direction, reason);
     }
 
     #[tokio::test]
@@ -2055,7 +2073,8 @@ pub(crate) mod tests {
         assert!(dial_is_locally_rejected(&dialed));
         let closing = the_one_closing(&recorded);
         assert!(matches!(closing.reason, GateFailureReason::Timeout));
-        assert_written_as(closing, silent.id(), "dialed", "timeout");
+        let line = line_of_closing_written_as(closing, silent.id(), "dialed", "timeout");
+        assert!(line.starts_with(ENDED_EARLY_OPENING), "{line}");
     }
 
     #[tokio::test]
@@ -2083,13 +2102,13 @@ pub(crate) mod tests {
             GateFailureReason::Transport(Close::Peer { code, reason: CloseReason::Unlisted { bytes } })
                 if *code == u64::from(PEER_CLOSE_CODE) && *bytes == PEER_CLOSE_REASON.len()
         ));
-        assert_written_as(closing, peer.id(), "accepted", "transport");
+        let line = line_of_closing_written_as(closing, peer.id(), "accepted", "transport");
+        assert!(line.starts_with(ENDED_EARLY_OPENING), "{line}");
     }
 
     #[test]
     fn observability_decision_8_a_gate_closing_says_that_it_is_usual_after_a_restart_and_what_would_be_unusual()
      {
-        const LINE_OPENING: &str = "a connection with a host or another member ended before it was ready. This is usual for some seconds after one of them starts again. It is unusual when it goes on while none does: then the other side may hold another secret than this network's (";
         let cases = [
             (
                 GateFailureReason::Transport(Close::PeerReset),
@@ -2119,7 +2138,7 @@ pub(crate) mod tests {
 
             let line = String::from_utf8(record).unwrap();
             assert!(
-                line.starts_with(&format!("{LINE_OPENING}{reason_text}")),
+                line.starts_with(&format!("{ENDED_EARLY_OPENING}{reason_text}")),
                 "{line}"
             );
             assert!(line.ends_with(")\n"), "{line}");
@@ -2157,9 +2176,8 @@ pub(crate) mod tests {
             .unwrap();
 
             let mut expected = held;
-            expected.extend(
-                b"a connection with a host or another member ended before it was ready. This is usual for some seconds after one of them starts again. It is unusual when it goes on while none does: then the other side may hold another secret than this network's (the gate timeout passed before both proofs)\n",
-            );
+            expected.extend(ENDED_EARLY_OPENING.as_bytes());
+            expected.extend(b"the gate timeout passed before both proofs)\n");
             assert_eq!(record, expected, "case {case}");
         }
     }
