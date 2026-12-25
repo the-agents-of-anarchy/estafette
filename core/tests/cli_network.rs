@@ -753,6 +753,10 @@ mod network_commands {
         let unprinted = wait_with_output_within(unprinted, COMMAND_ENDS_WITHIN).unwrap();
 
         assert_eq!(unprinted.status.code(), Some(1), "{unprinted:?}");
+        assert_eq!(
+            String::from_utf8(unprinted.stderr).unwrap(),
+            "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file\n"
+        );
         assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
     }
 
