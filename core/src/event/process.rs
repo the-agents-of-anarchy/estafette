@@ -1,7 +1,7 @@
 use std::io;
 use std::num::NonZeroU64;
 use std::panic::Location;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use estafette_trace::{TraceRefused, VERSION_FIELD};
@@ -90,6 +90,15 @@ super::event_names! {
     }
 }
 
+/// What a process alone holds of a network whose file the disk could not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldInMemory {
+    /// The network, where no file of it stands.
+    Network,
+    /// The hosts that its invitation adds to the file that stands.
+    AddedHosts,
+}
+
 /// What the process records of its command, its clock and the claim init makes.
 pub enum ProcessEvent {
     /// The command ended in failure, stated for whoever ran it.
@@ -104,9 +113,10 @@ pub enum ProcessEvent {
         command: &'static str,
         is_named_in_a_file_here: bool,
     },
-    /// The disk could not take the file of the network an invitation names, so the process holds the network's configuration alone.
+    /// The disk could not take the file of the network an invitation names, so the process alone holds what the file lacks.
     NetworkServedFromMemory {
         network: Handle,
+        held: HeldInMemory,
         path: PathBuf,
         source: io::Error,
     },
@@ -264,6 +274,27 @@ const fn trace_file_word(file: TraceFileKind) -> &'static str {
     }
 }
 
+/// What is said of the part of a network that one process alone holds, with what would keep it.
+fn served_from_memory_line(
+    network: &Handle,
+    held: HeldInMemory,
+    path: &Path,
+    source: &io::Error,
+) -> String {
+    let network = network.as_str();
+    let (held_alone, kept) = match held {
+        HeldInMemory::Network => (format!("network {network} is"), "the network"),
+        HeldInMemory::AddedHosts => (
+            format!("the hosts that the invitation adds to network {network} are"),
+            "them",
+        ),
+    };
+    format!(
+        "{held_alone} held in memory alone, since its file cannot be written: {}: {source}; each start reads the invitation again, and a disk that can be written there keeps {kept}",
+        path.display()
+    )
+}
+
 /// The relay each host stays at, beside the one it does not move to.
 fn relays_that_stay(hosts: &[HostAtTwoRelays]) -> String {
     let relays: Vec<String> = hosts
@@ -355,13 +386,10 @@ impl AreaEvent for ProcessEvent {
             )),
             Self::NetworkServedFromMemory {
                 network,
+                held,
                 path,
                 source,
-            } => Some(format!(
-                "network {network} is held in memory alone, since its file cannot be written: {path}: {source}; each start reads the invitation again, and a disk that can be written there keeps the network",
-                network = network.as_str(),
-                path = path.display()
-            )),
+            } => Some(served_from_memory_line(network, *held, path, source)),
             Self::InvitedHostsNotMoved {
                 network,
                 hosts,

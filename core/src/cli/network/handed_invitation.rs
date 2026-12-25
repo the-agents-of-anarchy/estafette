@@ -12,7 +12,7 @@ use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
 use crate::dirs::{Directories, is_unsafe_directory};
-use crate::event::{Event, ProcessEvent};
+use crate::event::{Event, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
 
@@ -210,6 +210,7 @@ pub(super) fn network_of_invitation(
             record(
                 ProcessEvent::NetworkServedFromMemory {
                     network: network.clone(),
+                    held: joined.lacking_in_file,
                     path,
                     source,
                 }
@@ -221,11 +222,12 @@ pub(super) fn network_of_invitation(
     }
 }
 
-/// The configuration of the network joined, the hosts that its file and the invitation name at different relays, and whether the file holds it.
+/// The configuration of the network joined, the hosts that its file and the invitation name at different relays, whether the file holds it, and what the file lacks where it could not be written.
 struct Joined {
     config: NetworkConfig,
     hosts_not_moved: Vec<HostAtTwoRelays>,
     kept_in_file: Result<(), Failure>,
+    lacking_in_file: HeldInMemory,
 }
 
 /// Writes the network's file where none stands, else adds the invited hosts to the one that stands, which another session may have written in the same moment.
@@ -250,6 +252,7 @@ fn joined_configuration(
             config: invited.config.clone(),
             hosts_not_moved: Vec::new(),
             kept_in_file,
+            lacking_in_file: HeldInMemory::Network,
         }),
     }
 }
@@ -291,6 +294,7 @@ fn with_invited_hosts(
         config,
         hosts_not_moved,
         kept_in_file,
+        lacking_in_file: HeldInMemory::AddedHosts,
     })
 }
 

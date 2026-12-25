@@ -54,8 +54,8 @@ pub use inbox::{InboxEvent, ListCardsFailure};
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub(crate) use process::KEEPING_A_SETUP_LINE;
 pub use process::{
-    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, PanicLocation,
-    ProcessEvent,
+    CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, HeldInMemory,
+    PanicLocation, ProcessEvent,
 };
 pub(crate) use short_id::ShortId;
 pub use state::StateEvent;
