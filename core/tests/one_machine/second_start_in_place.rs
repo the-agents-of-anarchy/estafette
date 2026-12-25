@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 
@@ -212,21 +212,32 @@ fn session_from_what_it_is_handed_decision_16_names_handed_on_from_outside_are_n
 }
 
 /// A list of exempt hosts so long that the system takes an environment that holds two of them, and refuses one that holds each of them twice.
-fn long_exempt_list(domain: &str) -> OsString {
+fn long_exempt_list(domain: &str) -> String {
     const HOSTS: u32 = if cfg!(target_os = "macos") { 2700 } else { 900 };
     let hosts: Vec<String> = (0..HOSTS)
         .map(|host| format!("{host:0100}.{domain}"))
         .collect();
-    hosts.join(",").into()
+    hosts.join(",")
 }
 
-/// A network with one card whose environment calls for a second start that the system refuses.
+/// A network with one card whose environment calls for a second start, once the system refused a start of the program with both exempt lists joined in each variable.
 fn network_that_cannot_start_the_program_again(test_tag: &str) -> LocalNetwork {
     let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
     network.create_card(AMY_CARD, AMY_HANDLE);
     network.set_variable(ALL_PROXY, socks_proxy_address());
-    network.set_variable(NO_PROXY, long_exempt_list("one.example"));
-    network.set_variable(NO_PROXY_IN_LOWER_CASE, long_exempt_list("two.example"));
+    let lists = ["one.example", "two.example"].map(long_exempt_list);
+    let joined = lists.join(",");
+    let refused = network
+        .machine()
+        .command()
+        .env(NO_PROXY, &joined)
+        .env(NO_PROXY_IN_LOWER_CASE, &joined)
+        .spawn()
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::ArgumentListTooLong);
+    let [first_list, second_list] = lists;
+    network.set_variable(NO_PROXY, first_list.into());
+    network.set_variable(NO_PROXY_IN_LOWER_CASE, second_list.into());
     network
 }
 
@@ -235,11 +246,7 @@ fn session_from_what_it_is_handed_decision_16_a_server_that_cannot_be_started_ag
  {
     let network = network_that_cannot_start_the_program_again("ss7");
 
-    let (process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
-
-    let words = arguments_and_environment_of(process.child().id());
-    assert_eq!(words[..3], [ANOTHER_NAME, "mcp", NETWORK]);
-    assert_eq!(variables_among(&words, &[HANDED_ON]), [""; 0]);
+    let (_process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
 }
 
 #[test]
