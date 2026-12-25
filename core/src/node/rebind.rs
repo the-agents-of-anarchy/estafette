@@ -639,15 +639,11 @@ mod tests {
     use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
-    #[cfg(feature = "relay")]
     use iroh::SecretKey;
-    #[cfg(feature = "relay")]
     use iroh::dns::DnsResolver;
     use iroh::{EndpointAddr, EndpointId};
     use iroh_gossip::ALPN as GOSSIP_ALPN;
-    #[cfg(feature = "relay")]
     use iroh_relay::tls::CaTlsConfig;
-    #[cfg(feature = "relay")]
     use rustls::pki_types::CertificateDer;
     use tokio::sync::watch;
     use tokio::task::JoinHandle;
@@ -676,9 +672,8 @@ mod tests {
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
-    use crate::net::relay_check::RelayCheck;
-    #[cfg(feature = "relay")]
-    use crate::net::relay_check::relay_check_as_a_member;
+    use crate::net::relay_check::{RelayCheck, relay_check_as_a_member};
+    use crate::net::way_to_relays::WayOut;
     use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::LoopEvent;
@@ -696,9 +691,9 @@ mod tests {
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
+    use crate::test_relays::{LOOPBACK_NAME, answered_by, web_server_certified_for};
     #[cfg(feature = "relay")]
-    use crate::test_relays::RelayBehindAPort;
-    use crate::test_relays::answered_by;
+    use crate::test_relays::{RelayBehindAPort, RelayWithAGuestBook};
     use crate::test_waits::{
         KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, answered_within,
         events_kept, found_within, next_recorded, recorded_events, recorded_until, secret_key,
@@ -2786,6 +2781,22 @@ mod tests {
         host_relays: &[(u8, &str)],
         probe_relay: &RelayCheck,
     ) -> (MemberOnItsClock, MemberOnItsClock) {
+        two_members_going_out_whose_running_host_has_gone(
+            scratch,
+            host_relays,
+            probe_relay,
+            &WayOut::default(),
+        )
+        .await
+    }
+
+    /// The two members of `two_members_whose_running_host_has_gone`, their endpoints bound with the way out given.
+    async fn two_members_going_out_whose_running_host_has_gone(
+        scratch: &Scratch,
+        host_relays: &[(u8, &str)],
+        probe_relay: &RelayCheck,
+        way_out: &WayOut,
+    ) -> (MemberOnItsClock, MemberOnItsClock) {
         let host = QuietNode::start(HOST_SEED).await;
         let running_host = [(HOST_SEED, host.addr())];
         let clocks = [
@@ -2798,6 +2809,7 @@ mod tests {
             MemberPlan::new(seed, handle, public)
                 .with_host_relays(host_relays)
                 .reaching(&[other])
+                .going_out(way_out.clone())
                 .with_relay_probe(Arc::clone(probe_relay))
                 .with_monotonic(clock.monotonic())
                 .with_register(crate::net::direct::HeldConnections::new(
@@ -2879,7 +2891,6 @@ mod tests {
     }
 
     /// The way the program asks a relay, trusting the certificates given.
-    #[cfg(feature = "relay")]
     fn asked_as_production_asks(
         certificates: impl IntoIterator<Item = CertificateDer<'static>>,
     ) -> RelayCheck {
@@ -3537,6 +3548,190 @@ mod tests {
 
         first.rebinds_deaf().await;
         assert!(first.next_relay_probed_answered().await);
+        drop(scratch);
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn members_without_a_host_7_a_member_whose_last_member_neighbor_is_gone_rebinds_beside_a_relay_whose_tls_handshake_never_ends()
+     {
+        let scratch = Scratch::new("stalled-alone").await;
+        let relay = RelayBehindAPort::stalled().await;
+        let (mut first, second) = two_members_whose_running_host_has_gone(
+            &scratch,
+            &[(HOST_SEED, relay.url())],
+            &asked_as_production_asks([relay.certificate()]),
+        )
+        .await;
+        first
+            .holds_after_a_look_at_stalled_relays(SPEC_DEAF_TIMEOUT, &[&relay])
+            .await;
+
+        closed_within_the_documented_latency(second.member.endpoint.close()).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_DOWN, SECOND_SEED).await;
+
+        first.rebinds_deaf().await;
+        first
+            .clock
+            .moved_by_the_span_a_waiter_waits("the answer of the relay", SPEC_RELAY_PROBE_TIMEOUT)
+            .await;
+        assert!(!first.next_relay_probed_answered().await);
+        recorded_until(
+            &mut first.events,
+            STATE_COUNTERS,
+            |fields| was_taken_at(fields, REBOUND_MOMENT),
+            SNAPSHOT_AT_THE_REBIND_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        drop(scratch);
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn members_without_a_host_7_a_look_asks_every_known_relay_at_once_so_two_that_stall_cost_one_bound()
+     {
+        let scratch = Scratch::new("stalled-twice").await;
+        let relays = [
+            RelayBehindAPort::stalled().await,
+            RelayBehindAPort::stalled().await,
+        ];
+        let (mut first, _second) = two_members_whose_running_host_has_gone(
+            &scratch,
+            &[
+                (HOST_SEED, relays[0].url()),
+                (LIVE_HOST_SEED, relays[1].url()),
+            ],
+            &asked_as_production_asks(relays.iter().map(RelayBehindAPort::certificate)),
+        )
+        .await;
+
+        first
+            .holds_after_a_look_at_stalled_relays(SPEC_DEAF_TIMEOUT, &[&relays[0], &relays[1]])
+            .await;
+
+        assert_eq!(first.partings_recorded(), Vec::new());
+        drop(scratch);
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn members_without_a_host_7_a_look_leaves_the_connection_a_member_holds_to_the_relay_it_asks_as_it_was()
+     {
+        let scratch = Scratch::new("own-relay-connection").await;
+        let relay = RelayWithAGuestBook::answering(
+            [FIRST_SEED, SECOND_SEED].map(|seed| secret_key(seed).public()),
+        )
+        .await;
+        let (first, _second) = two_members_going_out_whose_running_host_has_gone(
+            &scratch,
+            &[(HOST_SEED, relay.url())],
+            &asked_as_production_asks([relay.certificate()]),
+            &relay.way_out(),
+        )
+        .await;
+        let member = first.member.endpoint.id();
+        let before_the_look = relay.connections_of(member).await;
+
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        relay.left_a_stranger_waiting().await;
+        let during_the_look = relay.connections_of(member).await;
+        first
+            .clock
+            .moved_by_the_span_a_waiter_waits("the answer of the relay", SPEC_RELAY_PROBE_TIMEOUT)
+            .await;
+        first
+            .waits_for(
+                "the next look at the rebind held back",
+                LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
+            )
+            .await;
+
+        assert_eq!(before_the_look.len(), 1, "{before_the_look:?}");
+        assert_eq!(during_the_look, before_the_look);
+        assert_eq!(relay.connections_of(member).await, before_the_look);
+        drop(scratch);
+    }
+
+    /// What a proxy answers for a host behind it that is gone.
+    const HOST_GONE_ANSWER: &str = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+
+    #[tokio::test]
+    async fn members_without_a_host_7_a_proxy_that_ends_the_tls_handshake_for_a_host_that_is_gone_is_no_relay_and_holds_the_rebind()
+     {
+        let scratch = Scratch::new("proxy-alone").await;
+        let (proxy, certificate) = web_server_certified_for(LOOPBACK_NAME, HOST_GONE_ANSWER).await;
+        let (mut first, _second) = two_members_whose_running_host_has_gone(
+            &scratch,
+            &[(HOST_SEED, proxy.as_str())],
+            &asked_as_production_asks([certificate]),
+        )
+        .await;
+
+        first.holds_its_rebind_back().await;
+        for _look in 0..LATER_LOOKS_AT_ONE_HOLD {
+            first.clock.move_forward(SPEC_LOOK_INTERVAL);
+            first
+                .waits_for("the next look at the rebind held back", SPEC_LOOK_INTERVAL)
+                .await;
+        }
+
+        assert_eq!(first.partings_recorded(), Vec::new());
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_5_a_member_of_a_network_without_a_host_asks_no_relay_not_even_one_a_neighbor_is_reached_through()
+     {
+        let scratch = Scratch::new("hostless-look").await;
+        let clock = StandingClock::standing_now();
+        let relays = RelaysAnsweringOnTheClock::new(clock.monotonic(), &[]);
+        let (report, kept) = events_kept();
+        let mut presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_report(report)
+                .with_relay_probe(relays.probe())
+                .with_monotonic(clock.monotonic()),
+        )
+        .await;
+        drop(presence_loop.state.receive_introduce(
+            card(PEER_SEED),
+            peer_introduction(Addr::from_endpoint_report(
+                [LIVE_RELAY.to_owned()],
+                [LOOPBACK_ANY_PORT.parse().unwrap()],
+            )),
+        ));
+        while let Ok(event) = presence_loop.from_hosts.try_recv() {
+            presence_loop.take_loop_event(event).await;
+        }
+        let neighbor = secret_key(PEER_SEED).public();
+        let reached_through = presence_loop.endpoint.address_of(neighbor).unwrap();
+        assert_eq!(relays_of(&reached_through), [LIVE_RELAY]);
+        presence_loop.neighbors.up(neighbor);
+
+        for ends_with in [REBIND_HELD, REBINDING] {
+            let flow = answered_within(
+                REBIND_ENDS_WITHIN,
+                "end of the look or the rebind on a clock that stands",
+                Box::pin(presence_loop.rebind(RebindCause::Deaf)),
+            )
+            .await
+            .or_fail_the_test();
+            let ControlFlow::Continue(still_running) = flow else {
+                panic!("the rebind stopped the loop");
+            };
+            presence_loop = still_running;
+            presence_loop.neighbors.down(neighbor);
+            let came_to_it = kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|(name, _fields, _line)| *name == ends_with);
+            assert!(came_to_it, "no {ends_with} was recorded");
+        }
+
+        assert_eq!(relays.asked(), 0);
         drop(scratch);
     }
 

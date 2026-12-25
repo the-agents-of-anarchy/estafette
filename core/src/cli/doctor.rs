@@ -488,10 +488,11 @@ mod tests {
 
     use iroh::dns::DnsResolver;
     use iroh::{EndpointAddr, SecretKey};
+    #[cfg(feature = "relay")]
+    use iroh_relay::server::AllowAll;
     use iroh_relay::tls::{CaTlsConfig, default_provider};
     use rustls::pki_types::CertificateDer;
     use rustls::server::ResolvesServerCertUsingSni;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpSocket};
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio_rustls::TlsAcceptor;
@@ -517,7 +518,9 @@ mod tests {
     use crate::test_clocks::StandingClock;
     #[cfg(feature = "relay")]
     use crate::test_relays::https_relay;
-    use crate::test_relays::{LOOPBACK_NAME, certificate_for, every_relay_answers, https_url_at};
+    use crate::test_relays::{
+        LOOPBACK_NAME, certificate_for, every_relay_answers, https_url_at, web_server_certified_for,
+    };
     use crate::test_waits::{
         OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed, answered_within,
         next_recorded_among, record_dropping_every_event, recorded_events, secret_key,
@@ -1153,26 +1156,6 @@ mod tests {
     /// What a web server that serves every path answers any request.
     const WEB_PAGE_ANSWER: &str =
         "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    const REQUEST_READ_BYTES: usize = 4096;
-
-    /// An HTTPS web server on this machine that answers every request with a page, holding a certificate for the name.
-    async fn web_server_certified_for(name: &str) -> (RelayUrl, CertificateDer<'static>) {
-        let (certificate, server) = certificate_for(name);
-        let listener = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
-        let url = https_url_at(listener.local_addr().unwrap());
-        let acceptor = TlsAcceptor::from(Arc::new(server));
-        tokio::spawn(async move {
-            while let Ok((stream, _from)) = listener.accept().await {
-                if let Ok(mut secured) = acceptor.accept(stream).await {
-                    let mut request = [0; REQUEST_READ_BYTES];
-                    assert_ne!(secured.read(&mut request).await.unwrap(), 0);
-                    secured.write_all(WEB_PAGE_ANSWER.as_bytes()).await.unwrap();
-                    secured.shutdown().await.unwrap();
-                }
-            }
-        });
-        (url, certificate)
-    }
 
     /// An HTTPS server on this machine that holds no certificate for any name, and so refuses every handshake by an alert.
     async fn server_holding_no_certificate() -> RelayUrl {
@@ -1267,7 +1250,7 @@ mod tests {
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_says_a_certificate_for_another_name_is_not_valid_for_the_relays_name()
      {
-        let (relay, certificate) = web_server_certified_for(ANOTHER_NAME).await;
+        let (relay, certificate) = web_server_certified_for(ANOTHER_NAME, WEB_PAGE_ANSWER).await;
 
         let (status, verdict, detail) =
             relays_line_for("certificate-for-another-name", &relay, certificate).await;
@@ -1285,7 +1268,7 @@ mod tests {
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_says_a_web_server_with_a_valid_certificate_is_no_relay()
      {
-        let (relay, certificate) = web_server_certified_for(LOOPBACK_NAME).await;
+        let (relay, certificate) = web_server_certified_for(LOOPBACK_NAME, WEB_PAGE_ANSWER).await;
 
         let (status, verdict, detail) =
             relays_line_for("web-server-for-a-relay", &relay, certificate).await;
@@ -1301,7 +1284,7 @@ mod tests {
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_says_a_certificate_from_an_untrusted_issuer_is_not_valid()
      {
-        let (relay, _presented) = web_server_certified_for(LOOPBACK_NAME).await;
+        let (relay, _presented) = web_server_certified_for(LOOPBACK_NAME, WEB_PAGE_ANSWER).await;
         let (trusted, _server) = certificate_for(LOOPBACK_NAME);
 
         let (status, verdict, detail) =
@@ -1321,7 +1304,7 @@ mod tests {
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_passes_a_relay_that_answers_over_https_with_a_certificate_for_its_name()
      {
-        let (server, certificate) = https_relay().await;
+        let (server, certificate) = https_relay(AllowAll).await;
         let relay = https_url_at(server.https_addr().unwrap());
 
         let (_status, verdict, detail) = relays_line_for("https-relay", &relay, certificate).await;
