@@ -272,6 +272,16 @@ impl Directories {
         self.cards.join(network.as_str())
     }
 
+    /// The option that gives another command the cards directory of this one, as it is typed after that command, empty for the default directory.
+    #[must_use]
+    pub(crate) fn cards_directory_option(&self) -> String {
+        if self.cards == self.data.join(CARDS_SUBDIRECTORY) {
+            return String::new();
+        }
+        let whole_path = std::path::absolute(&self.cards).unwrap_or_else(|_| self.cards.clone());
+        format!(" --cards-dir {}", shell_word(&whole_path))
+    }
+
     /// The file of a card.
     #[must_use]
     pub fn card_file(&self, network: &Handle, card: &Handle) -> PathBuf {
@@ -333,6 +343,11 @@ impl Directories {
             .join(INFRASTRUCTURE_SUBDIRECTORY)
             .join(format!("{}.{extension}", network.as_str()))
     }
+}
+
+/// The path as one word of a shell command.
+pub(crate) fn shell_word(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 /// The directory that holds the runtime directory, by the environment's variables in their order of precedence.
@@ -841,6 +856,26 @@ mod tests {
                 .created
                 .borrow()
                 .contains(&PathBuf::from("/from-flag"))
+        );
+    }
+
+    #[test]
+    fn a_command_is_told_the_cards_directory_only_when_it_is_not_the_default_one() {
+        let option_with = |flag: Option<&str>, variable: &str| {
+            Directories::establish(
+                environment_of(&[(CARDS_DIRECTORY_VARIABLE, variable), (HOME_VARIABLE, "/h")]),
+                &RecordingFilesystem::new(),
+                CardsDirectoryOverride::Offered(flag.map(PathBuf::from)),
+            )
+            .unwrap()
+            .cards_directory_option()
+        };
+
+        assert_eq!(option_with(None, ""), "");
+        assert_eq!(option_with(None, "/from env"), " --cards-dir '/from env'");
+        assert_eq!(
+            option_with(Some("/ana's"), "/from env"),
+            r" --cards-dir '/ana'\''s'"
         );
     }
 

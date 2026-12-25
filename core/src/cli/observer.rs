@@ -217,6 +217,7 @@ enum Failure {
     Session(ErrorCode),
     NoPresentMember {
         network: Handle,
+        cards_directory_option: String,
     },
     NotDelivered(ErrorCode),
     TopicClosed,
@@ -248,9 +249,12 @@ impl fmt::Display for Failure {
                     "the listeners did not shut down cleanly: {source}"
                 )
             }
-            Self::NoPresentMember { network } => write!(
+            Self::NoPresentMember {
+                network,
+                cards_directory_option,
+            } => write!(
                 formatter,
-                "the message was not delivered: No present member has that handle, so nothing was sent. `estafette {} {}` lists who is in the network now.",
+                "the message was not delivered: No present member has that handle, so nothing was sent. `estafette {} {}{cards_directory_option}` lists who is in the network now.",
                 ServingCommand::ShowPeers.name(),
                 network.as_str()
             ),
@@ -381,9 +385,15 @@ async fn run_command(
                 &effects.fill_seed,
             )
             .await?;
-            let delivery =
-                send_as_operator(setup, operator, handle, body, (effects, operator_effects))
-                    .await?;
+            let delivery = send_as_operator(
+                directories,
+                setup,
+                operator,
+                handle,
+                body,
+                (effects, operator_effects),
+            )
+            .await?;
             write_line(stdout, &delivery_line(&delivery))
         }
     }
@@ -445,6 +455,7 @@ struct OperatorCard {
 
 /// Joins the network as the operator card, sends the body once and releases the card.
 async fn send_as_operator(
+    directories: &Directories,
     setup: NetworkSetup,
     operator: OperatorCard,
     to: &LocalHandle,
@@ -500,6 +511,7 @@ async fn send_as_operator(
         if *undelivered.code() == ErrorCode::UnknownHandle {
             Failure::NoPresentMember {
                 network: setup.name,
+                cards_directory_option: directories.cards_directory_option(),
             }
         } else {
             Failure::NotDelivered(undelivered.into())
