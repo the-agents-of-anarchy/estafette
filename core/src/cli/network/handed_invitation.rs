@@ -16,6 +16,7 @@ use crate::dirs::{Directories, is_out_of_reach};
 use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
+use crate::wire::CodecError;
 use estafette_private_entry::is_unsafe_directory;
 use estafette_trace::Variable;
 
@@ -149,10 +150,10 @@ impl fmt::Display for InvitationRefused {
 pub enum InvitationUnreadable {
     /// It does not start as an invitation does.
     WrongPrefix,
-    /// What follows the prefix is not lowercase hexadecimal.
-    NotHexadecimal,
-    /// What follows the prefix is not one whole invitation of this version.
-    NotWhole,
+    /// What follows the prefix is not one whole invitation.
+    CutOrDamaged,
+    /// Another version of estafette printed it.
+    OfAnotherVersion,
     /// It names no host.
     NoHost,
 }
@@ -161,9 +162,11 @@ impl From<InviteError> for InvitationUnreadable {
     fn from(refusal: InviteError) -> Self {
         match refusal {
             InviteError::WrongPrefix { .. } => Self::WrongPrefix,
-            InviteError::NotHexadecimal => Self::NotHexadecimal,
             InviteError::NoHost => Self::NoHost,
-            InviteError::Codec(_) | InviteError::Encode(_) => Self::NotWhole,
+            InviteError::Codec(CodecError::UnsupportedVersion { .. }) => Self::OfAnotherVersion,
+            InviteError::CutOrDamaged | InviteError::Codec(_) | InviteError::Encode(_) => {
+                Self::CutOrDamaged
+            }
         }
     }
 }
@@ -175,13 +178,13 @@ impl fmt::Display for InvitationUnreadable {
                 formatter,
                 "{INVITATION_VARIABLE} holds no invitation: the text must start with `{INVITATION_PREFIX}`; {PUT_THE_WHOLE_LINE}"
             ),
-            Self::NotHexadecimal => write!(
+            Self::CutOrDamaged => write!(
                 formatter,
                 "{INVITATION_VARIABLE} holds no invitation: the text is cut short or damaged; {PUT_THE_WHOLE_LINE}"
             ),
-            Self::NotWhole => write!(
+            Self::OfAnotherVersion => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds an invitation that is cut short, damaged or of another version of estafette; {PUT_THE_WHOLE_LINE}"
+                "{INVITATION_VARIABLE} holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints"
             ),
             Self::NoHost => write!(
                 formatter,
