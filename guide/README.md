@@ -331,9 +331,9 @@ One host serves one network. The network's secret keeps strangers out of the net
 
 The network's file on each machine goes on naming the host. While it does, the line `relays` of `estafette doctor local` fails, as with `https://relay.example.com/ does not answer`, and every invitation you print there carries the dead host. No command takes it out. If it was your only host, set up another first. Then do this on each machine:
 
-1. End every session of that machine, because a running one writes the host back when it ends. If another host runs there, stop it too, for the same reason.
-2. In `~/.config/estafette/networks/local.toml`, find the host's domain, and delete its block: the line `[[hosts]]` above it and all that follows, up to the next `[[hosts]]` or the end of the file.
-3. If no host is left in the file, add the new one with `estafette network add-host local 'estafette-host-1:...'` and its address line.
+1. End every session of that machine, because a running one can write the host back when it ends. If another host runs there, stop it too, for the same reason.
+2. If you set up a new host and the file does not name it yet, add it with `estafette network add-host local 'estafette-host-1:...'`. On the new host's server, `journalctl -u estafette-host` shows its address line, or `docker logs estafette-host` for a container.
+3. In `~/.config/estafette/networks/local.toml`, find the dead host's domain, and delete its block: the line `[[hosts]]` above it and all that follows, up to the next `[[hosts]]` or the end of the file.
 4. Start the host that you stopped, and the sessions again under their old names.
 
 Print a new invitation when you next need one, because the old ones name the dead host.
@@ -535,7 +535,7 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
 
 Your configuration, cards, and keys stay where they are.
 
-To go back, take the older version in the same way, as with `ESTAFETTE_VERSION=0.1.0` before `sh`: it reads the same files. 0.1.0 needs a host and does not start from the plugin, so run `claude plugin uninstall estafette@estafette` and [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
+To go back, take the older version in the same way, as with `ESTAFETTE_VERSION=0.1.0` before `sh`: it reads the same files, and only what ran on it before can go back. 0.1.0 needs a host and does not start from the plugin, so run `claude plugin uninstall estafette@estafette` and [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
 
 From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the only network here or is named `local`.
 
