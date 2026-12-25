@@ -7,6 +7,11 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" bridge \"$PPID\""
+          },
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-an-older-estafette",
+            "timeout": 10
           }
         ]
       }
