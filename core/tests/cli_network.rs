@@ -2087,14 +2087,17 @@ mod network_commands {
         fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
             self.filesystem.create_new_owner_only_file(path, contents)?;
             if path == self.machine.owner_key_file(LOCAL) {
-                network_to_serve(
-                    None,
-                    &directories_of(self.machine),
-                    &self.filesystem,
-                    |bytes| bytes.fill(9),
-                    &|_created| {},
-                )
-                .map_err(io::Error::other)?;
+                let directories = directories_of(self.machine);
+                network_to_serve(None, &directories, &self.filesystem)
+                    .and_then(|to_serve| {
+                        to_serve.made_where_new(
+                            &directories,
+                            &self.filesystem,
+                            |bytes| bytes.fill(9),
+                            &|_created| {},
+                        )
+                    })
+                    .map_err(io::Error::other)?;
             }
             Ok(())
         }
@@ -2372,15 +2375,18 @@ mod network_commands {
         Some(owner.unwrap_or_default().to_owned())
     }
 
-    /// Settles the network of a session that names none.
+    /// Settles the network of a session that names none, and makes it where the machine has none.
     fn start_session_on(directories: &Directories, filesystem: &TurnTaking<'_>) {
-        drop(network_to_serve(
-            None,
-            directories,
-            filesystem,
-            |bytes| bytes.fill(SESSION_FILL),
-            &|_created| {},
-        ));
+        drop(
+            network_to_serve(None, directories, filesystem).and_then(|to_serve| {
+                to_serve.made_where_new(
+                    directories,
+                    filesystem,
+                    |bytes| bytes.fill(SESSION_FILL),
+                    &|_created| {},
+                )
+            }),
+        );
     }
 
     /// Runs one network command as a person does.
