@@ -221,7 +221,7 @@ fn long_exempt_list(domain: &str) -> String {
 }
 
 /// A network with one card whose environment calls for a second start, once the system refused a start of the program with both exempt lists joined in each variable.
-fn network_that_cannot_start_the_program_again(test_tag: &str) -> LocalNetwork {
+pub fn network_that_cannot_start_the_program_again(test_tag: &str) -> LocalNetwork {
     let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
     network.create_card(AMY_CARD, AMY_HANDLE);
     network.set_variable(ALL_PROXY, socks_proxy_address());

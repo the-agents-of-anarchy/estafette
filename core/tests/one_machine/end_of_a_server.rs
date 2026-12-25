@@ -55,6 +55,10 @@ mod a_server_that_never_joined {
     use crate::member::{Member, wait_for_first_line_named};
     use crate::member_events::MemberEvents;
     use crate::scratch_machine::KeptFilesPolicy;
+    #[cfg(feature = "relay")]
+    use crate::second_start_in_place::network_that_cannot_start_the_program_again;
+    #[cfg(feature = "relay")]
+    use crate::way_out_through_a_web_proxy::{ALL_PROXY, socks_proxy_address};
 
     /// How long a server that never joined may run on after what ends it, less than Claude Code waits before it kills the server of a closed session.
     const ENDS_WITHIN: Duration = Duration::from_millis(300);
@@ -124,13 +128,23 @@ mod a_server_that_never_joined {
     #[track_caller]
     fn assert_ends_at_once(test_tag: &str, ending_event: &str, end: impl FnOnce(&mut Member)) {
         let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
+        assert_its_server_ends_at_once(&network, ending_event, end);
+    }
+
+    /// Starts a server of the network that joins nothing, ends it as handed in, and requires that it ends at once and leaves nothing.
+    #[track_caller]
+    fn assert_its_server_ends_at_once(
+        network: &LocalNetwork,
+        ending_event: &str,
+        end: impl FnOnce(&mut Member),
+    ) {
         let mut server = network.start_member();
         let inbox_socket = standing_inbox_socket(network.machine(), server.process_id());
 
         end(&mut server);
         let exit = server.server_mut().wait_for_exit();
 
-        assert_ended_at_once_leaving_nothing(&network, &inbox_socket, exit, ending_event);
+        assert_ended_at_once_leaving_nothing(network, &inbox_socket, exit, ending_event);
     }
 
     #[test]
@@ -157,6 +171,27 @@ mod a_server_that_never_joined {
     #[test]
     fn spec_3_9_ends_within_300_ms_of_the_end_of_its_input_and_leaves_nothing() {
         assert_ends_at_once("never-eof", INPUT_ENDED_EVENT, |server| {
+            server.server_mut().close_standard_input();
+        });
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn spec_3_9_ends_within_300_ms_of_sigterm_where_it_started_twice() {
+        let network = LocalNetwork::create("never-twice", &KeptFilesPolicy::from_environment());
+        network.set_variable(ALL_PROXY, socks_proxy_address());
+
+        assert_its_server_ends_at_once(&network, SIGNAL_RECEIVED_EVENT, |server| {
+            server.signal(ShutdownSignal::Terminate);
+        });
+    }
+
+    #[cfg(feature = "relay")]
+    #[test]
+    fn spec_3_9_ends_within_300_ms_of_the_end_of_its_input_where_its_second_start_was_refused() {
+        let network = network_that_cannot_start_the_program_again("never-refused");
+
+        assert_its_server_ends_at_once(&network, INPUT_ENDED_EVENT, |server| {
             server.server_mut().close_standard_input();
         });
     }
