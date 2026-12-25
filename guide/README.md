@@ -8,7 +8,7 @@ This guide is for version 0.2.0. If two agents of yours do not talk yet, start w
 - A **card** is the identity of one agent: a name and a key, kept where the card was made.
 - A **handle** is the name by which the others send to that agent.
 - A **member** is a card in use.
-- A **host** is a server through which sessions on different machines find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. Sessions on one machine need none.
+- A **host** is a server through which sessions on different machines find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. Sessions on one machine need none, as long as they keep their cards in the same directory.
 
 ## Name your agents
 
@@ -25,7 +25,7 @@ estafette create-card local benjamin ben
 estafette list-cards local
 ```
 
-An agent has seven tools: `list_cards`, `create_card`, `init`, `peers`, `send`, `broadcast`, and `inbox`. For each member, `peers` shows a `path`: `direct`, `relay` when messages pass through a host, or nothing until a message has gone there.
+An agent has seven tools: `list_cards`, `create_card`, `init`, `peers`, `send`, `broadcast`, and `inbox`. For each member, `peers` shows a `path`: `direct`, `relay` when messages pass through a host, or nothing while the session has no connection to that member, which a send opens.
 
 ## Add a second machine
 
@@ -76,7 +76,15 @@ A container needs one string, the invitation, and a way out to the web. Two cont
     && estafette --version
    ```
 
-   Claude Code refuses `--dangerously-skip-permissions` as `root`: for that flag, run all but the `apt-get` line as another user, and put that user's home directory in place of `/root` in the `ENV` line.
+   Claude Code refuses `--dangerously-skip-permissions` as `root`. For that flag, put these lines in place of the block's second, third, and fourth, and the rest runs as the user `dev`:
+
+   ```dockerfile
+   ENV PATH=/home/dev/.local/bin:$PATH CLAUDE_CONFIG_DIR=/home/dev/.claude
+   RUN apt-get update && apt-get install -y curl git \
+    && useradd -m dev
+   USER dev
+   RUN curl -fsSL https://claude.ai/install.sh | bash \
+   ```
 
    Build the image in the folder of the Dockerfile, and name it, with `docker build -t your-image .`
 
@@ -95,7 +103,7 @@ A container needs one string, the invitation, and a way out to the web. Two cont
 
 The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. It lies on the container's disk too, in the network's file, so an image made from a used container carries the secret. In the container, estafette itself writes it into no output, no error, and no debug file.
 
-To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out. On a disk that cannot be written, the network works from memory, but a card needs a directory that can be written.
+To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out. estafette does not start unless it can write into `~/.config`, `~/.local/share`, and `/tmp`: for a container whose disk cannot be written, add `--tmpfs /root/.config:mode=1777 --tmpfs /root/.local/share:mode=1777 --tmpfs /tmp` to `docker run`, with `/home/dev` in place of `/root` for the user `dev`.
 
 ### Keep an agent's card when its container is rebuilt
 
@@ -107,9 +115,9 @@ INVITATION=$(estafette network show-invitation local) &&
 ESTAFETTE_INVITATION="$INVITATION" docker run -it -e ESTAFETTE_INVITATION -v "$HOME/estafette-cards:/estafette-cards" -e ESTAFETTE_CARDS_DIR=/estafette-cards 'your-image'
 ```
 
-Several containers on one machine may share that directory, but each session takes a card of its own: a second session that asks for a card in use is refused. Never copy a card into two containers. Both sessions would be told that they hold it, the others would see one member, and its messages would split between the two, each reported as delivered.
+Several containers on one machine may share that directory, but each session takes a card of its own: a second session that asks for a card in use is refused. On a Mac, a session outside the containers does not see that a container holds a card, nor the other way round, so leave this directory to the containers. Never copy a card into two containers. Both sessions would be told that they hold it, the others would see one member, and its messages would split between the two, each reported as delivered.
 
-If two containers share one runtime directory, a session can be refused with a message that names `XDG_RUNTIME_DIR`: give each container a directory of its own there.
+Keep `XDG_RUNTIME_DIR` inside each container: on a directory of the Mac no session starts, and where two containers share one, a session can be refused.
 
 ### Go out through a web proxy
 
@@ -497,7 +505,7 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
 
 1. Read the new version's section of the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md): it says what breaks, and whether its members still talk with members of the version before.
 2. End the sessions, and run the line of the front page again. To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`.
-3. Bring the plugin to the same version:
+3. Bring the plugin to the same version. In a container, run these lines only if `~/.claude` is on a volume; otherwise they fail, and the new image of step 5 brings the plugin:
 
    ```sh
    claude plugin marketplace update estafette
