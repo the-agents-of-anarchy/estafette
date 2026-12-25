@@ -24,6 +24,9 @@ use estafette::cli::host_setup::{self, PreparedHostCommand};
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
 };
+use estafette::cli::line_in_a_path::{
+    holds_hexadecimal_digits_in_a_row, require_paths_without_a_secret_line,
+};
 use estafette::cli::network::{
     self, HandedInvitation, NetworkAsked, NetworkCommand, NetworkCommandError, NetworkToServe,
     NetworkToServeError, ServingCommand, SettledNetwork,
@@ -270,15 +273,11 @@ fn main() -> ExitCode {
         }
     };
     let arguments: Vec<OsString> = std::env::args_os().collect();
-    let command = match EstafetteArguments::try_parse_from(&arguments) {
-        Ok(parsed) => parsed.command,
-        Err(refusal) => {
-            return ExitCode::from(u8::from(end_of_a_refused_command_line(
-                &refusal, &arguments,
-            )));
-        }
-    };
     let environment = |name: &str| std::env::var_os(name);
+    let command = match command_asked(&arguments, environment) {
+        Ok(command) => command,
+        Err(status) => return ExitCode::from(u8::from(status)),
+    };
     let process_id = std::process::id();
     if command.starts_an_endpoint()
         && let Some(second_start) = SecondStart::called_for_by(environment, process_id)
@@ -298,6 +297,20 @@ fn main() -> ExitCode {
         },
     );
     ExitCode::from(u8::from(status))
+}
+
+/// The command of the command line, or, where the line or a path of the environment is refused, the status the process ends with once standard error says why.
+fn command_asked(
+    arguments: &[OsString],
+    environment: impl Fn(&str) -> Option<OsString>,
+) -> Result<Command, ExitStatus> {
+    let parsed = EstafetteArguments::try_parse_from(arguments)
+        .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
+    require_paths_without_a_secret_line(environment).map_err(|refused| {
+        standard_error_record()(ProcessEvent::CommandFailed(Box::new(refused)).into());
+        ExitStatus::UsageError
+    })?;
+    Ok(parsed.command)
 }
 
 /// Starts the program again in this process with the same arguments, coming back only where it cannot be started again.
@@ -368,8 +381,7 @@ fn refusal_without_secrets(refusal: &str, arguments: &[OsString]) -> Option<Stri
 
 /// Whether the text holds enough hexadecimal digits in a row to be a part of a key or a network secret.
 fn may_hold_a_secret(text: &str) -> bool {
-    text.split(|character: char| !character.is_ascii_hexdigit())
-        .any(|digits| digits.len() >= SECRET_PART_HEXADECIMAL_DIGITS)
+    holds_hexadecimal_digits_in_a_row(text, SECRET_PART_HEXADECIMAL_DIGITS)
 }
 
 /// Says on standard error why the command line was refused, or prints the help it asked for, and gives the status the process ends with.

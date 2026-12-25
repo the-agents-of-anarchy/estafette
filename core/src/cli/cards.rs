@@ -12,6 +12,7 @@ use estafette_private_entry::OWNER_ONLY_FILE_MODE;
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
+use crate::cli::line_in_a_path::cards_directory_parser;
 use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
     CARD_EXTENSION, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY, CardsDirectoryOverride,
@@ -56,7 +57,7 @@ fn list_cards_long_about() -> String {
 #[derive(Debug, Clone, Default, Args)]
 pub struct CardsDirectoryArg {
     /// The cards directory, replacing the default one
-    #[arg(long)]
+    #[arg(long, value_parser = cards_directory_parser())]
     pub cards_dir: Option<PathBuf>,
 }
 

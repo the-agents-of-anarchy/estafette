@@ -10,23 +10,30 @@ use estafette_private_entry::{
     DirectoryFinding, EntryFacts, ExistingDirectoryRefused, process_user_id,
     require_private_directory,
 };
-pub(crate) use estafette_trace::ROLLED_OVER_TRACE_SUFFIX;
 use estafette_trace::{
-    BaseDirectoryUnresolvable, PRODUCT_NAME, non_empty_variable, xdg_base_directory,
+    BaseDirectoryUnresolvable, HOME_VARIABLE, PRODUCT_NAME, non_empty_variable, xdg_base_directory,
 };
+pub(crate) use estafette_trace::{DATA_HOME_VARIABLE, ROLLED_OVER_TRACE_SUFFIX};
 pub use estafette_trace::{
     TraceDirectory, TraceFileKind, TraceFiles, events_trace_file_name, raw_trace_file_name,
     rolled_over_trace_file, trace_file_of,
 };
 
 pub(crate) const CONFIG_HOME_VARIABLE: &str = "XDG_CONFIG_HOME";
-#[cfg(test)]
-pub(crate) const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
 pub(crate) const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
 const TEMPORARY_DIRECTORY_VARIABLE: &str = "TMPDIR";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 pub(crate) const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
+/// The variables that a path is built from.
+pub(crate) const PATH_VARIABLES: [&str; 6] = [
+    CARDS_DIRECTORY_VARIABLE,
+    CONFIG_HOME_VARIABLE,
+    DATA_HOME_VARIABLE,
+    RUNTIME_DIRECTORY_VARIABLE,
+    TEMPORARY_DIRECTORY_VARIABLE,
+    HOME_VARIABLE,
+];
 pub(crate) const CARDS_SUBDIRECTORY: &str = "cards";
 const NETWORKS_SUBDIRECTORY: &str = "networks";
 const INFRASTRUCTURE_SUBDIRECTORY: &str = "infra";
@@ -532,7 +539,6 @@ mod tests {
         OperatingSystemFilesystem::of_this_process().unwrap()
     }
 
-    const HOME_VARIABLE: &str = "HOME";
     const FAKE_USER_ID: u32 = 4242;
     const SPEC_PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const EXISTING_DIRECTORY_MODE: u32 = 0o755;
