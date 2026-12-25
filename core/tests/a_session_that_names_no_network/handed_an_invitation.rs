@@ -1122,3 +1122,119 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
         );
     }
 }
+
+/// The variables that a path is built from.
+const PATH_VARIABLES: [&str; 6] = [
+    "ESTAFETTE_CARDS_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "TMPDIR",
+    "HOME",
+];
+
+/// Texts that hold a line with the secret in them, as a slip puts them where a path belongs.
+fn lines_put_where_a_path_belongs() -> Vec<String> {
+    let line = line_of(&invitation());
+    let [uppercase, _, lowercase] = text_forms_of(&bytes_of(SECRET_SEED));
+    let wrapped: Vec<&str> = line
+        .as_bytes()
+        .chunks(TERMINAL_WIDTHS[0])
+        .map(|part| std::str::from_utf8(part).unwrap())
+        .collect();
+    vec![
+        line.clone(),
+        line.get(..line.len() / 2).unwrap().to_owned(),
+        line.to_ascii_uppercase(),
+        wrapped.join("\n"),
+        format!("/srv/{line}/cards"),
+        line.replace("invite-1:", "invite-2:"),
+        format!("estafette-owner-1:{lowercase}"),
+        format!("estafette-host-setup-1:{lowercase}"),
+        lowercase,
+        uppercase,
+    ]
+}
+
+#[test]
+fn put_where_a_path_belongs_is_refused_by_the_name_of_the_place_and_told_nowhere_decision_6() {
+    for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
+        for variable in PATH_VARIABLES {
+            let mut home = Home::empty("line-as-path");
+            home.variables = vec![(variable, text.clone())];
+
+            for arguments in [&["mcp"][..], &["doctor"], &["list-cards", LOCAL]] {
+                let refused = home.run(arguments);
+
+                let context = format!("{variable}, text {case}, {arguments:?}");
+                assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{context}");
+                assert_eq!(
+                    told_by(&refused),
+                    format!(
+                        "{variable} holds an invitation, a setup line or an owner key line where a path belongs, so it is not shown and nothing was done; take the line out, and hand it over through ESTAFETTE_INVITATION, ESTAFETTE_HOST_SETUP or ESTAFETTE_OWNER_KEY\n"
+                    ),
+                    "{context}"
+                );
+                home.assert_nothing_holds_the_secret(&bytes_of(SECRET_SEED), &refused, &context);
+            }
+            assert_eq!(fs::read_dir(&home.root).unwrap().count(), 0, "{variable}");
+        }
+        let home = Home::empty("line-as-argument");
+        for arguments in [
+            &["mcp", "--cards-dir", &text][..],
+            &["doctor", LOCAL, "--cards-dir", &text],
+            &["create-card", LOCAL, LOCAL, LOCAL, "--cards-dir", &text],
+        ] {
+            let refused = home.run(arguments);
+
+            let context = format!("text {case}, {}", arguments[0]);
+            assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{context}");
+            assert!(
+                told_by(&refused).contains(
+                    "--cards-dir holds an invitation, a setup line or an owner key line where a path belongs"
+                ),
+                "{context}"
+            );
+            home.assert_nothing_holds_the_secret(&bytes_of(SECRET_SEED), &refused, &context);
+        }
+        for (arguments, place) in [
+            (&["mcp", &text][..], "NETWORK"),
+            (&["create-card", LOCAL, &text, LOCAL], "CARD"),
+            (&["create-card", LOCAL, LOCAL, &text], "HANDLE"),
+        ] {
+            let refused = home.run(arguments);
+
+            let context = format!("text {case}, {place}");
+            assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{context}");
+            assert!(told_by(&refused).contains(place), "{context}");
+            home.assert_nothing_holds_the_secret(&bytes_of(SECRET_SEED), &refused, &context);
+        }
+        assert_eq!(fs::read_dir(&home.root).unwrap().count(), 0, "text {case}");
+    }
+}
+
+#[test]
+fn is_not_seen_in_a_path_that_holds_an_id_or_the_name_of_a_line_decision_6() {
+    let home = Home::empty("id-in-path");
+    for name in [
+        "agent-ab94b8c3c767b05ab",
+        "84a77d86-06bd-4ae1-b9bc-16ba4e7fd1de",
+        "5f04fa50971d86ba37c8646d7ea7b1ae67e41c07",
+        "estafette-owner-keys",
+    ] {
+        let cards = home.root.join(name);
+
+        let made = home
+            .command(&["create-card", LOCAL, LOCAL, LOCAL])
+            .env("ESTAFETTE_CARDS_DIR", &cards)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        let listed = home.run(&["list-cards", LOCAL, "--cards-dir", cards.to_str().unwrap()]);
+
+        assert!(made.status.success(), "{made:?}");
+        assert!(
+            String::from_utf8(listed.stdout).unwrap().starts_with(LOCAL),
+            "{name}"
+        );
+    }
+}
