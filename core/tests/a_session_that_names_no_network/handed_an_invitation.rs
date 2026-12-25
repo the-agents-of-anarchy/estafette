@@ -52,7 +52,7 @@ fn host(seed: u8, relay: &str) -> HostAddr {
 }
 
 /// An invitation to the network that the tests hand over, naming one host.
-fn invitation() -> Invitation {
+pub fn invitation() -> Invitation {
     Invitation {
         v: Version::CURRENT,
         network: INVITED.to_owned(),
@@ -63,7 +63,7 @@ fn invitation() -> Invitation {
 }
 
 /// The invitation's line, as `estafette network show-invitation` prints it.
-fn line_of(invitation: &Invitation) -> String {
+pub fn line_of(invitation: &Invitation) -> String {
     render_invitation(invitation).unwrap()
 }
 
@@ -84,7 +84,7 @@ fn told_by(output: &Output) -> String {
 
 impl Home {
     /// This home with the text in the variable for every command from here on.
-    fn handed(mut self, text: &str) -> Self {
+    pub fn handed(mut self, text: &str) -> Self {
         self.variables = vec![(INVITATION_VARIABLE, text.to_owned())];
         self
     }
@@ -516,7 +516,7 @@ fn serves_from_memory_where_only_the_runtime_directory_can_be_written_decision_3
     let [trace, network] = lines.as_slice() else {
         panic!("two lines: {told}");
     };
-    assert!(trace.starts_with("this session writes no debug trace: "));
+    assert!(trace.starts_with("no debug trace is written: "));
     assert!(network.starts_with("network handed is held in memory alone"));
     assert_eq!(fs::read_dir(&unwritable).unwrap().count(), 0);
 }
@@ -565,10 +565,7 @@ fn starts_in_the_home_of_another_user_which_its_own_may_not_enter_decision_3() {
     let [trace, network] = lines.as_slice() else {
         panic!("two lines: {told}");
     };
-    assert!(
-        trace.starts_with("this session writes no debug trace: "),
-        "{told}"
-    );
+    assert!(trace.starts_with("no debug trace is written: "), "{told}");
     assert!(
         network.starts_with("network handed is held in memory alone"),
         "{told}"

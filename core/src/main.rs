@@ -603,7 +603,7 @@ impl TracedCommand {
         }
     }
 
-    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session, which its harness starts and nobody types.
+    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session, which its harness starts and nobody types, and in the doctor, which judges whether one can start.
     const fn unwritable_bases(self, handed: Option<&HandedInvitation>) -> UnwritableBases {
         UnwritableBases {
             config: match (self, handed) {
@@ -613,9 +613,12 @@ impl TracedCommand {
                 }
             },
             data: match self {
-                Self::Serving(ServingCommand::Mcp) => UnwritableBase::IsDoneWithout,
-                Self::Serving(ServingCommand::Doctor | ServingCommand::ShowPeers)
-                | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+                Self::Serving(ServingCommand::Mcp | ServingCommand::Doctor) => {
+                    UnwritableBase::IsDoneWithout
+                }
+                Self::Serving(ServingCommand::ShowPeers) | Self::NamingItsNetwork(_) => {
+                    UnwritableBase::EndsTheCommand
+                }
             },
         }
     }
