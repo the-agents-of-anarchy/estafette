@@ -336,6 +336,36 @@ fn binary_test_send_creates_the_operator_card_and_reports_an_unknown_handle_of_s
 }
 
 #[test]
+fn binary_test_send_names_the_listing_command_with_its_own_cards_directory_of_spec_3_13() {
+    let root = short_scratch_root("send_cards_dir").unwrap();
+    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    let cards_directory = root.join("ana's cards");
+
+    let output = run_binary(
+        &root,
+        &[
+            "test-send",
+            NETWORK,
+            HANDLE,
+            BODY,
+            "--cards-dir",
+            cards_directory.to_str().unwrap(),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!(
+            "{}the message was not delivered: No present member has that handle, so nothing was sent. `estafette show-peers lab --cards-dir '{}/ana'\\''s cards'` lists who is in the network now.\n",
+            trace_files::announcement_of_one_run(&root.join(DATA_HOME)),
+            root.display()
+        )
+    );
+    remove_scratch::remove_scratch(&root).unwrap();
+}
+
+#[test]
 fn binary_test_send_refuses_an_operator_card_of_another_network_as_the_cards_command_does_of_spec_3_13()
  {
     let root = short_scratch_root("test_send_card_of_another_network").unwrap();
