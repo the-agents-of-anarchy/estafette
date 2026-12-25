@@ -4345,7 +4345,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_13_a_network_without_a_configuration_file_is_refused_naming_the_file() {
+    async fn spec_3_13_a_network_without_a_configuration_file_is_refused_with_the_commands_that_get_one()
+     {
         let lab = Lab::new("no-network").await;
         let mut output = Vec::new();
         let show_peers = ObserverCommand::ShowPeers {
@@ -4364,13 +4365,11 @@ pub(crate) mod tests {
         .await
         .unwrap_err();
 
-        let configuration_file = lab
-            .directories
-            .network_config_file(&NETWORK_NAME.parse().unwrap());
-        assert!(
-            refusal
-                .to_string()
-                .starts_with(&configuration_file.display().to_string())
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "there is no network {NETWORK_NAME} here: `estafette network create {NETWORK_NAME}` makes it now, and `estafette network join '<invitation>'` joins one"
+            )
         );
         assert_eq!(String::from_utf8(output).unwrap(), "");
         drop(lab);
