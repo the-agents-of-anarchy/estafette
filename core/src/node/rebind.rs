@@ -2308,8 +2308,16 @@ mod tests {
     /// The longest a member takes to record its counters once its clock reads that they are due.
     const SILENT_SNAPSHOT_RECORDED_WITHIN: Duration = Duration::from_secs(10);
 
-    /// The rebinds of a member with the hosts, and with an Online peer when asked, that hears nothing while the clock it is handed reads one state snapshot interval after another.
-    async fn rebinds_through_a_long_silence(hosts: &[u8], beside_an_online_peer: bool) -> usize {
+    /// Whom a member kept silent has beside it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Company {
+        Nobody,
+        OnlinePeer,
+        MemberNeighbor,
+    }
+
+    /// The names of the rebinds, gone ahead or held back, of a member with the hosts and the company, no relay answering, that hears nothing while the clock it is handed reads one state snapshot interval after another.
+    async fn rebinds_through_a_long_silence(hosts: &[u8], company: Company) -> Vec<&'static str> {
         let scratch = Scratch::new("silence").await;
         let clock = StandingClock::standing_an_hour_ahead();
         let (record, mut events) = recorded_events();
@@ -2317,30 +2325,44 @@ mod tests {
             &scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                 .with_hosts(hosts)
+                .with_relay_probe(no_relay_answers())
                 .with_report(record)
                 .with_monotonic(clock.monotonic()),
         )
         .await;
         let peer = QuietNode::answering(PEER_SEED, &[]).await;
-        if beside_an_online_peer {
+        if company == Company::OnlinePeer {
             peer.introduce_to(&member_endpoint).await;
         }
         clock
             .moved_by_the_span_a_waiter_waits("the join timeout", SPEC_JOIN_TIMEOUT)
             .await;
         let member = starting.await.unwrap();
-        if beside_an_online_peer {
+        let neighbor = if company == Company::MemberNeighbor {
+            let neighbor =
+                Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &member_endpoint).await;
+            recorded_until_about(&mut events, NEIGHBOR_UP, WITNESS_SEED).await;
+            Some(neighbor)
+        } else {
+            None
+        };
+        let online = match company {
+            Company::Nobody => None,
+            Company::OnlinePeer => Some(PEER_SEED),
+            Company::MemberNeighbor => Some(WITNESS_SEED),
+        };
+        if let Some(seed) = online {
             status_within(
                 &member,
-                PEER_SEED,
-                "peer listed online",
+                seed,
+                "company listed online",
                 |status| status == Status::Online,
                 PAYLOAD_WAIT,
             )
             .await
             .or_fail_the_test();
         }
-        let mut rebinds = 0;
+        let mut rebinds = Vec::new();
         for _interval in 0..SILENT_SNAPSHOT_INTERVALS {
             clock.move_forward(SPEC_STATE_SNAPSHOT_INTERVAL);
             let (before_the_snapshot, _snapshot) = recorded_until(
@@ -2351,17 +2373,36 @@ mod tests {
             )
             .await
             .or_fail_the_test();
-            rebinds = rebinds_among(&before_the_snapshot).saturating_add(rebinds);
+            rebinds.extend(
+                before_the_snapshot
+                    .iter()
+                    .map(|(name, _fields)| *name)
+                    .filter(|name| [REBINDING, REBIND_HELD].contains(name)),
+            );
         }
+        drop(neighbor);
         rebinds
     }
 
     #[tokio::test]
-    async fn network_on_one_machine_decision_5_a_member_without_a_host_never_rebinds_on_silence_alone_or_not_and_one_with_a_host_does()
+    async fn network_on_one_machine_decision_5_a_member_without_a_host_never_rebinds_nor_holds_a_rebind_back_on_silence_alone_or_not_and_one_with_a_host_rebinds()
      {
-        assert_eq!(rebinds_through_a_long_silence(&[], false).await, 0);
-        assert_eq!(rebinds_through_a_long_silence(&[], true).await, 0);
-        assert!(rebinds_through_a_long_silence(&[HOST_SEED], false).await > 0);
+        for company in [
+            Company::Nobody,
+            Company::OnlinePeer,
+            Company::MemberNeighbor,
+        ] {
+            assert_eq!(
+                rebinds_through_a_long_silence(&[], company).await,
+                Vec::<&str>::new(),
+                "beside {company:?}"
+            );
+        }
+        assert!(
+            rebinds_through_a_long_silence(&[HOST_SEED], Company::Nobody)
+                .await
+                .contains(&REBINDING)
+        );
     }
 
     #[tokio::test]
