@@ -18,7 +18,7 @@ use super::infra::{RelayDomain, start_from_the_hosts_files};
 use crate::cli::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::config::{
     AcceptedValue, ConfigError, HOST_ID_FIELD, Host, JOIN_NETWORK_COMMAND, NetworkConfig,
-    OWNER_FIELD, RelayChange, SECRET_FIELD, create_network_command,
+    OWNER_FIELD, RelayChange, SECRET_FIELD, create_network_command, write_no_network_here,
 };
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
@@ -351,12 +351,9 @@ impl fmt::Display for Failure {
                     )
                 })
             }
-            Self::NetworkNotConfigured { network } => write!(
-                formatter,
-                "network {} has no configuration file here: make it with {}, or join it with {JOIN_NETWORK_COMMAND}",
-                network.as_str(),
-                create_network_command(network.as_str())
-            ),
+            Self::NetworkNotConfigured { network } => {
+                write_no_network_here(formatter, network.as_str())
+            }
             Self::NetworkHasNoHost { network } => write!(
                 formatter,
                 "network {network} names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette network add-host {network} '{HOST_LINE_PREFIX}...'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with {JOIN_NETWORK_COMMAND}. Else set one up: it begins with `estafette network prepare-host {network} '<domain>'`, as {GUIDE_ADDRESS}#set-up-a-host shows",

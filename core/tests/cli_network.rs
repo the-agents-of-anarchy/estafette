@@ -1980,7 +1980,7 @@ mod network_commands {
             assert_eq!(output.stdout.len(), 0);
             assert_eq!(
                 String::from_utf8(output.stderr).unwrap(),
-                "network home-lab has no configuration file here: make it with `estafette network create home-lab`, or join it with `estafette network join '<invitation>'`\n"
+                "there is no network home-lab here: `estafette network create home-lab` makes it, `estafette network join '<invitation>'` joins one\n"
             );
         }
     }

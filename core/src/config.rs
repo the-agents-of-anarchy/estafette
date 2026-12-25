@@ -270,13 +270,15 @@ pub(crate) fn create_network_command(network: &str) -> String {
     format!("`estafette network create {network}`")
 }
 
-/// Writes that no network stands at the path of a configuration file, and every way to get one there.
-fn write_no_network_here(formatter: &mut fmt::Formatter<'_>, path: &Path) -> fmt::Result {
-    let network = path.file_stem().unwrap_or_default().to_string_lossy();
+/// Writes that no network of the name is here, and every way to get one.
+pub(crate) fn write_no_network_here(
+    formatter: &mut fmt::Formatter<'_>,
+    network: &str,
+) -> fmt::Result {
     write!(
         formatter,
         "there is no network {network} here: {} makes it, {JOIN_NETWORK_COMMAND} joins one",
-        create_network_command(&network)
+        create_network_command(network)
     )
 }
 
@@ -329,7 +331,10 @@ impl fmt::Display for ConfigError {
                 path.display()
             ),
             Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
-                write_no_network_here(formatter, path)
+                write_no_network_here(
+                    formatter,
+                    &path.file_stem().unwrap_or_default().to_string_lossy(),
+                )
             }
             Self::Read { path, source } | Self::Write { path, source } => {
                 write!(formatter, "{}: {source}", path.display())
