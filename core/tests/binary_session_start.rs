@@ -16,7 +16,7 @@ mod udp_port_for_one_test;
 /// The start of a session that names no network, decisions 8 and 9 of spec/network-on-one-machine.md, through the shipped binary.
 #[cfg(test)]
 mod a_session_that_names_no_network {
-    use std::fs::{self, File};
+    use std::fs::{self, File, Permissions};
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, UdpSocket};
     use std::os::unix::fs::PermissionsExt;
@@ -57,6 +57,8 @@ mod a_session_that_names_no_network {
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
 
+    mod handed_an_invitation;
+
     /// The relay of a host that no process runs.
     const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
 
@@ -88,13 +90,21 @@ mod a_session_that_names_no_network {
         .unwrap()
     }
 
-    /// The home of a person who may never have run estafette, removed when dropped.
+    /// The home of a person who may never have run estafette, with the variables beside it in the environment of every command there and the directories its user may not write in, removed when dropped.
     struct Home {
         root: PathBuf,
+        variables: Vec<(&'static str, String)>,
+        unwritable: Vec<PathBuf>,
     }
 
     impl Drop for Home {
         fn drop(&mut self) {
+            for directory in &self.unwritable {
+                drop(fs::set_permissions(
+                    directory,
+                    Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
+                ));
+            }
             let removed = remove_scratch(&self.root);
             assert!(removed.is_ok() || std::thread::panicking(), "{removed:?}");
         }
@@ -108,17 +118,22 @@ mod a_session_that_names_no_network {
                 &format!("{SCRATCH_PREFIX}-{tag}"),
             )
             .unwrap();
-            Self { root }
+            Self {
+                root,
+                variables: Vec::new(),
+                unwritable: Vec::new(),
+            }
         }
 
-        /// The binary with this home as its whole environment.
+        /// The binary with this home and its variables as its whole environment.
         fn command(&self, arguments: &[&str]) -> Command {
             let mut command = Command::new(BINARY);
             command
                 .args(arguments)
                 .env_clear()
                 .env("HOME", &self.root)
-                .env("XDG_RUNTIME_DIR", &self.root);
+                .env("XDG_RUNTIME_DIR", &self.root)
+                .envs(self.variables.iter().map(|(name, value)| (name, value)));
             command
         }
 

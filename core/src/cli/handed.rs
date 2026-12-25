@@ -9,14 +9,13 @@ use super::network::{
 };
 use crate::config::NetworkConfig;
 use crate::dirs::Directories;
+pub use crate::dirs::INVITATION_VARIABLE;
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_invitation};
 use crate::keys::{parse_secret_key, render_key_bytes};
 
 /// The environment variable that stands for the owner key's file where none stands.
 pub const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
-/// The environment variable that stands for the network's file where none stands.
-pub const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 /// The text an owner key's line starts with.
 pub(super) const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
 

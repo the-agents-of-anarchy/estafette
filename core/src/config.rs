@@ -471,7 +471,7 @@ impl NetworkConfig {
     }
 
     /// Refuses a configuration whose secret, owner or host relays are malformed, naming the path.
-    fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+    pub(crate) fn validate(&self, path: &Path) -> Result<(), ConfigError> {
         require_secret_and_owner(path, &self.secret, &self.owner)?;
         for (index_in_hosts, host) in self.hosts.iter().enumerate() {
             host.validate_relay(index_in_hosts, path)?;
@@ -503,6 +503,11 @@ impl NetworkConfig {
         };
         self.hosts.push(added);
         change
+    }
+
+    /// This configuration with one entry for each id among its hosts and the other's, sorted by id, each host's records combined as a rewrite combines them.
+    pub(crate) fn with_hosts_of(&self, other: &Self) -> Self {
+        other.merged_with(Some(self.clone()))
     }
 
     /// Merges the hosts of the configuration on disk with these hosts, combining each host's two records as `Host::merged_with` does and keeping these hosts' secret and owner.

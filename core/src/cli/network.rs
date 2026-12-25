@@ -7,8 +7,7 @@ use clap::Subcommand;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 
 use super::handed::{
-    HandedRefused, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX,
-    owner_line_of,
+    HandedRefused, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX, owner_line_of,
 };
 use super::host_setup::{
     KeptHost, add_prepared_host, parse_new_host_domain, prepare_host_long_about,
@@ -23,8 +22,11 @@ use crate::config::{
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
-use crate::dirs::{Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
-use crate::event::{Event, ProcessEvent, write_run_record};
+use crate::dirs::{
+    Directories, DirectoryFilesystem, FileTextReader, INVITATION_VARIABLE,
+    OperatingSystemFilesystem,
+};
+use crate::event::{Event, ExitStatus, ProcessEvent, write_run_record};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
@@ -39,6 +41,10 @@ use estafette_private_entry::{
     LeftBehind, OWNER_ONLY_FILE_MODE, write_atomically, write_new_file_atomically,
 };
 
+mod handed_invitation;
+
+pub use handed_invitation::{HandedInvitation, InvitationUnreadable};
+
 const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
 const ADD_HOST_ABOUT: &str = "Add a host to a configured network";
@@ -47,6 +53,14 @@ const SHOW_OWNER_KEY_ABOUT: &str = "Print the owner key of a network created her
 const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const PREPARE_HOST_ABOUT: &str = "Make a new host and print the line it starts from";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
+
+/// The help of the name a command that serves one network can do without.
+#[must_use]
+pub fn network_to_serve_help() -> String {
+    format!(
+        "The network to serve, which must exist; without a name, the network `{LOCAL_NETWORK}` where this machine has it, else its only network, else a new network `{LOCAL_NETWORK}`, and a machine with several others needs the name; where {INVITATION_VARIABLE} holds an invitation, the network it invites to and no other, joined here first"
+    )
+}
 
 /// The long help of the create command.
 fn create_long_about() -> String {
@@ -430,30 +444,143 @@ pub fn run(
     .map_err(NetworkCommandError)
 }
 
-/// Why the network of a session could not be settled.
+/// What a command was told of the network it is to serve: the name on its command line and the invitation in its environment.
+pub struct NetworkAsked {
+    pub command: &'static str,
+    pub named: Option<Handle>,
+    pub handed: Option<HandedInvitation>,
+}
+
+/// The network a command serves, with its configuration where the disk could not take the network's file.
+#[derive(Debug)]
+pub struct NetworkToServe {
+    network: Handle,
+    held_in_memory: Option<NetworkConfig>,
+}
+
+impl NetworkToServe {
+    /// The network whose file on this disk is its configuration.
+    pub(crate) const fn configured_here(network: Handle) -> Self {
+        Self {
+            network,
+            held_in_memory: None,
+        }
+    }
+
+    /// The network whose configuration this process alone holds.
+    const fn held_in_memory(network: Handle, config: NetworkConfig) -> Self {
+        Self {
+            network,
+            held_in_memory: Some(config),
+        }
+    }
+
+    /// The network's name.
+    #[must_use]
+    pub const fn network(&self) -> &Handle {
+        &self.network
+    }
+
+    /// Whether this process alone holds the network's configuration.
+    pub(crate) const fn is_held_in_memory(&self) -> bool {
+        self.held_in_memory.is_some()
+    }
+
+    /// The file that keeps the network's configuration, none where this process alone holds it.
+    #[must_use]
+    pub fn config_file(&self, directories: &Directories) -> Option<PathBuf> {
+        (!self.is_held_in_memory()).then(|| directories.network_config_file(&self.network))
+    }
+
+    /// The network's configuration, read from its file unless this process alone holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ConfigError` when the file cannot be read or is not a valid network configuration.
+    pub fn configuration(
+        &self,
+        directories: &Directories,
+        filesystem: &impl FileTextReader,
+    ) -> Result<NetworkConfig, ConfigError> {
+        self.held_in_memory.clone().map_or_else(
+            || {
+                let config_file = directories.network_config_file(&self.network);
+                NetworkConfig::from_read(&config_file, filesystem.read_text(&config_file))
+            },
+            Ok,
+        )
+    }
+}
+
+/// Why the network of a command could not be settled.
 #[derive(Debug)]
 pub enum NetworkToServeError {
-    /// The session names no network, and the machine has several and none of the default name.
-    NameNeeded { first: Handle, others: Vec<Handle> },
-    /// The machine's networks could not be read, or its first one not made.
+    /// The command names no network, and the machine has several and none of the default name.
+    NameNeeded {
+        command: &'static str,
+        first: Handle,
+        others: Vec<Handle>,
+    },
+    /// The text handed over is no invitation to join by.
+    InvitationUnreadable(InvitationUnreadable),
+    /// The invitation handed over names a network nobody can join.
+    InvitationUnusable(NetworkCommandError),
+    /// The command names another network than the invitation handed over.
+    NotTheInvitedNetwork { named: Handle },
+    /// Another network of the invitation's name stands here.
+    AnotherNetworkOfInvitedName { network: Handle },
+    /// The machine's networks could not be read, or the network's file not written.
     Failed(NetworkCommandError),
+}
+
+impl NetworkToServeError {
+    /// How a process ends that this stops: as a usage error when what it was told of the network is at fault.
+    #[must_use]
+    pub const fn exit_status(&self) -> ExitStatus {
+        match self {
+            Self::NameNeeded { .. }
+            | Self::InvitationUnreadable(_)
+            | Self::InvitationUnusable(_)
+            | Self::NotTheInvitedNetwork { .. } => ExitStatus::UsageError,
+            Self::AnotherNetworkOfInvitedName { .. } | Self::Failed(_) => ExitStatus::Failure,
+        }
+    }
 }
 
 impl fmt::Display for NetworkToServeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NameNeeded { first, others } => {
+            Self::NameNeeded {
+                command,
+                first,
+                others,
+            } => {
                 let networks: Vec<&str> = std::iter::once(first)
                     .chain(others)
                     .map(Handle::as_str)
                     .collect();
                 write!(
                     formatter,
-                    "this machine has several networks and none is named {LOCAL_NETWORK}: {}; name the one to serve: estafette mcp {}",
+                    "this machine has several networks and none is named {LOCAL_NETWORK}: {}; name the one to serve: estafette {command} {}",
                     networks.join(", "),
                     first.as_str()
                 )
             }
+            Self::InvitationUnreadable(refusal) => refusal.fmt(formatter),
+            Self::InvitationUnusable(refusal) => write!(
+                formatter,
+                "the invitation in {INVITATION_VARIABLE} cannot be joined: {refusal}"
+            ),
+            Self::NotTheInvitedNetwork { named } => write!(
+                formatter,
+                "network {} is not the one that the invitation in {INVITATION_VARIABLE} names: leave the name out, or unset the variable",
+                named.as_str()
+            ),
+            Self::AnotherNetworkOfInvitedName { network } => write!(
+                formatter,
+                "network {} already has a configuration file here, of another secret or owner than the invitation in {INVITATION_VARIABLE}: hand over an invitation to a network of another name, or remove the configuration file and the owner key file here if that network is abandoned",
+                network.as_str()
+            ),
             Self::Failed(source) => source.fmt(formatter),
         }
     }
@@ -467,17 +594,22 @@ impl From<Failure> for NetworkToServeError {
     }
 }
 
-/// The network a session serves, settled before the session makes anything.
+/// The network a command is to serve, settled before the command makes one.
 #[derive(Debug)]
-pub enum NetworkToServe {
-    /// The one named, or one the machine has.
-    Existing(Handle),
+pub enum SettledNetwork {
+    /// The one named or handed over, or one the machine has.
+    Existing(NetworkToServe),
     /// The one a session makes on a machine that has none.
     New(Handle),
 }
 
-impl NetworkToServe {
-    /// The network's name once the machine has the network, a new one made and its making recorded.
+impl SettledNetwork {
+    /// The network whose file stands on this disk.
+    const fn standing(network: Handle) -> Self {
+        Self::Existing(NetworkToServe::configured_here(network))
+    }
+
+    /// The network once the machine has it, a new one made and its making recorded.
     ///
     /// # Errors
     ///
@@ -488,7 +620,7 @@ impl NetworkToServe {
         filesystem: &impl NetworkFilesystem,
         fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
         record: &dyn Fn(Event),
-    ) -> Result<Handle, NetworkToServeError> {
+    ) -> Result<NetworkToServe, NetworkToServeError> {
         match self {
             Self::Existing(network) => Ok(network),
             Self::New(network) => {
@@ -499,35 +631,61 @@ impl NetworkToServe {
                     fill_from_secure_source,
                     record,
                 )?;
-                Ok(network)
+                Ok(NetworkToServe::configured_here(network))
             }
         }
     }
 }
 
-/// The network a session serves: the one named, else `local` where the machine has it, else the machine's only network, else a new one named `local`.
+/// The network a command is to serve: the one of the invitation handed to it, joined here, else the one named, else the one this machine leaves a command that names none.
 ///
 /// # Errors
 ///
 /// Returns [`NetworkToServeError`] naming what the operator must change, among it a name the machine's several networks leave needed.
 pub fn network_to_serve(
-    named: Option<Handle>,
+    asked: NetworkAsked,
+    directories: &Directories,
+    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
+    record: &dyn Fn(Event),
+) -> Result<SettledNetwork, NetworkToServeError> {
+    let NetworkAsked {
+        command,
+        named,
+        handed,
+    } = asked;
+    if let Some(handed) = handed {
+        return handed_invitation::network_of_invitation(
+            &handed,
+            named,
+            directories,
+            filesystem,
+            record,
+        )
+        .map(SettledNetwork::Existing);
+    }
+    named.map_or_else(
+        || network_of_this_machine(command, directories, filesystem),
+        |network| Ok(SettledNetwork::standing(network)),
+    )
+}
+
+/// The network of a command that was told none: `local` where the machine has it, else the machine's only network, else a new one named `local`.
+fn network_of_this_machine(
+    command: &'static str,
     directories: &Directories,
     filesystem: &impl CardRegistryReader,
-) -> Result<NetworkToServe, NetworkToServeError> {
-    if let Some(network) = named {
-        return Ok(NetworkToServe::Existing(network));
-    }
+) -> Result<SettledNetwork, NetworkToServeError> {
     let local = Handle::local_network();
     let configured = configured_networks(directories, filesystem)?;
     match configured.as_slice() {
-        [only] => Ok(NetworkToServe::Existing(only.clone())),
-        several if several.contains(&local) => Ok(NetworkToServe::Existing(local)),
+        [only] => Ok(SettledNetwork::standing(only.clone())),
+        several if several.contains(&local) => Ok(SettledNetwork::standing(local)),
         [first, others @ ..] => Err(NetworkToServeError::NameNeeded {
+            command,
             first: first.clone(),
             others: others.to_vec(),
         }),
-        [] => Ok(NetworkToServe::New(local)),
+        [] => Ok(SettledNetwork::New(local)),
     }
 }
 
@@ -890,16 +1048,41 @@ fn join_network(
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<(), Failure> {
-    let network = invitation
-        .network
-        .parse::<Handle>()
-        .map_err(Failure::InvitationNetworkName)?;
+    let network = invited_network(invitation)?;
     let config_file = directories.network_config_file(&network);
     refuse_existing_file(filesystem, &network, &config_file)?;
-    let joined = configuration_of_invitation(invitation)?;
-    create_parent_directory(filesystem, &config_file)?;
-    let text = joined.validated_text(&config_file)?;
-    write_new_owner_only_file(filesystem, &network, &config_file, &text)
+    let invited = invited_configuration(invitation, &config_file)?;
+    write_new_network_file(&network, &invited, &config_file, filesystem)
+}
+
+/// The network the invitation names.
+fn invited_network(invitation: &Invitation) -> Result<Handle, Failure> {
+    invitation
+        .network
+        .parse()
+        .map_err(Failure::InvitationNetworkName)
+}
+
+/// The configuration the invitation gives the network's file, refusing an owner, a host or a relay that is unusable.
+fn invited_configuration(
+    invitation: &Invitation,
+    config_file: &Path,
+) -> Result<NetworkConfig, Failure> {
+    let invited = configuration_of_invitation(invitation)?;
+    invited.validate(config_file)?;
+    Ok(invited)
+}
+
+/// Writes the configuration whole as the file of a network that has none here, making the file's directory.
+fn write_new_network_file(
+    network: &Handle,
+    config: &NetworkConfig,
+    config_file: &Path,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<(), Failure> {
+    create_parent_directory(filesystem, config_file)?;
+    let text = config.validated_text(config_file)?;
+    write_new_owner_only_file(filesystem, network, config_file, &text)
 }
 
 /// The configuration the invitation's network has, refusing an owner or a host node id that is no key.

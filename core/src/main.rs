@@ -25,7 +25,8 @@ use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
 };
 use estafette::cli::network::{
-    self, NetworkCommand, NetworkCommandError, NetworkToServe, NetworkToServeError,
+    self, HandedInvitation, NetworkAsked, NetworkCommand, NetworkCommandError, NetworkToServe,
+    NetworkToServeError, SettledNetwork,
 };
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
@@ -33,7 +34,7 @@ use estafette::cli::observer::{
 use estafette::cli::placement::{FlagsWithoutAHost, PlacementArgs};
 use estafette::cli::relay_check::{RelayAnswer, RelayCheck, relay_check_as_a_member};
 use estafette::clock::{MonotonicClock, RuntimeClock};
-use estafette::config::{ConfigError, NetworkConfig};
+use estafette::config::ConfigError;
 use estafette::crypto::GateKey;
 use estafette::dirs::{
     CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem,
@@ -142,7 +143,7 @@ enum Command {
     /// Serve the seven MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
     #[command(name = MCP_COMMAND)]
     Mcp {
-        /// The network to serve, which must exist; without a name, the network `local` where this machine has it, else its only network, else a new network `local`, and a machine with several others needs the name
+        #[arg(help = network::network_to_serve_help())]
         network: Option<Handle>,
         #[command(flatten)]
         cards_directory: CardsDirectoryArg,
@@ -235,15 +236,15 @@ impl fmt::Display for CommandLineFailure {
 impl std::error::Error for CommandLineFailure {}
 
 impl CommandLineFailure {
-    /// How a process ends that this failure stopped: as a usage error when the command line lacks a name it needs or gives a flag its network does not take.
+    /// How a process ends that this failure stopped: as a usage error when what the command was told of its network is at fault, a flag its network does not take included.
     const fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::NetworkToServe(NetworkToServeError::NameNeeded { .. })
-            | Self::FlagsWithoutAHost(_) => ExitStatus::UsageError,
+            Self::NetworkToServe(source) => source.exit_status(),
+            Self::Observer(source) => source.exit_status(),
+            Self::FlagsWithoutAHost(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
             Self::Infrastructure(_) => ExitStatus::Failure,
-            Self::NetworkToServe(NetworkToServeError::Failed(_))
-            | Self::Directories(_)
+            Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch
             | Self::Cards(_)
@@ -252,7 +253,6 @@ impl CommandLineFailure {
             | Self::NetworkRefused(_)
             | Self::Runtime(_)
             | Self::InboxSocket(_)
-            | Self::Observer(_)
             | Self::SignalNotHeard { .. }
             | Self::Doctor(_)
             | Self::RelayTrust(_)
@@ -446,6 +446,7 @@ fn run_command(
             |directories, process| {
                 run_observer_command(
                     &command,
+                    HandedInvitation::in_environment(&environment),
                     directories,
                     process,
                     filesystem,
@@ -466,23 +467,29 @@ fn run_command(
             CardsDirectoryOverride::Offered(cards_directory.cards_dir),
             io::stderr(),
             setup,
-            |directories, process| serve_mcp(network, placement, directories, process, filesystem),
+            |directories, process| {
+                let asked = NetworkAsked {
+                    command: MCP_COMMAND,
+                    named: network,
+                    handed: HandedInvitation::in_environment(&environment),
+                };
+                serve_mcp(asked, placement, directories, process, filesystem)
+            },
         ),
         Command::Doctor { arguments, debug } => run_traced(
             DOCTOR_COMMAND,
             debug.tracing(),
             &environment,
-            CardsDirectoryOverride::Offered(arguments.registry.cards_directory.cards_dir.clone()),
+            CardsDirectoryOverride::Offered(arguments.cards_directory.cards_dir),
             io::stderr(),
             setup,
             |directories, process| {
-                run_doctor_command(
-                    &arguments,
-                    directories,
-                    process,
-                    filesystem,
-                    &mut io::stdout(),
-                )
+                let asked = NetworkAsked {
+                    command: DOCTOR_COMMAND,
+                    named: arguments.network,
+                    handed: HandedInvitation::in_environment(&environment),
+                };
+                run_doctor_command(asked, directories, process, filesystem, &mut io::stdout())
             },
         ),
     }
@@ -816,31 +823,54 @@ fn exit_status_after(
     })
 }
 
-/// Serves the MCP tools of the network named, or of the one a session that names none serves, until the session ends, its endpoint bound where the flags and the network's hosts say, building every side effect the server runs on.
+/// The network a command is to serve by what it was told, settled on this process's filesystem and run record.
+fn settled_network(
+    asked: NetworkAsked,
+    directories: &Directories,
+    filesystem: OperatingSystemFilesystem,
+    process: &ProcessRecord,
+) -> Result<SettledNetwork, CommandLineFailure> {
+    network::network_to_serve(asked, directories, &filesystem, process.record.as_ref())
+        .map_err(CommandLineFailure::NetworkToServe)
+}
+
+/// The network settled, made where it is new from this process's random source.
+fn network_made_where_new(
+    settled: SettledNetwork,
+    directories: &Directories,
+    filesystem: OperatingSystemFilesystem,
+    process: &ProcessRecord,
+) -> Result<NetworkToServe, CommandLineFailure> {
+    settled
+        .made_where_new(
+            directories,
+            &filesystem,
+            fill_with_secure_random_bytes,
+            process.record.as_ref(),
+        )
+        .map_err(CommandLineFailure::NetworkToServe)
+}
+
+/// Serves the MCP tools of the network the command was told of, until the session ends, its endpoint bound where the flags and the network's hosts say, building every side effect the server runs on.
 fn serve_mcp(
-    named: Option<Handle>,
+    asked: NetworkAsked,
     placement: PlacementArgs,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    let to_serve = network::network_to_serve(named, &directories, &filesystem)
-        .map_err(CommandLineFailure::NetworkToServe)?;
-    if let NetworkToServe::New(network) = &to_serve {
+    let settled = settled_network(asked, &directories, filesystem, process)?;
+    if let SettledNetwork::New(network) = &settled {
         placement
             .refuse_without_a_network(network)
             .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     }
-    let network = to_serve
-        .made_where_new(
-            &directories,
-            &filesystem,
-            fill_with_secure_random_bytes,
-            process.record.as_ref(),
-        )
-        .map_err(CommandLineFailure::NetworkToServe)?;
-    let config_path = directories.network_config_file(&network);
-    let config = NetworkConfig::load(&config_path).map_err(CommandLineFailure::NetworkConfig)?;
+    let served = network_made_where_new(settled, &directories, filesystem, process)?;
+    let network = served.network().clone();
+    let config_path = served.config_file(&directories);
+    let config = served
+        .configuration(&directories, &filesystem)
+        .map_err(CommandLineFailure::NetworkConfig)?;
     Network::new(config.clone(), config_path.clone())
         .map_err(CommandLineFailure::NetworkRefused)?;
     let placement = placement
@@ -877,7 +907,7 @@ fn serve_mcp(
             directories,
             network,
             config,
-            config_path: Some(config_path),
+            config_path,
         };
         let effects = server_effects(
             Arc::new(inbox),
@@ -1111,9 +1141,10 @@ fn observer_runtime(
     })
 }
 
-/// Runs an observer command to its end on its own runtime.
+/// Runs an observer command to its end on its own runtime, handing it the invitation of the environment.
 fn run_observer_command(
     command: &ObserverCommand,
+    handed: Option<HandedInvitation>,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
@@ -1130,6 +1161,7 @@ fn run_observer_command(
             command,
             &directories,
             &filesystem,
+            handed,
             effects,
             operator_effects,
             result,
@@ -1137,14 +1169,16 @@ fn run_observer_command(
         .map_err(CommandLineFailure::Observer)
 }
 
-/// Runs the doctor on its own runtime and returns its exit status.
+/// Runs the doctor on its own runtime, on the network the command was told of, and returns its exit status.
 fn run_doctor_command(
-    arguments: &DoctorArgs,
+    asked: NetworkAsked,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
     result: &mut impl Write,
 ) -> Result<ExitStatus, CommandLineFailure> {
+    let settled = settled_network(asked, &directories, filesystem, process)?;
+    let served = network_made_where_new(settled, &directories, filesystem, process)?;
     let ObserverRuntime {
         directories,
         runtime,
@@ -1154,7 +1188,7 @@ fn run_doctor_command(
     let check_relay = relay_check_of(process)?;
     runtime
         .block_on(doctor::run(
-            arguments,
+            &served,
             &directories,
             &filesystem,
             effects,
