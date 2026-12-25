@@ -15,8 +15,7 @@ use tokio::time::Instant;
 
 use crate::card::CardUnusable;
 use crate::cli::cards::{
-    CardFailure, CardsDirectoryArg, NewCard, SeedSource, create_card_with_fresh_key,
-    judge_card_text,
+    CardFailure, CardsDirectoryArg, NewCard, SeedSource, create_card_in_registry, judge_card_text,
 };
 use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
@@ -430,7 +429,7 @@ async fn claim_operator_card(
         source,
     };
     if !filesystem.path_exists(&card_file).map_err(unreadable)? {
-        create_card_with_fresh_key(
+        create_card_in_registry(
             directories,
             filesystem,
             network,

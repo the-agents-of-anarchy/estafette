@@ -195,7 +195,7 @@ fn execute(
         } => {
             let directories =
                 establish_directories(environment, filesystem, registry.cards_directory.cards_dir)?;
-            let public_key = create_card_with_fresh_key(
+            let public_key = create_card_in_registry(
                 &directories,
                 filesystem,
                 &registry.network,
@@ -242,12 +242,12 @@ pub(crate) struct NewCard<'a> {
     pub(crate) handle: &'a Handle,
 }
 
-/// Creates the card and its key file from a fresh seed in the network's cards directory, returning its public key.
+/// Creates the card in the network's cards directory for the key file that stands there without it, else for a key of a fresh seed, returning its public key.
 ///
 /// # Errors
 ///
 /// Fails when the cards directory cannot be created or the card cannot be written.
-pub(crate) fn create_card_with_fresh_key(
+pub(crate) fn create_card_in_registry(
     directories: &Directories,
     filesystem: &(impl DirectoryFilesystem + ?Sized),
     network: &Handle,
