@@ -92,24 +92,24 @@ pub enum RelayOfRecord {
     LeaveOutOfRelayMap,
 }
 
-/// The known hosts of spec 3.8, with the newest record `ts` held for each and the file that keeps them, shared by the presence loop and the stopping session.
+/// The known hosts of spec 3.8, with the newest record `ts` held for each and the file that keeps them, if any, shared by the presence loop and the stopping session.
 pub struct KnownHosts {
     held: Mutex<HeldHosts>,
 }
 
 struct HeldHosts {
     config: NetworkConfig,
-    path: PathBuf,
+    path: Option<PathBuf>,
     newer_than_file: bool,
 }
 
 impl KnownHosts {
-    /// The known hosts as the file holds them.
-    pub(super) const fn new(config: NetworkConfig, path: PathBuf) -> Self {
+    /// The known hosts as the configuration names them, kept in the file at the path where there is one.
+    pub(super) fn new(config: NetworkConfig, path: impl Into<Option<PathBuf>>) -> Self {
         Self {
             held: Mutex::new(HeldHosts {
                 config,
-                path,
+                path: path.into(),
                 newer_than_file: false,
             }),
         }
@@ -200,13 +200,13 @@ impl KnownHosts {
         self.held().save(now_ms)
     }
 
-    /// Rewrites the network configuration only when a held record is newer than the file's (spec 3.3), returning `Saved` when it did and `NotNeeded` when it did not.
+    /// Rewrites the network configuration only when a held record is newer than the file's (spec 3.3), returning `Saved` when it did and `NotNeeded` when it did not, as when no file keeps the hosts.
     pub(crate) fn save_if_newer_than_file(
         &self,
         now_ms: u64,
     ) -> Result<ConfigurationRewrite, ConfigError> {
         let mut held = self.held();
-        if held.newer_than_file {
+        if held.newer_than_file && held.path.is_some() {
             held.save(now_ms).map(|()| ConfigurationRewrite::Saved)
         } else {
             Ok(ConfigurationRewrite::NotNeeded)
@@ -241,9 +241,11 @@ impl HeldHosts {
         Ok(verdict)
     }
 
-    /// Rewrites the network configuration with the known hosts (spec 3.3).
+    /// Rewrites the network configuration with the known hosts (spec 3.3), where a file keeps it.
     fn save(&mut self, now_ms: u64) -> Result<(), ConfigError> {
-        self.config.rewrite(&self.path, seconds_of(now_ms))?;
+        if let Some(path) = &self.path {
+            self.config.rewrite(path, seconds_of(now_ms))?;
+        }
         self.newer_than_file = false;
         Ok(())
     }
@@ -565,6 +567,33 @@ mod tests {
             );
         }
         crate::remove_scratch::remove_scratch(&root).unwrap();
+    }
+
+    /// spec/session-from-what-it-is-handed.md, decision 3: a network served from memory has no file, so a host learned and the end of the session write nothing and tell of no failure.
+    #[tokio::test]
+    async fn session_from_what_it_is_handed_decision_3_a_host_learned_by_a_network_in_memory_is_held_and_never_saved()
+     {
+        let endpoint = bind(FIRST_SEED).await;
+        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), None);
+        let told = Mutex::new(Vec::new());
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+
+        for ts in [first_ts, first_ts + 1] {
+            known_hosts
+                .take_infrastructure(
+                    &valid_record(opened_record(HOST_SEED, HOST_RELAY, ts).unwrap()),
+                    FROZEN_CLOCK_MS,
+                    &endpoint,
+                    RelayOfRecord::LeaveOutOfRelayMap,
+                    &|event| told.lock().unwrap().extend(event.run_record_line()),
+                )
+                .await;
+        }
+        let rewrite = known_hosts.save_if_newer_than_file(FROZEN_CLOCK_MS);
+
+        assert_eq!(told.into_inner().unwrap(), Vec::<String>::new());
+        assert!(!known_hosts.is_empty());
+        assert_eq!(rewrite.unwrap(), ConfigurationRewrite::NotNeeded);
     }
 
     /// Spec 3.14: a member adds the relay of a host record from a new host to its relay map, and a bootstrap host leaves it out.

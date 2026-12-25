@@ -85,12 +85,12 @@ const SINCE_ARGUMENT: &str = "since";
 pub type BindEndpoint =
     Arc<dyn Fn(SecretKey, GateKey, Vec<RelayUrl>, MonotonicClock) -> EndpointBinding + Send + Sync>;
 
-/// The network this process serves: where its cards live, and its configuration with the file that keeps it.
+/// The network this process serves: where its cards live, and its configuration with the file that keeps it, none where this process alone holds it.
 pub struct ServedNetwork {
     pub directories: Directories,
     pub network: Handle,
     pub config: NetworkConfig,
-    pub config_path: PathBuf,
+    pub config_path: Option<PathBuf>,
 }
 
 /// The side effects the server runs on, initialized by the composition root.
@@ -1566,9 +1566,11 @@ mod tests {
         );
         let random_draws = Mutex::new(Draws::seeded(u64::from(plan.process_id)));
         let served = ServedNetwork {
-            config_path: machine
-                .root
-                .join(format!("{}-network.toml", plan.process_id)),
+            config_path: Some(
+                machine
+                    .root
+                    .join(format!("{}-network.toml", plan.process_id)),
+            ),
             directories,
             network: NETWORK.parse().unwrap(),
             config: plan.config,

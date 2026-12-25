@@ -79,20 +79,23 @@ pub struct Identity {
     pub public: Vec<u8>,
 }
 
-/// The network this node joins: its configuration and the file that keeps it, with the keys and owner key derived from it.
+/// The network this node joins: its configuration and the file that keeps it, if any, with the keys and owner key derived from it.
 pub struct Network {
     keys: NetworkKeys,
     owner: iroh::PublicKey,
     config: NetworkConfig,
-    config_path: PathBuf,
+    config_path: Option<PathBuf>,
 }
 
 impl Network {
-    /// Takes the network configuration and its file, deriving the network keys from its secret and reading its owner key.
+    /// Takes the network configuration and its file, none where this process alone holds the configuration, deriving the network keys from its secret and reading its owner key.
     ///
     /// # Errors
     /// `NodeError::NetworkKeyInvalid` when the secret or the owner key does not parse.
-    pub fn new(config: NetworkConfig, config_path: PathBuf) -> Result<Self, NodeError> {
+    pub fn new(
+        config: NetworkConfig,
+        config_path: impl Into<Option<PathBuf>>,
+    ) -> Result<Self, NodeError> {
         let secret = parse_network_secret(&config.secret).map_err(|source| {
             NodeError::NetworkKeyInvalid {
                 field: NetworkKeyField::Secret,
@@ -108,7 +111,7 @@ impl Network {
             keys: NetworkKeys::derive(&secret),
             owner,
             config,
-            config_path,
+            config_path: config_path.into(),
         })
     }
 
@@ -123,7 +126,7 @@ impl Network {
         self.owner
     }
 
-    /// The known hosts of the configuration, kept in its file.
+    /// The known hosts of the configuration, kept in its file where it has one.
     pub(crate) fn into_known_hosts(self) -> KnownHosts {
         KnownHosts::new(self.config, self.config_path)
     }
