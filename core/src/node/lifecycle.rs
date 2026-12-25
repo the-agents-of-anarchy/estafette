@@ -889,7 +889,7 @@ mod tests {
             &record,
             &mut recorded,
             Arc::new(wall_clock_ms),
-            EndpointPlacement::default(),
+            placed_on_a_chosen_port(),
         )
         .await;
         let (_, lock) = scratch.locked_card(FIRST_SEED).await;
@@ -897,7 +897,13 @@ mod tests {
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
-        hold_the_node_loop_at_its_relay_probe(&held.clock, &mut held.probe_asked).await;
+        hold_the_node_loop_at_its_bind(
+            &held.clock,
+            &mut held.probe_asked,
+            &held.release_probe,
+            &mut recorded,
+        )
+        .await;
         let stopping = run(&session, LONG_DEPARTURE_WAIT);
 
         stopping.signals.send(ShutdownSignal::Interrupt).unwrap();
@@ -920,7 +926,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(exit, Exit::AtOnce);
-        held.release_probe.notify_one();
         drop(held.witness);
         drop(scratch);
     }
@@ -1309,6 +1314,30 @@ mod tests {
             .expect("the probe stand-in holds the sender of its asks");
     }
 
+    /// A place for a member's endpoint on a chosen port, which its rebind waits for while the old endpoint's sockets still hold it.
+    fn placed_on_a_chosen_port() -> EndpointPlacement {
+        EndpointPlacement::OnEveryAddress(ChosenPlacement {
+            udp_port: Some(udp_port_for_one_test()),
+            ..ChosenPlacement::default()
+        })
+    }
+
+    /// Holds the member's node loop past its relay probe, which it lets answer, at the bind of the fresh endpoint on the chosen port the old one's sockets still hold.
+    async fn hold_the_node_loop_at_its_bind(
+        clock: &StandingClock,
+        probe_asked: &mut mpsc::UnboundedReceiver<()>,
+        release_probe: &Notify,
+        recorded: &mut mpsc::UnboundedReceiver<RecordedEvent>,
+    ) {
+        hold_the_node_loop_at_its_relay_probe(clock, probe_asked).await;
+        release_probe.notify_one();
+        for in_the_rebind in [REBINDING, PORT_AWAITED] {
+            next_recorded_meeting(recorded, in_the_rebind, |_fields| true, CONNECTION_WAIT)
+                .await
+                .or_fail_the_test();
+        }
+    }
+
     /// A run record that hands every event to the record given and, when the drop of held connections is recorded, reads the host of the network file into the cell.
     fn record_reading_the_file_at_the_drop(
         record: RunRecord,
@@ -1342,7 +1371,7 @@ mod tests {
             &record,
             &mut recorded,
             Arc::new(wall_clock_ms),
-            EndpointPlacement::default(),
+            placed_on_a_chosen_port(),
         )
         .await;
         let read_at_drop = Arc::new(Mutex::new(None));
@@ -1375,7 +1404,13 @@ mod tests {
         .await
         .or_fail_the_test();
         if node_loop == NodeLoop::HeldInARebind {
-            hold_the_node_loop_at_its_relay_probe(&held.clock, &mut held.probe_asked).await;
+            hold_the_node_loop_at_its_bind(
+                &held.clock,
+                &mut held.probe_asked,
+                &held.release_probe,
+                &mut recorded,
+            )
+            .await;
         }
 
         let stopping = run(&session, TEST_DEPARTURE_WAIT);
@@ -1388,7 +1423,6 @@ mod tests {
         )
         .await
         .or_fail_the_test();
-        held.release_probe.notify_one();
         pass_the_departure_wait(&session_clock, TEST_DEPARTURE_WAIT).await;
         stopping.exit.await.unwrap();
         drop(held.witness);
@@ -1600,7 +1634,7 @@ mod tests {
         }
     }
 
-    /// The member stopped while its node loop is held, the loop let go once the stop has dropped the held connections, the witness known to the member as Online with its address, and so its member neighbor, only when it announces itself.
+    /// The member stopped while its node loop is held, the bind let go once the stop has dropped the held connections and the relay probe never, the witness known to the member as Online with its address, and so its member neighbor, only when it announces itself.
     async fn stop_taken_during_a_rebind(
         scratch: &Scratch,
         held_by: HeldBy,
@@ -1610,13 +1644,10 @@ mod tests {
         let (record, mut recorded) = recorded_events();
         let started_ms = wall_clock_ms();
         let (wall_clock, reading) = settable_clock(started_ms);
-        let placement = EndpointPlacement::OnEveryAddress(ChosenPlacement {
-            udp_port: match held_by {
-                HeldBy::RelayProbe => None,
-                HeldBy::BindOnAHeldPort => Some(udp_port_for_one_test()),
-            },
-            ..ChosenPlacement::default()
-        });
+        let placement = match held_by {
+            HeldBy::RelayProbe => EndpointPlacement::default(),
+            HeldBy::BindOnAHeldPort => placed_on_a_chosen_port(),
+        };
         let mut held =
             member_on_a_standing_clock(scratch, &record, &mut recorded, wall_clock, placement)
                 .await;
@@ -1639,21 +1670,18 @@ mod tests {
         session
             .claim(card_named(FIRST_CARD), held.member.node, lock)
             .unwrap();
-        hold_the_node_loop_at_its_relay_probe(&held.clock, &mut held.probe_asked).await;
         match held_by {
-            HeldBy::RelayProbe => {}
+            HeldBy::RelayProbe => {
+                hold_the_node_loop_at_its_relay_probe(&held.clock, &mut held.probe_asked).await;
+            }
             HeldBy::BindOnAHeldPort => {
-                held.release_probe.notify_one();
-                for in_the_rebind in [REBINDING, PORT_AWAITED] {
-                    next_recorded_meeting(
-                        &mut recorded,
-                        in_the_rebind,
-                        |_fields| true,
-                        CONNECTION_WAIT,
-                    )
-                    .await
-                    .or_fail_the_test();
-                }
+                hold_the_node_loop_at_its_bind(
+                    &held.clock,
+                    &mut held.probe_asked,
+                    &held.release_probe,
+                    &mut recorded,
+                )
+                .await;
             }
         }
         let stopping = run(&session, DEPARTURE_WAIT);
@@ -1674,7 +1702,7 @@ mod tests {
             std::sync::atomic::Ordering::SeqCst,
         );
         match held_by {
-            HeldBy::RelayProbe => held.release_probe.notify_one(),
+            HeldBy::RelayProbe => {}
             HeldBy::BindOnAHeldPort => {
                 rebound_once_its_port_is_let_go(held.member.endpoint, &held.clock, &mut recorded)
                     .await;
