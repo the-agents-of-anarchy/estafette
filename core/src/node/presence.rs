@@ -1512,11 +1512,22 @@ pub(super) mod tests {
         placement: EndpointPlacement,
         way_out: WayOut,
     ) -> NodeEndpoint {
+        bind_card_holding(secret_key(seed), seed, connections, placement, way_out).await
+    }
+
+    /// Binds an endpoint of the card, its gate nonces filled with the seed, holding its connections in the register.
+    async fn bind_card_holding(
+        card: SecretKey,
+        nonce_seed: u8,
+        connections: crate::net::direct::HeldConnections,
+        placement: EndpointPlacement,
+        way_out: WayOut,
+    ) -> NodeEndpoint {
         NodeEndpoint::bind(
-            secret_key(seed),
+            card,
             *keys().gate_key(),
             way_out,
-            move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
+            move |nonce: &mut [u8; KEY_LEN]| *nonce = [nonce_seed; KEY_LEN],
             |_ignored| {},
             connections,
             placement,
@@ -1544,6 +1555,7 @@ pub(super) mod tests {
 
     pub(in crate::node) struct MemberPlan {
         seed: u8,
+        card: SecretKey,
         handle: &'static str,
         public: &'static [u8],
         hosts: Vec<u8>,
@@ -1564,6 +1576,7 @@ pub(super) mod tests {
         pub(in crate::node) fn new(seed: u8, handle: &'static str, public: &'static [u8]) -> Self {
             Self {
                 seed,
+                card: secret_key(seed),
                 handle,
                 public,
                 hosts: Vec::new(),
@@ -1586,6 +1599,23 @@ pub(super) mod tests {
 
         pub(in crate::node) fn with_register(self, register: HeldConnections) -> Self {
             Self { register, ..self }
+        }
+
+        /// The plan whose member holds the card in place of its seed's.
+        pub(in crate::node) fn holding(self, card: SecretKey) -> Self {
+            Self { card, ..self }
+        }
+
+        /// Binds the endpoint of the plan's card where the plan places it.
+        async fn bound(&self) -> NodeEndpoint {
+            bind_card_holding(
+                self.card.clone(),
+                self.seed,
+                self.register.clone(),
+                self.placement.clone(),
+                self.way_out.clone(),
+            )
+            .await
         }
 
         pub(in crate::node) fn placed(self, placement: EndpointPlacement) -> Self {
@@ -1669,15 +1699,7 @@ pub(super) mod tests {
     ) -> Vec<Member> {
         let mut endpoints = Vec::new();
         for plan in &plans {
-            endpoints.push(
-                bind_holding(
-                    plan.seed,
-                    plan.register.clone(),
-                    plan.placement.clone(),
-                    plan.way_out.clone(),
-                )
-                .await,
-            );
+            endpoints.push(plan.bound().await);
         }
         let addresses: Vec<(u8, iroh::EndpointAddr)> = plans
             .iter()
@@ -1738,7 +1760,7 @@ pub(super) mod tests {
         let node = Node::start(
             node_endpoint,
             Identity {
-                card_key: secret_key(plan.seed),
+                card_key: plan.card,
                 requested_handle: plan.handle.parse::<AnnouncedHandle>().unwrap(),
                 public: plan.public.to_vec(),
             },
@@ -1783,13 +1805,7 @@ pub(super) mod tests {
         scratch: &Scratch,
         plan: MemberPlan,
     ) -> Box<PresenceLoop> {
-        let node_endpoint = bind_holding(
-            plan.seed,
-            plan.register.clone(),
-            plan.placement.clone(),
-            plan.way_out.clone(),
-        )
-        .await;
+        let node_endpoint = plan.bound().await;
         idle_presence_loop_on(scratch, plan, node_endpoint).await
     }
 
@@ -1805,7 +1821,7 @@ pub(super) mod tests {
         )
         .unwrap();
         let identity = Identity {
-            card_key: secret_key(plan.seed),
+            card_key: plan.card,
             requested_handle: plan.handle.parse::<AnnouncedHandle>().unwrap(),
             public: plan.public.to_vec(),
         };
@@ -2572,13 +2588,7 @@ pub(super) mod tests {
         scratch: &Scratch,
         plan: MemberPlan,
     ) -> (BoundEndpoint, JoinHandle<Member>) {
-        let node_endpoint = bind_holding(
-            plan.seed,
-            plan.register.clone(),
-            plan.placement.clone(),
-            plan.way_out.clone(),
-        )
-        .await;
+        let node_endpoint = plan.bound().await;
         let endpoint = node_endpoint.endpoint().clone();
         let inbox = plan
             .inbox

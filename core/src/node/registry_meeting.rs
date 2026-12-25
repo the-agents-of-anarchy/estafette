@@ -656,7 +656,7 @@ mod tests {
         drop(scratch);
     }
 
-    /// The seeds, handles and public mappings of three sessions of a network without a host, whose cards no other test dials.
+    /// The seeds, handles and public mappings of three sessions of a network without a host.
     const THREE_SESSIONS: [(u8, &str, &[u8]); 3] = [
         (121, "ana", br#"{"role":"first"}"#),
         (122, "ben", br#"{"role":"second"}"#),
@@ -689,11 +689,8 @@ mod tests {
     async fn network_on_one_machine_decision_5_three_sessions_without_a_host_that_learn_one_while_they_run_never_rebind_and_still_deliver()
      {
         let scratch = Scratch::new("learned-host").await;
-        let registry = ScriptedRegistry::of(
-            THREE_SESSIONS
-                .map(|(seed, _, _)| secret_key(seed).public())
-                .to_vec(),
-        );
+        let cards = THREE_SESSIONS.map(|(seed, _, _)| card_with_ports_of_its_own(seed.into()));
+        let registry = ScriptedRegistry::of(cards.each_ref().map(SecretKey::public).to_vec());
         let clocks = THREE_SESSIONS.map(|_| ShiftedClock::default());
         let (reports, mut events): (Vec<_>, Vec<_>) = THREE_SESSIONS
             .map(|_| recorded_events())
@@ -703,10 +700,12 @@ mod tests {
             &scratch,
             THREE_SESSIONS
                 .into_iter()
+                .zip(cards)
                 .zip(&clocks)
                 .zip(reports)
-                .map(|(((seed, handle, public), clock), report)| {
+                .map(|((((seed, handle, public), card), clock), report)| {
                     MemberPlan::new(seed, handle, public)
+                        .holding(card)
                         .placed(EndpointPlacement::OnLoopbackAlone)
                         .with_registry(registry.reader())
                         .with_monotonic(clock.monotonic())
