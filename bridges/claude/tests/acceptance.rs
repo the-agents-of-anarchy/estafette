@@ -10,13 +10,17 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
-use common::{BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from};
+use common::{
+    BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
+    watch_each_file_in,
+};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
 use estafette_trace::{TraceDirectory, events_trace_file_name};
-use estafette_trace_reader::{WritingProcess, parse_trace_lines};
+use estafette_trace_reader::{TraceLine, WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
+use process_listing::arguments_and_environment_of;
 
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
@@ -24,6 +28,9 @@ mod common;
 #[cfg(test)]
 #[path = "../../../core/tests/support/file_growth.rs"]
 mod file_growth;
+#[cfg(test)]
+#[path = "../../../core/tests/common/process_listing.rs"]
+mod process_listing;
 #[path = "../src/seeded.rs"]
 mod seeded;
 
@@ -31,6 +38,11 @@ const NETWORK: &str = "lab";
 const CARD: &str = "ana-card";
 const HANDLE: &str = "ana";
 const DOCTOR_CHECK_COUNT: usize = 5;
+/// The event the bridge records when it connects to a binary's inbox, and its field naming the binary's process.
+const INBOX_CONNECTED_EVENT: &str = "inbox.connected";
+const BINARY_PID_FIELD: &str = "binary_pid";
+/// A proxy the binary passes over, for which it starts twice.
+const SOCKS_PROXY: &str = "socks5://127.0.0.1:1080";
 /// Taken by each test that serves this test process's pid, since a second bridge for one harness ends at once.
 static BRIDGE_TURN: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "macos")]
@@ -91,6 +103,51 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         DOCTOR_CHECK_COUNT,
         "{report}"
     );
+}
+
+/// The pid of the binary whose inbox the lines of the bridge's trace say it connected to.
+fn binary_the_bridge_connected_to(lines: &[TraceLine]) -> Option<u32> {
+    let connected = lines
+        .iter()
+        .find(|line| line.event == INBOX_CONNECTED_EVENT)?;
+    let binary = connected.value(BINARY_PID_FIELD)?.as_u64()?;
+    u32::try_from(binary).ok()
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_the_bridge_connects_to_a_member_that_started_twice() {
+    let mut fixture = Fixture::new().unwrap();
+    fixture.proxy_for_every_scheme = Some(SOCKS_PROXY);
+    fixture
+        .run_estafette_successfully(&["network", "create", NETWORK])
+        .unwrap();
+    fixture
+        .run_estafette_successfully(&["create-card", NETWORK, CARD, HANDLE])
+        .unwrap();
+    let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _bridge = fixture.spawn_bridge().unwrap();
+
+    let traces = fixture.traces_directory().unwrap();
+    let mut watch = GrowthWatch::of_path(&traces).unwrap();
+    let Ok(binary) = first_found_as_files_grow(
+        &mut watch,
+        BRIDGE_START_DEADLINE,
+        Instant::now,
+        || {},
+        |watch| {
+            watch_each_file_in(&traces, watch).unwrap();
+            binary_the_bridge_connected_to(&bridge_events_lines(&traces).unwrap())
+        },
+    ) else {
+        panic!("the bridge connected to no inbox within {BRIDGE_START_DEADLINE:?}");
+    };
+
+    let marked_as_started_twice = format!("ESTAFETTE_PROXIES_PASSED_OVER={binary}:ALL_PROXY");
+    let words = arguments_and_environment_of(binary);
+    assert!(words.contains(&marked_as_started_twice), "{words:?}");
 }
 
 /// A directory with nothing in it, standing for a `PATH` on which no program can be found.
