@@ -58,13 +58,13 @@ pub enum ErrorCode {
     },
     CardHeld,
     CardInvalid {
-        doctor: CardsDoctorCommand,
+        doctor: DoctorCommand,
     },
     CardNotCreated {
         reason: String,
     },
     SidecarInvalid {
-        doctor: CardsDoctorCommand,
+        doctor: DoctorCommand,
     },
     UnknownHandle,
     AmbiguousHandle {
@@ -117,23 +117,30 @@ struct ErrorView {
     message: Cow<'static, str>,
 }
 
-/// The command that checks the network, as it is typed.
-fn doctor_command(network: &Handle) -> String {
-    format!("`estafette doctor {}`", network.as_str())
+/// The command that checks a network, as it is typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorCommand(String);
+
+impl DoctorCommand {
+    /// The command for the network.
+    pub(crate) fn of_network(network: &Handle) -> Self {
+        Self::with_option(network, "")
+    }
+
+    /// The command for the network's cards in the cards directory of this run.
+    pub(crate) fn of_cards(network: &Handle, directories: &Directories) -> Self {
+        Self::with_option(network, &directories.cards_directory_option())
+    }
+
+    /// The command for the network, the option typed after it.
+    fn with_option(network: &Handle, option: &str) -> Self {
+        Self(format!("`estafette doctor {}{option}`", network.as_str()))
+    }
 }
 
-/// The command that checks the cards a session takes its own from, as it is typed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardsDoctorCommand(pub(crate) String);
-
-impl CardsDoctorCommand {
-    /// The command for the network's cards in the cards directory of this run.
-    pub(crate) fn of(network: &Handle, directories: &Directories) -> Self {
-        Self(format!(
-            "`estafette doctor {}{}`",
-            network.as_str(),
-            directories.cards_directory_option()
-        ))
+impl fmt::Display for DoctorCommand {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
     }
 }
 
@@ -175,16 +182,14 @@ impl ErrorCode {
                 "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card.",
             ),
             Self::CardInvalid { doctor } => Cow::Owned(format!(
-                "A card's file here cannot be read, is damaged, or is for another network. {} in a shell names it.",
-                doctor.0
+                "A card's file here cannot be read, is damaged, or is for another network. {doctor} in a shell names it."
             )),
             Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
             Self::CardsOutOfReach { reason } => Cow::Owned(format!(
                 "{reason}; open that directory to the user of this session, or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
             )),
             Self::SidecarInvalid { doctor } => Cow::Owned(format!(
-                "This card's key file is missing or cannot be used. {} in a shell names the file and the fault.",
-                doctor.0
+                "This card's key file is missing or cannot be used. {doctor} in a shell names the file and the fault."
             )),
             Self::UnknownHandle => Cow::Borrowed(
                 "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
@@ -202,7 +207,7 @@ impl ErrorCode {
             Self::NetworkUnopened { network } => Cow::Owned(format!(
                 "This session could not join the network {}. {} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
                 network.as_str(),
-                doctor_command(network)
+                DoctorCommand::of_network(network)
             )),
             Self::Timeout => Cow::Owned(format!(
                 "The member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE}"
@@ -433,7 +438,7 @@ mod tests {
             ),
             (
                 ErrorCode::CardInvalid {
-                    doctor: CardsDoctorCommand("`estafette doctor acme`".to_owned()),
+                    doctor: DoctorCommand::of_network(&"acme".parse().unwrap()),
                 },
                 "card_invalid",
                 "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it.",
@@ -447,7 +452,7 @@ mod tests {
             ),
             (
                 ErrorCode::SidecarInvalid {
-                    doctor: CardsDoctorCommand("`estafette doctor acme`".to_owned()),
+                    doctor: DoctorCommand::of_network(&"acme".parse().unwrap()),
                 },
                 "sidecar_invalid",
                 "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault.",

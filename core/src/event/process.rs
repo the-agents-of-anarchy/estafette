@@ -15,7 +15,7 @@ use super::{
 };
 use crate::config::HostAtTwoRelays;
 use crate::dirs::TraceFileKind;
-use crate::errors::{CardsDoctorCommand, ErrorCode};
+use crate::errors::{DoctorCommand, ErrorCode};
 use crate::handle::Handle;
 use crate::net::placement::EndpointNotBound;
 use crate::node::{ClaimedCard, NodeError, ShutdownSignal};
@@ -217,7 +217,7 @@ impl PanicLocation {
 /// Why init failed once it held or tried the card's sidecar lock, each cause answering its own code.
 pub enum ClaimFailure {
     /// The sidecar lock task ended without a result.
-    LockTaskFailed(CardsDoctorCommand, JoinError),
+    LockTaskFailed(DoctorCommand, JoinError),
     /// The network configuration was refused.
     NetworkRefused(Handle, NodeError),
     /// The endpoint was not bound.
@@ -513,7 +513,7 @@ mod tests {
     #[tokio::test]
     async fn observability_decision_8_a_failed_lock_task_renders_the_init_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::LockTaskFailed(
-            CardsDoctorCommand(String::new()),
+            DoctorCommand::of_network(&"acme".parse().unwrap()),
             cancelled_task_failure().await,
         ))
         .into();

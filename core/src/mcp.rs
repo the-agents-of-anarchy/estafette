@@ -29,7 +29,7 @@ use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{Directories, DirectoryFilesystem, is_out_of_reach};
-use crate::errors::{CardsDoctorCommand, Envelope, ErrorCode, You};
+use crate::errors::{DoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
@@ -419,8 +419,8 @@ impl Server {
     }
 
     /// The command that checks the cards of the served network.
-    fn cards_doctor_command(&self) -> CardsDoctorCommand {
-        CardsDoctorCommand::of(&self.served.network, &self.served.directories)
+    fn cards_doctor_command(&self) -> DoctorCommand {
+        DoctorCommand::of_cards(&self.served.network, &self.served.directories)
     }
 
     /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
@@ -731,7 +731,7 @@ fn public_with_description(card: Card, description: Option<&str>) -> Result<Vec<
 }
 
 /// The error code of a sidecar that could not be claimed: `card_held` for a lock still taken, `sidecar_invalid` for anything else.
-fn claim_refusal(doctor: CardsDoctorCommand, refusal: &SidecarError) -> ErrorCode {
+fn claim_refusal(doctor: DoctorCommand, refusal: &SidecarError) -> ErrorCode {
     match refusal {
         SidecarError::CardHeld => ErrorCode::CardHeld,
         SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid { doctor },
@@ -1045,8 +1045,8 @@ impl ToolName {
                 "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
             ),
             Self::Peers => Cow::Owned(format!(
-                "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, `estafette doctor {network}` in a shell tells why.",
-                network = network.as_str()
+                "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, {} in a shell tells why.",
+                DoctorCommand::of_network(network)
             )),
             Self::Send => Cow::Borrowed(
                 "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.",
