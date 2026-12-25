@@ -3,8 +3,9 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::NonNull;
@@ -82,6 +83,10 @@ const HANGUP_SIGNAL: &str = "SIGHUP";
 const MCP_COMMAND: &str = "mcp";
 /// The name the command line parses the doctor by and its trace writes.
 const DOCTOR_COMMAND: &str = "doctor";
+
+/// Where Linux keeps the words it was given to start this process, and what ends each of them.
+const COMMAND_LINE_FILE: &str = "/proc/self/cmdline";
+const WORD_END: u8 = 0;
 
 /// How many hexadecimal digits in a row make an argument one that may hold a secret, as many as a key or a network secret is written with.
 const SECRET_HEXADECIMAL_DIGITS: usize = 64;
@@ -295,7 +300,7 @@ fn main() -> ExitCode {
 
 /// Starts the program again in this process with the same arguments, coming back only where it cannot be started again.
 fn start_again_in_place(second_start: &SecondStart, arguments: &[OsString]) {
-    let Ok(program) = std::env::current_exe() else {
+    let Some(program) = own_program_file(arguments) else {
         return;
     };
     let mut start = std::process::Command::new(program);
@@ -305,6 +310,20 @@ fn start_again_in_place(second_start: &SecondStart, arguments: &[OsString]) {
     second_start.prepare(&mut start);
     drop(start.exec());
     let_a_write_to_a_closed_pipe_fail();
+}
+
+/// The file of this program, none where the system does not tell it or was given another program to start, as when the system's loader is started by name.
+fn own_program_file(arguments: &[OsString]) -> Option<PathBuf> {
+    let started = std::env::current_exe().ok()?;
+    (!cfg!(target_os = "linux") || linux_was_given_no_other_words(arguments)).then_some(started)
+}
+
+/// Whether the words Linux was given to start this process are the program's own, a loader started by name having taken words of its own away.
+fn linux_was_given_no_other_words(arguments: &[OsString]) -> bool {
+    let own_words = arguments
+        .iter()
+        .flat_map(|word| word.as_bytes().iter().chain(&[WORD_END]));
+    std::fs::read(COMMAND_LINE_FILE).is_ok_and(|given| given.iter().eq(own_words))
 }
 
 /// Has a write to a closed pipe fail again, where a start that failed left it to end the process.

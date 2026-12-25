@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::process::CommandExt;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use estafette_trace_reader::TraceLine;
 use serde_json::json;
@@ -59,17 +59,16 @@ fn member_reaching_its_relay_directly(
     (network, amy)
 }
 
-/// A server started under another name whose standard input held an MCP client's first line before the start, once it answered that line, with the pipe that keeps its input open.
+/// A server started by the command, under another name, whose standard input held an MCP client's first line before the start, once it answered that line, with the pipe that keeps its input open.
 #[track_caller]
 fn server_that_answered_a_line_sent_before_its_start(
     network: &LocalNetwork,
+    mut command: Command,
 ) -> (OwnedProcess, io::PipeWriter) {
     let (input, mut client) = io::pipe().unwrap();
     writeln!(client, "{FIRST_LINE}").unwrap();
     let (process, answers) = network.machine().start_printing_lines(
-        network
-            .machine()
-            .command()
+        command
             .arg0(ANOTHER_NAME)
             .args(["mcp", NETWORK])
             .stdin(input)
@@ -158,7 +157,8 @@ fn session_from_what_it_is_handed_decision_16_a_second_start_keeps_the_process_i
     network.set_variable(NO_PROXY, "one.example, two.example".into());
     network.set_variable(NO_PROXY_IN_LOWER_CASE, "two.example three.example".into());
 
-    let (process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
+    let (process, _client) =
+        server_that_answered_a_line_sent_before_its_start(&network, network.machine().command());
 
     let process_id = process.child().id();
     let words = arguments_and_environment_of(process_id);
@@ -246,7 +246,38 @@ fn session_from_what_it_is_handed_decision_16_a_server_that_cannot_be_started_ag
  {
     let network = network_that_cannot_start_the_program_again("ss7");
 
-    let (_process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
+    let (_process, _client) =
+        server_that_answered_a_line_sent_before_its_start(&network, network.machine().command());
+}
+
+/// The command's program and environment, started through the system's loader by name, as one who brings a newer glibc starts it.
+#[cfg(target_os = "linux")]
+fn through_the_loader(command: &Command) -> Command {
+    const LOADER: &str = if cfg!(target_arch = "x86_64") {
+        "/lib64/ld-linux-x86-64.so.2"
+    } else {
+        "/lib/ld-linux-aarch64.so.1"
+    };
+    let mut loader = Command::new(LOADER);
+    loader.arg(command.get_program()).env_clear().envs(
+        command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    loader
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_server_started_through_the_loader_by_name_goes_on_and_answers_the_line_sent_before_its_start()
+ {
+    let network = LocalNetwork::create("ss10", &KeptFilesPolicy::from_environment());
+    network.set_variable(ALL_PROXY, socks_proxy_address());
+
+    let (_process, _client) = server_that_answered_a_line_sent_before_its_start(
+        &network,
+        through_the_loader(&network.machine().command()),
+    );
 }
 
 #[test]
@@ -284,7 +315,8 @@ fn session_from_what_it_is_handed_decision_16_a_server_whose_proxy_is_usable_and
     network.set_variable(NO_PROXY, "one.example,TWO.example".into());
     network.set_variable(NO_PROXY_IN_LOWER_CASE, "two.example,one.example".into());
 
-    let (process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
+    let (process, _client) =
+        server_that_answered_a_line_sent_before_its_start(&network, network.machine().command());
 
     let words = arguments_and_environment_of(process.child().id());
     assert_eq!(
