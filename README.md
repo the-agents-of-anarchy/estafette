@@ -36,7 +36,7 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
 
    It worked if it says `Installed estafette`. If it also prints a line for your shell's profile, such as `~/.zshrc`, add it there and open a new terminal.
 
-2. There, connect Claude Code:
+2. There, connect Claude Code. If you connected estafette by hand before, first [take out its hook and its server](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out), or both run beside the plugin:
 
    ```sh
    claude plugin marketplace add the-agents-of-anarchy/estafette
