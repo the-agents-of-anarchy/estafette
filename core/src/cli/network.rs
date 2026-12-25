@@ -297,6 +297,28 @@ pub(super) enum Failure {
     },
 }
 
+/// Writes which file of the network stands in the way, the network's own or its owner key alone, and what to do with it.
+fn write_what_stands_here(
+    formatter: &mut fmt::Formatter<'_>,
+    network: &str,
+    existing_file: &Path,
+) -> fmt::Result {
+    let config_name = format!("{network}.{NETWORK_CONFIG_EXTENSION}");
+    let owner_key_name = format!("{network}.{OWNER_KEY_EXTENSION}");
+    let directory = existing_file.parent().unwrap_or(existing_file).display();
+    if existing_file.ends_with(&owner_key_name) {
+        write!(
+            formatter,
+            "network {network} has no file here, only its owner key, which was left unchanged. Put {config_name} back beside it in `{directory}`, or move {owner_key_name} out of there and run this again. Keep the key: without it that network never gets another host"
+        )
+    } else {
+        write!(
+            formatter,
+            "network {network} is here already and was left unchanged. Use it, or end its sessions and move {config_name}, and {owner_key_name} if it is there, out of `{directory}`. Keep the owner key: without it that network never gets another host"
+        )
+    }
+}
+
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -308,13 +330,7 @@ impl fmt::Display for Failure {
                 existing_file,
                 left_behind,
             } => {
-                let networks_directory = existing_file.parent().unwrap_or(existing_file);
-                write!(
-                    formatter,
-                    "network {network} already exists here and was left unchanged. Use it as it is. To put another in its place, end its sessions and move {network}.{NETWORK_CONFIG_EXTENSION} and {network}.{OWNER_KEY_EXTENSION}, whichever are there, out of the directory `{}`. Keep the owner key: only with it can a host be added to that network",
-                    networks_directory.display(),
-                    network = network.as_str()
-                )?;
+                write_what_stands_here(formatter, network.as_str(), existing_file)?;
                 left_behind.as_ref().map_or(Ok(()), |left| {
                     write!(
                         formatter,
@@ -1213,7 +1229,7 @@ fn write_relay_replaced_line(
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "network {}: the host now has relay {}. End every running session of the network, run this command once more, and start them again, since a running session can write the old relay back; the second run prints nothing if the new relay stayed",
+        "network {}: the host now has relay {}. End the network's running sessions, run this again until it prints nothing, then start them: a running session can write the old relay back",
         network.as_str(),
         host_line.relay.as_str()
     )

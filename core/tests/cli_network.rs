@@ -1308,7 +1308,15 @@ mod network_commands {
     /// What a command that would make or join a network says when one of that name is on the machine.
     fn existing_network_refusal(machine: &Machine, network: &str) -> String {
         format!(
-            "network {network} already exists here and was left unchanged. Use it as it is. To put another in its place, end its sessions and move {network}.toml and {network}.owner.key, whichever are there, out of the directory `{}`. Keep the owner key: only with it can a host be added to that network",
+            "network {network} is here already and was left unchanged. Use it, or end its sessions and move {network}.toml, and {network}.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+            machine.networks_directory().display()
+        )
+    }
+
+    /// What a create says when only the owner key of a network of that name is on the machine.
+    fn lone_owner_key_refusal(machine: &Machine, network: &str) -> String {
+        format!(
+            "network {network} has no file here, only its owner key, which was left unchanged. Put {network}.toml back beside it in `{}`, or move {network}.owner.key out of there and run this again. Keep the key: without it that network never gets another host",
             machine.networks_directory().display()
         )
     }
@@ -1345,7 +1353,7 @@ mod network_commands {
             refusal.to_string(),
             format!(
                 "{}; {} was left behind: {TEMPORARY_REMOVAL_REFUSAL}",
-                existing_network_refusal(&machine, NETWORK),
+                lone_owner_key_refusal(&machine, NETWORK),
                 temporary.display()
             )
         );
@@ -1506,7 +1514,7 @@ mod network_commands {
     const HEARD_TS_SECONDS: u64 = 1_700_000_000;
     const HEARD_AT_MILLIS: u64 = 1_700_000_000_000;
     const ADDED_AT_SECONDS: u64 = 1_700_000_100;
-    const RELAY_MOVED_LINE: &str = "network home-lab: the host now has relay https://new-relay.example/. End every running session of the network, run this command once more, and start them again, since a running session can write the old relay back; the second run prints nothing if the new relay stayed\n";
+    const RELAY_MOVED_LINE: &str = "network home-lab: the host now has relay https://new-relay.example/. End the network's running sessions, run this again until it prints nothing, then start them: a running session can write the old relay back\n";
 
     /// The old relay as a person may write it by hand, without the closing slash.
     const OLD_RELAY_WITHOUT_ITS_SLASH: &str = "https://old-relay.example";
@@ -2113,6 +2121,10 @@ mod network_commands {
         let output = machine.run(&["network", "create", NETWORK]);
 
         assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("{}\n", lone_owner_key_refusal(&machine, NETWORK))
+        );
         assert!(!machine.config_file(NETWORK).exists());
         assert_eq!(
             fs::read_to_string(machine.owner_key_file(NETWORK)).unwrap(),
