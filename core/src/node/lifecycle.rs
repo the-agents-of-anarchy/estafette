@@ -290,9 +290,9 @@ mod tests {
         ENTRY_CREATED, FIRST_SEED, HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member,
         MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT, SECOND_HANDLE,
         SECOND_MARKER_SEED, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED,
-        Witness, bind, card, entry_held_now, host_saved_within, infrastructure_of,
-        joined_and_asked_for_presence, keys, listed_within, saved_host, settable_clock,
-        short_peer_id, start_members, start_pair, start_witnessed, status_within,
+        Witness, bind, card, client_asking_for_every_frame, entry_held_now, host_saved_within,
+        infrastructure_of, joined_and_asked_for_presence, keys, listed_within, saved_host,
+        settable_clock, short_peer_id, start_members, start_pair, start_witnessed, status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
@@ -2150,9 +2150,7 @@ mod tests {
                 panic!("the first did not list the stopping second gone: {missed}")
             });
 
-        let _attaching_client = tokio::net::UnixStream::connect(&second.inbox_path)
-            .await
-            .unwrap();
+        let _attaching_client = client_asking_for_every_frame(&second.inbox_path).await;
         let attached = Instant::now();
         next_recorded_meeting(
             &mut recorded,

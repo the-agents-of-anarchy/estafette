@@ -126,13 +126,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A connected client's count in the number of attached clients, held while it is served.
+/// The count of a client that sent its `since` line in the number of attached clients, held while it is served.
 struct Attachment {
     shared: Arc<Shared>,
 }
 
 impl Attachment {
-    /// Counts one more attached client and records the connection.
+    /// Counts one more attached client and records it.
     fn begin(shared: Arc<Shared>) -> Self {
         let clients = clients_after(&shared.clients, |clients| clients.saturating_add(1));
         (shared.record)(InboxEvent::ClientConnected { clients });
@@ -147,12 +147,12 @@ impl Drop for Attachment {
     }
 }
 
-/// Whether a count of connected clients is attached: at least one client (spec 3.11).
+/// Whether a count of attached clients is any: at least one client (spec 3.11).
 const fn is_any_client(clients: usize) -> bool {
     clients > 0
 }
 
-/// Changes the count of connected clients and returns the count it left.
+/// Changes the count of attached clients and returns the count it left.
 fn clients_after(clients: &watch::Sender<usize>, change: impl FnOnce(usize) -> usize) -> usize {
     let mut changed = 0;
     clients.send_modify(|clients| {
@@ -162,7 +162,7 @@ fn clients_after(clients: &watch::Sender<usize>, change: impl FnOnce(usize) -> u
     changed
 }
 
-/// Whether at least one client is connected, and the moments that changes.
+/// Whether at least one client is attached, and the moments that changes.
 pub struct Attached {
     clients: watch::Receiver<usize>,
     observed: bool,
@@ -175,13 +175,13 @@ impl Attached {
         Self { clients, observed }
     }
 
-    /// Whether at least one client is connected now.
+    /// Whether at least one client is attached now.
     #[must_use]
     pub fn is_attached(&self) -> bool {
         is_any_client(*self.clients.borrow())
     }
 
-    /// Waits for the first connect or the last disconnect and returns the new state.
+    /// Waits for the first client to attach or the last to disconnect and returns the new state.
     ///
     /// # Errors
     ///
@@ -270,7 +270,7 @@ impl InboxSocket {
         attached
     }
 
-    /// Whether at least one client is connected, updated on the first connect and the last disconnect.
+    /// Whether at least one client is attached, updated when the first has sent its `since` line and when the last disconnects.
     #[must_use]
     pub fn attached(&self) -> Attached {
         Attached::watching(self.shared.clients.subscribe())
@@ -382,8 +382,7 @@ async fn accept_clients(acceptor: impl ClientAcceptor, shared: Arc<Shared>, cloc
         tokio::select! {
             accepted = acceptor.accept_client() => match accepted {
                 Ok(stream) => {
-                    let attachment = Attachment::begin(Arc::clone(&shared));
-                    clients.spawn(serve_client(stream, Arc::clone(&shared), attachment));
+                    clients.spawn(serve_client(stream, Arc::clone(&shared)));
                 }
                 Err(failure) => {
                     (shared.record)(InboxEvent::AcceptFailed(failure));
@@ -395,14 +394,15 @@ async fn accept_clients(acceptor: impl ClientAcceptor, shared: Arc<Shared>, cloc
     }
 }
 
-/// Sends a client the buffered frames after its seq and every frame published later, until it disconnects.
-async fn serve_client(stream: UnixStream, shared: Arc<Shared>, _attachment: Attachment) {
+/// Counts a client as attached once its `since` line is read, and sends it the buffered frames after its seq and every frame published later, until it disconnects.
+async fn serve_client(stream: UnixStream, shared: Arc<Shared>) {
     let mut newest_seq = shared.newest_seq.subscribe();
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let Some(mut last_sent) = read_since(&mut reader).await else {
         return;
     };
+    let _attachment = Attachment::begin(Arc::clone(&shared));
     loop {
         let frames = locked(&shared.buffer).frames_since(last_sent);
         for frame in &frames {
@@ -693,34 +693,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_11_a_client_that_disconnects_before_any_request_detaches() {
+    async fn spec_3_11_a_client_that_disconnects_before_any_request_never_attaches() {
         let directories = scratch_directories("early-eof");
-        let socket = started(&directories);
-        let mut attached = socket.attached();
-        let stream = UnixStream::connect(directories.inbox_socket_file(OWN_PROCESS_ID))
+        let (sink, mut recorded) = recording_events();
+        let _socket = InboxSocket::start(
+            &directories,
+            OWN_PROCESS_ID,
+            &RunningProcesses(vec![OWN_PROCESS_ID]),
+            Arc::new(RuntimeClock),
+            sink,
+        )
+        .unwrap();
+        let path = directories.inbox_socket_file(OWN_PROCESS_ID);
+
+        drop(UnixStream::connect(&path).await.unwrap());
+        let _first = connect_with_since(&path, 0).await;
+        let first_connected = next_recorded_of_any_name(&mut recorded)
             .await
-            .unwrap();
-        assert!(
-            answered_within(
-                READ_DEADLINE,
-                "attachment of the early client",
-                attached.changed()
-            )
+            .or_fail_the_test();
+        let _second = connect_with_since(&path, 0).await;
+        let second_connected = next_recorded_of_any_name(&mut recorded)
             .await
-            .or_fail_the_test()
-            .unwrap()
+            .or_fail_the_test();
+
+        assert_eq!(
+            [first_connected, second_connected],
+            [
+                ("inbox.client_connected", vec![("clients", Value::from(1))]),
+                ("inbox.client_connected", vec![("clients", Value::from(2))]),
+            ]
         );
-        drop(stream);
-        assert!(
-            !answered_within(
-                READ_DEADLINE,
-                "detachment of the early client",
-                attached.changed()
-            )
+    }
+
+    #[tokio::test]
+    async fn session_handed_decision_18_a_client_counts_from_its_since_line_and_a_look_never() {
+        let directories = scratch_directories("look");
+        let (sink, mut recorded) = recording_events();
+        let socket = InboxSocket::start(
+            &directories,
+            OWN_PROCESS_ID,
+            &RunningProcesses(vec![OWN_PROCESS_ID]),
+            Arc::new(RuntimeClock),
+            sink,
+        )
+        .unwrap();
+        let path = directories.inbox_socket_file(OWN_PROCESS_ID);
+
+        let _look_held_open = UnixStream::connect(&path).await.unwrap();
+        let client = connect_with_since(&path, 0).await;
+        let connected = next_recorded_of_any_name(&mut recorded)
             .await
-            .or_fail_the_test()
-            .unwrap()
+            .or_fail_the_test();
+        let attached_with_the_client = socket.attached().is_attached();
+        drop(client);
+        let gone = next_recorded_of_any_name(&mut recorded)
+            .await
+            .or_fail_the_test();
+
+        assert_eq!(
+            [connected, gone],
+            [
+                ("inbox.client_connected", vec![("clients", Value::from(1))]),
+                ("inbox.client_gone", vec![("clients", Value::from(0))]),
+            ]
         );
+        assert!(attached_with_the_client);
+        assert!(!socket.attached().is_attached());
     }
 
     #[tokio::test]
