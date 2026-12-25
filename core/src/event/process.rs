@@ -52,14 +52,6 @@ impl From<ExitStatus> for u8 {
     }
 }
 
-/// The command that starts a host of the network again from the files it wrote when it ran.
-#[must_use]
-pub fn start_from_the_hosts_files(network: &str) -> String {
-    format!(
-        "`estafette run-infrastructure {network} <bind IP> <domain>`, with `--behind-proxy <port>` if it had that"
-    )
-}
-
 /// What the help says of keeping a setup line and of what a lost one costs.
 pub const HOW_A_LOST_SETUP_LINE_IS_REPLACED: &str = "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
 
@@ -117,6 +109,7 @@ pub enum ProcessEvent {
         relay: RelayUrl,
         variable: Variable,
         command: &'static str,
+        guide: &'static str,
         is_named_in_a_file_here: bool,
     },
     /// The disk could not take the file of the network an invitation names, so the process alone holds what the file lacks.
@@ -379,21 +372,17 @@ impl AreaEvent for ProcessEvent {
                 relay,
                 variable,
                 command,
+                guide,
                 is_named_in_a_file_here,
             } => {
                 let network = network.as_str();
-                let loss_and_invitation = if *is_named_in_a_file_here {
-                    format!(
-                        "A lost line cannot be made again, and without those files the host needs another domain. If this is the network's first host, start every running session of the network again once it serves, since a running one does not see it. For sessions elsewhere, `estafette network show-invitation {network}` prints an invitation that names it."
-                    )
+                let unrecorded = if *is_named_in_a_file_here {
+                    ""
                 } else {
-                    format!(
-                        "Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. For sessions elsewhere, `estafette network show-invitation {network}` prints an invitation that names it where the network's file names this host."
-                    )
+                    "Nothing here records this host, and a second line for its domain would make a second host that takes the first one's members. "
                 };
                 Some(format!(
-                    "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Once the host has run, it also starts from its own files there: {}. {loss_and_invitation}",
-                    start_from_the_hosts_files(network)
+                    "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. {unrecorded}What is left to do once it serves: {guide}#add-a-second-machine"
                 ))
             }
             Self::ProxyPassedOver { variable } => Some(format!(

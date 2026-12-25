@@ -199,7 +199,7 @@ mod network_commands {
         assert!(!machine.root.join("data/estafette/infra").exists());
     }
 
-    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Once the host has run, it also starts from its own files there: `estafette run-infrastructure home-lab <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. A lost line cannot be made again, and without those files the host needs another domain. If this is the network's first host, start every running session of the network again once it serves, since a running one does not see it. For sessions elsewhere, `estafette network show-invitation home-lab` prints an invitation that names it.\n";
+    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. What is left to do once it serves: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine\n";
 
     #[test]
     fn host_from_one_line_decision_3_prepare_host_says_on_standard_error_what_the_line_is_and_where_it_goes()
@@ -252,7 +252,7 @@ mod network_commands {
         assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "network home-lab already names a host with the relay https://relay.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. With neither line nor files, prepare a host of another domain\n"
+            "network home-lab already names a host with the relay https://relay.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> relay.example`, with `--behind-proxy <port>` if it had that. With neither line nor files, prepare a host of another domain\n"
         );
         assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
     }
@@ -610,7 +610,7 @@ mod network_commands {
         let standard_error = String::from_utf8(prepared.stderr).unwrap();
         assert_eq!(
             standard_error,
-            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Once the host has run, it also starts from its own files there: `estafette run-infrastructure home-lab <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. For sessions elsewhere, `estafette network show-invitation home-lab` prints an invitation that names it where the network's file names this host.\n"
+            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Nothing here records this host, and a second line for its domain would make a second host that takes the first one's members. What is left to do once it serves: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine\n"
         );
         owner.require_no_secret_in(&standard_error, &[]);
         let bytes = HEXLOWER
@@ -971,7 +971,7 @@ mod network_commands {
 
         require_refused(
             &refused,
-            "network home-lab already names a host with the relay https://other.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. With neither line nor files, prepare a host of another domain",
+            "network home-lab already names a host with the relay https://other.example/, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: `estafette run-infrastructure home-lab <bind IP> other.example`, with `--behind-proxy <port>` if it had that. With neither line nor files, prepare a host of another domain",
         );
     }
 
@@ -1963,7 +1963,7 @@ mod network_commands {
         let message = String::from_utf8(output.stderr).unwrap();
         assert_eq!(
             message,
-            "network home-lab names no host here, so it has no invitation. If its host runs already, add it with `estafette network add-host home-lab 'estafette-host-1:...'`, the line that host printed at its start. Else set one up: it begins with `estafette network prepare-host home-lab '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows\n"
+            "network home-lab names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette network add-host home-lab 'estafette-host-1:...'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with `estafette network join '<invitation>'`. Else set one up: it begins with `estafette network prepare-host home-lab '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows\n"
         );
     }
 
