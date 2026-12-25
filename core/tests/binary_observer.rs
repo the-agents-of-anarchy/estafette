@@ -543,6 +543,30 @@ fn binary_doctor_interrupted_by_sigint_ends_at_once_by_that_signal_of_spec_3_13(
     );
 }
 
+#[test]
+fn binary_doctor_whose_report_cannot_be_written_says_so_and_ends_as_a_failure_of_spec_3_13() {
+    let scratch = ScratchRemovedOnDrop {
+        path: short_scratch_root("doctor_unwritten").unwrap(),
+    };
+    let created = create_network(&scratch.path).unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let (closed_reader, standard_output) = io::pipe().unwrap();
+    drop(closed_reader);
+
+    let doctor = binary(&scratch.path)
+        .args(["doctor", NETWORK, NO_DEBUG])
+        .stdin(Stdio::null())
+        .stdout(standard_output)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let unwritten = wait_with_output_within(doctor, COMMAND_ENDS_WITHIN).unwrap();
+
+    assert_eq!(unwritten.status.code(), Some(FAILURE_CODE), "{unwritten:?}");
+    let said = String::from_utf8(unwritten.stderr).unwrap();
+    assert_eq!(said, "cannot write the result: Broken pipe (os error 32)\n");
+}
+
 /// The event the server records for each client its inbox socket accepts (spec/observability.md decision 9).
 const CLIENT_CONNECTED_EVENT: &str = "inbox.client_connected";
 /// The event the server records when a card is claimed (spec/observability.md decision 9).
