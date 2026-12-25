@@ -257,9 +257,9 @@ impl Rebinding {
 }
 
 impl PresenceLoop {
-    /// Whether this member may rebind: it knows a host and is not stopping, since silence in a network without a host means that nobody else is there (`spec/network-on-one-machine.md` decision 5).
+    /// Whether this member may rebind: it is not stopping, knows a host and does not meet the others by the registry, since silence in a network without a host means that nobody else is there, whatever host the member learns while it runs (`spec/network-on-one-machine.md` decision 5).
     pub(super) fn may_rebind(&self) -> bool {
-        !self.state.is_stopping() && !self.known_hosts.is_empty()
+        !self.state.is_stopping() && self.registry_meeting.is_none() && !self.known_hosts.is_empty()
     }
 
     /// When this member next rebinds or looks at whether it may, and why: while another member is a gossip neighbor a rebind held back waits for its next look, and a look under way for its end; none for a member that may not rebind.
@@ -326,14 +326,13 @@ impl PresenceLoop {
         }
     }
 
-    /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, forgets the neighbors of the topic that ends, so a member that meets the others by the registry dials at once, and closes the endpoint.
+    /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, forgets the neighbors of the topic that ends, and closes the endpoint.
     async fn close_for_rebind(&mut self, cause: RebindCause) {
         (self.report)(TransportEvent::Rebinding(cause).into());
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.now());
         self.neighbors = GossipNeighbors::default();
-        self.bring_the_registry_round_forward();
         self.close_endpoint().await;
     }
 
