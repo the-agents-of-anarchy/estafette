@@ -25,10 +25,9 @@ pub use environment::{
     CARDS_DIRECTORY_VARIABLE, CLAUDE_CONFIG_DIRECTORY_VARIABLE, CONFIG_HOME_VARIABLE,
     DATA_HOME_VARIABLE, EXEMPT_HOSTS_VARIABLES, HOME_VARIABLE, HOST_SETUP_VARIABLE,
     INVITATION_VARIABLE, MESSAGING_SOCKET_VARIABLE, MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine,
-    OWNER_KEY_VARIABLE, RUNTIME_DIRECTORY_VARIABLE, SECRET_HEXADECIMAL_DIGITS,
-    TEMPORARY_DIRECTORY_VARIABLE, VARIABLES, VariableContent, WEB_PROXY_VARIABLES,
-    holds_hexadecimal_digits_in_a_row, process_variable, require_no_misplaced_secret_line,
-    require_path_without_a_secret,
+    OWNER_KEY_VARIABLE, RUNTIME_DIRECTORY_VARIABLE, TEMPORARY_DIRECTORY_VARIABLE, VARIABLES,
+    VariableContent, WEB_PROXY_VARIABLES, process_variable, require_no_misplaced_secret_line,
+    require_path_without_a_secret_line,
 };
 pub use files::{PRODUCT_NAME, Program, run_name_pattern};
 pub use run::{BridgeRun, EstafetteRun};

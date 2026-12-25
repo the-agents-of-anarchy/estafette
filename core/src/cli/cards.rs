@@ -10,7 +10,7 @@ use std::sync::Arc;
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Subcommand};
 use estafette_private_entry::OWNER_ONLY_FILE_MODE;
-use estafette_trace::require_path_without_a_secret;
+use estafette_trace::require_path_without_a_secret_line;
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
@@ -58,7 +58,8 @@ fn list_cards_long_about() -> String {
 /// Reads the cards directory of the command line, refusing a line with a secret in it.
 fn cards_directory_parser() -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(|path| {
-        require_path_without_a_secret(CARDS_DIRECTORY_FLAG, &path.to_string_lossy()).map(|()| path)
+        require_path_without_a_secret_line(CARDS_DIRECTORY_FLAG, &path.to_string_lossy())
+            .map(|()| path)
     })
 }
 

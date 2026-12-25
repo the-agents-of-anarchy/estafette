@@ -11,8 +11,8 @@ use super::handed::{
     owner_line_of,
 };
 use super::host_setup::{
-    KeptHost, add_prepared_host, parse_new_host_domain, prepare_host_long_about,
-    record_prepared_host, write_setup_line,
+    KeptHost, StandsBesideSetupLine, add_prepared_host, parse_new_host_domain,
+    prepare_host_long_about, record_prepared_host, write_setup_line,
 };
 use super::infra::RelayDomain;
 use crate::cli::cards::CardRegistryReader;
@@ -240,9 +240,7 @@ pub(super) enum Failure {
         relay: RelayUrl,
     },
     StandingNetworkFileUnreadable(ConfigError),
-    DiffersFromSetupLine {
-        path: PathBuf,
-    },
+    BesideSetupLine(StandsBesideSetupLine),
     SetupLineNotWritten {
         source: io::Error,
         kept: Option<KeptHost>,
@@ -316,11 +314,7 @@ impl fmt::Display for Failure {
                 formatter,
                 "the network's file cannot be read, so nothing was written: {source}"
             ),
-            Self::DiffersFromSetupLine { path } => write!(
-                formatter,
-                "{} holds another value than the setup line, so this machine was set up from another line: give it that line again, or a data and configuration directory that holds no host; nothing was written",
-                path.display()
-            ),
+            Self::BesideSetupLine(standing) => write!(formatter, "{standing}"),
             Self::SetupLineNotWritten { source, kept } => {
                 write_setup_line_not_written(formatter, source, kept.as_ref())
             }
@@ -410,6 +404,18 @@ impl fmt::Display for NetworkCommandError {
 }
 
 impl std::error::Error for NetworkCommandError {}
+
+impl NetworkCommandError {
+    /// How a process ends that this stops: as every command ends that refuses the same handed value, else as a failure.
+    #[must_use]
+    pub const fn exit_status(&self) -> ExitStatus {
+        if let Failure::Handed(refusal) = &self.0 {
+            refusal.exit_status()
+        } else {
+            ExitStatus::Failure
+        }
+    }
+}
 
 impl From<ConfigError> for Failure {
     fn from(source: ConfigError) -> Self {
@@ -572,16 +578,9 @@ impl NetworkToServeError {
     #[must_use]
     pub const fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::NameNeeded { .. }
-            | Self::NoneStands
-            | Self::Invitation(
-                InvitationRefused::Unreadable(_)
-                | InvitationRefused::Unusable(_)
-                | InvitationRefused::OfAnotherName { .. },
-            ) => ExitStatus::UsageError,
-            Self::Invitation(InvitationRefused::AnotherNetworkStands { .. }) | Self::Failed(_) => {
-                ExitStatus::Failure
-            }
+            Self::NameNeeded { .. } | Self::NoneStands => ExitStatus::UsageError,
+            Self::Invitation(refusal) => refusal.exit_status(),
+            Self::Failed(source) => source.exit_status(),
         }
     }
 }

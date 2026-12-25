@@ -25,21 +25,21 @@ pub const EXEMPT_HOSTS_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 /// The variables that name the system's certificate authorities, read by the library that loads them.
 const CERTIFICATE_AUTHORITIES_VARIABLES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
 
-/// What stands before the kind of every line that estafette hands from one machine to another.
-const LINE_PREFIX: &str = "estafette-";
-/// What stands between a line's kind and its version.
-const KIND_END: char = '-';
+/// What stands before the version of each line that hands a secret over: an invitation, an owner key line and a setup line.
+const SECRET_LINE_KINDS: [&str; 3] = [
+    "estafette-invite-",
+    "estafette-owner-",
+    "estafette-host-setup-",
+];
 /// What stands between a line's version and its digits.
 const VERSION_END: char = ':';
-/// How many hexadecimal digits a key or a network secret is written with.
-pub const SECRET_HEXADECIMAL_DIGITS: usize = 64;
 
 /// What an environment variable holds when nothing is amiss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VariableContent {
     /// Something a path is built from, which messages name.
     Path,
-    /// The token of the harness's session, itself a secret that may be written in hexadecimal digits.
+    /// The token of the harness's session.
     SessionToken,
     /// A line with a secret in it, handed over on purpose.
     SecretLine,
@@ -100,18 +100,16 @@ impl fmt::Display for MisplacedSecretLine {
 
 impl std::error::Error for MisplacedSecretLine {}
 
-/// Refuses a path that holds a line with a secret in it, or as many hexadecimal digits in a row as a secret has.
+/// Refuses a path that holds the start of a line with a secret in it.
 ///
 /// # Errors
 ///
 /// Returns the place the path was given at.
-pub fn require_path_without_a_secret(
+pub fn require_path_without_a_secret_line(
     place: &'static str,
     path: &str,
 ) -> Result<(), MisplacedSecretLine> {
-    if holds_a_secret_line(path)
-        || holds_hexadecimal_digits_in_a_row(path, SECRET_HEXADECIMAL_DIGITS)
-    {
+    if holds_a_secret_line(path) {
         return Err(MisplacedSecretLine {
             place,
             belongs: "a path",
@@ -134,7 +132,7 @@ pub fn require_no_misplaced_secret_line(
         };
         let value = value.to_string_lossy();
         match content {
-            VariableContent::Path => require_path_without_a_secret(place, &value),
+            VariableContent::Path => require_path_without_a_secret_line(place, &value),
             VariableContent::SessionToken if holds_a_secret_line(&value) => {
                 Err(MisplacedSecretLine {
                     place,
@@ -148,36 +146,20 @@ pub fn require_no_misplaced_secret_line(
     })
 }
 
-/// Whether the text holds at least so many hexadecimal digits in a row.
-#[must_use]
-pub fn holds_hexadecimal_digits_in_a_row(text: &str, digits: usize) -> bool {
-    text.split(|character: char| !character.is_ascii_hexdigit())
-        .any(|row| row.len() >= digits)
-}
-
-/// Whether the text holds the start of a line that estafette hands over, of any kind and version and in any case.
+/// Whether the text holds the start of a line that hands a secret over, of any version and in any case.
 fn holds_a_secret_line(text: &str) -> bool {
-    text.to_ascii_lowercase()
-        .split(LINE_PREFIX)
-        .skip(1)
-        .filter_map(|after_prefix| after_prefix.split_once(VERSION_END))
-        .any(|(kind_and_version, digits)| {
-            names_a_version(kind_and_version)
-                && digits
-                    .trim_start()
-                    .starts_with(|character: char| character.is_ascii_hexdigit())
-        })
-}
-
-/// Whether the text is a line's kind and version, as `invite-1` is.
-fn names_a_version(text: &str) -> bool {
-    text.rsplit_once(KIND_END).is_some_and(|(kind, version)| {
-        !kind.is_empty()
-            && kind
-                .chars()
-                .all(|character| character.is_ascii_alphabetic() || character == KIND_END)
-            && !version.is_empty()
-            && version.bytes().all(|byte| byte.is_ascii_digit())
+    let text = text.to_ascii_lowercase();
+    SECRET_LINE_KINDS.into_iter().any(|kind| {
+        text.split(kind)
+            .skip(1)
+            .filter_map(|after_kind| after_kind.split_once(VERSION_END))
+            .any(|(version, digits)| {
+                !version.is_empty()
+                    && version.bytes().all(|byte| byte.is_ascii_digit())
+                    && digits
+                        .trim_start()
+                        .starts_with(|character: char| character.is_ascii_hexdigit())
+            })
     })
 }
 

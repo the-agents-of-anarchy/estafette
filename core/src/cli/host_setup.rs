@@ -421,6 +421,62 @@ pub fn write_host_files(
         .map_err(NetworkCommandError)
 }
 
+/// What stands on this machine under the setup line's network name and is another than the line's.
+#[derive(Debug)]
+pub(super) enum StandsBesideSetupLine {
+    AnotherNetwork {
+        network: Handle,
+        config_file: PathBuf,
+    },
+    AnotherHost {
+        network: Handle,
+        differing: HostFile,
+        path: PathBuf,
+    },
+}
+
+impl fmt::Display for StandsBesideSetupLine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AnotherNetwork {
+                network,
+                config_file,
+            } => write!(
+                formatter,
+                "network {} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Run this host with a data and a configuration directory of its own, or hand it a line that was made for the network that stands",
+                network.as_str(),
+                config_file.display()
+            ),
+            Self::AnotherHost {
+                network,
+                differing,
+                path,
+            } => write!(
+                formatter,
+                "a host of network {} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or run this one with a data and a configuration directory of its own",
+                network.as_str(),
+                path.display()
+            ),
+        }
+    }
+}
+
+/// A file of a standing host that a setup line is compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostFile {
+    Key,
+    Certificate,
+}
+
+impl fmt::Display for HostFile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Key => "host key",
+            Self::Certificate => "certificate",
+        })
+    }
+}
+
 /// The host files that do not stand yet with what each is to hold, refusing a standing one that holds another secret, owner, key or certificate than the line.
 fn missing_host_files(
     prepared: &PreparedHost,
@@ -432,7 +488,11 @@ fn missing_host_files(
     let config = prepared.config.validated_text(&config_file)?;
     let key = render_secret_key(&prepared.key);
     let certificate = format!("{}\n", render_host_certificate(&prepared.certificate));
-    let config_stands = is_standing(filesystem, &config_file, |text| {
+    let another_network = StandsBesideSetupLine::AnotherNetwork {
+        network: network.clone(),
+        config_file: config_file.clone(),
+    };
+    let config_stands = is_standing(filesystem, &config_file, another_network, |text| {
         NetworkConfig::from_read(&config_file, Ok(text.to_owned()))
             .map(|standing| {
                 standing.secret == prepared.config.secret && standing.owner == prepared.config.owner
@@ -440,14 +500,22 @@ fn missing_host_files(
             .map_err(Failure::StandingNetworkFileUnreadable)
     })?;
     let key_file = directories.infrastructure_key_file(network);
-    let key_stands = is_standing(filesystem, &key_file, |text| {
+    let another_host = |differing, path: &Path| StandsBesideSetupLine::AnotherHost {
+        network: network.clone(),
+        differing,
+        path: path.to_owned(),
+    };
+    let another_key = another_host(HostFile::Key, &key_file);
+    let key_stands = is_standing(filesystem, &key_file, another_key, |text| {
         Ok(parse_secret_key(text)
             .is_ok_and(|standing| standing.to_bytes() == prepared.key.to_bytes()))
     })?;
     let certificate_file = directories.infrastructure_certificate_file(network);
-    let certificate_stands = is_standing(filesystem, &certificate_file, |text| {
-        Ok(parse_host_certificate(text) == Some(prepared.certificate))
-    })?;
+    let another_certificate = another_host(HostFile::Certificate, &certificate_file);
+    let certificate_stands =
+        is_standing(filesystem, &certificate_file, another_certificate, |text| {
+            Ok(parse_host_certificate(text) == Some(prepared.certificate))
+        })?;
     Ok([
         (config_stands, config_file, config),
         (key_stands, key_file, key),
@@ -459,10 +527,11 @@ fn missing_host_files(
     .collect())
 }
 
-/// Whether a file stands at the path, refusing one that does not hold the line's value.
+/// Whether a file stands at the path, refusing one that does not hold the line's value as told.
 fn is_standing(
     filesystem: &impl NetworkFilesystem,
     path: &Path,
+    another_stands: StandsBesideSetupLine,
     holds_the_lines_value: impl FnOnce(&str) -> Result<bool, Failure>,
 ) -> Result<bool, Failure> {
     match filesystem.read_text(path) {
@@ -470,9 +539,7 @@ fn is_standing(
             if holds_the_lines_value(&text)? {
                 Ok(true)
             } else {
-                Err(Failure::DiffersFromSetupLine {
-                    path: path.to_owned(),
-                })
+                Err(Failure::BesideSetupLine(another_stands))
             }
         }
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),

@@ -542,6 +542,11 @@ mod network_commands {
         }
     }
 
+    /// The status of a command that failed.
+    const FAILURE: i32 = 1;
+    /// The status of a command that was told something it cannot take.
+    const USAGE_ERROR: i32 = 2;
+
     fn prepared_on(machine: &Machine, variables: &[(&str, &str)], domain: &str) -> Output {
         machine
             .command(&["network", "prepare-host", NETWORK, domain])
@@ -551,7 +556,11 @@ mod network_commands {
     }
 
     fn require_refused(output: &Output, message: &str) {
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        require_refused_with(FAILURE, output, message);
+    }
+
+    fn require_refused_with(status: i32, output: &Output, message: &str) {
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
@@ -748,28 +757,36 @@ mod network_commands {
             owner.machine.owner_key_file(NETWORK).display()
         );
         let cases = [
-            (OWNER_KEY_VARIABLE, stranger.key_line, &differing_owner_key),
+            (
+                OWNER_KEY_VARIABLE,
+                stranger.key_line,
+                FAILURE,
+                &differing_owner_key,
+            ),
             (
                 INVITATION_VARIABLE,
                 render_invitation(&of_another_name).unwrap(),
+                USAGE_ERROR,
                 &differing_name,
             ),
             (
                 INVITATION_VARIABLE,
                 render_invitation(&of_another_secret).unwrap(),
+                FAILURE,
                 &differing_invitation,
             ),
             (
                 INVITATION_VARIABLE,
                 render_invitation(&of_another_owner).unwrap(),
+                FAILURE,
                 &differing_invitation,
             ),
         ];
 
-        for (variable, value, message) in cases {
+        for (variable, value, status, message) in cases {
             let refused = prepared_on(&owner.machine, &[(variable, &value)], HANDED_DOMAIN);
 
-            require_refused(&refused, message);
+            require_refused_with(status, &refused, message);
             assert_eq!(fs::read(&config_file).unwrap(), before);
         }
     }
@@ -791,28 +808,46 @@ mod network_commands {
         cut_invitation_text.pop();
         let upper_invitation = owner.invitation.to_uppercase();
         let cases = [
-            (OWNER_KEY_VARIABLE, digits, no_owner_key),
-            (OWNER_KEY_VARIABLE, cut_owner_line, no_owner_key),
-            (OWNER_KEY_VARIABLE, upper_digits.as_str(), no_owner_key),
+            (OWNER_KEY_VARIABLE, digits, USAGE_ERROR, no_owner_key),
+            (
+                OWNER_KEY_VARIABLE,
+                cut_owner_line,
+                USAGE_ERROR,
+                no_owner_key,
+            ),
+            (
+                OWNER_KEY_VARIABLE,
+                upper_digits.as_str(),
+                USAGE_ERROR,
+                no_owner_key,
+            ),
             (
                 OWNER_KEY_VARIABLE,
                 stranger.key_line.as_str(),
+                FAILURE,
                 foreign_owner_key,
             ),
-            (INVITATION_VARIABLE, owner.key_line.as_str(), no_invitation),
+            (
+                INVITATION_VARIABLE,
+                owner.key_line.as_str(),
+                USAGE_ERROR,
+                no_invitation,
+            ),
             (
                 INVITATION_VARIABLE,
                 cut_invitation_text.as_str(),
+                USAGE_ERROR,
                 cut_invitation,
             ),
             (
                 INVITATION_VARIABLE,
                 upper_invitation.as_str(),
+                USAGE_ERROR,
                 no_invitation,
             ),
         ];
 
-        for (variable, value, message) in cases {
+        for (variable, value, status, message) in cases {
             let mut variables = owner.handed_variables();
             for handed in &mut variables {
                 if handed.0 == variable {
@@ -822,7 +857,7 @@ mod network_commands {
 
             let refused = prepared_on(&elsewhere, &variables, HANDED_DOMAIN);
 
-            require_refused(&refused, message);
+            require_refused_with(status, &refused, message);
             owner.require_no_secret_in(
                 &String::from_utf8(refused.stderr).unwrap(),
                 &[stranger.key_line.strip_prefix(OWNER_LINE_PREFIX).unwrap()],
@@ -871,7 +906,7 @@ mod network_commands {
                 HANDED_DOMAIN,
             );
 
-            require_refused(&refused, message);
+            require_refused_with(USAGE_ERROR, &refused, message);
             assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
         }
     }
@@ -893,7 +928,8 @@ mod network_commands {
             HANDED_DOMAIN,
         );
 
-        require_refused(
+        require_refused_with(
+            USAGE_ERROR,
             &refused,
             "network home-lab is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable",
         );
