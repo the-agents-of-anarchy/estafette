@@ -27,7 +27,7 @@ mod network_commands {
     use estafette::cli::cards::CardRegistryReader;
     use estafette::cli::handed::{HandedValues, NetworkSources};
     use estafette::cli::network::{
-        NetworkAsked, NetworkCommand, NetworkFilesystem, network_to_serve, run,
+        NetworkAsked, NetworkCommand, NetworkFilesystem, WhereNoneStands, network_to_serve, run,
     };
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
@@ -2163,6 +2163,7 @@ mod network_commands {
     const fn told_nothing() -> NetworkAsked {
         NetworkAsked {
             command: "mcp",
+            where_none_stands: WhereNoneStands::MakeOne,
             named: None,
             handed: None,
         }

@@ -26,7 +26,7 @@ use estafette::cli::infra::{
 };
 use estafette::cli::network::{
     self, HandedInvitation, NetworkAsked, NetworkCommand, NetworkCommandError, NetworkToServe,
-    NetworkToServeError, SettledNetwork,
+    NetworkToServeError, SettledNetwork, WhereNoneStands,
 };
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
@@ -143,7 +143,7 @@ enum Command {
     /// Serve the seven MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
     #[command(name = MCP_COMMAND)]
     Mcp {
-        #[arg(help = network::network_to_serve_help())]
+        #[arg(help = network::network_to_serve_help(WhereNoneStands::MakeOne))]
         network: Option<Handle>,
         #[command(flatten)]
         cards_directory: CardsDirectoryArg,
@@ -470,6 +470,7 @@ fn run_command(
             |directories, process| {
                 let asked = NetworkAsked {
                     command: MCP_COMMAND,
+                    where_none_stands: WhereNoneStands::MakeOne,
                     named: network,
                     handed: HandedInvitation::in_environment(&environment),
                 };
@@ -486,6 +487,7 @@ fn run_command(
             |directories, process| {
                 let asked = NetworkAsked {
                     command: DOCTOR_COMMAND,
+                    where_none_stands: WhereNoneStands::End,
                     named: arguments.network,
                     handed: HandedInvitation::in_environment(&environment),
                 };

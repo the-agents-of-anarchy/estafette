@@ -733,14 +733,19 @@ fn of_none_leaves_the_doctor_and_show_peers_the_network_a_session_would_serve_de
 }
 
 #[test]
-fn of_none_has_the_doctor_and_show_peers_make_the_network_a_first_session_makes_decision_7() {
+fn of_none_has_the_doctor_and_show_peers_end_where_no_network_stands_and_make_none_decision_7() {
     for command in ["doctor", "show-peers"] {
         let home = Home::empty(&format!("first-{command}"));
 
-        let served = home.run(&[command, NO_DEBUG]);
+        let ended = home.run(&[command, NO_DEBUG]);
 
-        assert_eq!(told_by(&served), LOCAL_CREATED);
-        assert_eq!(home.network_file_names(), ["local.owner.key", "local.toml"]);
+        assert_eq!(ended.status.code(), Some(USAGE_ERROR_CODE), "{ended:?}");
+        assert!(ended.stdout.is_empty(), "{ended:?}");
+        assert_eq!(
+            told_by(&ended),
+            "no network stands here: `estafette network create local` makes one, and `estafette network join '<invitation>'` joins one\n"
+        );
+        assert!(!home.networks_directory().exists());
     }
 }
 
@@ -757,6 +762,11 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
             .collect();
         assert!(
             words.join(" ").contains("where ESTAFETTE_INVITATION holds an invitation, the network it invites to and no other, joined here first"),
+            "{command}"
+        );
+        assert_eq!(
+            words.join(" ").contains("else a new network `local`"),
+            command == "mcp",
             "{command}"
         );
     }

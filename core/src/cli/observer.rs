@@ -22,7 +22,7 @@ use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
 use crate::cli::network::{
     HandedInvitation, NetworkAsked, NetworkFilesystem, NetworkToServe, NetworkToServeError,
-    network_to_serve, network_to_serve_help,
+    WhereNoneStands, network_to_serve, network_to_serve_help,
 };
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
 use crate::config::ConfigError;
@@ -89,7 +89,7 @@ pub enum ObserverCommand {
     /// Join the network without a card, wait out the observer wait, and print each peer as handle, status, attached and public, refusing a network without a configuration file
     #[command(name = SHOW_PEERS_COMMAND)]
     ShowPeers {
-        #[arg(help = network_to_serve_help())]
+        #[arg(help = network_to_serve_help(WhereNoneStands::End))]
         network: Option<Handle>,
         #[command(flatten)]
         debug: DebugArgs,
@@ -310,6 +310,7 @@ async fn run_command(
             let served = network_to_serve(
                 NetworkAsked {
                     command: SHOW_PEERS_COMMAND,
+                    where_none_stands: WhereNoneStands::End,
                     named: network.clone(),
                     handed,
                 },

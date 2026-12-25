@@ -13,7 +13,7 @@ use iroh::{PublicKey, RelayUrl};
 use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_in, card_name_of};
 use crate::cli::lines::{HOST_LINE_PLACEHOLDER, tab_separated_line};
-use crate::cli::network::{NetworkToServe, network_to_serve_help};
+use crate::cli::network::{NetworkToServe, WhereNoneStands, network_to_serve_help};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::cli::relay_check::{RelayAnswer, RelayCheck};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
@@ -38,7 +38,7 @@ pub const INTERRUPTION: Interruption = Interruption::EndsTheProcess;
 /// The network whose node the doctor checks, as the command line names it, and the cards directory.
 #[derive(Debug, Clone, Args)]
 pub struct DoctorArgs {
-    #[arg(help = network_to_serve_help())]
+    #[arg(help = network_to_serve_help(WhereNoneStands::End))]
     pub network: Option<Handle>,
     #[command(flatten)]
     pub cards_directory: CardsDirectoryArg,
