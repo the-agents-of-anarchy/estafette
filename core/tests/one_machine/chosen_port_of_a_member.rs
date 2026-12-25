@@ -16,7 +16,7 @@ use crate::udp_port_for_one_test::udp_port_for_one_test;
 /// The flag of `estafette mcp` that names the UDP port the member's endpoint binds.
 const UDP_PORT_FLAG: &str = "--udp-port";
 /// The moment of the counters a member records once its rebind's fresh endpoint is bound (spec/observability.md decision 9).
-const REBOUND_MOMENT: &str = "rebound";
+pub const REBOUND_MOMENT: &str = "rebound";
 /// The close of the old endpoint (at most 5000 ms), the relay probe (1000 ms) and the tries a second apart of spec/member-wishes.md decision 8, with slack.
 const REBOUND_WITHIN: Duration = Duration::from_secs(30);
 /// The deaf timeout of spec 3.14 (15 s), then the close of the old endpoint (at most 5000 ms) and the relay probe (1000 ms), with slack.
@@ -153,7 +153,7 @@ fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_i
 }
 
 /// Whether a port of those before is among those after, as one an endpoint keeps is and one a name lookup held is not.
-fn shares_a_port(before: &[u16], after: &[u16]) -> bool {
+pub fn shares_a_port(before: &[u16], after: &[u16]) -> bool {
     before.iter().any(|port| after.contains(port))
 }
 

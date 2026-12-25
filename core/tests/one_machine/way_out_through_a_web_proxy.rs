@@ -11,12 +11,14 @@ use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
 use serde_json::json;
 
+use crate::chosen_port_of_a_member::{REBOUND_MOMENT, shares_a_port};
 use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
 use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
 use crate::member::Member;
 use crate::message_body::BODY;
+use crate::node_start::is_counters_snapshot_of_moment;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::{Card, KeptFilesPolicy};
 use crate::scripted_node::ScriptedNode;
@@ -50,6 +52,11 @@ const REBIND_HELD_EVENT: &str = "transport.rebind_held";
 const LOOKED_ONCE_DEAF_WITHIN: Duration = Duration::from_secs(40);
 /// The time between two looks at a rebind held back (5000 ms), the relay probe (1000 ms) and the close of the old endpoint (at most 5000 ms), with slack.
 const REBOUND_AFTER_A_LOOK_WITHIN: Duration = Duration::from_secs(30);
+/// The event a member records for each change of its home relay's connection, and the field saying whether it is connected (spec/observability.md decision 9).
+const HOME_RELAY_EVENT: &str = "transport.home_relay";
+const CONNECTED_FIELD: &str = "connected";
+/// How long a member may take from its rebind to the connection to its home relay: chosen, not measured.
+const HOME_RELAY_CONNECTED_WITHIN: Duration = Duration::from_secs(20);
 /// The field of an events line saying whether a probed relay answered.
 const ANSWERED_FIELD: &str = "answered";
 /// How long a member may take to select a direct path to a node it met through a relay: chosen, not measured.
@@ -445,6 +452,42 @@ fn session_from_what_it_is_handed_decision_8_the_rebinds_relay_probe_finds_a_rel
     assert!(call_succeeded(&claim), "{claim}");
     let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
     assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_member_behind_a_proxy_rebinds_on_its_old_ports_and_reaches_its_relay_through_the_proxy_again()
+ {
+    let network = NetworkBehindAWebProxy::start("wp17").with_the_proxy_named();
+    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let mut amy = network.network.start_member();
+    let init = amy
+        .server_mut()
+        .start_call(INIT_TOOL, &init_arguments(&card.name));
+    let ports_before = amy.bound_udp_ports();
+    let claim = amy.server().answer(&init);
+    assert!(call_succeeded(&claim), "{claim}");
+
+    amy.counters_snapshot_of_moment(REBOUND_MOMENT, PROBED_WITHIN);
+
+    let ports_after = amy.ipv4_udp_ports();
+    assert!(
+        shares_a_port(&ports_before, &ports_after),
+        "{ports_before:?} before the rebind, {ports_after:?} after"
+    );
+    amy.wait_until(
+        "home relay connected after the rebind",
+        HOME_RELAY_CONNECTED_WITHIN,
+        |lines| {
+            lines
+                .iter()
+                .skip_while(|line| !is_counters_snapshot_of_moment(line, REBOUND_MOMENT))
+                .any(|line| {
+                    line.event == HOME_RELAY_EVENT
+                        && line.value(CONNECTED_FIELD) == Some(&json!(true))
+                })
+                .then_some(())
+        },
+    );
 }
 
 /// Whether each relay probe among the lines answered, in order.
