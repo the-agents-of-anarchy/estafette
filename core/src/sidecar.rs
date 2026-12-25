@@ -9,10 +9,7 @@ use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
 use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
 use crate::handle::Handle;
-use crate::keys::{
-    HEX_CHARS_PER_KEY, SECRET_KEY_LINE_MAX_BYTES, parse_secret_key, render_public_key,
-    render_secret_key,
-};
+use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_public_key, render_secret_key};
 use estafette_private_entry::{
     OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, remove_file_if_present, same_entry,
     with_cleanup_outcome, write_new_file_atomically,
@@ -25,9 +22,10 @@ const PUBLIC_KEY_BYTES: usize = KEY_LEN;
 const LOCK_RETRY_WINDOW: Duration = Duration::from_millis(200);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 const LINE_TERMINATOR: &str = "\n";
-const SIDECAR_READ_LIMIT_BYTES: usize = SECRET_KEY_LINE_MAX_BYTES + 1;
-/// How far a key file without its card is searched for a key; one this long or longer is never taken for a broken key.
-pub(crate) const STANDING_KEY_SEARCH_BYTES: usize = 4096;
+/// How much of a sidecar is read, far more than a key takes, so that a key among other bytes is told from none.
+pub(crate) const SIDECAR_READ_LIMIT_BYTES: usize = 4096;
+/// What mends a sidecar that holds more than its key.
+const LEAVE_THE_KEY_ALONE: &str = "leave in it the 64 characters of its key and nothing else, with at most one newline after them";
 
 /// Why a sidecar fails the claim checks of spec 3.5, all reported as `sidecar_invalid`.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +33,8 @@ pub enum InvalidSidecar {
     Missing,
     PermissionsNotOwnerReadWrite { mode: u32 },
     SeedNotThirtyTwoHexBytes,
+    KeyAmongOtherBytes,
+    TooLongForAKey,
     PublicKeyDiffersFromCard,
 }
 
@@ -58,6 +58,14 @@ impl fmt::Display for SidecarError {
             ),
             Self::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes) => formatter.write_str(
                 "the sidecar holds no 64 hexadecimal characters of either case, with an optional final newline",
+            ),
+            Self::Invalid(InvalidSidecar::KeyAmongOtherBytes) => write!(
+                formatter,
+                "the sidecar holds 64 or more hexadecimal characters, but not a key's 64 alone; {LEAVE_THE_KEY_ALONE}"
+            ),
+            Self::Invalid(InvalidSidecar::TooLongForAKey) => write!(
+                formatter,
+                "the sidecar is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, too long to be a key; {LEAVE_THE_KEY_ALONE}"
             ),
             Self::Invalid(InvalidSidecar::PublicKeyDiffersFromCard) => formatter.write_str(
                 "the public key derived from the sidecar differs from the public_key of the card",
@@ -164,7 +172,7 @@ pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
 /// Writes a card of the handle for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
 ///
 /// # Errors
-/// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, may have other bytes around it or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
+/// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, may hold a key among other bytes or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
 pub fn create_card(
     card_path: &Path,
     sidecar_path: &Path,
@@ -233,29 +241,22 @@ fn mint_key(sidecar_path: &Path, seed: &[u8; SEED_BYTES]) -> Result<SecretKey, C
     Ok(secret_key)
 }
 
-/// The key that stands at the path of a card that does not exist, none once the path holds no key, a file that is no key being removed, and refused when other bytes may surround it or its mode is not 0600.
+/// The key that stands at the path of a card that does not exist, none once the path holds no key, a file that is no key being removed, and refused when it may hold a key among other bytes or its mode is not 0600.
 fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError> {
     let mut file = match open_regular_sidecar(sidecar_path) {
         Err(SidecarError::Invalid(InvalidSidecar::Missing)) => return Ok(None),
         opened => opened?,
     };
-    let contents = read_at_most(STANDING_KEY_SEARCH_BYTES, &mut file)?;
-    match secret_key_of(&contents) {
+    match read_secret_key(&mut file) {
         Ok(secret_key) => {
             require_owner_read_write_only(&file)?;
             Ok(Some(secret_key))
         }
-        Err(refusal) if may_hold_a_whole_key(&contents) => Err(refusal),
-        Err(_no_key) => remove_broken_key(&file, sidecar_path).map(|()| None),
+        Err(SidecarError::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes)) => {
+            remove_broken_key(&file, sidecar_path).map(|()| None)
+        }
+        Err(refusal) => Err(refusal),
     }
-}
-
-/// Whether as many hexadecimal digits as a key has stand in a row anywhere in the contents, or could in what the search left unread.
-fn may_hold_a_whole_key(contents: &[u8]) -> bool {
-    contents.len() >= STANDING_KEY_SEARCH_BYTES
-        || contents
-            .split(|byte| !byte.is_ascii_hexdigit())
-            .any(|digits| digits.len() >= HEX_CHARS_PER_KEY)
 }
 
 /// Removes the broken key file under its lock, unless another creation has put a file of its own at the path since it was judged.
@@ -387,23 +388,29 @@ fn require_owner_read_write_only(file: &File) -> Result<(), SidecarError> {
 
 /// Reads the secret key from at most the sidecar's read limit of its text.
 fn read_secret_key(source: impl Read) -> Result<SecretKey, SidecarError> {
-    secret_key_of(&read_at_most(SIDECAR_READ_LIMIT_BYTES, source)?)
-}
-
-/// Reads at most the given number of bytes.
-fn read_at_most(limit_bytes: usize, source: impl Read) -> Result<Vec<u8>, SidecarError> {
     let mut contents = Vec::new();
     source
-        .take(u64::try_from(limit_bytes).map_err(io::Error::other)?)
+        .take(u64::try_from(SIDECAR_READ_LIMIT_BYTES).map_err(io::Error::other)?)
         .read_to_end(&mut contents)?;
-    Ok(contents)
+    std::str::from_utf8(&contents)
+        .ok()
+        .and_then(|text| parse_secret_key(text).ok())
+        .ok_or_else(|| SidecarError::Invalid(why_no_key(&contents)))
 }
 
-/// The secret key a sidecar's contents are, refusing contents that are anything else.
-fn secret_key_of(contents: &[u8]) -> Result<SecretKey, SidecarError> {
-    let not_a_seed = || SidecarError::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes);
-    let text = std::str::from_utf8(contents).map_err(|_not_utf8| not_a_seed())?;
-    parse_secret_key(text).map_err(|_refused| not_a_seed())
+/// Why contents that are no key are none, those that hold as many hexadecimal digits as a key, wherever they stand, told from the rest.
+fn why_no_key(contents: &[u8]) -> InvalidSidecar {
+    let hex_digits = contents
+        .iter()
+        .filter(|byte| byte.is_ascii_hexdigit())
+        .count();
+    if hex_digits >= HEX_CHARS_PER_KEY {
+        InvalidSidecar::KeyAmongOtherBytes
+    } else if contents.len() >= SIDECAR_READ_LIMIT_BYTES {
+        InvalidSidecar::TooLongForAKey
+    } else {
+        InvalidSidecar::SeedNotThirtyTwoHexBytes
+    }
 }
 
 /// Refuses a secret key whose public key is not the card's.
@@ -749,10 +756,36 @@ mod tests {
 
         assert!(matches!(
             outcome,
-            Err(SidecarError::Invalid(
-                InvalidSidecar::SeedNotThirtyTwoHexBytes
-            ))
+            Err(SidecarError::Invalid(InvalidSidecar::KeyAmongOtherBytes))
         ));
+    }
+
+    #[tokio::test]
+    async fn claim_tells_of_a_key_among_other_bytes_and_how_to_mend_it_session_handed_decision_19()
+    {
+        let directory = fresh_directory("claim_key_among_bytes");
+        let seed = seed_of(30);
+        let digits = HEXLOWER.encode(&seed);
+        let (first_line, second_line) = digits.split_at(SEED_BYTES);
+        for (index, contents) in [
+            format!("{digits}\r\n"),
+            format!("seed: {digits}\n"),
+            format!("{first_line}\n{second_line}\n"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sidecar = directory.join(format!("o{index}.key"));
+            write_sidecar(&sidecar, &contents, OWNER_ONLY_FILE_MODE);
+
+            let outcome = claim(&sidecar, &public_key_of(&seed), &unmoved_clock()).await;
+
+            assert_eq!(
+                outcome.err().unwrap().to_string(),
+                "the sidecar holds 64 or more hexadecimal characters, but not a key's 64 alone; leave in it the 64 characters of its key and nothing else, with at most one newline after them",
+                "case {index}"
+            );
+        }
     }
 
     #[test]
@@ -997,7 +1030,8 @@ mod tests {
         )
         .unwrap();
 
-        let sidecar_bytes = u64::try_from(SECRET_KEY_LINE_MAX_BYTES).unwrap();
+        let whole_key = render_secret_key(&SecretKey::from_bytes(&seed_of(19)));
+        let sidecar_bytes = u64::try_from(whole_key.len()).unwrap();
         assert_eq!(*synced.borrow(), [Some(sidecar_bytes), None]);
     }
 
@@ -1160,7 +1194,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sidecar_is_read_only_one_byte_past_its_longest_valid_content_spec_3_5() {
+    fn a_sidecar_is_read_no_further_than_its_read_limit_spec_3_5() {
         let served = std::cell::Cell::new(0);
         let source = ZeroDigits {
             remaining: OVERSIZED_SIDECAR_BYTES,
@@ -1171,9 +1205,7 @@ mod tests {
 
         assert!(matches!(
             outcome,
-            Err(SidecarError::Invalid(
-                InvalidSidecar::SeedNotThirtyTwoHexBytes
-            ))
+            Err(SidecarError::Invalid(InvalidSidecar::KeyAmongOtherBytes))
         ));
         assert_eq!(
             served.get(),

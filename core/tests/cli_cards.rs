@@ -19,6 +19,8 @@ const SCRATCH_PREFIX: &str = "estafette-cli-cards";
 const NETWORK: &str = "acme";
 /// More bytes than `create-card` reads of a key file in search of a key.
 const MORE_THAN_A_KEY_FILE_IS_READ: usize = 5000;
+const KEY_AMONG_OTHER_BYTES: &str = "the sidecar holds 64 or more hexadecimal characters, but not a key's 64 alone; leave in it the 64 characters of its key and nothing else, with at most one newline after them";
+const KEY_FILE_TOO_LONG: &str = "the sidecar is 4096 bytes long or longer, too long to be a key; leave in it the 64 characters of its key and nothing else, with at most one newline after them";
 
 struct Outcome {
     status: ExitStatus,
@@ -320,38 +322,76 @@ fn create_card_refuses_a_key_others_may_read_naming_it_and_leaves_its_mode_of_se
 fn create_card_keeps_a_file_whose_whole_key_other_bytes_surround_and_names_it_of_session_handed_decision_19()
  {
     let whole_key = "07".repeat(SEED_BYTES);
-    for (case, left) in [
-        format!("{whole_key}\r\n"),
-        format!("{whole_key}\n\n"),
-        format!("\n{whole_key}\n"),
-        format!("{whole_key} the key of ana, moved here by hand\n"),
-        format!("\n\n\n{whole_key}\n"),
-        format!("\u{feff}{whole_key}\n"),
-        format!("seed: {whole_key}\n"),
-        format!("\"{whole_key}\"\n"),
-        format!("{whole_key}00"),
-        format!("{}{whole_key}\n", " ".repeat(MORE_THAN_A_KEY_FILE_IS_READ)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let (first_line, second_line) = whole_key.split_at(SEED_BYTES);
+    let marked_utf_16: Vec<u8> = format!("\u{feff}{whole_key}\r\n")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let cases = [
+        (
+            format!("{whole_key}\r\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("{whole_key}\n\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("\n{whole_key}\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("{whole_key} the key of ana, moved here by hand\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("\n\n\n{whole_key}\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("\u{feff}{whole_key}\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("seed: {whole_key}\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("\"{whole_key}\"\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (format!("{whole_key}00").into_bytes(), KEY_AMONG_OTHER_BYTES),
+        (marked_utf_16, KEY_AMONG_OTHER_BYTES),
+        (
+            format!("{first_line}\n{second_line}\n").into_bytes(),
+            KEY_AMONG_OTHER_BYTES,
+        ),
+        (
+            format!("{}{whole_key}\n", " ".repeat(MORE_THAN_A_KEY_FILE_IS_READ)).into_bytes(),
+            KEY_FILE_TOO_LONG,
+        ),
+    ];
+    let mut told_otherwise = Vec::new();
+    for (case, (left, cause)) in cases.into_iter().enumerate() {
         let root = common::scratch_root(SCRATCH_PREFIX, &format!("noisy_key_{case}")).unwrap();
         let key = key_left_without_its_card(&root, 7).unwrap();
         fs::write(&key, &left).unwrap();
 
         let refused = execute(&root, create_card("ana-card", "ana", None).unwrap(), 9);
 
-        assert_eq!(refused.status, ExitStatus::Failure, "case {case}");
-        assert_eq!(
-            refused.stderr,
-            format!(
-                "cannot use the key file {}, which stands without its card: the sidecar holds no 64 hexadecimal characters of either case, with an optional final newline\n",
-                key.display()
-            ),
-            "case {case}"
+        let expected = format!(
+            "cannot use the key file {}, which stands without its card: {cause}\n",
+            key.display()
         );
-        assert_eq!(fs::read_to_string(&key).unwrap(), left, "case {case}");
+        let is_kept = fs::read(&key).unwrap() == left;
+        if refused.stderr != expected || !is_kept {
+            told_otherwise.push((case, is_kept, refused.stderr));
+        }
     }
+    assert!(
+        told_otherwise.is_empty(),
+        "(case, the file is kept, what was told): {told_otherwise:#?}"
+    );
 }
 
 #[test]

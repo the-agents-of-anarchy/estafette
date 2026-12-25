@@ -21,7 +21,7 @@ use crate::dirs::{
 use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{
-    CARD_FILE_MODE, CreationError, SEED_BYTES, STANDING_KEY_SEARCH_BYTES, create_card,
+    CARD_FILE_MODE, CreationError, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES, create_card,
 };
 
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
@@ -38,7 +38,7 @@ fn cards_directory_description() -> String {
 fn create_card_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
-        "Create a card for a network, with a fresh key unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <card>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <card>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network, a card or a handle that breaks this rule: {}; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds a key among other bytes or is {STANDING_KEY_SEARCH_BYTES} bytes long or longer, leaving it as it is.",
+        "Create a card for a network, with a fresh key unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <card>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <card>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network, a card or a handle that breaks this rule: {}; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds 64 or more hexadecimal characters that are not a key alone, or is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, leaving it as it is.",
         HandleError::NotAHandle
     )
 }
