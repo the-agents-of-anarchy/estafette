@@ -22,11 +22,11 @@ Anna finishes and writes to Ben. In his session appears:
 › Message from @anna: Ben, the field "price" is now called "total" in every order.
 ```
 
-Ben starts on the pages.
+Ben starts on the pages. If your sessions ask before each action, the receiving one waits for your yes too.
 
 ## Start
 
-You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu 22.04 (glibc 2.35), and a current Claude Code (run `claude update` if unsure).
+You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu 22.04 (glibc 2.35), with `curl` and a current Claude Code (run `claude update` if unsure).
 
 1. In a terminal, install two programs into `~/.local/bin`:
 
@@ -34,7 +34,7 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
    curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh
    ```
 
-   It worked if it says `Installed estafette`.
+   It worked if it says `Installed estafette`. If it also prints a line for your shell's profile, such as `~/.zshrc`, add it there and open a new terminal.
 
 2. There, connect Claude Code:
 
@@ -57,7 +57,7 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
    Join estafette under the name "ben" and say hello to anna over estafette.
    ```
 
-   If Claude Code asks to use estafette, allow it. The hello appears in the first session.
+   Claude Code may ask once for each estafette tool: choose "Yes, and don't ask again" each time. The hello appears in the first session.
 
 ## Or let an agent set it up
 
