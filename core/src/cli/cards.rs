@@ -8,6 +8,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
+use estafette_private_entry::OWNER_ONLY_FILE_MODE;
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
@@ -35,7 +36,7 @@ fn cards_directory_description() -> String {
 fn create_card_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
-        "Create a card with a fresh key for a network.\n\nReads: the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <card>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <card>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network, a card or a handle that breaks this rule: {}; a card or key file of that name that already exists, overwriting neither.",
+        "Create a card for a network, with a fresh key unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <card>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <card>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network, a card or a handle that breaks this rule: {}; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o} or holds a key among other bytes, leaving it as it is.",
         HandleError::NotAHandle
     )
 }

@@ -48,9 +48,9 @@ pub enum InboxEvent {
         frame: u64,
         attached: bool,
     },
-    /// A client connected to the inbox socket, leaving this many connected.
+    /// A client of the inbox socket sent its `since` line, leaving this many attached.
     ClientConnected { clients: usize },
-    /// A client of the inbox socket went, leaving this many connected.
+    /// An attached client of the inbox socket went, leaving this many attached.
     ClientGone { clients: usize },
     /// A tool call was answered: the tool by name, none for a name no tool has, and the error code it failed with, none when it answered ok.
     ToolAnswered {
