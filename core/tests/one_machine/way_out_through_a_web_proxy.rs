@@ -30,8 +30,9 @@ const HTTPS_PROXY: &str = "HTTPS_PROXY";
 const ALL_PROXY: &str = "ALL_PROXY";
 /// The name of this machine that a relay on it is reached at with no proxy between.
 const THIS_MACHINE: &str = "localhost";
-/// The variable that names the hosts reached without the web proxy.
+/// The two variables that name the hosts reached without the web proxy.
 const NO_PROXY: &str = "NO_PROXY";
+const NO_PROXY_IN_LOWER_CASE: &str = "no_proxy";
 /// The URL of the stand-in host's relay as the network's configuration names it.
 const RELAY_URL: &str = "https://relay.estafette.invalid/";
 /// The host and port a tunnel to the relay is asked to.
@@ -187,6 +188,17 @@ impl NetworkBehindAWebProxy {
             .find(|line| line.starts_with("relays\t"))
             .unwrap_or_else(|| panic!("no relays line: {report}"))
             .to_owned()
+    }
+
+    /// Requires the doctor to try the relay past the proxy and to say so.
+    #[track_caller]
+    fn assert_the_doctor_tries_the_relay_directly(&self) {
+        let line = self.relays_line();
+        assert!(
+            line.starts_with(&format!("relays\tfail\t{RELAY_URL} does not answer")),
+            "{line}"
+        );
+        assert!(line.ends_with("; tried directly"), "{line}");
     }
 
     /// Requires no file under the machine's scratch root to hold the proxy's password, as it is or as it is sent.
@@ -572,16 +584,29 @@ fn session_from_what_it_is_handed_decisions_8_and_10_a_relay_no_proxy_names_is_r
         .network
         .set_variable(NO_PROXY, "localhost,.estafette.invalid".into());
 
-    let line = network.relays_line();
-
-    assert!(
-        line.starts_with(&format!("relays\tfail\t{RELAY_URL} does not answer")),
-        "{line}"
-    );
-    assert!(line.ends_with("; tried directly"), "{line}");
+    network.assert_the_doctor_tries_the_relay_directly();
     let tunnels = network.proxy.tunnels();
     assert!(
         !tunnels.iter().any(|target| target == RELAY_TARGET),
         "{tunnels:?}"
     );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decisions_8_and_10_the_doctor_tries_a_relay_directly_that_either_exempt_list_names_where_both_are_set()
+ {
+    let network = NetworkBehindAWebProxy::start("wp15").with_the_proxy_named();
+    for (naming_the_relay, naming_another_host) in [
+        (NO_PROXY_IN_LOWER_CASE, NO_PROXY),
+        (NO_PROXY, NO_PROXY_IN_LOWER_CASE),
+    ] {
+        network
+            .network
+            .set_variable(naming_the_relay, RELAY_NAME.into());
+        network
+            .network
+            .set_variable(naming_another_host, THIS_MACHINE.into());
+
+        network.assert_the_doctor_tries_the_relay_directly();
+    }
 }
