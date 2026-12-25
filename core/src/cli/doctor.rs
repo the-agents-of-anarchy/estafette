@@ -35,6 +35,9 @@ const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 const ITEM_SEPARATOR: &str = "; ";
 const PASSED_WORD: &str = "pass";
 const FAILED_WORD: &str = "fail";
+/// What the peers check says when its observer saw no member, whether or not one it cannot reach is in the network.
+const NOBODY_ELSE_SEEN: &str =
+    "nobody else was seen in the network: this passes once an agent has joined and can be reached";
 
 /// How the doctor takes SIGINT: it leaves SIGINT to end the process.
 pub const INTERRUPTION: Interruption = Interruption::EndsTheProcess;
@@ -539,7 +542,7 @@ async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
         Err(refusal) => Err(refusal),
     };
     match counted {
-        Ok(0) => Verdict::Failed(String::from("the observer saw no peer")),
+        Ok(0) => Verdict::Failed(String::from(NOBODY_ELSE_SEEN)),
         Ok(peers) => Verdict::Passed(format!("peers seen by the observer: {peers}")),
         Err(refusal) => Verdict::Failed(refusal.to_string()),
     }
@@ -1397,6 +1400,10 @@ mod tests {
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict_word_of_check(&lines, "peers"), "fail");
+        assert_eq!(
+            detail_of_check(&lines, "peers"),
+            "nobody else was seen in the network: this passes once an agent has joined and can be reached"
+        );
         assert_eq!(verdict_word_of_check(&lines, "config"), "pass");
     }
 
