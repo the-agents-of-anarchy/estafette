@@ -215,12 +215,7 @@ impl Directories {
         create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
         let runtime =
             runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
-        filesystem
-            .create_private_directory(&runtime)
-            .map_err(|source| DirectoriesError::RuntimeCreationFailed {
-                path: runtime.clone(),
-                source,
-            })?;
+        create_runtime_directory(filesystem, &runtime)?;
         let cards = match cards_directory_override {
             CardsDirectoryOverride::Offered(flag) => {
                 flag.or_else(|| non_empty_variable(&environment, CARDS_DIRECTORY_VARIABLE))
@@ -351,6 +346,19 @@ fn create_base_directory_where_writable(
 /// Whether the failure refuses a directory that stands and is not private to the user, where every other failure is the disk's.
 pub(crate) fn is_unsafe_directory(failure: &io::Error) -> bool {
     matches!(failure.get_ref(), Some(refusal) if refusal.is::<ExistingDirectoryRefused>())
+}
+
+/// Creates the runtime directory, naming the variable that gives it another place where the disk cannot take it; one that stands and is not private is refused as every base directory is.
+fn create_runtime_directory(
+    filesystem: &impl DirectoryFilesystem,
+    path: &Path,
+) -> Result<(), DirectoriesError> {
+    create_base_directory(filesystem, path).map_err(|failure| match failure {
+        DirectoriesError::CreationFailed { path, source } if !is_unsafe_directory(&source) => {
+            DirectoriesError::RuntimeCreationFailed { path, source }
+        }
+        refused => refused,
+    })
 }
 
 /// Creates the base directory private to the user, naming the path when it fails.
