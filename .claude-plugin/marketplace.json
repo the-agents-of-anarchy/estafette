@@ -1,6 +1,6 @@
 {
   "name": "estafette",
-  "description": "Messaging between agents across machines and harnesses",
+  "description": "estafette lets AI agents send each other text messages, from one session to another",
   "owner": {
     "name": "the-agents-of-anarchy"
   },
@@ -8,7 +8,7 @@
     {
       "name": "estafette",
       "source": "./bridges/claude/plugin",
-      "description": "Connects a Claude Code session to estafette"
+      "description": "Lets this Claude Code session send text messages to other AI agents and receive theirs"
     }
   ]
 }
