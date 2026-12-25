@@ -26,7 +26,9 @@ mod network_commands {
     use data_encoding::HEXLOWER;
     use estafette::cli::cards::CardRegistryReader;
     use estafette::cli::handed::{HandedValues, NetworkSources};
-    use estafette::cli::network::{NetworkCommand, NetworkFilesystem, network_to_serve, run};
+    use estafette::cli::network::{
+        NetworkAsked, NetworkCommand, NetworkFilesystem, network_to_serve, run,
+    };
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
     use estafette::dirs::FileTextReader;
@@ -2088,16 +2090,21 @@ mod network_commands {
             self.filesystem.create_new_owner_only_file(path, contents)?;
             if path == self.machine.owner_key_file(LOCAL) {
                 let directories = directories_of(self.machine);
-                network_to_serve(None, &directories, &self.filesystem)
-                    .and_then(|to_serve| {
-                        to_serve.made_where_new(
-                            &directories,
-                            &self.filesystem,
-                            |bytes| bytes.fill(9),
-                            &|_created| {},
-                        )
-                    })
-                    .map_err(io::Error::other)?;
+                network_to_serve(
+                    told_nothing(),
+                    &directories,
+                    &self.filesystem,
+                    &|_created| {},
+                )
+                .and_then(|settled| {
+                    settled.made_where_new(
+                        &directories,
+                        &self.filesystem,
+                        |bytes| bytes.fill(9),
+                        &|_created| {},
+                    )
+                })
+                .map_err(io::Error::other)?;
             }
             Ok(())
         }
@@ -2150,6 +2157,15 @@ mod network_commands {
         let owner_key =
             parse_secret_key(&fs::read_to_string(machine.owner_key_file(LOCAL)).unwrap()).unwrap();
         assert_eq!(config.owner, render_public_key(&owner_key.public()));
+    }
+
+    /// What a session is told that names no network and is handed no invitation.
+    const fn told_nothing() -> NetworkAsked {
+        NetworkAsked {
+            command: "mcp",
+            named: None,
+            handed: None,
+        }
     }
 
     /// How long an actor may take from one file step to the next.
@@ -2378,14 +2394,16 @@ mod network_commands {
     /// Settles the network of a session that names none, and makes it where the machine has none.
     fn start_session_on(directories: &Directories, filesystem: &TurnTaking<'_>) {
         drop(
-            network_to_serve(None, directories, filesystem).and_then(|to_serve| {
-                to_serve.made_where_new(
-                    directories,
-                    filesystem,
-                    |bytes| bytes.fill(SESSION_FILL),
-                    &|_created| {},
-                )
-            }),
+            network_to_serve(told_nothing(), directories, filesystem, &|_created| {}).and_then(
+                |settled| {
+                    settled.made_where_new(
+                        directories,
+                        filesystem,
+                        |bytes| bytes.fill(SESSION_FILL),
+                        &|_created| {},
+                    )
+                },
+            ),
         );
     }
 

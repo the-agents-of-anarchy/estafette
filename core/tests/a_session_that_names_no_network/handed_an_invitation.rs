@@ -1,0 +1,684 @@
+//! The start of a session, the doctor and show-peers from the invitation in `ESTAFETTE_INVITATION`, decisions 1 to 7 of spec/session-from-what-it-is-handed.md, through the shipped binary.
+
+#[path = "../../src/secret_leak_forms.rs"]
+mod secret_leak_forms;
+
+use std::os::unix::fs::MetadataExt;
+
+use secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
+
+use super::*;
+use estafette::crypto::NetworkSecret;
+use estafette::invite::{INVITATION_PREFIX, render_invitation};
+use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
+use iroh::SecretKey;
+
+const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+const INVITED: &str = "handed";
+const SECRET_SEED: u8 = 5;
+const OWNER_SEED: u8 = 3;
+const FIRST_HOST_SEED: u8 = 7;
+const SECOND_HOST_SEED: u8 = 8;
+/// Relays of names that no server has.
+const FIRST_RELAY: &str = "https://relay-one.invalid/";
+const SECOND_RELAY: &str = "https://relay-two.invalid/";
+const PERMISSION_BITS: u32 = 0o777;
+const OWNER_ONLY_FILE_MODE: u32 = 0o600;
+const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
+const LOOSE_DIRECTORY_MODE: u32 = 0o755;
+const FAILED_CHECK_CODE: i32 = 3;
+/// The commands that serve the network of the invitation, by the same rules.
+const SERVING_COMMANDS: [&str; 3] = ["mcp", "doctor", "show-peers"];
+/// The characters of a secret's text that no output may hold in a row.
+const LEAKED_PART_LENGTH: usize = 12;
+
+/// 32 bytes that no other seed gives.
+fn bytes_of(seed: u8) -> [u8; 32] {
+    *SecretKey::from_bytes(&[seed; 32]).public().as_bytes()
+}
+
+/// The host of the seed's key at the relay.
+fn host(seed: u8, relay: &str) -> HostAddr {
+    HostAddr {
+        v: Version::CURRENT,
+        id: WirePublicKey::from_bytes(bytes_of(seed)),
+        relay: WireRelayUrl::try_from(relay.to_owned()).unwrap(),
+    }
+}
+
+/// An invitation to the network that the tests hand over, naming one host.
+fn invitation() -> Invitation {
+    Invitation {
+        v: Version::CURRENT,
+        network: INVITED.to_owned(),
+        secret: NetworkSecret::from_bytes(bytes_of(SECRET_SEED)),
+        owner: WirePublicKey::from_bytes(bytes_of(OWNER_SEED)),
+        hosts: vec![host(FIRST_HOST_SEED, FIRST_RELAY)],
+    }
+}
+
+/// The invitation's line, as `estafette network show-invitation` prints it.
+fn line_of(invitation: &Invitation) -> String {
+    render_invitation(invitation).unwrap()
+}
+
+/// The line of an invitation, with the wire bytes after its prefix changed.
+fn line_with_bytes_changed(invitation: &Invitation, change: impl FnOnce(&mut Vec<u8>)) -> String {
+    let mut bytes = estafette::wire::encode(invitation).unwrap();
+    change(&mut bytes);
+    format!(
+        "{INVITATION_PREFIX}{}",
+        data_encoding::HEXLOWER.encode(&bytes)
+    )
+}
+
+/// The text on the standard error of a command that ended.
+fn told_by(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+impl Home {
+    /// This home with the text in the variable for every command from here on.
+    fn handed(mut self, text: &str) -> Self {
+        self.variables = vec![(INVITATION_VARIABLE, text.to_owned())];
+        self
+    }
+
+    /// This home with the directory, made where it is missing, that its user may not write in.
+    fn with_unwritable(mut self, directory: PathBuf) -> Self {
+        fs::create_dir_all(&directory).unwrap();
+        fs::set_permissions(
+            &directory,
+            Permissions::from_mode(UNWRITABLE_DIRECTORY_MODE),
+        )
+        .unwrap();
+        self.unwritable.push(directory);
+        self
+    }
+
+    /// Makes a card that carries the network's name, so a session that lists its cards tells which network it serves.
+    fn make_card_told_by_its_network(&self, network: &str) {
+        let made = self.run(&["create-card", network, network, network]);
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    /// The text of the network's file.
+    fn network_text(&self, network: &str) -> String {
+        fs::read_to_string(self.network_file(network)).unwrap()
+    }
+
+    /// The relays the network's file names, in order.
+    fn relays_of(&self, network: &str) -> Vec<String> {
+        let mut relays: Vec<String> = NetworkConfig::load(&self.network_file(network))
+            .unwrap()
+            .hosts
+            .into_iter()
+            .map(|host| host.relay)
+            .collect();
+        relays.sort();
+        relays
+    }
+
+    /// The text of every trace file, none when no trace was written.
+    fn trace_texts(&self) -> Vec<String> {
+        fs::read_dir(self.root.join(".local/share/estafette/traces"))
+            .into_iter()
+            .flatten()
+            .map(|file| {
+                String::from_utf8_lossy(&fs::read(file.unwrap().path()).unwrap()).into_owned()
+            })
+            .collect()
+    }
+
+    /// Requires that neither the output nor a trace file of this home holds the secret in any of its text forms, whole or in part.
+    fn assert_nothing_holds_the_secret(&self, secret: &[u8; 32], output: &Output, context: &str) {
+        let mut texts = self.trace_texts();
+        texts.push(String::from_utf8_lossy(&output.stdout).into_owned());
+        texts.push(String::from_utf8_lossy(&output.stderr).into_owned());
+        for form in text_forms_of(secret) {
+            for part in form.as_bytes().windows(LEAKED_PART_LENGTH) {
+                let part = std::str::from_utf8(part).unwrap();
+                assert!(
+                    texts.iter().all(|text| !text.contains(part)),
+                    "{context}: a part of the secret was told"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn serves_its_network_and_makes_no_other_with_no_command_before_it_decision_1() {
+    let home = Home::empty("handed").handed(&line_of(&invitation()));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
+    assert_eq!(session.standard_error(), "");
+}
+
+#[test]
+fn serves_its_network_beside_a_local_one_and_others_decision_1() {
+    let home = Home::empty("handed-among");
+    for network in [LOCAL, "garden"] {
+        home.create_network_told_by_its_card(network);
+    }
+    home.make_card_told_by_its_network(INVITED);
+    let home = home.handed(&line_of(&invitation()));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.listed_cards(), [INVITED]);
+}
+
+#[test]
+fn whose_text_is_empty_serves_the_network_of_the_machine_as_with_none_decision_1() {
+    let home = Home::empty("handed-empty").handed("");
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.standard_error(), LOCAL_CREATED);
+    assert_eq!(home.network_file_names(), ["local.owner.key", "local.toml"]);
+}
+
+#[test]
+fn leaves_the_network_file_that_join_leaves_for_every_other_command_decision_2() {
+    let line = line_of(&invitation());
+    let joined = Home::empty("joined");
+    let join = joined.run(&["network", "join", &line]);
+    assert!(join.status.success(), "{join:?}");
+    let home = Home::empty("file").handed(&line);
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(home.network_text(INVITED), joined.network_text(INVITED));
+    let mode = fs::metadata(home.network_file(INVITED)).unwrap().mode();
+    assert_eq!(mode & PERMISSION_BITS, OWNER_ONLY_FILE_MODE);
+    let shown = home.run(&["network", "show-invitation", INVITED]);
+    assert_eq!(
+        String::from_utf8(shown.stdout).unwrap(),
+        format!("{line}\n")
+    );
+}
+
+#[test]
+fn adds_the_hosts_the_file_lacks_and_keeps_the_others_decision_2() {
+    let home = Home::empty("more-hosts");
+    let joined = home.run(&["network", "join", &line_of(&invitation())]);
+    assert!(joined.status.success(), "{joined:?}");
+    let later = Invitation {
+        hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
+        ..invitation()
+    };
+    let home = home.handed(&line_of(&later));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(home.relays_of(INVITED), [FIRST_RELAY, SECOND_RELAY]);
+    assert_eq!(session.standard_error(), "");
+}
+
+#[test]
+fn leaves_a_file_that_names_every_invited_host_as_it_stands_decision_2() {
+    let both = Invitation {
+        hosts: vec![
+            host(FIRST_HOST_SEED, FIRST_RELAY),
+            host(SECOND_HOST_SEED, SECOND_RELAY),
+        ],
+        ..invitation()
+    };
+    let home = Home::empty("same-hosts");
+    let joined = home.run(&["network", "join", &line_of(&both)]);
+    assert!(joined.status.success(), "{joined:?}");
+    let kept = format!("# mine\n{}", home.network_text(INVITED));
+    fs::write(home.network_file(INVITED), &kept).unwrap();
+    let home = home.handed(&line_of(&invitation()));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(home.network_text(INVITED), kept);
+}
+
+#[test]
+fn is_refused_where_its_network_name_is_taken_and_nothing_is_written_decision_2() {
+    let of_another_secret = Invitation {
+        secret: NetworkSecret::from_bytes(bytes_of(OWNER_SEED)),
+        ..invitation()
+    };
+    let of_another_owner = Invitation {
+        owner: WirePublicKey::from_bytes(bytes_of(SECRET_SEED)),
+        ..invitation()
+    };
+    for (index, standing) in [of_another_secret, of_another_owner].iter().enumerate() {
+        let home = Home::empty(&format!("taken-{index}"));
+        let joined = home.run(&["network", "join", &line_of(standing)]);
+        assert!(joined.status.success(), "{joined:?}");
+        let text_before = home.network_text(INVITED);
+        let home = home.handed(&line_of(&invitation()));
+
+        for command in SERVING_COMMANDS {
+            let refused = home.run(&[command, NO_DEBUG]);
+
+            assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+            assert_eq!(
+                told_by(&refused),
+                "network handed already has a configuration file here, of another secret or owner than the invitation in ESTAFETTE_INVITATION: hand over an invitation to a network of another name, or remove the configuration file and the owner key file here if that network is abandoned\n"
+            );
+            assert_eq!(home.network_text(INVITED), text_before);
+            assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
+        }
+    }
+}
+
+#[test]
+fn that_starts_together_with_another_on_an_empty_home_serves_the_same_whole_file_decision_2() {
+    let line = line_of(&invitation());
+    for round in 0..STARTS_TOGETHER {
+        let home = Home::empty(&format!("handed-together-{round}")).handed(&line);
+        let mut sessions = ["first", "second"].map(|label| home.start_session(label, &[]));
+
+        for session in &mut sessions {
+            session.shake_hands();
+        }
+
+        let shown = home.run(&["network", "show-invitation", INVITED]);
+        assert_eq!(
+            String::from_utf8(shown.stdout).unwrap(),
+            format!("{line}\n"),
+            "round {round}"
+        );
+        assert_eq!(
+            home.network_file_names(),
+            [format!("{INVITED}.toml")],
+            "round {round}"
+        );
+        for session in &sessions {
+            assert_eq!(session.standard_error(), "", "round {round}");
+        }
+    }
+}
+
+#[test]
+fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so_in_one_line_decision_3()
+ {
+    let home = Home::empty("unwritable");
+    home.make_card_told_by_its_network(INVITED);
+    let unwritable = home.networks_directory();
+    let home = home.with_unwritable(unwritable);
+    let home = home.handed(&line_of(&invitation()));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.listed_cards(), [INVITED]);
+    assert_eq!(
+        session.standard_error(),
+        format!(
+            "network handed is served from memory, since its file cannot be written: {}: Permission denied (os error 13)\n",
+            home.network_file(INVITED).display()
+        )
+    );
+    assert_eq!(home.network_file_names(), Vec::<String>::new());
+}
+
+#[test]
+fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_decision_3() {
+    let home = Home::empty("unwritable-file");
+    let joined = home.run(&["network", "join", &line_of(&invitation())]);
+    assert!(joined.status.success(), "{joined:?}");
+    let text_before = home.network_text(INVITED);
+    let unwritable = home.networks_directory();
+    let home = home.with_unwritable(unwritable);
+    let later = Invitation {
+        hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
+        ..invitation()
+    };
+    let home = home.handed(&line_of(&later));
+
+    let diagnosed = home.run(&["doctor", NO_DEBUG]);
+
+    let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
+    assert!(report.contains(FIRST_RELAY), "{report}");
+    assert!(report.contains(SECOND_RELAY), "{report}");
+    assert!(
+        told_by(&diagnosed).starts_with("network handed is served from memory"),
+        "{diagnosed:?}"
+    );
+    assert_eq!(home.network_text(INVITED), text_before);
+}
+
+#[test]
+fn is_told_nothing_of_memory_where_an_unwritable_file_names_its_hosts_already_decision_3() {
+    let home = Home::empty("unwritable-same");
+    let line = line_of(&invitation());
+    let joined = home.run(&["network", "join", &line]);
+    assert!(joined.status.success(), "{joined:?}");
+    let unwritable = home.networks_directory();
+    let home = home.with_unwritable(unwritable);
+    let home = home.handed(&line);
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.standard_error(), "");
+}
+
+#[test]
+fn is_refused_a_config_directory_open_to_others_as_with_no_invitation_decision_3() {
+    let home = Home::empty("loose");
+    home.make_card_told_by_its_network(INVITED);
+    fs::set_permissions(
+        home.root.join(".config/estafette"),
+        Permissions::from_mode(LOOSE_DIRECTORY_MODE),
+    )
+    .unwrap();
+    let without = home.run(&["mcp", NO_DEBUG]);
+    let home = home.handed(&line_of(&invitation()));
+
+    let refused = home.run(&["mcp", NO_DEBUG]);
+
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    assert_eq!(told_by(&refused), told_by(&without));
+}
+
+#[test]
+fn of_none_is_kept_out_by_a_disk_that_cannot_be_written_as_before_decision_3() {
+    let home = Home::empty("unwritable-unhanded");
+    home.make_card_told_by_its_network(INVITED);
+    let unwritable = home.networks_directory();
+    let home = home.with_unwritable(unwritable);
+
+    let refused = home.run(&["mcp", NO_DEBUG]);
+
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    assert_eq!(
+        told_by(&refused),
+        format!(
+            "{}: Permission denied (os error 13)\n",
+            home.owner_key_file(LOCAL).display()
+        )
+    );
+}
+
+#[test]
+fn that_names_no_host_is_refused_with_the_reason_and_writes_nothing_decision_4() {
+    let line = line_with_bytes_changed(
+        &Invitation {
+            hosts: Vec::new(),
+            ..invitation()
+        },
+        |_bytes| {},
+    );
+    let home = Home::empty("no-host").handed(&line);
+
+    for command in SERVING_COMMANDS {
+        let refused = home.run(&[command, NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
+        assert_eq!(
+            told_by(&refused),
+            "the invitation in ESTAFETTE_INVITATION names no host: sessions that share no machine meet through a host alone, so add one to the network and hand over the invitation it has then\n"
+        );
+        assert!(!home.networks_directory().exists());
+    }
+}
+
+#[test]
+fn beside_another_name_on_the_command_line_is_a_usage_error_decision_5() {
+    let home = Home::empty("other-name");
+    home.create_network_told_by_its_card("garden");
+    let files_before = home.network_file_names();
+    let home = home.handed(&line_of(&invitation()));
+
+    for command in SERVING_COMMANDS {
+        let refused = home.run(&[command, NO_DEBUG, "garden"]);
+
+        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
+        assert_eq!(
+            told_by(&refused),
+            "network garden is not the one that the invitation in ESTAFETTE_INVITATION names: leave the name out, or unset the variable\n"
+        );
+        assert_eq!(home.network_file_names(), files_before);
+    }
+}
+
+#[test]
+fn beside_its_own_name_on_the_command_line_serves_its_network_decision_5() {
+    let home = Home::empty("own-name").handed(&line_of(&invitation()));
+    let mut session = home.start_session("session", &[INVITED]);
+
+    session.shake_hands();
+
+    assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
+}
+
+/// Texts that hold the invitation's secret and are no invitation anyone can join by.
+fn unusable_texts_of(invitation: &Invitation) -> [String; 12] {
+    let line = line_of(invitation);
+    let hexadecimal = line.strip_prefix(INVITATION_PREFIX).unwrap();
+    let secret = data_encoding::HEXLOWER.encode(invitation.secret.as_bytes());
+    let mut cut_in_a_byte = line.clone();
+    cut_in_a_byte.pop();
+    let mut cut_between_bytes = cut_in_a_byte.clone();
+    cut_between_bytes.pop();
+    [
+        hexadecimal.to_owned(),
+        format!("estafette-host-1:{hexadecimal}"),
+        format!("{INVITATION_PREFIX}{secret}"),
+        secret,
+        format!("{INVITATION_PREFIX}{}", hexadecimal.to_uppercase()),
+        cut_in_a_byte,
+        cut_between_bytes,
+        format!("{line}\n"),
+        line_with_bytes_changed(invitation, |bytes| bytes.push(0)),
+        line_with_bytes_changed(invitation, |bytes| bytes[0] = 9),
+        line_of(&Invitation {
+            network: "Not A Name".to_owned(),
+            ..invitation.clone()
+        }),
+        line_of(&Invitation {
+            hosts: vec![host(FIRST_HOST_SEED, "http://relay-one.invalid/")],
+            ..invitation.clone()
+        }),
+    ]
+}
+
+#[test]
+fn that_cannot_be_read_ends_the_start_naming_the_variable_and_nothing_of_its_content_decision_6() {
+    for case in 0..SECRET_DEBUG_CASES {
+        let secret = bytes_of(u8::try_from(case).unwrap());
+        let texts = unusable_texts_of(&Invitation {
+            secret: NetworkSecret::from_bytes(secret),
+            ..invitation()
+        });
+        let case = usize::try_from(case).unwrap();
+        let which = case % texts.len();
+        let command = SERVING_COMMANDS[case / texts.len() % SERVING_COMMANDS.len()];
+        let home = Home::empty(&format!("unreadable-{case}")).handed(&texts[which]);
+
+        let refused = home.run(&[command]);
+
+        let context = format!("{command}, text {which}");
+        assert_eq!(
+            refused.status.code(),
+            Some(USAGE_ERROR_CODE),
+            "{context}: {}",
+            told_by(&refused)
+        );
+        assert!(refused.stdout.is_empty(), "{context}");
+        assert!(told_by(&refused).contains(INVITATION_VARIABLE), "{context}");
+        assert!(!home.networks_directory().exists(), "{context}");
+        assert_ne!(home.trace_texts().len(), 0, "{context}");
+        home.assert_nothing_holds_the_secret(&secret, &refused, &context);
+    }
+}
+
+#[test]
+fn that_is_served_or_refused_later_is_told_by_no_output_and_no_trace_decision_6() {
+    let line = line_of(&invitation());
+    let secret = bytes_of(SECRET_SEED);
+    let served = Home::empty("told-served").handed(&line);
+    let in_memory = Home::empty("told-memory");
+    in_memory.make_card_told_by_its_network(INVITED);
+    let unwritable = in_memory.networks_directory();
+    let in_memory = in_memory.with_unwritable(unwritable);
+    let in_memory = in_memory.handed(&line);
+    let taken = Home::empty("told-taken");
+    let joined = taken.run(&[
+        "network",
+        "join",
+        &line_of(&Invitation {
+            owner: WirePublicKey::from_bytes(bytes_of(SECRET_SEED)),
+            ..invitation()
+        }),
+    ]);
+    assert!(joined.status.success(), "{joined:?}");
+    let taken = taken.handed(&line);
+
+    for (home, arguments) in [
+        (&served, &["mcp"][..]),
+        (&served, &["doctor"]),
+        (&served, &["show-peers"]),
+        (&served, &["mcp", "garden"]),
+        (&in_memory, &["mcp"]),
+        (&in_memory, &["doctor"]),
+        (&in_memory, &["show-peers"]),
+        (&taken, &["mcp"]),
+        (&taken, &["doctor"]),
+        (&taken, &["show-peers"]),
+    ] {
+        let ended = home.run(arguments);
+
+        let context = format!("{arguments:?}");
+        assert_ne!(home.trace_texts().len(), 0, "{context}");
+        home.assert_nothing_holds_the_secret(&secret, &ended, &context);
+    }
+}
+
+/// The verdict word and the detail of the doctor's check.
+fn verdict_of(diagnosed: &Output, check: &str) -> (String, String) {
+    let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
+    let line = report
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{check}\t")))
+        .unwrap_or_else(|| panic!("no {check} line: {diagnosed:?}"));
+    let (word, detail) = line.split_once('\t').unwrap();
+    (word.to_owned(), detail.to_owned())
+}
+
+#[test]
+fn is_judged_by_the_doctor_before_a_session_starts_and_joined_by_it_decision_7() {
+    let home = Home::empty("doctor").handed(&line_of(&invitation()));
+
+    let diagnosed = home.run(&["doctor", NO_DEBUG]);
+
+    assert_eq!(
+        diagnosed.status.code(),
+        Some(FAILED_CHECK_CODE),
+        "{diagnosed:?}"
+    );
+    assert_eq!(verdict_of(&diagnosed, "config").0, "pass");
+    let (word, detail) = verdict_of(&diagnosed, "relays");
+    assert_eq!(word, "fail");
+    assert!(detail.starts_with(FIRST_RELAY), "{detail}");
+    assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
+}
+
+#[test]
+fn is_judged_by_the_doctor_from_memory_where_the_disk_cannot_be_written_decision_7() {
+    let home = Home::empty("doctor-memory");
+    home.make_card_told_by_its_network(INVITED);
+    let unwritable = home.networks_directory();
+    let home = home.with_unwritable(unwritable);
+    let home = home.handed(&line_of(&invitation()));
+
+    let diagnosed = home.run(&["doctor", NO_DEBUG]);
+
+    assert_eq!(
+        verdict_of(&diagnosed, "config"),
+        (
+            "pass".to_owned(),
+            format!(
+                "{} cannot be written: the network is served from memory",
+                home.network_file(INVITED).display()
+            )
+        )
+    );
+    assert_eq!(
+        verdict_of(&diagnosed, "cards"),
+        ("pass".to_owned(), "cards valid: 1".to_owned())
+    );
+    assert!(verdict_of(&diagnosed, "relays").1.starts_with(FIRST_RELAY));
+}
+
+#[test]
+fn is_joined_by_show_peers_which_lists_nobody_where_nobody_is_decision_7() {
+    let home = Home::empty("show-peers").handed(&line_of(&invitation()));
+
+    let listed = home.run(&["show-peers", NO_DEBUG]);
+
+    assert!(listed.status.success(), "{listed:?}");
+    assert!(listed.stdout.is_empty(), "{listed:?}");
+    assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
+}
+
+#[test]
+fn of_none_leaves_the_doctor_and_show_peers_the_network_a_session_would_serve_decision_7() {
+    for command in ["doctor", "show-peers"] {
+        let home = Home::empty(&format!("unhanded-{command}"));
+        home.create_network_told_by_its_card("garden");
+        let served = home.run(&[command, NO_DEBUG]);
+        assert!(told_by(&served).is_empty(), "{served:?}");
+        assert!(
+            matches!(served.status.code(), Some(0 | FAILED_CHECK_CODE)),
+            "{served:?}"
+        );
+        home.create_network_told_by_its_card("work");
+
+        let refused = home.run(&[command, NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
+        assert_eq!(
+            told_by(&refused),
+            format!(
+                "this machine has several networks and none is named local: garden, work; name the one to serve: estafette {command} garden\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn of_none_has_the_doctor_and_show_peers_make_the_network_a_first_session_makes_decision_7() {
+    for command in ["doctor", "show-peers"] {
+        let home = Home::empty(&format!("first-{command}"));
+
+        let served = home.run(&[command, NO_DEBUG]);
+
+        assert_eq!(told_by(&served), LOCAL_CREATED);
+        assert_eq!(home.network_file_names(), ["local.owner.key", "local.toml"]);
+    }
+}
+
+#[test]
+fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
+    let home = Home::empty("handed-help");
+    for command in SERVING_COMMANDS {
+        let help = home.run(&[command, "--help"]);
+
+        let words: Vec<String> = String::from_utf8(help.stdout)
+            .unwrap()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            words.join(" ").contains("where ESTAFETTE_INVITATION holds an invitation, the network it invites to and no other, joined here first"),
+            "{command}"
+        );
+    }
+}

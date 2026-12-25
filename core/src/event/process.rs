@@ -1,6 +1,7 @@
 use std::io;
 use std::num::NonZeroU64;
 use std::panic::Location;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use estafette_trace::VERSION_FIELD;
@@ -61,6 +62,7 @@ super::event_names! {
         CommandFailed => "process.command_failed",
         NetworkCreated => "process.network_created",
         HostPrepared => "process.host_prepared",
+        NetworkServedFromMemory => "process.network_served_from_memory",
         ClockBeforeUnixEpoch => "process.clock_before_unix_epoch",
         ClaimLockTaskFailed => "process.claim_lock_task_failed",
         ClaimNetworkRefused => "process.claim_network_refused",
@@ -98,6 +100,12 @@ pub enum ProcessEvent {
         variable: &'static str,
         command: &'static str,
         is_named_in_a_file_here: bool,
+    },
+    /// The disk could not take the file of the network an invitation names, so the process holds the network's configuration alone.
+    NetworkServedFromMemory {
+        network: Handle,
+        path: PathBuf,
+        source: io::Error,
     },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
@@ -151,7 +159,7 @@ pub enum ProcessEvent {
 pub enum ConfigurationRewrite {
     /// A held record was newer than the file's, and the file was rewritten.
     Saved,
-    /// No held record was newer than the file's, so the file was left as it was.
+    /// No held record was newer than the file's, or no file keeps the configuration, so nothing was written.
     NotNeeded,
     /// A held record was newer than the file's, and rewriting the file failed.
     Failed,
@@ -252,6 +260,7 @@ impl AreaEvent for ProcessEvent {
             Self::CommandFailed(_) => ProcessEventName::CommandFailed,
             Self::NetworkCreated { .. } => ProcessEventName::NetworkCreated,
             Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
+            Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
             Self::ClaimFailed(ClaimFailure::LockTaskFailed(_)) => {
                 ProcessEventName::ClaimLockTaskFailed
@@ -321,6 +330,15 @@ impl AreaEvent for ProcessEvent {
             Self::ProxyPassedOver { variable } => Some(format!(
                 "the environment variable {variable} is passed over: the proxy it names is not of the kind http://"
             )),
+            Self::NetworkServedFromMemory {
+                network,
+                path,
+                source,
+            } => Some(format!(
+                "network {network} is served from memory, since its file cannot be written: {path}: {source}",
+                network = network.as_str(),
+                path = path.display()
+            )),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
                 let code = failure.answered_code();
@@ -360,6 +378,7 @@ impl AreaEvent for ProcessEvent {
             Self::CommandFailed(_)
             | Self::NetworkCreated { .. }
             | Self::HostPrepared { .. }
+            | Self::NetworkServedFromMemory { .. }
             | Self::ClockBeforeUnixEpoch
             | Self::TraceNotDrained { .. }
             | Self::TraceNotCut { .. }

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use crate::handle::Handle;
 pub use estafette_private_entry::ProcessUserUnknown;
-use estafette_private_entry::{EntryFacts, process_user_id, require_private_directory};
+use estafette_private_entry::{
+    EntryFacts, ExistingDirectoryRefused, process_user_id, require_private_directory,
+};
 pub(crate) use estafette_trace::ROLLED_OVER_TRACE_SUFFIX;
 use estafette_trace::{
     BaseDirectoryUnresolvable, PRODUCT_NAME, non_empty_variable, xdg_base_directory,
@@ -25,6 +27,8 @@ pub(crate) const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
 const TEMPORARY_DIRECTORY_VARIABLE: &str = "TMPDIR";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 pub(crate) const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
+/// The variable that hands a command the invitation of the network it serves.
+pub const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 pub(crate) const CARDS_SUBDIRECTORY: &str = "cards";
 const NETWORKS_SUBDIRECTORY: &str = "networks";
 const INFRASTRUCTURE_SUBDIRECTORY: &str = "infra";
@@ -297,6 +301,11 @@ fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
     non_empty_variable(environment, RUNTIME_DIRECTORY_VARIABLE)
         .or_else(|| non_empty_variable(environment, TEMPORARY_DIRECTORY_VARIABLE))
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
+}
+
+/// Whether the failure refuses a directory that stands and is not private to the user, where every other failure is the disk's.
+pub(crate) fn is_unsafe_directory(failure: &io::Error) -> bool {
+    matches!(failure.get_ref(), Some(refusal) if refusal.is::<ExistingDirectoryRefused>())
 }
 
 /// Creates the base directory private to the user, naming the path when it fails.

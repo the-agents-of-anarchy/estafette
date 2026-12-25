@@ -15,17 +15,21 @@ use tokio::time::Instant;
 
 use crate::card::CardUnusable;
 use crate::cli::cards::{
-    CardFailure, CardsDirectoryArg, NewCard, SeedSource, create_card_in_registry, judge_card_text,
+    CardFailure, CardRegistryReader, CardsDirectoryArg, NewCard, SeedSource,
+    create_card_in_registry, judge_card_text,
 };
 use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
-use crate::cli::network::NetworkFilesystem;
+use crate::cli::network::{
+    HandedInvitation, NetworkAsked, NetworkFilesystem, NetworkToServe, NetworkToServeError,
+    network_to_serve, network_to_serve_help,
+};
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
-use crate::config::{ConfigError, NetworkConfig};
+use crate::config::ConfigError;
 use crate::crypto::GateKey;
 use crate::dirs::{CardsDirectoryOverride, Directories, FileTextReader};
 use crate::errors::ErrorCode;
-use crate::event::{Event, RunRecord, TransportEvent};
+use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost};
@@ -85,8 +89,8 @@ pub enum ObserverCommand {
     /// Join the network without a card, wait out the observer wait, and print each peer as handle, status, attached and public, refusing a network without a configuration file
     #[command(name = SHOW_PEERS_COMMAND)]
     ShowPeers {
-        /// The network whose members to list
-        network: Handle,
+        #[arg(help = network_to_serve_help())]
+        network: Option<Handle>,
         #[command(flatten)]
         debug: DebugArgs,
     },
@@ -176,6 +180,7 @@ pub struct OperatorEffects {
 /// Why an observer command failed, printed as its message alone.
 #[derive(Debug)]
 enum Failure {
+    NetworkToServe(NetworkToServeError),
     Config(ConfigError),
     Node(NodeError),
     Bind(EndpointNotBound),
@@ -201,6 +206,7 @@ enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NetworkToServe(source) => write!(formatter, "{source}"),
             Self::Config(source) => write!(formatter, "{source}"),
             Self::Node(source) => write!(formatter, "{source}"),
             Self::Bind(source) => write!(formatter, "cannot bind an endpoint: {source}"),
@@ -238,7 +244,31 @@ impl fmt::Display for ObserverCommandError {
 
 impl std::error::Error for ObserverCommandError {}
 
-/// Runs one observer command that joins a network as a node, writing the result to `stdout`.
+impl ObserverCommandError {
+    /// How a process ends that this stops.
+    #[must_use]
+    pub const fn exit_status(&self) -> ExitStatus {
+        match &self.0 {
+            Failure::NetworkToServe(source) => source.exit_status(),
+            Failure::Config(_)
+            | Failure::Node(_)
+            | Failure::Bind(_)
+            | Failure::Topic(_)
+            | Failure::Inbox(_)
+            | Failure::Io { .. }
+            | Failure::Sidecar(_)
+            | Failure::Card(_)
+            | Failure::Session(_)
+            | Failure::NotDelivered(_)
+            | Failure::TopicClosed
+            | Failure::RouterShutdown(_)
+            | Failure::Output(_)
+            | Failure::PayloadRender { .. } => ExitStatus::Failure,
+        }
+    }
+}
+
+/// Runs one observer command that joins a network as a node, show-peers the one of the invitation handed over if any, writing the result to `stdout`.
 ///
 /// # Errors
 ///
@@ -246,7 +276,8 @@ impl std::error::Error for ObserverCommandError {}
 pub async fn run(
     command: &ObserverCommand,
     directories: &Directories,
-    filesystem: &(impl NetworkFilesystem + Sync),
+    filesystem: &(impl NetworkFilesystem + CardRegistryReader + Sync),
+    handed: Option<HandedInvitation>,
     effects: ObserverEffects,
     operator_effects: OperatorEffects,
     stdout: &mut (impl Write + Send),
@@ -255,6 +286,7 @@ pub async fn run(
         command,
         directories,
         filesystem,
+        handed,
         effects,
         operator_effects,
         stdout,
@@ -267,23 +299,40 @@ pub async fn run(
 async fn run_command(
     command: &ObserverCommand,
     directories: &Directories,
-    filesystem: &(impl NetworkFilesystem + Sync),
+    filesystem: &(impl NetworkFilesystem + CardRegistryReader + Sync),
+    handed: Option<HandedInvitation>,
     effects: ObserverEffects,
     operator_effects: OperatorEffects,
     stdout: &mut (impl Write + Send),
 ) -> Result<(), Failure> {
     match command {
         ObserverCommand::ShowPeers { network, .. } => {
+            let served = network_to_serve(
+                NetworkAsked {
+                    command: SHOW_PEERS_COMMAND,
+                    named: network.clone(),
+                    handed,
+                },
+                directories,
+                filesystem,
+                &*effects.report,
+            )
+            .and_then(|settled| {
+                settled.made_where_new(
+                    directories,
+                    filesystem,
+                    |seed| (effects.fill_seed)(seed),
+                    &*effects.report,
+                )
+            })
+            .map_err(Failure::NetworkToServe)?;
             let observation =
-                join_configured_network_as_observer(directories, network, effects, filesystem)
-                    .await?;
+                join_served_network_as_observer(directories, &served, effects, filesystem).await?;
             print_peers_of(observation, stdout).await
         }
         ObserverCommand::Tail { network, .. } => {
-            join_configured_network_as_observer(directories, network, effects, filesystem)
-                .await?
-                .tail(stdout)
-                .await
+            let setup = load_network_setup(directories, network, filesystem)?;
+            join_as_observer(&setup, effects).await?.tail(stdout).await
         }
         ObserverCommand::TestSend {
             network,
@@ -311,14 +360,14 @@ async fn run_command(
 /// What starting an observation gave: the observation, or what the operator must change.
 pub(crate) type ObservationStart = Result<Observation, ObserverCommandError>;
 
-/// Reads the network's configuration and joins it as an observer without a card, its loop not yet running.
-async fn join_configured_network_as_observer(
+/// Joins the network served as an observer without a card, its loop not yet running.
+async fn join_served_network_as_observer(
     directories: &Directories,
-    network: &Handle,
+    served: &NetworkToServe,
     effects: ObserverEffects,
     filesystem: &(impl FileTextReader + Sync),
 ) -> Result<Observation, Failure> {
-    let setup = load_network_setup(directories, network, filesystem)?;
+    let setup = served_network_setup(directories, served, filesystem)?;
     join_as_observer(&setup, effects).await
 }
 
@@ -334,11 +383,11 @@ async fn print_peers_of(observation: Observation, stdout: &mut impl Write) -> Re
 /// Starts the observation the doctor counts peers on, its loop not yet running.
 pub(crate) async fn join_as_the_doctors_observer(
     directories: &Directories,
-    network: &Handle,
+    served: &NetworkToServe,
     effects: ObserverEffects,
     filesystem: &(impl FileTextReader + Sync),
 ) -> ObservationStart {
-    join_configured_network_as_observer(directories, network, effects, filesystem)
+    join_served_network_as_observer(directories, served, effects, filesystem)
         .await
         .map_err(ObserverCommandError)
 }
@@ -504,11 +553,24 @@ fn load_network_setup(
     network: &Handle,
     filesystem: &impl FileTextReader,
 ) -> Result<NetworkSetup, Failure> {
-    let path = directories.network_config_file(network);
-    let config =
-        NetworkConfig::from_read(&path, filesystem.read_text(&path)).map_err(Failure::Config)?;
+    served_network_setup(
+        directories,
+        &NetworkToServe::configured_here(network.clone()),
+        filesystem,
+    )
+}
+
+/// Reads the configuration of the network served, from its file or from memory, and validates it.
+fn served_network_setup(
+    directories: &Directories,
+    served: &NetworkToServe,
+    filesystem: &impl FileTextReader,
+) -> Result<NetworkSetup, Failure> {
+    let config = served
+        .configuration(directories, filesystem)
+        .map_err(Failure::Config)?;
     let hosts = known_host_addresses(&config).map_err(Failure::Node)?;
-    let network = Network::new(config, path).map_err(Failure::Node)?;
+    let network = Network::new(config, served.config_file(directories)).map_err(Failure::Node)?;
     Ok(NetworkSetup { network, hosts })
 }
 
@@ -1335,7 +1397,7 @@ pub(crate) mod tests {
     async fn run(
         command: &ObserverCommand,
         directories: &Directories,
-        filesystem: &(impl NetworkFilesystem + Sync),
+        filesystem: &(impl NetworkFilesystem + CardRegistryReader + Sync),
         (effects, operator_effects): (ObserverEffects, OperatorEffects),
         stdout: &mut (impl Write + Send),
     ) -> Result<(), ObserverCommandError> {
@@ -1343,6 +1405,7 @@ pub(crate) mod tests {
             command,
             directories,
             filesystem,
+            None,
             effects,
             operator_effects,
             stdout,
@@ -1477,7 +1540,7 @@ pub(crate) mod tests {
 
         run(
             &ObserverCommand::ShowPeers {
-                network: NETWORK_NAME.parse().unwrap(),
+                network: Some(NETWORK_NAME.parse().unwrap()),
                 debug: DebugArgs::default(),
             },
             &lab.directories,
@@ -2132,7 +2195,7 @@ pub(crate) mod tests {
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let mut output = Vec::new();
         let show_peers = ObserverCommand::ShowPeers {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
 
@@ -2171,7 +2234,7 @@ pub(crate) mod tests {
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let (record, mut recorded) = recorded_events();
         let show_peers = ObserverCommand::ShowPeers {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
 
@@ -2256,7 +2319,7 @@ pub(crate) mod tests {
         let mut neighbor = start_silent_neighbor().await;
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let show_peers = ObserverCommand::ShowPeers {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
         let (record, mut recorded) = recorded_events();
@@ -2798,7 +2861,7 @@ pub(crate) mod tests {
         effects.report = record;
         effects.monotonic = clock.monotonic();
         let show_peers = ObserverCommand::ShowPeers {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
         let mut printed = Vec::new();
@@ -4106,7 +4169,7 @@ pub(crate) mod tests {
         let lab = Lab::new("no-network").await;
         let mut output = Vec::new();
         let show_peers = ObserverCommand::ShowPeers {
-            network: NETWORK_NAME.parse().unwrap(),
+            network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
 

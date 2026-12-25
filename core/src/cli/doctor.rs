@@ -11,12 +11,13 @@ use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
-use crate::cli::cards::{CardRegistryReader, RegistryArgs, card_files_in, card_name_of};
+use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_in, card_name_of};
 use crate::cli::lines::{HOST_LINE_PLACEHOLDER, tab_separated_line};
+use crate::cli::network::{NetworkToServe, network_to_serve_help};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::cli::relay_check::{RelayAnswer, RelayCheck};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
-use crate::config::{ConfigError, NetworkConfig};
+use crate::config::ConfigError;
 use crate::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
 use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
@@ -34,11 +35,13 @@ const FAILED_WORD: &str = "fail";
 /// How the doctor takes SIGINT: it leaves SIGINT to end the process.
 pub const INTERRUPTION: Interruption = Interruption::EndsTheProcess;
 
-/// The network whose node the doctor checks.
+/// The network whose node the doctor checks, as the command line names it, and the cards directory.
 #[derive(Debug, Clone, Args)]
 pub struct DoctorArgs {
+    #[arg(help = network_to_serve_help())]
+    pub network: Option<Handle>,
     #[command(flatten)]
-    pub registry: RegistryArgs,
+    pub cards_directory: CardsDirectoryArg,
 }
 
 /// The reads the doctor performs beyond the card registry, supplied by the composition root.
@@ -152,13 +155,13 @@ impl<'stream, Stream: Write> Report<'stream, Stream> {
     }
 }
 
-/// Runs the five checks of spec 3.13, printing one line per check and returning the exit status.
+/// Runs the five checks of spec 3.13 on the network served, printing one line per check and returning the exit status.
 ///
 /// # Errors
 ///
-/// Returns [`DoctorError`] when the network name or the result stream refuses; a failed check is a line and an exit status, not an error.
+/// Returns [`DoctorError`] when the result stream refuses; a failed check is a line and an exit status, not an error.
 pub async fn run(
-    arguments: &DoctorArgs,
+    served: &NetworkToServe,
     directories: &Directories,
     filesystem: &(impl DoctorFilesystem + Sync),
     effects: ObserverEffects,
@@ -166,13 +169,13 @@ pub async fn run(
     check_relay: RelayCheck,
     stdout: &mut impl Write,
 ) -> Result<ExitStatus, DoctorError> {
-    let network = &arguments.registry.network;
+    let network = served.network();
     let config_path = directories.network_config_file(network);
     let cards_directory = directories.cards_directory(network);
     let mut report = Report::new(stdout);
     report.record(
         Check::ConfigurationFile,
-        &configuration_file_verdict(filesystem, &config_path),
+        &configuration_file_verdict(filesystem, &config_path, served),
     )?;
     let registry = read_registry(filesystem, &cards_directory, network);
     report.record(Check::Cards, &cards_verdict(&registry))?;
@@ -183,9 +186,9 @@ pub async fn run(
     report.record(
         Check::KnownRelays,
         &known_relays_verdict(
-            network,
+            served,
+            directories,
             filesystem,
-            &config_path,
             way_to_relays,
             &check_relay,
             &*effects.monotonic,
@@ -193,7 +196,7 @@ pub async fn run(
         .await,
     )?;
     let started =
-        observer::join_as_the_doctors_observer(directories, network, effects, filesystem).await;
+        observer::join_as_the_doctors_observer(directories, served, effects, filesystem).await;
     finish_with_visible_peer_check(report, started).await
 }
 
@@ -206,8 +209,12 @@ async fn finish_with_visible_peer_check(
     Ok(report.exit_status())
 }
 
-/// Passes only a configuration file whose permissions are the owner-only mode.
-fn configuration_file_verdict(filesystem: &impl DoctorFilesystem, path: &Path) -> Verdict {
+/// Passes only a configuration file whose permissions are the owner-only mode, or none where the network is served from memory.
+fn configuration_file_verdict(
+    filesystem: &impl DoctorFilesystem,
+    path: &Path,
+    served: &NetworkToServe,
+) -> Verdict {
     match filesystem.permission_bits(path) {
         Ok(OWNER_ONLY_FILE_MODE) => Verdict::Passed(format!(
             "{} has permissions {OWNER_ONLY_FILE_MODE:04o}",
@@ -217,6 +224,12 @@ fn configuration_file_verdict(filesystem: &impl DoctorFilesystem, path: &Path) -
             "{} has permissions {bits:04o}; only {OWNER_ONLY_FILE_MODE:04o} is accepted",
             path.display()
         )),
+        Err(source) if source.kind() == io::ErrorKind::NotFound && served.is_held_in_memory() => {
+            Verdict::Passed(format!(
+                "{} cannot be written: the network is served from memory",
+                path.display()
+            ))
+        }
         Err(source) => Verdict::Failed(format!("{}: {source}", path.display())),
     }
 }
@@ -356,21 +369,21 @@ async fn sidecars_verdict(
 
 /// Fails a network that names no host, or naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes.
 async fn known_relays_verdict(
-    network: &Handle,
+    served: &NetworkToServe,
+    directories: &Directories,
     filesystem: &(impl FileTextReader + Sync),
-    config_path: &Path,
     way_to_relays: &WayToRelays,
     check_relay: &RelayCheck,
     clock: &dyn MonotonicTime,
 ) -> Verdict {
-    let relays = match known_relays(filesystem, config_path) {
+    let relays = match known_relays(served, directories, filesystem) {
         Ok(relays) => relays,
         Err(refusal) => return Verdict::Failed(refusal.to_string()),
     };
     if relays.is_empty() {
         return Verdict::Failed(format!(
             "the network names no host: run `estafette network add-host {} '{HOST_LINE_PLACEHOLDER}'`",
-            network.as_str()
+            served.network().as_str()
         ));
     }
     let web_proxy = way_to_relays.web_proxy_to(&relays);
@@ -423,12 +436,14 @@ fn relay_failure(relay: &RelayUrl, answer: Option<RelayAnswer>) -> Option<String
     }
 }
 
-/// The relays of the known hosts of the network configuration.
+/// The relays of the known hosts of the network served.
 fn known_relays(
+    served: &NetworkToServe,
+    directories: &Directories,
     filesystem: &impl FileTextReader,
-    config_path: &Path,
 ) -> Result<BTreeSet<RelayUrl>, KnownRelaysUnreadable> {
-    let config = NetworkConfig::from_read(config_path, filesystem.read_text(config_path))
+    let config = served
+        .configuration(directories, filesystem)
         .map_err(KnownRelaysUnreadable::Configuration)?;
     let hosts = known_host_addresses(&config).map_err(KnownRelaysUnreadable::Host)?;
     Ok(hosts.into_iter().map(|host| host.relay).collect())
@@ -791,12 +806,7 @@ mod tests {
         ) -> (ExitStatus, Vec<String>) {
             let mut output = Vec::new();
             let status = run(
-                &DoctorArgs {
-                    registry: RegistryArgs {
-                        network: NETWORK_NAME.parse().unwrap(),
-                        cards_directory: crate::cli::cards::CardsDirectoryArg::default(),
-                    },
-                },
+                &NetworkToServe::configured_here(NETWORK_NAME.parse().unwrap()),
                 &self.directories,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
                 effects,
