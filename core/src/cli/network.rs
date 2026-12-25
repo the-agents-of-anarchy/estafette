@@ -242,6 +242,13 @@ pub(super) fn rewrite_network_config(
     )
 }
 
+/// Which file of a network of that name stands in the way.
+#[derive(Debug)]
+pub(super) enum StandingFile {
+    Configuration(PathBuf),
+    OwnerKeyAlone(PathBuf),
+}
+
 /// Why a network command failed, printed as its message alone.
 #[derive(Debug)]
 pub(super) enum Failure {
@@ -253,7 +260,7 @@ pub(super) enum Failure {
     Output(io::Error),
     NetworkAlreadyExists {
         network: Handle,
-        existing_file: PathBuf,
+        standing: StandingFile,
         left_behind: Option<LeftBehind>,
     },
     NetworkNotConfigured {
@@ -313,24 +320,22 @@ pub(super) fn giving_a_network_up(network: &Handle, directory: &Path) -> String 
 fn write_what_stands_here(
     formatter: &mut fmt::Formatter<'_>,
     network: &Handle,
-    existing_file: &Path,
+    standing: &StandingFile,
 ) -> fmt::Result {
-    let config_name = network_config_file_name(network);
-    let owner_key_name = owner_key_file_name(network);
     let network_name = network.as_str();
-    let directory = existing_file.parent().unwrap_or(existing_file);
-    if existing_file.ends_with(&owner_key_name) {
-        write!(
-            formatter,
-            "network {network_name} has no file here, only its owner key, which was left unchanged. Put {config_name} back beside it in `{}`, or move {owner_key_name} out of there and run this again. Keep the key: without it that network never gets another host",
-            directory.display()
-        )
-    } else {
-        write!(
+    match standing {
+        StandingFile::Configuration(config_file) => write!(
             formatter,
             "network {network_name} is here already and was left unchanged. Use it, or {}",
-            giving_a_network_up(network, directory)
-        )
+            giving_a_network_up(network, config_file.parent().unwrap_or(config_file))
+        ),
+        StandingFile::OwnerKeyAlone(owner_key_file) => write!(
+            formatter,
+            "network {network_name} has no file here, only its owner key, which was left unchanged. Put {} back beside it in `{}`, or move {} out of there and run this again. Keep the key: without it that network never gets another host",
+            network_config_file_name(network),
+            owner_key_file.parent().unwrap_or(owner_key_file).display(),
+            owner_key_file_name(network)
+        ),
     }
 }
 
@@ -342,10 +347,10 @@ impl fmt::Display for Failure {
             Self::Output(source) => write!(formatter, "cannot write the result: {source}"),
             Self::NetworkAlreadyExists {
                 network,
-                existing_file,
+                standing,
                 left_behind,
             } => {
-                write_what_stands_here(formatter, network, existing_file)?;
+                write_what_stands_here(formatter, network, standing)?;
                 left_behind.as_ref().map_or(Ok(()), |left| {
                     write!(
                         formatter,
@@ -968,7 +973,7 @@ fn create_network(
 ) -> Result<(), Failure> {
     let config_file = directories.network_config_file(network);
     let owner_key_file = directories.owner_key_file(network);
-    refuse_existing_file(filesystem, network, &config_file)?;
+    refuse_existing_network(filesystem, network, &config_file)?;
     create_parent_directory(filesystem, &config_file)?;
     let owner = generate_secret_key(&mut fill_from_secure_source);
     match write_owner_key(network, &owner, directories, filesystem)? {
@@ -976,7 +981,7 @@ fn create_network(
         OwnerKeyWrite::AlreadyThere => {
             return Err(Failure::NetworkAlreadyExists {
                 network: network.clone(),
-                existing_file: owner_key_file,
+                standing: StandingFile::OwnerKeyAlone(owner_key_file),
                 left_behind: None,
             });
         }
@@ -1022,6 +1027,7 @@ fn write_owner_key(
         filesystem,
         network,
         &directories.owner_key_file(network),
+        StandingFile::OwnerKeyAlone,
         &render_secret_key(owner),
     ) {
         Ok(()) => Ok(OwnerKeyWrite::Written),
@@ -1057,7 +1063,13 @@ fn write_new_network_config(
         hosts: Vec::new(),
     }
     .validated_text(config_file)?;
-    write_new_owner_only_file(filesystem, network, config_file, &text)
+    write_new_owner_only_file(
+        filesystem,
+        network,
+        config_file,
+        StandingFile::Configuration,
+        &text,
+    )
 }
 
 /// Removes the owner key file after a failed configuration write, and fails with the write's failure, naming the file when it cannot be removed.
@@ -1087,8 +1099,8 @@ fn remove_owner_key(
         })
 }
 
-/// Refuses a path that exists, as a network that already exists.
-fn refuse_existing_file(
+/// Refuses a configuration file that exists, as a network that already exists.
+fn refuse_existing_network(
     filesystem: &impl NetworkFilesystem,
     network: &Handle,
     path: &Path,
@@ -1097,7 +1109,7 @@ fn refuse_existing_file(
     if exists {
         Err(Failure::NetworkAlreadyExists {
             network: network.clone(),
-            existing_file: path.to_owned(),
+            standing: StandingFile::Configuration(path.to_owned()),
             left_behind: None,
         })
     } else {
@@ -1117,11 +1129,12 @@ pub(super) fn create_parent_directory(
     })
 }
 
-/// Writes a new owner-only file, an existing path being a network that already exists.
-pub(super) fn write_new_owner_only_file(
+/// Writes a new owner-only file, an existing one being the standing file told, of a network that already exists.
+fn write_new_owner_only_file(
     filesystem: &impl NetworkFilesystem,
     network: &Handle,
     path: &Path,
+    standing: impl FnOnce(PathBuf) -> StandingFile,
     contents: &str,
 ) -> Result<(), Failure> {
     filesystem
@@ -1130,7 +1143,7 @@ pub(super) fn write_new_owner_only_file(
             if source.kind() == io::ErrorKind::AlreadyExists {
                 Failure::NetworkAlreadyExists {
                     network: network.clone(),
-                    existing_file: path.to_owned(),
+                    standing: standing(path.to_owned()),
                     left_behind: left_behind_of(source),
                 }
             } else {
@@ -1140,7 +1153,7 @@ pub(super) fn write_new_owner_only_file(
 }
 
 /// What a failed write left behind, when its error carries it.
-fn left_behind_of(source: io::Error) -> Option<LeftBehind> {
+pub(super) fn left_behind_of(source: io::Error) -> Option<LeftBehind> {
     source
         .into_inner()?
         .downcast::<LeftBehind>()
@@ -1164,7 +1177,7 @@ fn join_network(
 ) -> Result<(), Failure> {
     let network = invited_network(invitation)?;
     let config_file = directories.network_config_file(&network);
-    refuse_existing_file(filesystem, &network, &config_file)?;
+    refuse_existing_network(filesystem, &network, &config_file)?;
     let invited = configuration_of_invitation(invitation)?;
     invited.validate(Path::new(THE_INVITATION))?;
     write_new_network_file(&network, &invited, &config_file, filesystem)
@@ -1187,7 +1200,13 @@ fn write_new_network_file(
 ) -> Result<(), Failure> {
     create_parent_directory(filesystem, config_file)?;
     let text = config.validated_text(config_file)?;
-    write_new_owner_only_file(filesystem, network, config_file, &text)
+    write_new_owner_only_file(
+        filesystem,
+        network,
+        config_file,
+        StandingFile::Configuration,
+        &text,
+    )
 }
 
 /// The configuration the invitation's network has, refusing an owner or a host node id that is no key.
