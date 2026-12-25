@@ -501,6 +501,9 @@ mod tests {
         }
     }
 
+    /// The longest a member takes to read all it held unread when its topic lagged, thousands of payloads, on a machine that runs other tests beside it.
+    const BACKLOG_READ_WAIT: Duration = Duration::from_secs(120);
+
     /// Broadcasts from the witness of the seed more payloads than a subscription holds unread.
     async fn flooded_by(witness: &Witness, seed: u8) {
         presence_flood_below(FROZEN_CLOCK_MS, async |ts| {
@@ -558,6 +561,10 @@ mod tests {
 
         let _member = tokio::spawn(member.run());
 
+        let (until_the_lag, _lagged) =
+            recorded_until(&mut events, TOPIC_FAILED, |_fields| true, BACKLOG_READ_WAIT)
+                .await
+                .or_fail_the_test();
         let (until_told_anew, _told) = recorded_until(
             &mut events,
             NEIGHBOR_UP,
@@ -571,9 +578,7 @@ mod tests {
             vec![(PEER, short_id_field(&secret_key(WITNESS_SEED).public()))],
         );
         assert!(
-            until_told_anew
-                .iter()
-                .any(|(name, _fields)| *name == TOPIC_FAILED)
+            !until_the_lag.contains(&end_of_the_first)
                 && !until_told_anew.contains(&end_of_the_first),
             "the topic did not lag past the end of the first neighbor"
         );
