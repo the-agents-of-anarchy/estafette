@@ -15,12 +15,12 @@ use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_of, ca
 use crate::cli::lines::{HOST_LINE_PLACEHOLDER, tab_separated_line};
 use crate::cli::network::{NetworkToServe, ServingCommand, network_to_serve_help};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
-use crate::cli::relay_check::{RelayAnswer, RelayCheck};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
 use crate::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
 use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
+use crate::net::relay_check::{RelayAnswer, RelayCheck};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
@@ -504,7 +504,6 @@ mod tests {
         LAGGED_TOPIC_MESSAGE, LaggedObservation, SPEC_OBSERVER_WAIT, lagged_observation,
         outcome_after_the_topic_failure,
     };
-    use crate::cli::relay_check::relay_check_as_a_member;
     use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
@@ -514,6 +513,7 @@ mod tests {
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::endpoint::NodeEndpoint;
+    use crate::net::relay_check::relay_check_as_a_member;
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::sidecar::{SEED_BYTES, create_card};
     use crate::test_clocks::StandingClock;
