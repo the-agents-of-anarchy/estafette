@@ -26,7 +26,7 @@ const SECOND_HOST_SEED: u8 = 8;
 const FIRST_RELAY: &str = "https://relay-one.invalid/";
 const SECOND_RELAY: &str = "https://relay-two.invalid/";
 const THIRD_RELAY: &str = "https://relay-three.invalid/";
-const PERMISSION_BITS: u32 = 0o777;
+pub const PERMISSION_BITS: u32 = 0o777;
 const OWNER_ONLY_FILE_MODE: u32 = 0o600;
 const FAILED_CHECK_CODE: i32 = 3;
 /// The commands that serve the network of the invitation, by the same rules.

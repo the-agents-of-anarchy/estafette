@@ -253,10 +253,16 @@ impl Directories {
             .join(format!("{}.{OWNER_KEY_EXTENSION}", network.as_str()))
     }
 
-    /// Whether cards can stand in their directory, which they cannot beneath a data directory that the command does without.
+    /// Whether cards could stand in their directory at the start, which they could not beneath a data directory that the command does without.
     #[must_use]
     pub(crate) const fn cards_may_stand(&self) -> bool {
         self.cards_may_stand
+    }
+
+    /// The data directory where the cards stand beneath it, none where they are kept in a directory of their own.
+    #[must_use]
+    pub(crate) fn data_directory_of_cards(&self) -> Option<&Path> {
+        self.cards.starts_with(&self.data).then_some(&*self.data)
     }
 
     /// The directory holding the cards of a network.
