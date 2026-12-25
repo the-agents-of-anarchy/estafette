@@ -450,7 +450,7 @@ pub mod tests {
             let bound = bound_on_loopback(card).await;
             drop(strangers);
 
-            let rebound = bound.released().await.bind().await.unwrap();
+            let rebound = bound.released().await.bind(&BTreeSet::new()).await.unwrap();
 
             let kept = ports.get(held).unwrap_or(&ports[0]);
             assert_eq!(loopback_port_of(&rebound), *kept, "{held} held at first");

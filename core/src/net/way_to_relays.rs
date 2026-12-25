@@ -1,5 +1,6 @@
 //! The way a node goes out to its relays: through the web proxy its environment names or past it, and which certificate authorities it trusts a relay by.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::net::IpAddr;
@@ -171,7 +172,7 @@ impl WayToRelays {
     }
 
     /// The builder of an endpoint with these relays, told this way to them.
-    pub(super) fn taken_by(&self, builder: Builder, relays: &[RelayUrl]) -> Builder {
+    pub(super) fn taken_by(&self, builder: Builder, relays: &BTreeSet<RelayUrl>) -> Builder {
         let trusting = builder.ca_tls_config(self.authorities.clone());
         match self.web_proxy_to(relays) {
             Some(web_proxy) => trusting.proxy_url(web_proxy.address.clone()),
