@@ -1573,7 +1573,7 @@ mod tests {
                 }),
                 report: plan.report,
                 inbox,
-                probe_relay: Arc::new(|_relay| Box::pin(async { true })),
+                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
             },
             bind_endpoint: plan.bind_endpoint,
             registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
