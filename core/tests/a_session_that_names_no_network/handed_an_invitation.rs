@@ -363,7 +363,7 @@ fn that_names_a_host_of_the_file_at_another_domain_leaves_the_files_and_says_so_
 
         assert!(
             told_by(&started).starts_with(
-                "the invitation in ESTAFETTE_INVITATION names a host of network handed at another domain than its file, and the file's stands, since an invitation carries no time: https://relay-one.invalid/ stays, not https://relay-two.invalid/. Where the host has moved, `estafette network add-host handed '<host address line>'` changes the file\n"
+                "the invitation in ESTAFETTE_INVITATION names a host of network handed at another domain than the network's file here, and the file's is used, since nothing tells which is newer: https://relay-one.invalid/ stays, not https://relay-two.invalid/. If the host has moved, `estafette network add-host handed '<host address line>'` changes the file\n"
             ),
             "{command}: {}",
             told_by(&started)
@@ -415,9 +415,8 @@ fn is_refused_where_its_network_name_is_taken_and_nothing_is_written_decision_2(
             assert_eq!(
                 told_by(&refused),
                 format!(
-                    "network handed already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name handed. To put the invited one in its place, end its sessions and move {} and, where it stands, {} to another directory; keep the owner key, since only with it can that network get another host\n",
-                    home.network_file(INVITED).display(),
-                    home.owner_key_file(INVITED).display()
+                    "network handed already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name handed. To put the invited one in its place, end its sessions, and its host if one runs here, and move handed.toml, and handed.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host\n",
+                    home.network_file(INVITED).parent().unwrap().display()
                 )
             );
             assert_eq!(home.network_text(INVITED), text_before);

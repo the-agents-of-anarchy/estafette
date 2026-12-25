@@ -400,7 +400,7 @@ impl AreaEvent for ProcessEvent {
                 variable,
                 moving_command,
             } => Some(format!(
-                "the invitation in {variable} names a host of network {network} at another domain than its file, and the file's stands, since an invitation carries no time: {}. Where the host has moved, `{moving_command}` changes the file",
+                "the invitation in {variable} names a host of network {network} at another domain than the network's file here, and the file's is used, since nothing tells which is newer: {}. If the host has moved, `{moving_command}` changes the file",
                 relays_that_stay(hosts),
                 network = network.as_str()
             )),

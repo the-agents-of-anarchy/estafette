@@ -661,7 +661,7 @@ mod network_commands {
         assert!(stdout_of(&prepared).starts_with(SETUP_LINE_PREFIX));
         require_refused(
             &handed_blanks_alone,
-            "network home-lab has no configuration file here: put its invitation, as `estafette network show-invitation home-lab` prints it, in ESTAFETTE_INVITATION, or create or join the network",
+            "network home-lab has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette network show-invitation home-lab` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create home-lab`",
         );
     }
 
@@ -691,7 +691,7 @@ mod network_commands {
         assert!(stdout_of(&prepared).starts_with(SETUP_LINE_PREFIX));
         require_refused(
             &handed_blanks_alone,
-            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line `estafette network show-owner-key home-lab` prints on a machine that holds the file, as the one that created the network does",
+            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette network show-owner-key home-lab` prints where the network was made, or wherever else that file is kept",
         );
     }
 
@@ -747,9 +747,8 @@ mod network_commands {
         let mut of_another_owner = invited;
         of_another_owner.owner = other.owner;
         let differing_invitation = format!(
-            "network home-lab already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name home-lab. To put the invited one in its place, end its sessions and move {} and, where it stands, {} to another directory; keep the owner key, since only with it can that network get another host",
-            config_file.display(),
-            owner.machine.owner_key_file(NETWORK).display()
+            "network home-lab already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name home-lab. To put the invited one in its place, end its sessions, and its host if one runs here, and move home-lab.toml, and home-lab.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+            config_file.parent().unwrap().display()
         );
         let differing_name = "the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable".to_owned();
         let differing_owner_key = format!(
@@ -807,6 +806,11 @@ mod network_commands {
         let mut cut_invitation_text = owner.invitation.clone();
         cut_invitation_text.pop();
         let upper_invitation = owner.invitation.to_uppercase();
+        let invitation_of_version_2 =
+            owner
+                .invitation
+                .replacen("estafette-invite-1:01", "estafette-invite-1:02", 1);
+        let another_version = "ESTAFETTE_INVITATION holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints";
         let cases = [
             (OWNER_KEY_VARIABLE, digits, USAGE_ERROR, no_owner_key),
             (
@@ -838,6 +842,12 @@ mod network_commands {
                 cut_invitation_text.as_str(),
                 USAGE_ERROR,
                 cut_invitation,
+            ),
+            (
+                INVITATION_VARIABLE,
+                invitation_of_version_2.as_str(),
+                USAGE_ERROR,
+                another_version,
             ),
             (
                 INVITATION_VARIABLE,

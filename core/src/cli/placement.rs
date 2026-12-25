@@ -6,6 +6,7 @@ use std::num::NonZeroU16;
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Args, Command, FromArgMatches};
 
+use super::network::GUIDE_ADDRESS;
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::config::NetworkConfig;
 use crate::handle::Handle;
@@ -124,12 +125,12 @@ impl fmt::Display for FlagsWithoutAHost {
         match self {
             Self::NoHostIn(network) => write!(
                 formatter,
-                "the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
+                "the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first: set one up as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
                 network = network.as_str()
             ),
             Self::NoNetworkYet(network) => write!(
                 formatter,
-                "no network `{network}` is here yet: leave them out, or make it with a host first: `estafette network create {network}`, then `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
+                "no network `{network}` is here yet: leave them out, or make it with a host first: `estafette network create {network}`, then set up a host as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
                 network = network.as_str()
             ),
         }

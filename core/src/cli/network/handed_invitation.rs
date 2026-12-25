@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError, configuration_of_invitation,
-    invited_network, io_failure, write_new_network_file,
+    giving_a_network_up, invited_network, io_failure, write_new_network_file,
 };
 use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
@@ -77,7 +77,6 @@ impl InvitedNetwork {
         Err(InvitationRefused::AnotherNetworkStands {
             network: self.network.clone(),
             config_file: directories.network_config_file(&self.network),
-            owner_key_file: directories.owner_key_file(&self.network),
         })
     }
 }
@@ -95,7 +94,6 @@ pub enum InvitationRefused {
     AnotherNetworkStands {
         network: Handle,
         config_file: PathBuf,
-        owner_key_file: PathBuf,
     },
 }
 
@@ -133,13 +131,11 @@ impl fmt::Display for InvitationRefused {
             Self::AnotherNetworkStands {
                 network,
                 config_file,
-                owner_key_file,
             } => write!(
                 formatter,
-                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset the variable and give the name {network}. To put the invited one in its place, end its sessions and move {config_file} and, where it stands, {owner_key_file} to another directory; keep the owner key, since only with it can that network get another host",
-                network = network.as_str(),
-                config_file = config_file.display(),
-                owner_key_file = owner_key_file.display()
+                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset the variable and give the name {network}. To put the invited one in its place, {}",
+                giving_a_network_up(network, config_file.parent().unwrap_or(config_file)),
+                network = network.as_str()
             ),
         }
     }
