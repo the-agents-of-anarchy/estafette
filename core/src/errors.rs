@@ -1,5 +1,6 @@
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
+use estafette_trace::CARDS_DIRECTORY_VARIABLE;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
 use serde_json::Value;
@@ -48,6 +49,9 @@ pub enum Envelope {
 pub enum ErrorCode {
     NotClaimed,
     CardNotFound,
+    CardsOutOfReach {
+        reason: String,
+    },
     CardHeld,
     CardInvalid,
     CardNotCreated {
@@ -106,7 +110,7 @@ impl ErrorCode {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NotClaimed => "not_claimed",
-            Self::CardNotFound => "card_not_found",
+            Self::CardNotFound | Self::CardsOutOfReach { .. } => "card_not_found",
             Self::CardHeld => "card_held",
             Self::CardInvalid => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
@@ -135,6 +139,9 @@ impl ErrorCode {
             ),
             Self::CardInvalid => Cow::Borrowed("The card file did not pass validation."),
             Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
+            Self::CardsOutOfReach { reason } => Cow::Owned(format!(
+                "{reason}; open that directory to the user of this session, or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
+            )),
             Self::SidecarInvalid => Cow::Borrowed(
                 "The sidecar is absent, unreadable, has wrong permissions, or does not match the card.",
             ),
@@ -329,6 +336,20 @@ mod tests {
             format!(
                 "{failed_init} This member's endpoint was not bound: another process holds UDP port 4242."
             )
+        );
+    }
+
+    #[test]
+    fn session_from_what_it_is_handed_decision_3_cards_out_of_reach_are_not_found_and_the_reason_is_told()
+     {
+        let out_of_reach = ErrorCode::CardsOutOfReach {
+            reason: "the reason".to_owned(),
+        };
+
+        assert_eq!(out_of_reach.code(), ErrorCode::CardNotFound.code());
+        assert_eq!(
+            out_of_reach.to_string(),
+            "the reason; open that directory to the user of this session, or give the cards another one through ESTAFETTE_CARDS_DIR"
         );
     }
 

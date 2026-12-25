@@ -69,19 +69,32 @@ fn has_every_other_command_end_without_its_debug_trace_as_before_decision_3() {
     }
 }
 
-/// Requires that the doctor judged the network's file, its cards and their key files right, and went on to the last check.
-fn assert_judged_to_the_end(diagnosed: &Output) {
-    let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
-    let verdicts: Vec<(&str, &str)> = report
+/// Each check of the doctor's report with its verdict, in order.
+fn verdicts_of(diagnosed: &Output) -> Vec<(&str, &str)> {
+    std::str::from_utf8(&diagnosed.stdout)
+        .unwrap()
         .lines()
         .map(|line| {
             let mut columns = line.split('\t');
             (columns.next().unwrap(), columns.next().unwrap())
         })
-        .collect();
+        .collect()
+}
+
+/// Requires that the doctor judged the network's file right, said that no card can be made in the data directory and why, and went on to the last check.
+fn assert_judged_to_the_end_without_cards(diagnosed: &Output, data: &Path) {
+    let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
+    let verdicts = verdicts_of(diagnosed);
     assert_eq!(
         verdicts[..3],
-        [("config", "pass"), ("cards", "pass"), ("sidecars", "pass")],
+        [("config", "pass"), ("cards", "fail"), ("sidecars", "pass")],
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!(
+            "\ncards\tfail\tno card can be made here, since the data directory cannot stand: cannot create {}: Permission denied (os error 13); ESTAFETTE_CARDS_DIR gives the cards another directory\n",
+            data.display()
+        )),
         "{report}"
     );
     assert_eq!(verdicts.last().unwrap().0, "peers", "{report}");
@@ -102,7 +115,7 @@ fn has_the_doctor_judge_the_rest_without_a_data_directory_decision_7() {
     ] {
         let diagnosed = home.run(&["doctor", flag]);
 
-        assert_judged_to_the_end(&diagnosed);
+        assert_judged_to_the_end_without_cards(&diagnosed, &data);
         assert_eq!(String::from_utf8(diagnosed.stderr).unwrap(), told);
     }
 }
@@ -118,7 +131,7 @@ fn has_the_doctor_judge_the_rest_where_its_user_may_not_enter_the_home_decision_
 
     let diagnosed = home.run(&["doctor", DEBUG]);
 
-    assert_judged_to_the_end(&diagnosed);
+    assert_judged_to_the_end_without_cards(&diagnosed, &closed.join(".local/share/estafette"));
     let told = String::from_utf8(diagnosed.stderr).unwrap();
     assert!(
         told.starts_with("no debug trace is written: cannot create the trace directory "),
@@ -159,6 +172,47 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
         }),
         "{refused}"
     );
+}
+
+#[test]
+fn answers_alike_wherever_its_way_to_the_cards_is_closed_and_names_the_directory_decision_3() {
+    for closed in [".local", ".local/share", ".local/share/estafette"] {
+        let home = Home::empty("closed-cards");
+        home.create_network_told_by_its_card(LOCAL);
+        let directory = home.root.join(closed);
+        let home = home.with_closed(directory);
+        let cards = home.data_directory().join("cards").join(LOCAL);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        let listed = session.listed_cards();
+        let refused = session.call("init", &json!({"card": LOCAL}));
+
+        let cause = format!(
+            "the card registry at {} could not be read: Permission denied (os error 13)",
+            cards.display()
+        );
+        assert_eq!(listed, Vec::<String>::new(), "{closed}");
+        assert_eq!(
+            refused["error"],
+            json!({
+                "code": "card_not_found",
+                "message": format!("{cause}; open that directory to the user of this session, or give the cards another one through ESTAFETTE_CARDS_DIR")
+            }),
+            "{closed}"
+        );
+        assert_eq!(
+            session.standard_error(),
+            format!("list_cards answered no card: {cause}\n"),
+            "{closed}"
+        );
+        let diagnosed = home.run(&["doctor", NO_DEBUG]);
+        assert_eq!(
+            verdicts_of(&diagnosed)[1].1,
+            "fail",
+            "{closed}: {diagnosed:?}"
+        );
+    }
 }
 
 #[test]

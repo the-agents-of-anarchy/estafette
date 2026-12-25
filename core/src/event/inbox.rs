@@ -180,6 +180,9 @@ impl AreaEvent for InboxEvent {
             Self::ListCardsFailed(failure) => {
                 let code = failure.answered_code();
                 Some(match failure {
+                    ListCardsFailure::RegistryUnreadable(source) if source.is_out_of_reach() => {
+                        format!("list_cards answered no card: {source}")
+                    }
                     ListCardsFailure::RegistryUnreadable(source) => {
                         format!("list_cards answered {}: {source}", code.code())
                     }

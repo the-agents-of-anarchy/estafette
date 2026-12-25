@@ -308,7 +308,7 @@ fn list_registry_cards(
     Ok(lines_by_card_name.into_values().collect())
 }
 
-/// Returns the card files of a network, none when its cards directory does not exist or cannot.
+/// Returns the card files of a network, none when its cards directory does not exist.
 ///
 /// # Errors
 ///
@@ -320,11 +320,7 @@ pub(crate) fn card_files_of(
 ) -> io::Result<Vec<PathBuf>> {
     let entries = match filesystem.read_directory(&directories.cards_directory(network)) {
         Ok(entries) => entries,
-        Err(source)
-            if source.kind() == io::ErrorKind::NotFound || !directories.cards_may_stand() =>
-        {
-            return Ok(Vec::new());
-        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => return Err(source),
     };
     Ok(entries

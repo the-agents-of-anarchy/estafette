@@ -148,13 +148,6 @@ pub enum NetworkCommand {
 
 /// The file operations of the network commands, supplied by the composition root.
 pub trait NetworkFilesystem: DirectoryFilesystem + FileTextReader {
-    /// Tells whether a file or directory exists at the path.
-    ///
-    /// # Errors
-    ///
-    /// Fails when existence cannot be determined.
-    fn path_exists(&self, path: &Path) -> io::Result<bool>;
-
     /// Writes the contents whole to a new file readable by its owner alone, through a temporary file beside it linked into place, refusing a path that exists.
     ///
     /// # Errors
@@ -178,11 +171,6 @@ pub trait NetworkFilesystem: DirectoryFilesystem + FileTextReader {
 }
 
 impl NetworkFilesystem for OperatingSystemFilesystem {
-    /// Asks the operating system whether the path exists.
-    fn path_exists(&self, path: &Path) -> io::Result<bool> {
-        path.try_exists()
-    }
-
     /// Writes the new file atomically with the owner-only mode, removing the temporary file with `fs::remove_file`.
     fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
         write_new_file_atomically(path, contents, OWNER_ONLY_FILE_MODE, |temporary| {

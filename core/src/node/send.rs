@@ -1076,6 +1076,9 @@ mod tests {
         let other_codes = [
             ErrorCode::NotClaimed,
             ErrorCode::CardNotFound,
+            ErrorCode::CardsOutOfReach {
+                reason: String::new(),
+            },
             ErrorCode::CardHeld,
             ErrorCode::CardInvalid,
             ErrorCode::CardNotCreated {
