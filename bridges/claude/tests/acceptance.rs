@@ -325,7 +325,7 @@ fn spec_3_12_the_binary_refuses_a_malformed_command_line_with_the_usage_naming_e
         assert_eq!(output.status.code(), Some(USAGE_EXIT_CODE), "{refused:?}");
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
-            "usage: estafette-bridge-claude run <harness-pid> [--debug | --no-debug] | run --help | doctor | --version\n",
+            "usage: estafette-bridge-claude run <session-pid> [--debug | --no-debug] | run --help | doctor | --version\n",
             "{refused:?}"
         );
     }

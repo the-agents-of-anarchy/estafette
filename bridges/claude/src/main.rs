@@ -70,7 +70,7 @@ mod seeded;
 mod this_process_directory;
 
 const DOCTOR_SUBCOMMAND: &str = "doctor";
-const RUN_FORM: &str = "run <harness-pid> [--debug | --no-debug]";
+const RUN_FORM: &str = "run <session-pid> [--debug | --no-debug]";
 const DEBUG_FLAG: &str = "--debug";
 const NO_DEBUG_FLAG: &str = "--no-debug";
 const HELP_FLAG: &str = "--help";
@@ -132,7 +132,7 @@ fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. Where the file cannot be written, the run serves without one and says so on standard error; a trace directory that others can read or write refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <session-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. Where the file cannot be written, the run serves without one and says so on standard error; a trace directory that others can read or write refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
         one_poll = POLL_INTERVAL.as_secs(),
         two_polls = POLL_INTERVAL.saturating_mul(2).as_secs(),
         directory = TraceDirectory::described(),
@@ -1396,7 +1396,7 @@ mod tests {
         );
         let help = run_help();
         for stated in [
-            "usage: estafette-bridge-claude run <harness-pid> [--debug | --no-debug]",
+            "usage: estafette-bridge-claude run <session-pid> [--debug | --no-debug]",
             "--debug ",
             "--no-debug ",
             &estafette_trace::TraceDirectory::described(),
@@ -3475,7 +3475,7 @@ mod tests {
             let (_, report) = doctor_output_with(&files);
             for line in [
                 "ok    hook installed\n",
-                "UNVERIFIED settings let messages in: the harness command line is unknown without a running bridge\n",
+                "UNVERIFIED settings let messages in: Claude Code's command line is unknown without a running bridge\n",
             ] {
                 assert!(
                     report.contains(line),
@@ -4706,7 +4706,7 @@ mod tests {
             written.lines().skip(1).collect::<Vec<&str>>(),
             [
                 "attested permission class: bypass",
-                "frame from \"an\\\"a\" dropped: the harness's envelope rebuild alters a sender name that is empty or holds anything but visible ASCII without \" < >",
+                "frame from \"an\\\"a\" dropped: Claude Code alters a sender name that is empty or holds anything but visible ASCII without \" < >",
                 "/run/user/1000/estafette-1000/101.sock: cannot connect to the inbox socket: connection refused",
             ]
         );

@@ -27,7 +27,7 @@ const CROSS_SESSION_INBOUND_KEY: &str = "crossSessionInbound";
 const SETTINGS_FLAG: &str = "--settings";
 const JSON_OBJECT_OPENER: char = '{';
 const OPTION_FLAG_PREFIX: char = '-';
-const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on the harness command line";
+const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on Claude Code's command line";
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
 const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
 const ACCEPT_VALUE: &str = "accept";
@@ -346,7 +346,7 @@ fn settings_of_harness_command_line(
     let Some(harness_pid) = harness_pid else {
         settings
             .unverified
-            .push("the harness command line is unknown without a running bridge".to_owned());
+            .push("Claude Code's command line is unknown without a running bridge".to_owned());
         return settings;
     };
     let Some(harness) = entries.iter().find(|entry| entry.pid == harness_pid) else {
@@ -1484,7 +1484,7 @@ mod tests {
         assert_eq!(
             doctor_report(&inputs, &processes).verdict(Check::NoRefuseApplies),
             &Verdict::Failed(
-                "--settings on the harness command line sets crossSessionInbound to hold, which shows a notice for each message and delivers none; remove that setting"
+                "--settings on Claude Code's command line sets crossSessionInbound to hold, which shows a notice for each message and delivers none; remove that setting"
                     .to_owned()
             )
         );
@@ -1717,7 +1717,7 @@ mod tests {
     fn spec_3_12_doctor_fails_the_refuse_check_for_a_refuse_passed_inline_on_the_harness_command_line()
      {
         let refusing = Verdict::Failed(
-            "--settings on the harness command line sets crossSessionInbound to refuse, which drops the messages; remove that setting"
+            "--settings on Claude Code's command line sets crossSessionInbound to refuse, which drops the messages; remove that setting"
                 .to_owned(),
         );
         for arguments in [
@@ -1772,7 +1772,7 @@ mod tests {
     #[test]
     fn spec_3_12_doctor_reads_inline_settings_json_that_holds_a_dash_word() {
         let refusing = Verdict::Failed(
-            "--settings on the harness command line sets crossSessionInbound to refuse, which drops the messages; remove that setting"
+            "--settings on Claude Code's command line sets crossSessionInbound to refuse, which drops the messages; remove that setting"
                 .to_owned(),
         );
         assert_eq!(
@@ -1866,7 +1866,7 @@ mod tests {
                 &read_nothing
             ),
             Verdict::Unverified(
-                "--settings on the harness command line is not valid settings JSON".to_owned()
+                "--settings on Claude Code's command line is not valid settings JSON".to_owned()
             )
         );
     }
@@ -1899,14 +1899,12 @@ mod tests {
         assert_eq!(
             report.verdict(Check::NoRefuseApplies),
             &Verdict::Unverified(
-                "the harness command line is unknown without a running bridge".to_owned()
+                "Claude Code's command line is unknown without a running bridge".to_owned()
             )
         );
-        assert!(
-            report.to_string().contains(
-                "UNVERIFIED settings let messages in: the harness command line is unknown"
-            )
-        );
+        assert!(report.to_string().contains(
+            "UNVERIFIED settings let messages in: Claude Code's command line is unknown"
+        ));
     }
 
     const GENERATED_CASES: u64 = 200;
