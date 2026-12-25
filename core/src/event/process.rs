@@ -335,7 +335,7 @@ impl AreaEvent for ProcessEvent {
                 path,
                 source,
             } => Some(format!(
-                "network {network} is served from memory, since its file cannot be written: {path}: {source}",
+                "network {network} is held in memory alone, since its file cannot be written: {path}: {source}; each start reads the invitation again, and a disk that can be written there keeps the network",
                 network = network.as_str(),
                 path = path.display()
             )),

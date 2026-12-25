@@ -528,7 +528,11 @@ pub enum NetworkToServeError {
     /// The command names another network than the invitation handed over.
     NotTheInvitedNetwork { named: Handle },
     /// Another network of the invitation's name stands here.
-    AnotherNetworkOfInvitedName { network: Handle },
+    AnotherNetworkOfInvitedName {
+        network: Handle,
+        config_file: PathBuf,
+        owner_key_file: PathBuf,
+    },
     /// The machine's networks could not be read, or the network's file not written.
     Failed(NetworkCommandError),
 }
@@ -569,17 +573,23 @@ impl fmt::Display for NetworkToServeError {
             Self::InvitationUnreadable(refusal) => refusal.fmt(formatter),
             Self::InvitationUnusable(refusal) => write!(
                 formatter,
-                "the invitation in {INVITATION_VARIABLE} cannot be joined: {refusal}"
+                "the invitation in {INVITATION_VARIABLE} cannot be joined: {refusal}; hand over one that `estafette network show-invitation <network>` prints where the network was made"
             ),
             Self::NotTheInvitedNetwork { named } => write!(
                 formatter,
                 "network {} is not the one that the invitation in {INVITATION_VARIABLE} names: leave the name out, or unset the variable",
                 named.as_str()
             ),
-            Self::AnotherNetworkOfInvitedName { network } => write!(
+            Self::AnotherNetworkOfInvitedName {
+                network,
+                config_file,
+                owner_key_file,
+            } => write!(
                 formatter,
-                "network {} already has a configuration file here, of another secret or owner than the invitation in {INVITATION_VARIABLE}: hand over an invitation to a network of another name, or remove the configuration file and the owner key file here if that network is abandoned",
-                network.as_str()
+                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset the variable and give the name {network}. To put the invited one in its place, end its sessions and move {config_file} and, where it stands, {owner_key_file} to another directory; keep the owner key, since only with it can that network get another host",
+                network = network.as_str(),
+                config_file = config_file.display(),
+                owner_key_file = owner_key_file.display()
             ),
             Self::Failed(source) => source.fmt(formatter),
         }

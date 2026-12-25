@@ -226,7 +226,7 @@ fn configuration_file_verdict(
         )),
         Err(source) if source.kind() == io::ErrorKind::NotFound && served.is_held_in_memory() => {
             Verdict::Passed(format!(
-                "{} cannot be written: the network is served from memory",
+                "{} cannot be written: the network is held in memory alone",
                 path.display()
             ))
         }
