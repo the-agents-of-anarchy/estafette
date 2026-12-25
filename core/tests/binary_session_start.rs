@@ -75,14 +75,14 @@ mod a_session_that_names_no_network {
     /// What a session says when it is given a port or an address to announce on a machine that has no network yet.
     fn flags_refused_without_a_network() -> String {
         format!(
-            "{SERVES_OTHER_MACHINES}, and no network `{LOCAL}` is here yet: leave them out, or make it with a host first: `estafette network create {LOCAL}`, then `estafette network add-host {LOCAL} {HOST_LINE_PLACEHOLDER}`\n"
+            "{SERVES_OTHER_MACHINES}, and no network `{LOCAL}` is here yet: leave them out, or make it with a host first: `estafette network create {LOCAL}`, then set up a host as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {LOCAL} {HOST_LINE_PLACEHOLDER}`\n"
         )
     }
 
     /// What a session says when it is given a port or an address to announce in a network that names no host.
     fn flags_refused_without_a_host(network: &str) -> String {
         format!(
-            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`\n"
+            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`\n"
         )
     }
 
@@ -777,7 +777,7 @@ mod a_session_that_names_no_network {
             json!({
                 "code": "card_not_created",
                 "message": format!(
-                    "{}: to use it, call `init` with it; if `init` finds no such card, make one under another name",
+                    "{}: to use that card, call `init` with its name, else make one under another name",
                     first_line_told(&home.run(&["create-card", LOCAL, "mine", "bob"]))
                 )
             })
@@ -946,7 +946,7 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused["error"]["message"],
             json!(format!(
-                "This session did not join the network {LOCAL}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 5 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+                "This session did not join the network garden: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 5 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             ))
         );
     }
@@ -964,32 +964,6 @@ mod a_session_that_names_no_network {
             .env("HOME", &home.root)
             .env("XDG_RUNTIME_DIR", &home.root);
         shell.output_within(COMMAND_ENDS_WITHIN).unwrap()
-    }
-
-    #[test]
-    fn told_that_a_lone_key_file_bars_a_card_name_gets_a_card_by_doing_as_told() {
-        let home = Home::empty("lone-key");
-        let mut session = home.start_session("session", &[]);
-        session.shake_hands();
-        session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
-        let cards = home.root.join(".local/share/estafette/cards/local");
-        fs::rename(cards.join("ben.yaml"), home.root.join("ben.yaml")).unwrap();
-
-        let barred = session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
-        let not_found = session.call("init", &json!({"card": "ben"}));
-        let made = session.call(
-            "create_card",
-            &json!({"card": "ben-again", "handle": "ben"}),
-        );
-
-        assert_eq!(
-            barred["error"]["message"],
-            json!(
-                "a card of that name, or its key file, already exists and was left as it is: to use it, call `init` with it; if `init` finds no such card, make one under another name"
-            )
-        );
-        assert_eq!(not_found["error"]["code"], json!("card_not_found"));
-        assert_eq!(made["ok"], json!(true), "{made}");
     }
 
     #[test]

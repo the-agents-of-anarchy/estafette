@@ -295,7 +295,7 @@ impl Server {
         )
         .map_err(|refusal| ErrorCode::CardNotCreated {
             reason: if refusal.is_of_an_existing_card() {
-                format!("{refusal}: to use it, call `init` with it; if `init` finds no such card, make one under another name")
+                format!("{refusal}: to use that card, call `init` with its name, else make one under another name")
             } else {
                 refusal.to_string()
             },
