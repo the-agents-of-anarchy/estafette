@@ -17,9 +17,9 @@ use crate::udp_port_for_one_test::udp_port_for_one_test;
 const UDP_PORT_FLAG: &str = "--udp-port";
 /// The moment of the counters a member records once its rebind's fresh endpoint is bound (spec/observability.md decision 9).
 pub const REBOUND_MOMENT: &str = "rebound";
-/// The close of the old endpoint (at most 5000 ms), the relay probe (1000 ms) and the tries a second apart of spec/member-wishes.md decision 8, with slack.
+/// The close of the old endpoint (at most 5000 ms), the look at the relays (3000 ms) and the tries a second apart of spec/member-wishes.md decision 8, with slack.
 const REBOUND_WITHIN: Duration = Duration::from_secs(30);
-/// The deaf timeout of spec 3.14 (15 s), then the close of the old endpoint (at most 5000 ms) and the relay probe (1000 ms), with slack.
+/// The deaf timeout of spec 3.14 (15 s), then the close of the old endpoint (at most 5000 ms) and the look at the relays (3000 ms), with slack.
 const REBOUND_ONCE_DEAF_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error.
 const USAGE_ERROR_CODE: i32 = 2;

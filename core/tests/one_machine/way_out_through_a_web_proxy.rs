@@ -60,9 +60,9 @@ const RELAY_PROBED_EVENT: &str = "transport.relay_probed";
 /// The event a member records when it rebinds, and the one it records when it begins to hold a rebind back (spec/members-without-a-host.md decision 4).
 const REBINDING_EVENT: &str = "transport.rebinding";
 const REBIND_HELD_EVENT: &str = "transport.rebind_held";
-/// The deaf timeout of spec 3.14 (15 s) and the relay probe (1000 ms), with slack.
+/// The deaf timeout of spec 3.14 (15 s) and the look at the relays (3000 ms), with slack.
 const LOOKED_ONCE_DEAF_WITHIN: Duration = Duration::from_secs(40);
-/// The time between two looks at a rebind held back (5000 ms), the relay probe (1000 ms) and the close of the old endpoint (at most 5000 ms), with slack.
+/// The time between two looks at a rebind held back (5000 ms), the look at the relays (3000 ms) and the close of the old endpoint (at most 5000 ms), with slack.
 const REBOUND_AFTER_A_LOOK_WITHIN: Duration = Duration::from_secs(30);
 /// The event a member records for each change of its home relay's connection, and the field saying whether it is connected (spec/observability.md decision 9).
 const HOME_RELAY_EVENT: &str = "transport.home_relay";
@@ -73,7 +73,7 @@ const HOME_RELAY_CONNECTED_WITHIN: Duration = Duration::from_secs(20);
 const ANSWERED_FIELD: &str = "answered";
 /// How long a member may take to select a direct path to a node it met through a relay: chosen, not measured.
 const DIRECT_PATH_WITHIN: Duration = Duration::from_secs(20);
-/// The join timeout of spec 3.14 (5000 ms), the close of the old endpoint (at most 5000 ms) and the relay probe (1000 ms), with slack.
+/// The join timeout of spec 3.14 (5000 ms), the close of the old endpoint (at most 5000 ms) and the look at the relays (3000 ms), with slack.
 const PROBED_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error (spec 3.13).
 const USAGE_ERROR_EXIT_CODE: i32 = 2;
