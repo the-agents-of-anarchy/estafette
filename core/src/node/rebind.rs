@@ -1,15 +1,12 @@
 //! The rebind of spec 3.8 and D46: when a member falls deaf or its join gains no neighbor, the rebind itself, and the member join loop after it.
 
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
-use tokio::net::TcpStream;
 use tokio::time::Instant;
 
 use crate::clock::{MonotonicTime, before_deadline, later_by, paused_for};
@@ -18,6 +15,7 @@ use crate::net::direct::DirectHost;
 use crate::net::endpoint::{Binding, CounterSnapshot, NodeEndpoint, RebindCause, SnapshotMoment};
 use crate::net::gossip::NetworkTopic;
 use crate::net::placement::EndpointNotBound;
+use crate::net::relay_check::RelayCheck;
 use crate::net::way_to_relays::WebProxy;
 use crate::node::addresses::endpoint_id;
 use crate::node::direct_requests::DirectAnswer;
@@ -35,7 +33,7 @@ use crate::wire::{self, Addr, IntroduceAck};
 const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
 /// The least time between any two rebinds (spec:781, spec:786, spec:1017).
 const REBIND_INTERVAL: Duration = Duration::from_secs(20);
-/// How long a rebind waits for a known host's relay to answer its TCP probe (spec:786, spec:1019).
+/// How long a look waits for a known host's relay to answer as a relay (spec:1019, decision 7 of `spec/members-without-a-host.md`).
 const RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
 /// The time between two looks at whether a rebind held back may go ahead (decision 2 of `spec/members-without-a-host.md`).
 const HELD_REBIND_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
@@ -47,19 +45,6 @@ const MEMBER_JOIN_INTERVAL: Duration = Duration::from_millis(3000);
 const MEMBER_JOIN_TRIES: u32 = 10;
 /// How long a rebind waits before it tries again to bind the port chosen for the member, still held (`spec/member-wishes.md` decision 8).
 const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
-
-/// Whether a relay answers the probe of spec 3.8, reached through the web proxy when one is given, as the composition root hands it to the node.
-pub type RelayProbe = Arc<
-    dyn Fn(RelayUrl, Option<&WebProxy>) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync,
->;
-
-/// Whether a TCP connect to the relay's host and port succeeds, the relay probe the composition root hands the node for the relays it reaches past every web proxy.
-pub async fn relay_answers(relay: RelayUrl) -> bool {
-    let (Some(host), Some(port)) = (relay.host_str(), relay.port_or_known_default()) else {
-        return false;
-    };
-    TcpStream::connect(format!("{host}:{port}")).await.is_ok()
-}
 
 /// When this member is due to rebind: after the deaf timeout of silence or at a join that gained no neighbor, never sooner than the rebind interval after the last rebind (spec 3.8, D46).
 struct RebindSchedule {
@@ -160,12 +145,12 @@ pub(super) struct Rebinding {
     schedule: RebindSchedule,
     held_back_at: Option<Instant>,
     member_joins: MemberJoins,
-    probe_relay: RelayProbe,
+    probe_relay: RelayCheck,
 }
 
 impl Rebinding {
     /// The rebind state of a member that has heard nothing since it subscribed.
-    pub(super) const fn new(subscribed: Instant, probe_relay: RelayProbe) -> Self {
+    pub(super) const fn new(subscribed: Instant, probe_relay: RelayCheck) -> Self {
         Self {
             schedule: RebindSchedule::new(subscribed),
             held_back_at: None,
@@ -234,13 +219,11 @@ impl Rebinding {
         self.member_joins.asked(now);
     }
 
-    /// Probes whether the relay answers, through the web proxy when one is given.
-    fn probe(
-        &self,
-        relay: RelayUrl,
-        web_proxy: Option<&WebProxy>,
-    ) -> impl Future<Output = bool> + Send {
+    /// Whether the relay answers as a relay, reached through the web proxy when there is one.
+    async fn probe(&self, relay: RelayUrl, web_proxy: Option<&WebProxy>) -> bool {
         (self.probe_relay)(relay, web_proxy)
+            .await
+            .comes_from_a_relay()
     }
 }
 
@@ -656,13 +639,21 @@ mod tests {
     use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
-    use iroh::{EndpointAddr, EndpointId, RelayUrl};
+    #[cfg(feature = "relay")]
+    use iroh::SecretKey;
+    #[cfg(feature = "relay")]
+    use iroh::dns::DnsResolver;
+    use iroh::{EndpointAddr, EndpointId};
     use iroh_gossip::ALPN as GOSSIP_ALPN;
+    #[cfg(feature = "relay")]
+    use iroh_relay::tls::CaTlsConfig;
+    #[cfg(feature = "relay")]
+    use rustls::pki_types::CertificateDer;
     use tokio::sync::watch;
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, timeout};
 
-    use super::{MemberJoins, PresenceLoop, RebindSchedule, RelayProbe, relay_answers};
+    use super::{MemberJoins, PresenceLoop, RebindSchedule};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
@@ -685,6 +676,9 @@ mod tests {
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
+    use crate::net::relay_check::RelayCheck;
+    #[cfg(feature = "relay")]
+    use crate::net::relay_check::relay_check_as_a_member;
     use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::LoopEvent;
@@ -702,6 +696,9 @@ mod tests {
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
+    #[cfg(feature = "relay")]
+    use crate::test_relays::RelayBehindAPort;
+    use crate::test_relays::answered_by;
     use crate::test_waits::{
         KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, answered_within,
         events_kept, found_within, next_recorded, recorded_events, recorded_until, secret_key,
@@ -1085,15 +1082,15 @@ mod tests {
         }
     }
 
-    fn answering_only(live: &'static str) -> RelayProbe {
-        Arc::new(move |relay, _web_proxy| {
+    fn answering_only(live: &'static str) -> RelayCheck {
+        answered_by(move |relay| {
             let answers = relay.to_string() == live;
-            Box::pin(async move {
+            async move {
                 if !answers {
                     std::future::pending::<()>().await;
                 }
                 answers
-            })
+            }
         })
     }
 
@@ -1117,9 +1114,9 @@ mod tests {
         }
 
         /// The relay probe a member takes, answered by these relays.
-        fn probe(&self) -> RelayProbe {
+        fn probe(&self) -> RelayCheck {
             let relays = self.clone();
-            Arc::new(move |relay, _web_proxy| Box::pin(relays.clone().answer(relay.to_string())))
+            answered_by(move |relay| relays.clone().answer(relay.to_string()))
         }
 
         /// Notes the relay asked, then answers yes once the clock reads its delay past now, noting the answer, or no at once for a relay without a delay.
@@ -2641,6 +2638,9 @@ mod tests {
 
     const SPEC_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
     const LATER_LOOKS_AT_ONE_HOLD: u32 = 2;
+    /// What is left until the next look, counted from the start of the one before, once that one ran out its bound.
+    const LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT: Duration =
+        SPEC_LOOK_INTERVAL.saturating_sub(SPEC_RELAY_PROBE_TIMEOUT);
     const REBIND_HELD: &str = "transport.rebind_held";
     /// How far into a hold a payload is heard, short of the next look.
     const HEARD_INTO_THE_HOLD: Duration = Duration::from_millis(1700);
@@ -2698,12 +2698,15 @@ mod tests {
         fn partings_recorded(&mut self) -> Vec<RecordedEvent> {
             self.events_recorded()
                 .into_iter()
-                .filter(|(name, fields)| {
-                    [REBINDING, NEIGHBOR_DOWN].contains(name)
-                        || (*name == CONNECTION_CLOSED
-                            && field(fields, CONNECTION) == Some(&self.neighbor_connection))
-                })
+                .filter(|event| self.is_a_parting(event))
                 .collect()
+        }
+
+        /// Whether the event is a rebind, a neighbor gone or the close of the connection to the member neighbor.
+        fn is_a_parting(&self, (name, fields): &RecordedEvent) -> bool {
+            [REBINDING, NEIGHBOR_DOWN].contains(name)
+                || (*name == CONNECTION_CLOSED
+                    && field(fields, CONNECTION) == Some(&self.neighbor_connection))
         }
 
         /// Moves the clock past the deaf timeout and waits until the member holds its rebind back, asking to look again the look interval later.
@@ -2711,6 +2714,34 @@ mod tests {
             self.clock.move_forward(SPEC_DEAF_TIMEOUT);
             self.waits_for("the next look at the rebind held back", SPEC_LOOK_INTERVAL)
                 .await;
+        }
+
+        /// Moves the clock by the span to a look at relays whose handshakes never end and, once the look has reached the port of each, by the bound of one look, and waits until the member asks to look again.
+        #[cfg(feature = "relay")]
+        async fn holds_after_a_look_at_stalled_relays(
+            &self,
+            until_the_look: Duration,
+            relays: &[&RelayBehindAPort],
+        ) {
+            let taken_before_the_look: Vec<usize> = relays
+                .iter()
+                .map(|relay| relay.connections_taken())
+                .collect();
+            self.clock.move_forward(until_the_look);
+            for (relay, taken) in relays.iter().zip(taken_before_the_look) {
+                relay.reached_since(taken).await;
+            }
+            self.clock
+                .moved_by_the_span_a_waiter_waits(
+                    "the answers of the relays",
+                    SPEC_RELAY_PROBE_TIMEOUT,
+                )
+                .await;
+            self.waits_for(
+                "the next look at the rebind held back",
+                LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
+            )
+            .await;
         }
 
         /// Waits until the member records the rebind of a deaf member, and returns every event it recorded before.
@@ -2743,7 +2774,7 @@ mod tests {
     /// Two members, each other's gossip neighbors and listing each other online, whose only host stood until both were joined and has gone since, every probe of its relay answered by the probe given.
     async fn two_members_whose_only_host_has_gone(
         scratch: &Scratch,
-        probe_relay: &RelayProbe,
+        probe_relay: &RelayCheck,
     ) -> (MemberOnItsClock, MemberOnItsClock) {
         two_members_whose_running_host_has_gone(scratch, &[(HOST_SEED, DEAD_RELAY)], probe_relay)
             .await
@@ -2753,7 +2784,7 @@ mod tests {
     async fn two_members_whose_running_host_has_gone(
         scratch: &Scratch,
         host_relays: &[(u8, &str)],
-        probe_relay: &RelayProbe,
+        probe_relay: &RelayCheck,
     ) -> (MemberOnItsClock, MemberOnItsClock) {
         let host = QuietNode::start(HOST_SEED).await;
         let running_host = [(HOST_SEED, host.addr())];
@@ -2847,9 +2878,22 @@ mod tests {
         (pair.pop().unwrap(), second)
     }
 
+    /// The way the program asks a relay, trusting the certificates given.
+    #[cfg(feature = "relay")]
+    fn asked_as_production_asks(
+        certificates: impl IntoIterator<Item = CertificateDer<'static>>,
+    ) -> RelayCheck {
+        relay_check_as_a_member(
+            &CaTlsConfig::custom_roots(certificates),
+            DnsResolver::new,
+            SecretKey::generate,
+        )
+        .unwrap()
+    }
+
     /// The probe of a relay that is down: it answers no at once.
-    fn no_relay_answers() -> RelayProbe {
-        Arc::new(|_relay, _web_proxy| Box::pin(async { false }))
+    fn no_relay_answers() -> RelayCheck {
+        answered_by(|_relay| async { false })
     }
 
     #[tokio::test]
@@ -2944,12 +2988,12 @@ mod tests {
     }
 
     /// The probe of a relay that is down until the test brings it up, and the switch that does.
-    fn relay_down_until_switched_on() -> (RelayProbe, Arc<std::sync::atomic::AtomicBool>) {
+    fn relay_down_until_switched_on() -> (RelayCheck, Arc<std::sync::atomic::AtomicBool>) {
         let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let switch = Arc::clone(&up);
-        let probe: RelayProbe = Arc::new(move |_relay, _web_proxy| {
+        let probe = answered_by(move |_relay| {
             let answers = up.load(std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move { answers })
+            async move { answers }
         });
         (probe, switch)
     }
@@ -2999,7 +3043,7 @@ mod tests {
         first
             .waits_for(
                 "the next look at the rebind held back",
-                SPEC_LOOK_INTERVAL.saturating_sub(SPEC_RELAY_PROBE_TIMEOUT),
+                LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
             )
             .await;
         drop(scratch);
@@ -3147,8 +3191,8 @@ mod tests {
         let scratch = Scratch::new("no-host-ack").await;
         let mut presence_loop = idle_presence_loop(
             &scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(Arc::new(
-                |relay, _web_proxy| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(answered_by(
+                |relay| async move { relay.to_string() == LIVE_RELAY },
             )),
         )
         .await;
@@ -3246,8 +3290,8 @@ mod tests {
     async fn presence_loop_with_one_relay_down(scratch: &Scratch) -> Box<PresenceLoop> {
         let mut presence_loop = idle_presence_loop(
             scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(Arc::new(
-                |relay, _web_proxy| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(answered_by(
+                |relay| async move { relay.to_string() == LIVE_RELAY },
             )),
         )
         .await;
@@ -3451,25 +3495,49 @@ mod tests {
         drop(scratch);
     }
 
+    #[cfg(feature = "relay")]
     #[tokio::test]
-    async fn spec_3_8_the_relay_probe_answers_for_a_listening_relay_and_not_for_a_closed_port() {
-        let listening = tokio::net::TcpListener::bind(LOOPBACK_ANY_PORT)
-            .await
-            .unwrap();
-        let listening_relay = relay_on(listening.local_addr().unwrap().port());
-        let closed_port = tokio::net::TcpListener::bind(LOOPBACK_ANY_PORT)
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+    async fn members_without_a_host_7_a_relay_whose_port_opens_and_whose_tls_handshake_never_ends_holds_the_rebind_until_the_look_it_answers_as_a_relay()
+     {
+        let scratch = Scratch::new("stalled-relay").await;
+        let relay = RelayBehindAPort::stalled().await;
+        let (mut first, _second) = two_members_whose_running_host_has_gone(
+            &scratch,
+            &[(HOST_SEED, relay.url())],
+            &asked_as_production_asks([relay.certificate()]),
+        )
+        .await;
 
-        assert!(relay_answers(listening_relay).await);
-        assert!(!relay_answers(relay_on(closed_port)).await);
-    }
+        first
+            .holds_after_a_look_at_stalled_relays(SPEC_DEAF_TIMEOUT, &[&relay])
+            .await;
+        for _look in 0..LATER_LOOKS_AT_ONE_HOLD {
+            first
+                .holds_after_a_look_at_stalled_relays(
+                    LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
+                    &[&relay],
+                )
+                .await;
+        }
+        let sent = first.member.node.send(SECOND_HANDLE, SENT_BODY).await;
+        let recorded = first.events_recorded();
+        let told = recorded
+            .iter()
+            .filter(|(name, _fields)| *name == REBIND_HELD)
+            .count();
+        assert!(
+            sent.is_ok() && told == 1 && !recorded.iter().any(|event| first.is_a_parting(event)),
+            "the member did not hold its rebind: the send ended {sent:?}; it recorded {recorded:?}"
+        );
 
-    fn relay_on(port: u16) -> RelayUrl {
-        format!("http://127.0.0.1:{port}/").parse().unwrap()
+        relay.answer();
+        first
+            .clock
+            .move_forward(LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT);
+
+        first.rebinds_deaf().await;
+        assert!(first.next_relay_probed_answered().await);
+        drop(scratch);
     }
 
     #[test]

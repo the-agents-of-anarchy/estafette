@@ -43,6 +43,7 @@ use crate::net::endpoint::{
     SnapshotMoment, StartedRouter,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
+use crate::net::relay_check::RelayCheck;
 use crate::payload::{
     DescribedPayload, OpenedPayload, PayloadDropRule, PayloadFacts, ZERO_MAC, ZERO_SIGNATURE,
 };
@@ -56,7 +57,6 @@ use crate::wire::{
 };
 use gossip_neighbors::GossipNeighbors;
 use rebind::Rebinding;
-pub use rebind::{RelayProbe, relay_answers};
 pub use registry_meeting::ReadRegistryKeys;
 use registry_meeting::{RegistryMeeting, card_answered};
 
@@ -145,8 +145,8 @@ pub struct NodeEffects {
     pub report: RunRecord,
     /// The inbox socket that started with the process.
     pub inbox: Arc<InboxSocket>,
-    /// Whether a relay answers the way the node goes to it: in production `relay_answers` past every web proxy, and the doctor's check through one; the node gives it the relay probe timeout.
-    pub probe_relay: RelayProbe,
+    /// What answers at a relay's URL, `relay_check_as_a_member` in production; the node gives it the relay probe timeout.
+    pub probe_relay: RelayCheck,
     /// Reads the keys of this machine's cards of the network, for a node that meets the others by dialing those cards; none for a node that meets them through hosts.
     pub read_registry_keys: Option<ReadRegistryKeys>,
 }
@@ -1198,6 +1198,7 @@ pub(super) mod tests {
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
+    use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
         OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed, answered_within,
         found_within, next_recorded_described, next_recorded_meeting, record_dropping_every_event,
@@ -1519,7 +1520,7 @@ pub(super) mod tests {
         monotonic: MonotonicClock,
         report: RunRecord,
         inbox: Option<Arc<InboxSocket>>,
-        probe_relay: RelayProbe,
+        probe_relay: RelayCheck,
         read_registry_keys: Option<ReadRegistryKeys>,
         register: HeldConnections,
         placement: EndpointPlacement,
@@ -1538,7 +1539,7 @@ pub(super) mod tests {
                 monotonic: Arc::new(RuntimeClock),
                 report: record_dropping_every_event(),
                 inbox: None,
-                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                probe_relay: every_relay_answers(),
                 read_registry_keys: None,
                 register: HeldConnections::new(
                     Arc::new(RuntimeClock),
@@ -1567,7 +1568,7 @@ pub(super) mod tests {
             }
         }
 
-        pub(in crate::node) fn with_relay_probe(self, probe_relay: RelayProbe) -> Self {
+        pub(in crate::node) fn with_relay_probe(self, probe_relay: RelayCheck) -> Self {
             Self {
                 probe_relay,
                 ..self

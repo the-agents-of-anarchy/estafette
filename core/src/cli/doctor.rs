@@ -488,10 +488,8 @@ mod tests {
 
     use iroh::dns::DnsResolver;
     use iroh::{EndpointAddr, SecretKey};
-    #[cfg(feature = "relay")]
-    use iroh_relay::server::{CertConfig, RelayConfig, Server, ServerConfig, TlsConfig};
     use iroh_relay::tls::{CaTlsConfig, default_provider};
-    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    use rustls::pki_types::CertificateDer;
     use rustls::server::ResolvesServerCertUsingSni;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpSocket};
@@ -517,6 +515,9 @@ mod tests {
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::sidecar::{SEED_BYTES, create_card};
     use crate::test_clocks::StandingClock;
+    #[cfg(feature = "relay")]
+    use crate::test_relays::https_relay;
+    use crate::test_relays::{LOOPBACK_NAME, certificate_for, every_relay_answers, https_url_at};
     use crate::test_waits::{
         OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed, answered_within,
         next_recorded_among, record_dropping_every_event, recorded_events, secret_key,
@@ -739,7 +740,7 @@ mod tests {
                     fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                     report: record_dropping_every_event(),
                     inbox,
-                    probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                    probe_relay: every_relay_answers(),
                     read_registry_keys: None,
                 },
             )
@@ -786,9 +787,7 @@ mod tests {
                 report: record_dropping_every_event(),
                 interrupted: Box::pin(std::future::pending()),
             };
-            let check_relay: RelayCheck =
-                Arc::new(|_relay, _web_proxy| Box::pin(async { RelayAnswer::Relay }));
-            (effects, check_relay)
+            (effects, every_relay_answers())
         }
 
         async fn diagnose(&self) -> (ExitStatus, Vec<String>) {
@@ -1151,26 +1150,10 @@ mod tests {
 
     /// The name a certificate is issued for when the test's relay is to hold one for another name.
     const ANOTHER_NAME: &str = "another.estafette.invalid";
-    /// The address the test's relays listen on, and the name a certificate valid for them carries.
-    const LOOPBACK_NAME: &str = "127.0.0.1";
     /// What a web server that serves every path answers any request.
     const WEB_PAGE_ANSWER: &str =
         "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const REQUEST_READ_BYTES: usize = 4096;
-
-    /// A self-signed certificate for the name, with the TLS server configuration that presents it.
-    fn certificate_for(name: &str) -> (CertificateDer<'static>, rustls::ServerConfig) {
-        let issued = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
-        let certificate = issued.cert.der().clone();
-        let key = PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
-        let server = rustls::ServerConfig::builder_with_provider(default_provider())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(vec![certificate.clone()], key.into())
-            .unwrap();
-        (certificate, server)
-    }
 
     /// An HTTPS web server on this machine that answers every request with a page, holding a certificate for the name.
     async fn web_server_certified_for(name: &str) -> (RelayUrl, CertificateDer<'static>) {
@@ -1189,11 +1172,6 @@ mod tests {
             }
         });
         (url, certificate)
-    }
-
-    /// The HTTPS relay URL of a server listening at the address.
-    fn https_url_at(address: SocketAddr) -> RelayUrl {
-        format!("https://{address}/").parse().unwrap()
     }
 
     /// An HTTPS server on this machine that holds no certificate for any name, and so refuses every handshake by an alert.
@@ -1343,22 +1321,7 @@ mod tests {
     #[tokio::test]
     async fn host_behind_a_proxy_decision_9_doctor_passes_a_relay_that_answers_over_https_with_a_certificate_for_its_name()
      {
-        let (certificate, server_config) = certificate_for(LOOPBACK_NAME);
-        let mut relay_config = RelayConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
-        relay_config.tls = Some(TlsConfig::new(
-            (Ipv4Addr::LOCALHOST, 0),
-            CertConfig::Manual { server_config },
-        ));
-        let mut config = ServerConfig::default();
-        config.relay = Some(relay_config);
-        let server = answered_within(
-            DIAGNOSIS_WITHIN,
-            "start of the test's relay",
-            Server::spawn(config),
-        )
-        .await
-        .or_fail_the_test()
-        .unwrap();
+        let (server, certificate) = https_relay().await;
         let relay = https_url_at(server.https_addr().unwrap());
 
         let (_status, verdict, detail) = relays_line_for("https-relay", &relay, certificate).await;

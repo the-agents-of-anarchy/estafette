@@ -285,7 +285,7 @@ mod tests {
     use crate::net::direct::tests::SPEC_DEAF_TIMEOUT;
     use crate::net::direct::{ClientTimeouts, DirectClient};
     use crate::net::endpoint::BoundEndpoint;
-    use crate::node::RelayProbe;
+    use crate::net::relay_check::RelayCheck;
     use crate::node::presence::tests::{
         ENTRY_CREATED, FIRST_SEED, HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member,
         MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT, SECOND_HANDLE,
@@ -297,6 +297,7 @@ mod tests {
     use crate::peers::{Peer, Status};
     use crate::sidecar;
     use crate::test_clocks::StandingClock;
+    use crate::test_relays::answered_by;
     use crate::test_waits::{
         OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
         next_recorded_meeting, record_dropping_every_event, recorded_events, recorded_until,
@@ -1227,16 +1228,16 @@ mod tests {
     fn relay_probe_held_until(
         release: Arc<Notify>,
         asked: mpsc::UnboundedSender<()>,
-    ) -> RelayProbe {
-        Arc::new(move |_relay, _web_proxy| {
+    ) -> RelayCheck {
+        answered_by(move |_relay| {
             match asked.send(()) {
                 Ok(()) | Err(_) => {}
             }
             let release = Arc::clone(&release);
-            Box::pin(async move {
+            async move {
                 release.notified().await;
                 true
-            })
+            }
         })
     }
 
