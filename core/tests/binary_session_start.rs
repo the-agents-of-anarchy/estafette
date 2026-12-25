@@ -44,6 +44,7 @@ mod a_session_that_names_no_network {
     const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
     /// The longest two sessions of one machine take to list each other, or a delivered message to stand in its receiver's inbox.
     const MEETS_WITHIN: Duration = Duration::from_secs(20);
+    const DEBUG: &str = "--debug";
     const NO_DEBUG: &str = "--no-debug";
     /// How many times two sessions start together on an empty home: chosen, not measured, so that their starts interleave in many ways.
     const STARTS_TOGETHER: usize = 60;
@@ -56,6 +57,7 @@ mod a_session_that_names_no_network {
     const UNLISTABLE_MODE: u32 = 0o300;
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
+    const LOOSE_DIRECTORY_MODE: u32 = 0o755;
     const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
 
     mod handed_an_invitation;

@@ -135,8 +135,8 @@ impl DirectoryFilesystem for CannedRegistry {
         Ok(())
     }
 
-    fn owner_user_id(&self, _path: &Path) -> io::Result<u32> {
-        Ok(0)
+    fn user_id(&self) -> u32 {
+        0
     }
 }
 

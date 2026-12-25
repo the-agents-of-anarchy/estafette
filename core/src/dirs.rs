@@ -2,7 +2,6 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::handle::Handle;
@@ -50,12 +49,8 @@ pub trait DirectoryFilesystem {
     /// Fails when a directory cannot be created or a non-directory is in the way.
     fn create_private_directory(&self, path: &Path) -> io::Result<()>;
 
-    /// Returns the numeric user id owning the directory.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the directory cannot be inspected.
-    fn owner_user_id(&self, path: &Path) -> io::Result<u32>;
+    /// The numeric id of the user who uses the filesystem.
+    fn user_id(&self) -> u32;
 }
 
 /// The read of a file as text, supplied by the composition root.
@@ -112,8 +107,8 @@ impl DirectoryFilesystem for OperatingSystemFilesystem {
         estafette_private_entry::create_private_directory(self.user_id, path)
     }
 
-    fn owner_user_id(&self, path: &Path) -> io::Result<u32> {
-        Ok(fs::metadata(path)?.uid())
+    fn user_id(&self) -> u32 {
+        self.user_id
     }
 }
 
@@ -122,7 +117,6 @@ impl DirectoryFilesystem for OperatingSystemFilesystem {
 pub enum DirectoriesError {
     BaseUnresolvable(BaseDirectoryUnresolvable),
     CreationFailed { path: PathBuf, source: io::Error },
-    OwnerUnreadable { path: PathBuf, source: io::Error },
 }
 
 impl fmt::Display for DirectoriesError {
@@ -131,13 +125,6 @@ impl fmt::Display for DirectoriesError {
             Self::BaseUnresolvable(unresolvable) => write!(formatter, "{unresolvable}"),
             Self::CreationFailed { path, source } => {
                 write!(formatter, "cannot create {}: {source}", path.display())
-            }
-            Self::OwnerUnreadable { path, source } => {
-                write!(
-                    formatter,
-                    "cannot read the owner of {}: {source}",
-                    path.display()
-                )
             }
         }
     }
@@ -158,6 +145,13 @@ pub enum CardsDirectoryOverride {
     NotOffered,
 }
 
+/// What a base directory that cannot be written does to a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnwritableBase {
+    EndsTheCommand,
+    IsDoneWithout,
+}
+
 /// The three base directories and the cards directory of one run, and every path derived from them.
 #[derive(Debug, Clone)]
 pub struct Directories {
@@ -172,29 +166,44 @@ impl Directories {
     ///
     /// # Errors
     ///
-    /// Fails when a base cannot be resolved or created, or the owner of the config directory cannot be read, or of the data directory where the config directory was not made.
+    /// Fails when a base cannot be resolved or created.
     pub fn establish(
         environment: impl Fn(&str) -> Option<OsString>,
         filesystem: &impl DirectoryFilesystem,
         cards_directory_override: CardsDirectoryOverride,
     ) -> Result<Self, DirectoriesError> {
+        Self::establish_with_data(
+            environment,
+            filesystem,
+            cards_directory_override,
+            UnwritableBase::EndsTheCommand,
+        )
+    }
+
+    /// Establishes the directories, a data directory that the disk cannot take left to the act that writes in it where the command does without it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a base cannot be resolved, or cannot be created and is needed.
+    pub fn establish_with_data(
+        environment: impl Fn(&str) -> Option<OsString>,
+        filesystem: &impl DirectoryFilesystem,
+        cards_directory_override: CardsDirectoryOverride,
+        unwritable_data: UnwritableBase,
+    ) -> Result<Self, DirectoriesError> {
         let config =
             xdg_base_directory(&environment, CONFIG_HOME_VARIABLE, CONFIG_HOME_UNDER_HOME)?
                 .join(PRODUCT_NAME);
         let data = estafette_trace::data_base_directory(&environment)?;
-        let directory_of_the_user =
-            match create_config_base_or_leave_it_out(filesystem, &config, &environment)? {
-                ConfigBase::Stands => &config,
-                ConfigBase::LeftOut => &data,
-            };
-        create_base_directory(filesystem, &data)?;
-        let user_id = filesystem
-            .owner_user_id(directory_of_the_user)
-            .map_err(|source| DirectoriesError::OwnerUnreadable {
-                path: directory_of_the_user.clone(),
-                source,
-            })?;
-        let runtime = runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{user_id}"));
+        let unwritable_config = if handed_invitation_text(&environment).is_some() {
+            UnwritableBase::IsDoneWithout
+        } else {
+            UnwritableBase::EndsTheCommand
+        };
+        create_base_directory_where_writable(filesystem, &config, unwritable_config)?;
+        create_base_directory_where_writable(filesystem, &data, unwritable_data)?;
+        let runtime =
+            runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
         create_base_directory(filesystem, &runtime)?;
         let cards = match cards_directory_override {
             CardsDirectoryOverride::Offered(flag) => {
@@ -316,26 +325,19 @@ pub(crate) fn handed_invitation_text(
         .filter(|text| !text.is_empty())
 }
 
-/// Whether the config base directory stands once the bases are created.
-enum ConfigBase {
-    Stands,
-    LeftOut,
-}
-
-/// Creates the config base directory, or leaves it out where the disk cannot take it and the environment hands over the invitation that stands in for the network's file.
-fn create_config_base_or_leave_it_out(
+/// Creates the base directory, or does without it where the disk cannot take it and the command needs none; a directory that stands and is not private is refused either way.
+fn create_base_directory_where_writable(
     filesystem: &impl DirectoryFilesystem,
-    config: &Path,
-    environment: &impl Fn(&str) -> Option<OsString>,
-) -> Result<ConfigBase, DirectoriesError> {
-    match create_base_directory(filesystem, config) {
-        Ok(()) => Ok(ConfigBase::Stands),
+    path: &Path,
+    unwritable: UnwritableBase,
+) -> Result<(), DirectoriesError> {
+    match create_base_directory(filesystem, path) {
         Err(DirectoriesError::CreationFailed { source, .. })
-            if !is_unsafe_directory(&source) && handed_invitation_text(environment).is_some() =>
+            if unwritable == UnwritableBase::IsDoneWithout && !is_unsafe_directory(&source) =>
         {
-            Ok(ConfigBase::LeftOut)
+            Ok(())
         }
-        Err(failure) => Err(failure),
+        created => created,
     }
 }
 
@@ -491,7 +493,7 @@ mod tests {
     use estafette_private_entry::{DirectoryFinding, ExistingDirectoryRefused, UntrustedEntry};
     use std::cell::RefCell;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     /// The filesystem as the user of this test process uses it.
     fn filesystem_of_this_process() -> OperatingSystemFilesystem {
@@ -528,8 +530,8 @@ mod tests {
             Ok(())
         }
 
-        fn owner_user_id(&self, _path: &Path) -> io::Result<u32> {
-            Ok(FAKE_USER_ID)
+        fn user_id(&self) -> u32 {
+            FAKE_USER_ID
         }
     }
 
@@ -833,9 +835,7 @@ mod tests {
             .unwrap()
             .to_path_buf();
         assert_eq!(mode_of(&runtime_directory), SPEC_PRIVATE_DIRECTORY_MODE);
-        let user_id = filesystem_of_this_process()
-            .owner_user_id(&config_directory_under(&root))
-            .unwrap();
+        let user_id = fs::metadata(config_directory_under(&root)).unwrap().uid();
         assert_eq!(runtime_directory, runtime_directory_under(&root, user_id));
     }
 
@@ -845,7 +845,7 @@ mod tests {
         let config = config_directory_under(&root);
         let user_id = {
             fs::create_dir_all(&config).unwrap();
-            filesystem_of_this_process().owner_user_id(&config).unwrap()
+            fs::metadata(&config).unwrap().uid()
         };
         let existing = [
             config,
@@ -941,34 +941,6 @@ mod tests {
             "cannot create {}",
             config_directory_under(&root).display()
         )));
-    }
-
-    #[test]
-    fn an_unreadable_owner_is_refused_naming_the_directory_spec_3_3() {
-        struct OwnerlessFilesystem;
-
-        impl DirectoryFilesystem for OwnerlessFilesystem {
-            fn create_private_directory(&self, _path: &Path) -> io::Result<()> {
-                Ok(())
-            }
-
-            fn owner_user_id(&self, _path: &Path) -> io::Result<u32> {
-                Err(io::Error::from(io::ErrorKind::PermissionDenied))
-            }
-        }
-
-        let failure = Directories::establish(
-            environment_of(&[(HOME_VARIABLE, "/h")]),
-            &OwnerlessFilesystem,
-            CardsDirectoryOverride::Offered(None),
-        )
-        .unwrap_err();
-        assert!(matches!(failure, DirectoriesError::OwnerUnreadable { .. }));
-        assert!(
-            failure
-                .to_string()
-                .starts_with("cannot read the owner of /h/.config/estafette: ")
-        );
     }
 
     #[test]
