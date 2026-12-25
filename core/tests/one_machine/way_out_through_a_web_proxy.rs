@@ -143,14 +143,14 @@ fn socks_proxy_address() -> OsString {
 /// What standard error says of a variable that names a proxy that speaks no HTTP.
 fn passed_over_line(variable: &str) -> String {
     format!(
-        "the environment variable {variable} is passed over: the proxy it names is not of the kind http://"
+        "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
     )
 }
 
 /// The lines of the standard error that say a variable was passed over.
 fn lines_on_variables_passed_over(said: &str) -> Vec<&str> {
     said.lines()
-        .filter(|line| line.contains("passed over"))
+        .filter(|line| line.contains("cannot use the proxy"))
         .collect()
 }
 

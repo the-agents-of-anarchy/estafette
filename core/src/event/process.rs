@@ -384,7 +384,7 @@ impl AreaEvent for ProcessEvent {
                 }
             )),
             Self::ProxyPassedOver { variable } => Some(format!(
-                "the environment variable {variable} is passed over: the proxy it names is not of the kind http://"
+                "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
             )),
             Self::NetworkServedFromMemory {
                 network,
