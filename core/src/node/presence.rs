@@ -10,7 +10,7 @@ use std::time::Duration;
 use iroh::endpoint::{Connection, RelayStatus};
 use iroh::{EndpointAddr, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{SetOnce, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -337,8 +337,7 @@ pub(super) struct NodeState {
     attached: Attached,
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
-    stop: OnceLock<Stop>,
-    stop_begun: Notify,
+    stop: SetOnce<Stop>,
     rows: PeerRows,
 }
 
@@ -375,8 +374,7 @@ impl NodeState {
             attached: effects.inbox.attached(),
             clock: Arc::clone(&effects.clock),
             to_loop,
-            stop: OnceLock::new(),
-            stop_begun: Notify::new(),
+            stop: SetOnce::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
         }
     }
@@ -409,16 +407,15 @@ impl NodeState {
 
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
-        self.stop.get_or_init(Stop::just_begun);
-        self.stop_begun.notify_one();
+        drop(self.stop.set(Stop::just_begun()));
         self.hand_to_loop(LoopEvent::Depart {
             stopped_at_ms: self.now_ms(),
         });
     }
 
-    /// Waits until a stop has begun, for the presence loop alone while it takes no event.
+    /// Waits until a stop has begun, or not at all once one has.
     async fn stop_begun(&self) {
-        self.stop_begun.notified().await;
+        self.stop.wait().await;
     }
 
     /// Notes that the stop's departure wait has ended, when a stop has begun.

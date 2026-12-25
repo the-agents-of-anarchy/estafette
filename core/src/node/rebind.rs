@@ -3999,6 +3999,25 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn members_without_a_host_7_a_stop_once_begun_ends_every_wait_for_it() {
+        let scratch = Scratch::new("stop-awaited").await;
+        let presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        presence_loop.state.start_stopping();
+
+        for wait in ["first wait for the stop", "second wait for the stop"] {
+            answered_within(PAYLOAD_WAIT, wait, presence_loop.state.stop_begun())
+                .await
+                .or_fail_the_test();
+        }
+
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn network_on_one_machine_5_a_member_of_a_network_without_a_host_asks_no_relay_not_even_one_a_neighbor_is_reached_through()
      {
         let scratch = Scratch::new("hostless-look").await;
