@@ -463,6 +463,20 @@ mod network_commands {
     }
 
     #[test]
+    fn host_from_one_line_decision_3_an_argument_is_hidden_from_twelve_hexadecimal_digits_in_a_row_on()
+     {
+        let machine = Machine::fresh("twelve-digits");
+        for (digits, is_hidden) in [("0123456789a", false), ("0123456789ab", true)] {
+            let refused = machine.run(&["mcp", &format!("no name {digits}")]);
+
+            assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+            let told = String::from_utf8(refused.stderr).unwrap();
+            assert_eq!(told.contains(ARGUMENT_NOT_SHOWN), is_hidden, "{told}");
+            assert_eq!(told.contains(digits), !is_hidden, "{told}");
+        }
+    }
+
+    #[test]
     fn host_from_one_line_decision_3_a_command_that_is_right_is_not_refused_for_a_word_in_it() {
         let prepared = PreparedLine::on_a_fresh_machine("line-in-a-body");
 
