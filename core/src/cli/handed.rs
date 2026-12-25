@@ -11,7 +11,7 @@ use super::network::{
     Failure, HandedInvitation, InvitationRefused, NetworkFilesystem, load_configured_network,
     owner_key,
 };
-use crate::config::NetworkConfig;
+use crate::config::{JOIN_NETWORK_COMMAND, NetworkConfig, create_network_command};
 use crate::dirs::Directories;
 use crate::event::ExitStatus;
 use crate::handle::Handle;
@@ -60,8 +60,9 @@ impl fmt::Display for HandedRefused {
             ),
             Self::NoNetwork { network } => write!(
                 formatter,
-                "network {name} has no configuration file here: put in {INVITATION_VARIABLE} the invitation that `estafette network show-invitation {name}` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create {name}`",
-                name = network.as_str()
+                "network {name} has no configuration file here: put in {INVITATION_VARIABLE} the invitation that `estafette network show-invitation {name}` prints where the network is, or join it here with {JOIN_NETWORK_COMMAND}, or make a new one with {make_it}",
+                name = network.as_str(),
+                make_it = create_network_command(network.as_str())
             ),
             Self::NotAnOwnerLine { network } => write!(
                 formatter,
