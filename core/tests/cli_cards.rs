@@ -313,7 +313,8 @@ fn create_card_refuses_a_key_others_may_read_naming_it_and_leaves_its_mode_of_se
         assert_eq!(
             refused.stderr,
             format!(
-                "cannot use the key file {}, which stands without its card: the card's key file has permissions {mode:04o}; only 0600 is accepted\n",
+                "cannot use the key file {}, which stands without its card: the card's key file has permissions {mode:04o}; only 0600 is accepted: run `chmod 600 '{}'`\n",
+                key.display(),
                 key.display()
             )
         );
