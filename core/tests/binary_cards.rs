@@ -144,7 +144,7 @@ fn binary_create_card_twice_exits_one_with_the_message_alone_of_spec_3_13() {
     assert_eq!(
         String::from_utf8(second.stderr).unwrap(),
         format!(
-            "{} already exists; create never overwrites\n",
+            "{} already exists and was left as it is\n",
             cards_directory_of(&root).join("ana-card.yaml").display()
         )
     );

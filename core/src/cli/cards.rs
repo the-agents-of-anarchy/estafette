@@ -144,6 +144,13 @@ impl fmt::Display for CardFailure {
     }
 }
 
+impl CardFailure {
+    /// Whether the card was refused because one of its name, or that one's key file, exists.
+    pub(crate) const fn is_of_an_existing_card(&self) -> bool {
+        matches!(self, Self::Sidecar(CreationError::AlreadyExists { .. }))
+    }
+}
+
 /// A card command that could not run, stated for whoever ran it.
 #[derive(Debug)]
 pub struct CardCommandError(CardFailure);

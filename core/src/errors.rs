@@ -1,5 +1,8 @@
+use crate::card::PUBLIC_MAX_BYTES;
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
+use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
+use estafette_private_entry::OWNER_ONLY_FILE_MODE;
 use estafette_trace::CARDS_DIRECTORY_VARIABLE;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
@@ -15,8 +18,6 @@ const STATUS_CLAIMED: &str = "claimed";
 const AMBIGUOUS_HANDLE_MESSAGE: &str = "More than one member matches that handle. Retry shortly.";
 /// The label that precedes the candidate handles in the message of an ambiguous handle.
 const CANDIDATES_LABEL: &str = "Candidates:";
-/// What the message of a chosen port another process holds says before it names the port.
-const OWN_ENDPOINT_NOT_BOUND: &str = "This member's endpoint was not bound";
 /// The name the envelope serializes under.
 const ENVELOPE_NAME: &str = "Envelope";
 /// The envelope key that says whether the call succeeded.
@@ -53,11 +54,15 @@ pub enum ErrorCode {
         reason: String,
     },
     CardHeld,
-    CardInvalid,
+    CardInvalid {
+        network: Handle,
+    },
     CardNotCreated {
         reason: String,
     },
-    SidecarInvalid,
+    SidecarInvalid {
+        network: Handle,
+    },
     UnknownHandle,
     AmbiguousHandle {
         candidates: Vec<String>,
@@ -74,6 +79,8 @@ pub enum ErrorCode {
     Refused,
     TooLarge,
     BadRequest,
+    AlreadyJoined,
+    DescriptionTooLong,
     ArgumentNotAHandle {
         argument: &'static str,
         value: String,
@@ -104,6 +111,11 @@ struct ErrorView {
     message: Cow<'static, str>,
 }
 
+/// The command that checks the network, as it is typed.
+fn doctor_command(network: &Handle) -> String {
+    format!("`estafette doctor {}`", network.as_str())
+}
+
 impl ErrorCode {
     /// The stable code that names this failure on the wire and in the envelope.
     #[must_use]
@@ -112,9 +124,9 @@ impl ErrorCode {
             Self::NotClaimed => "not_claimed",
             Self::CardNotFound | Self::CardsOutOfReach { .. } => "card_not_found",
             Self::CardHeld => "card_held",
-            Self::CardInvalid => "card_invalid",
+            Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
-            Self::SidecarInvalid => "sidecar_invalid",
+            Self::SidecarInvalid { .. } => "sidecar_invalid",
             Self::UnknownHandle => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
             Self::Unreachable | Self::NetworkUnopened { .. } | Self::OwnPortHeld { .. } => {
@@ -123,7 +135,10 @@ impl ErrorCode {
             Self::Timeout => "timeout",
             Self::Refused => "refused",
             Self::TooLarge => "too_large",
-            Self::BadRequest | Self::ArgumentNotAHandle { .. } => "bad_request",
+            Self::BadRequest
+            | Self::AlreadyJoined
+            | Self::DescriptionTooLong
+            | Self::ArgumentNotAHandle { .. } => "bad_request",
         }
     }
 
@@ -132,21 +147,25 @@ impl ErrorCode {
         match self {
             Self::NotClaimed => Cow::Borrowed("Claim a card with init first."),
             Self::CardNotFound => Cow::Borrowed(
-                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, call `create_card`.",
+                "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`.",
             ),
             Self::CardHeld => Cow::Borrowed(
-                "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it.",
+                "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card.",
             ),
-            Self::CardInvalid => Cow::Borrowed("The card file did not pass validation."),
+            Self::CardInvalid { network } => Cow::Owned(format!(
+                "A card's file here cannot be read, is damaged, or is for another network. {} in a shell names it.",
+                doctor_command(network)
+            )),
             Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
             Self::CardsOutOfReach { reason } => Cow::Owned(format!(
                 "{reason}; open that directory to the user of this session, or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
             )),
-            Self::SidecarInvalid => Cow::Borrowed(
-                "The sidecar is absent, unreadable, has wrong permissions, or does not match the card.",
-            ),
+            Self::SidecarInvalid { network } => Cow::Owned(format!(
+                "This card's key file is missing, is damaged, cannot be read, does not have the permissions {OWNER_ONLY_FILE_MODE:04o}, or belongs to another card. {} in a shell names the file.",
+                doctor_command(network)
+            )),
             Self::UnknownHandle => Cow::Borrowed(
-                "No present member has that handle, so nothing was sent. `peers` lists who is here now.",
+                "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
             ),
             Self::AmbiguousHandle { candidates } => Cow::Owned(format!(
                 "{AMBIGUOUS_HANDLE_MESSAGE} {CANDIDATES_LABEL} {}.",
@@ -156,9 +175,9 @@ impl ErrorCode {
                 "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.",
             ),
             Self::NetworkUnopened { network } => Cow::Owned(format!(
-                "Could not open this machine's connection to the network {}. Run `estafette doctor {}` in a shell to see why.",
+                "This session could not join the network {}. {} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
                 network.as_str(),
-                network.as_str()
+                doctor_command(network)
             )),
             Self::Timeout => Cow::Borrowed(
                 "The member did not acknowledge in time. It may or may not have the message.",
@@ -166,14 +185,19 @@ impl ErrorCode {
             Self::Refused => Cow::Borrowed(
                 "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
             ),
-            Self::TooLarge => Cow::Borrowed("The body exceeds the size limit."),
+            Self::TooLarge => Cow::Owned(format!(
+                "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes. Send it in parts."
+            )),
             Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
+            Self::AlreadyJoined => Cow::Borrowed(
+                "This session has already joined, as the handle in `you`. Go on with `peers`, `send` and `inbox`.",
+            ),
+            Self::DescriptionTooLong => Cow::Owned(format!(
+                "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
+            )),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
-                "{} {OWN_ENDPOINT_NOT_BOUND}: {held}.",
-                Self::NetworkUnopened {
-                    network: network.clone()
-                }
-                .message()
+                "This session did not join the network {}: {held}. End that process, or start the server with another `--udp-port`.",
+                network.as_str()
             )),
             Self::ArgumentNotAHandle {
                 argument,
@@ -240,6 +264,18 @@ mod tests {
 
     fn render(envelope: &Envelope) -> Value {
         serde_json::to_value(envelope).unwrap()
+    }
+
+    /// Asserts the code and the message the envelope of a failed call gives the error.
+    fn assert_renders(error: ErrorCode, code: &str, message: &str) {
+        let envelope = Envelope::Failure {
+            you: You::Unclaimed,
+            error,
+        };
+        assert_eq!(
+            render(&envelope)["error"],
+            json!({ "code": code, "message": message })
+        );
     }
 
     #[test]
@@ -316,12 +352,12 @@ mod tests {
     fn an_error_prints_its_message_alone_for_the_operator() {
         assert_eq!(
             ErrorCode::CardHeld.to_string(),
-            "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it."
+            "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card."
         );
     }
 
     #[test]
-    fn member_wishes_decision_7_a_held_port_keeps_the_code_and_message_of_a_failed_init_and_adds_the_port_and_its_holder()
+    fn member_wishes_decision_7_a_held_port_keeps_the_code_of_a_failed_init_and_names_the_port_and_both_ways_out()
      {
         let network: Handle = "acme".parse().unwrap();
         let held = ErrorCode::OwnPortHeld {
@@ -333,9 +369,7 @@ mod tests {
         assert_eq!(held.code(), failed_init.code());
         assert_eq!(
             held.to_string(),
-            format!(
-                "{failed_init} This member's endpoint was not bound: another process holds UDP port 4242."
-            )
+            "This session did not join the network acme: another process holds UDP port 4242. End that process, or start the server with another `--udp-port`."
         );
     }
 
@@ -364,17 +398,19 @@ mod tests {
             (
                 ErrorCode::CardNotFound,
                 "card_not_found",
-                "No card with that name on this machine. `list_cards` shows the cards there are; to make one, call `create_card`.",
+                "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`.",
             ),
             (
                 ErrorCode::CardHeld,
                 "card_held",
-                "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it.",
+                "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card.",
             ),
             (
-                ErrorCode::CardInvalid,
+                ErrorCode::CardInvalid {
+                    network: "acme".parse().unwrap(),
+                },
                 "card_invalid",
-                "The card file did not pass validation.",
+                "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it.",
             ),
             (
                 ErrorCode::CardNotCreated {
@@ -384,14 +420,16 @@ mod tests {
                 "the reason alone",
             ),
             (
-                ErrorCode::SidecarInvalid,
+                ErrorCode::SidecarInvalid {
+                    network: "acme".parse().unwrap(),
+                },
                 "sidecar_invalid",
-                "The sidecar is absent, unreadable, has wrong permissions, or does not match the card.",
+                "This card's key file is missing, is damaged, cannot be read, does not have the permissions 0600, or belongs to another card. `estafette doctor acme` in a shell names the file.",
             ),
             (
                 ErrorCode::UnknownHandle,
                 "unknown_handle",
-                "No present member has that handle, so nothing was sent. `peers` lists who is here now.",
+                "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
             ),
             (
                 ErrorCode::AmbiguousHandle {
@@ -410,7 +448,7 @@ mod tests {
                     network: "acme".parse().unwrap(),
                 },
                 "unreachable",
-                "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why.",
+                "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
             ),
             (
                 ErrorCode::Timeout,
@@ -425,12 +463,28 @@ mod tests {
             (
                 ErrorCode::TooLarge,
                 "too_large",
-                "The body exceeds the size limit.",
+                "The message is over the limit of 1048576 bytes. Send it in parts.",
             ),
+        ];
+        for (error, code, message) in expected {
+            assert_renders(error, code, message);
+        }
+    }
+
+    #[test]
+    fn every_refusal_of_an_input_is_bad_request_and_tells_what_is_wrong_with_it() {
+        let expected = [
             (
                 ErrorCode::BadRequest,
-                "bad_request",
                 "The input did not match the tool schema.",
+            ),
+            (
+                ErrorCode::AlreadyJoined,
+                "This session has already joined, as the handle in `you`. Go on with `peers`, `send` and `inbox`.",
+            ),
+            (
+                ErrorCode::DescriptionTooLong,
+                "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes.",
             ),
             (
                 ErrorCode::ArgumentNotAHandle {
@@ -438,19 +492,11 @@ mod tests {
                     value: "Ana".to_owned(),
                     rule: HandleError::NotAHandle,
                 },
-                "bad_request",
                 "invalid value 'Ana' for 'card': handle must match ^[a-z][a-z0-9-]*$, at most 32 characters",
             ),
         ];
-        for (error, code, message) in expected {
-            let envelope = Envelope::Failure {
-                you: You::Unclaimed,
-                error,
-            };
-            assert_eq!(
-                render(&envelope)["error"],
-                json!({ "code": code, "message": message })
-            );
+        for (error, message) in expected {
+            assert_renders(error, "bad_request", message);
         }
     }
 }

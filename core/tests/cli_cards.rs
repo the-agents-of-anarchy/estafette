@@ -221,7 +221,7 @@ fn create_card_twice_refuses_and_keeps_the_first_card_of_spec_3_5() {
     assert_eq!(
         second.stderr,
         format!(
-            "{} already exists; create never overwrites\n",
+            "{} already exists and was left as it is\n",
             cards_file(&root, "ana-card.yaml").display()
         )
     );

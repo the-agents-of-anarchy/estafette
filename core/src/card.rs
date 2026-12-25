@@ -13,7 +13,8 @@ use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
 use crate::handle::{AnnouncedHandle, Handle, HandleError};
 use crate::keys::{KeyError, parse_public_key};
 
-const PUBLIC_MAX_BYTES: usize = 3072;
+/// The most bytes a card's `public` mapping takes as compact JSON.
+pub const PUBLIC_MAX_BYTES: usize = 3072;
 /// The deepest nesting of mappings and sequences a member's JSON parser receives: `serde_json`'s recursion limit of 128 admits 127 levels.
 pub const PUBLIC_DEEPEST_NESTING: usize = 127;
 const JSON_QUOTE: u8 = b'"';

@@ -1080,11 +1080,15 @@ mod tests {
                 reason: String::new(),
             },
             ErrorCode::CardHeld,
-            ErrorCode::CardInvalid,
+            ErrorCode::CardInvalid {
+                network: "acme".parse().unwrap(),
+            },
             ErrorCode::CardNotCreated {
                 reason: String::new(),
             },
-            ErrorCode::SidecarInvalid,
+            ErrorCode::SidecarInvalid {
+                network: "acme".parse().unwrap(),
+            },
             ErrorCode::UnknownHandle,
             ErrorCode::AmbiguousHandle {
                 candidates: Vec::new(),
@@ -1093,6 +1097,8 @@ mod tests {
             ErrorCode::Timeout,
             ErrorCode::Refused,
             ErrorCode::BadRequest,
+            ErrorCode::AlreadyJoined,
+            ErrorCode::DescriptionTooLong,
         ];
         assert_eq!(refusal_error(Some("too_large")), ErrorCode::TooLarge);
         for reason in &other_codes {

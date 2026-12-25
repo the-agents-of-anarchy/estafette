@@ -9,7 +9,7 @@ use super::{
     message_field,
 };
 use crate::errors::ErrorCode;
-use crate::handle::LocalHandle;
+use crate::handle::{Handle, LocalHandle};
 use crate::mcp::{RegistryFailure, ToolName};
 use crate::node::{Delivery, Undelivered};
 use crate::wire::MessageId;
@@ -74,16 +74,20 @@ pub enum InboxEvent {
 
 /// Why `list_cards` could not list the registry, each cause answering the code a card file that cannot be read gets at init.
 pub enum ListCardsFailure {
-    /// The card registry could not be read.
-    RegistryUnreadable(RegistryFailure),
+    /// The card registry of the network could not be read.
+    RegistryUnreadable(Handle, RegistryFailure),
     /// The listing task did not finish.
-    TaskFailed(JoinError),
+    TaskFailed(Handle, JoinError),
 }
 
 impl AnsweredFailure for ListCardsFailure {
     fn answered_code(&self) -> ErrorCode {
         match self {
-            Self::RegistryUnreadable(_) | Self::TaskFailed(_) => ErrorCode::CardInvalid,
+            Self::RegistryUnreadable(network, _) | Self::TaskFailed(network, _) => {
+                ErrorCode::CardInvalid {
+                    network: network.clone(),
+                }
+            }
         }
     }
 }
@@ -155,10 +159,10 @@ impl AreaEvent for InboxEvent {
             Self::ClientGone { .. } => InboxEventName::ClientGone,
             Self::ToolAnswered { .. } => InboxEventName::ToolAnswered,
             Self::SendAnswered { .. } => InboxEventName::SendAnswered,
-            Self::ListCardsFailed(ListCardsFailure::RegistryUnreadable(_)) => {
+            Self::ListCardsFailed(ListCardsFailure::RegistryUnreadable(..)) => {
                 InboxEventName::ListCardsRegistryUnreadable
             }
-            Self::ListCardsFailed(ListCardsFailure::TaskFailed(_)) => {
+            Self::ListCardsFailed(ListCardsFailure::TaskFailed(..)) => {
                 InboxEventName::ListCardsTaskFailed
             }
             Self::HandshakeFailed(_) => InboxEventName::HandshakeFailed,
@@ -180,13 +184,13 @@ impl AreaEvent for InboxEvent {
             Self::ListCardsFailed(failure) => {
                 let code = failure.answered_code();
                 Some(match failure {
-                    ListCardsFailure::RegistryUnreadable(source) if source.is_out_of_reach() => {
+                    ListCardsFailure::RegistryUnreadable(_, source) if source.is_out_of_reach() => {
                         format!("list_cards answered no card: {source}")
                     }
-                    ListCardsFailure::RegistryUnreadable(source) => {
+                    ListCardsFailure::RegistryUnreadable(_, source) => {
                         format!("list_cards answered {}: {source}", code.code())
                     }
-                    ListCardsFailure::TaskFailed(source) => format!(
+                    ListCardsFailure::TaskFailed(_, source) => format!(
                         "list_cards answered {}: the listing task did not finish: {source}",
                         code.code()
                     ),
