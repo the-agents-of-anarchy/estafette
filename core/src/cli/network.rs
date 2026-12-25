@@ -212,6 +212,7 @@ pub(super) enum Failure {
         network: Handle,
         relay: RelayUrl,
     },
+    StandingNetworkFileUnreadable(ConfigError),
     DiffersFromSetupLine {
         path: PathBuf,
     },
@@ -282,6 +283,10 @@ impl fmt::Display for Failure {
                 formatter,
                 "network {} already names a host with the relay {relay}: two hosts of one domain would take each other's members, so prepare a host of another domain",
                 network.as_str()
+            ),
+            Self::StandingNetworkFileUnreadable(source) => write!(
+                formatter,
+                "the network's file cannot be read, so nothing was written: {source}"
             ),
             Self::DiffersFromSetupLine { path } => write!(
                 formatter,

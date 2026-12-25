@@ -59,7 +59,7 @@ pub enum PreparedHostCommand {
 /// The long help of the run-prepared-host command.
 fn run_prepared_host_long_about() -> String {
     format!(
-        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} on the machine that runs the host; {KEEPING_A_SETUP_LINE}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, writing nothing."
+        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} on the machine that runs the host; {KEEPING_A_SETUP_LINE}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, or a standing network file that cannot be read, writing nothing."
     )
 }
 
@@ -408,17 +408,20 @@ fn missing_host_files(
     let key = render_secret_key(&prepared.key);
     let certificate = format!("{}\n", render_host_certificate(&prepared.certificate));
     let config_stands = is_standing(filesystem, &config_file, |text| {
-        NetworkConfig::from_read(&config_file, Ok(text.to_owned())).is_ok_and(|standing| {
-            standing.secret == prepared.config.secret && standing.owner == prepared.config.owner
-        })
+        NetworkConfig::from_read(&config_file, Ok(text.to_owned()))
+            .map(|standing| {
+                standing.secret == prepared.config.secret && standing.owner == prepared.config.owner
+            })
+            .map_err(Failure::StandingNetworkFileUnreadable)
     })?;
     let key_file = directories.infrastructure_key_file(network);
     let key_stands = is_standing(filesystem, &key_file, |text| {
-        parse_secret_key(text).is_ok_and(|standing| standing.to_bytes() == prepared.key.to_bytes())
+        Ok(parse_secret_key(text)
+            .is_ok_and(|standing| standing.to_bytes() == prepared.key.to_bytes()))
     })?;
     let certificate_file = directories.infrastructure_certificate_file(network);
     let certificate_stands = is_standing(filesystem, &certificate_file, |text| {
-        parse_host_certificate(text) == Some(prepared.certificate)
+        Ok(parse_host_certificate(text) == Some(prepared.certificate))
     })?;
     Ok([
         (config_stands, config_file, config),
@@ -435,13 +438,18 @@ fn missing_host_files(
 fn is_standing(
     filesystem: &impl NetworkFilesystem,
     path: &Path,
-    holds_the_lines_value: impl FnOnce(&str) -> bool,
+    holds_the_lines_value: impl FnOnce(&str) -> Result<bool, Failure>,
 ) -> Result<bool, Failure> {
     match filesystem.read_text(path) {
-        Ok(text) if holds_the_lines_value(&text) => Ok(true),
-        Ok(_) => Err(Failure::DiffersFromSetupLine {
-            path: path.to_owned(),
-        }),
+        Ok(text) => {
+            if holds_the_lines_value(&text)? {
+                Ok(true)
+            } else {
+                Err(Failure::DiffersFromSetupLine {
+                    path: path.to_owned(),
+                })
+            }
+        }
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(source) => Err(io_failure(path)(source)),
     }
