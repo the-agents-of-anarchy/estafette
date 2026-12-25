@@ -766,6 +766,28 @@ fn is_refused_by_prepare_host_in_the_words_a_session_is_refused_in_decision_7() 
     }
 }
 
+#[test]
+fn whose_relay_is_no_https_url_is_refused_by_the_name_of_what_holds_it_and_never_by_a_file() {
+    let line = line_of(&Invitation {
+        hosts: vec![host(FIRST_HOST_SEED, "http://relay-one.invalid/")],
+        ..invitation()
+    });
+    let home = Home::empty("no-https");
+
+    let typed = home.run(&["network", "join", &line]);
+    let home = home.handed(&line);
+    let handed = home.run(&["mcp", NO_DEBUG]);
+
+    assert_eq!(
+        told_by(&typed),
+        "the invitation: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes\n"
+    );
+    assert_eq!(
+        told_by(&handed),
+        "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made\n"
+    );
+}
+
 /// The lines a terminal breaks the text into at the width, as a shell hands them over where no quotes hold them together.
 fn wrapped_at(width: usize, text: &str) -> Vec<&str> {
     text.as_bytes()

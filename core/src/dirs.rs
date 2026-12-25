@@ -115,6 +115,7 @@ impl DirectoryFilesystem for OperatingSystemFilesystem {
 pub enum DirectoriesError {
     BaseUnresolvable(BaseDirectoryUnresolvable),
     CreationFailed { path: PathBuf, source: io::Error },
+    RuntimeCreationFailed { path: PathBuf, source: io::Error },
 }
 
 impl fmt::Display for DirectoriesError {
@@ -123,6 +124,13 @@ impl fmt::Display for DirectoriesError {
             Self::BaseUnresolvable(unresolvable) => write!(formatter, "{unresolvable}"),
             Self::CreationFailed { path, source } => {
                 write!(formatter, "cannot create {}: {source}", path.display())
+            }
+            Self::RuntimeCreationFailed { path, source } => {
+                write!(
+                    formatter,
+                    "cannot create {}: {source}; give the runtime directory another place through {RUNTIME_DIRECTORY_VARIABLE}",
+                    path.display()
+                )
             }
         }
     }
@@ -207,7 +215,12 @@ impl Directories {
         create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
         let runtime =
             runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
-        create_base_directory(filesystem, &runtime)?;
+        filesystem
+            .create_private_directory(&runtime)
+            .map_err(|source| DirectoriesError::RuntimeCreationFailed {
+                path: runtime.clone(),
+                source,
+            })?;
         let cards = match cards_directory_override {
             CardsDirectoryOverride::Offered(flag) => {
                 flag.or_else(|| non_empty_variable(&environment, CARDS_DIRECTORY_VARIABLE))

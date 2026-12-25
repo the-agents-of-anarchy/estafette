@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The length of a directory name that no socket address holds the path beneath.
+const SOCKET_PATH_TOO_LONG: usize = 120;
+
 impl Home {
     /// The data directory of the program.
     fn data_directory(&self) -> PathBuf {
@@ -169,7 +172,9 @@ fn ends_as_before_where_the_runtime_directory_cannot_be_made_decision_3() {
         "{told}"
     );
     assert!(
-        told.ends_with(": Permission denied (os error 13)\n"),
+        told.ends_with(
+            ": Permission denied (os error 13); give the runtime directory another place through XDG_RUNTIME_DIR\n"
+        ),
         "{told}"
     );
 }
@@ -187,6 +192,30 @@ fn ends_as_before_where_the_data_directory_is_open_to_others_decision_3() {
     let told = String::from_utf8(refused.stderr).unwrap();
     assert!(
         told.starts_with(&format!("cannot create {}: ", data.display())),
+        "{told}"
+    );
+}
+
+#[test]
+fn is_told_of_the_variable_that_shortens_a_socket_path_too_long_for_the_system() {
+    let home = Home::empty("long-runtime");
+    home.create_network_told_by_its_card(LOCAL);
+    let runtime = home.root.join("r".repeat(SOCKET_PATH_TOO_LONG));
+
+    let refused = home
+        .command(&["mcp", NO_DEBUG])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    let told = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        told.starts_with(&format!("cannot listen on {}/", runtime.display())),
+        "{told}"
+    );
+    assert!(
+        told.ends_with("; give the runtime directory a shorter path through XDG_RUNTIME_DIR\n"),
         "{told}"
     );
 }

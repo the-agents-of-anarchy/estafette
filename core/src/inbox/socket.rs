@@ -40,6 +40,7 @@ pub enum InboxSocketError {
     ClearStaleSockets { path: PathBuf, source: io::Error },
     SocketNameHeld { path: PathBuf, directory: PathBuf },
     Bind { path: PathBuf, source: io::Error },
+    PathTooLong { path: PathBuf, source: io::Error },
     RestrictPermissions { path: PathBuf, source: io::Error },
 }
 
@@ -63,6 +64,13 @@ impl fmt::Display for InboxSocketError {
             }
             Self::Bind { path, source } => {
                 write!(formatter, "cannot listen on {}: {source}", path.display())
+            }
+            Self::PathTooLong { path, source } => {
+                write!(
+                    formatter,
+                    "cannot listen on {}: {source}; give the runtime directory a shorter path through {RUNTIME_DIRECTORY_VARIABLE}",
+                    path.display()
+                )
             }
             Self::RestrictPermissions { path, source } => {
                 write!(
@@ -363,18 +371,27 @@ fn socket_owner_process_id(directories: &Directories, path: &Path) -> Option<u32
     (directories.inbox_socket_file(process_id) == path).then_some(process_id)
 }
 
+/// Names a failed bind: a name taken since it was judged is one held, and an input the system refuses is a path that no socket address holds.
+fn socket_not_bound(
+    directories: &Directories,
+    socket_path: &Path,
+    source: io::Error,
+) -> InboxSocketError {
+    let path = socket_path.to_path_buf();
+    match source.kind() {
+        io::ErrorKind::AddrInUse => name_held(directories, socket_path),
+        io::ErrorKind::InvalidInput => InboxSocketError::PathTooLong { path, source },
+        _ => InboxSocketError::Bind { path, source },
+    }
+}
+
 /// Binds the socket and restricts it to its owner, removing it again when the restriction fails and refusing a name taken since it was judged as one held.
 fn bind_owner_only(
     directories: &Directories,
     socket_path: &Path,
 ) -> Result<UnixListener, InboxSocketError> {
-    let listener = UnixListener::bind(socket_path).map_err(|source| match source.kind() {
-        io::ErrorKind::AddrInUse => name_held(directories, socket_path),
-        _ => InboxSocketError::Bind {
-            path: socket_path.to_path_buf(),
-            source,
-        },
-    })?;
+    let listener = UnixListener::bind(socket_path)
+        .map_err(|source| socket_not_bound(directories, socket_path, source))?;
     fs::set_permissions(
         socket_path,
         fs::Permissions::from_mode(OWNER_ONLY_FILE_MODE),

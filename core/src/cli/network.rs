@@ -51,6 +51,8 @@ const SHOW_OWNER_KEY_ABOUT: &str = "Print the owner key of a network created her
 const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const PREPARE_HOST_ABOUT: &str = "Make a new host and print the line it starts from";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
+/// What a refusal of the invitation typed names in place of a file, since none stands.
+const THE_INVITATION: &str = "the invitation";
 
 /// The help of the name a command that serves one network can do without.
 #[must_use]
@@ -1095,7 +1097,7 @@ fn join_network(
     let config_file = directories.network_config_file(&network);
     refuse_existing_file(filesystem, &network, &config_file)?;
     let invited = configuration_of_invitation(invitation)?;
-    invited.validate(&config_file)?;
+    invited.validate(Path::new(THE_INVITATION))?;
     write_new_network_file(&network, &invited, &config_file, filesystem)
 }
 
