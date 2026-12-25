@@ -1087,7 +1087,7 @@ mod tests {
 
     use super::*;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
-    use crate::clock::{MonotonicTime, RuntimeClock, later_by};
+    use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
@@ -1100,7 +1100,7 @@ mod tests {
         counters_snapshot_one_interval_on, was_taken_at,
     };
     use crate::net::endpoint::DIRECT_ALPN;
-    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL};
+    use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::seeded_draws::Draws;
@@ -1204,7 +1204,7 @@ mod tests {
                 .move_forward(deadline.saturating_duration_since(self.standing.now()));
         }
 
-        /// Drives the clock through every wait the two inits make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout but its next round of dials.
+        /// Drives the clock through every wait the two inits make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout.
         async fn moved_through_the_waits_of_the_two_inits(&self) -> Infallible {
             self.standing.moved_through_the_claim_pauses().await;
             self.moved_to_the_wake_asked_a_span_past_a_reading(
@@ -1212,16 +1212,11 @@ mod tests {
                 SPEC_JOIN_TIMEOUT,
             )
             .await;
-            let now = self.standing.now();
-            let mut deadlines_through_the_join_timeout = self.standing.asked_deadlines();
-            deadlines_through_the_join_timeout.insert(later_by(now, SPEC_REGISTRY_ROUND_INTERVAL));
+            let deadlines_through_the_join_timeout = self.standing.asked_deadlines();
             self.asks
                 .subscribe()
                 .wait_for(|()| {
-                    self.standing
-                        .asked_deadlines()
-                        .difference(&deadlines_through_the_join_timeout)
-                        .any(|deadline| *deadline > now)
+                    self.standing.asked_deadlines() != deadlines_through_the_join_timeout
                 })
                 .await
                 .expect("the clock holds the sender of its asks");

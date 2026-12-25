@@ -4888,35 +4888,18 @@ pub(super) mod tests {
         events: UnboundedReceiver<RecordedEvent>,
     }
 
-    /// The rounds of dials a member alone in a network without a host asks for on a clock moved once, from its start to now: the first, the one after it, and the one after the round the move made due.
-    #[cfg(feature = "relay")]
-    fn rounds_of_a_member_alone(
-        started: tokio::time::Instant,
-        now: tokio::time::Instant,
-    ) -> BTreeSet<tokio::time::Instant> {
-        use crate::net::gossip::tests::SPEC_REGISTRY_ROUND_INTERVAL;
-
-        BTreeSet::from([
-            started,
-            later_by(started, SPEC_REGISTRY_ROUND_INTERVAL),
-            later_by(now, SPEC_REGISTRY_ROUND_INTERVAL),
-        ])
-    }
-
-    /// The deadlines a member alone on a standing clock with a local home relay holds once the clock has read the join timeout and the member took its relay for lost: the relay loss wait of the start, the join timeout, the relay loss wait now asked, the rounds of dials, and the snapshot.
+    /// The deadlines a member alone on a standing clock with a local home relay holds once the clock has read the join timeout and the member took its relay for lost: the relay loss wait of the start, the join timeout, the relay loss wait now asked, and the snapshot.
     #[cfg(feature = "relay")]
     fn deadlines_of_a_member_on_a_local_relay(
         started: tokio::time::Instant,
         now: tokio::time::Instant,
     ) -> BTreeSet<tokio::time::Instant> {
-        let mut deadlines = rounds_of_a_member_alone(started, now);
-        deadlines.extend([
+        BTreeSet::from([
             later_by(started, SPEC_RELAY_LOSS_WAIT),
             later_by(started, SPEC_JOIN_TIMEOUT),
             later_by(now, SPEC_RELAY_LOSS_WAIT),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
-        ]);
-        deadlines
+        ])
     }
 
     /// The deadlines a member alone with a configured host on a standing clock holds once the clock has read the join timeout, a witness has spoken and the member took its relay for lost: the observer wait, the join timeout, the relay loss wait now asked, the end of the reannounce interval, the deaf timeout from the start and from now, and the snapshot.
@@ -4936,20 +4919,18 @@ pub(super) mod tests {
         ])
     }
 
-    /// The deadlines an announced member alone on a standing clock holds once its address changed: the join timeout, the relay loss wait now asked, the end of the reannounce interval, the rounds of dials, and the snapshot.
+    /// The deadlines an announced member alone on a standing clock holds once its address changed: the join timeout, the relay loss wait now asked, the end of the reannounce interval, and the snapshot.
     #[cfg(feature = "relay")]
     fn deadlines_of_an_announced_member(
         started: tokio::time::Instant,
         now: tokio::time::Instant,
     ) -> BTreeSet<tokio::time::Instant> {
-        let mut deadlines = rounds_of_a_member_alone(started, now);
-        deadlines.extend([
+        BTreeSet::from([
             later_by(started, SPEC_JOIN_TIMEOUT),
             later_by(now, SPEC_RELAY_LOSS_WAIT),
             later_by(now, SPEC_REANNOUNCE_INTERVAL),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
-        ]);
-        deadlines
+        ])
     }
 
     /// Starts a member alone on the clock whose only relay is a local one, ending its init by moving the clock past the join timeout once the relay is its home relay.
