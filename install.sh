@@ -82,10 +82,15 @@ main() {
         found=$(command -v "$program") || continue
         [ "$found" -ef "$directory/$program" ] || others="${others:+$others and }$found"
     done
+    case ${SHELL:-} in
+        */zsh) profile='~/.zshrc' ;;
+        */bash) profile='~/.bashrc' ;;
+        *) profile="your shell's profile" ;;
+    esac
     case ":${PATH:-}:" in
         *":${directory%/}:"* | *":${directory%/}/:"*)
-            [ -z "$others" ] || printf 'Your shell finds %s first, which hides what was just installed; remove that, or add this line to your shell profile: export PATH="%s:$PATH"\n' "$others" "$directory" ;;
-        *) printf '%s is not on your PATH%s; add this line to your shell profile: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$directory" ;;
+            [ -z "$others" ] || printf 'Your shell finds %s first, which hides what was just installed; remove that, or add this line to %s: export PATH="%s:$PATH"\n' "$others" "$profile" "$directory" ;;
+        *) printf '%s is not on your PATH%s; add this line to %s: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$profile" "$directory" ;;
     esac
     printf 'Next: connect Claude Code and open two sessions, as %s#start shows.\n' "$repository"
 }
