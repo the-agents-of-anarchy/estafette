@@ -10,7 +10,7 @@ use std::time::Duration;
 use iroh::endpoint::{Connection, RelayStatus};
 use iroh::{EndpointAddr, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -56,7 +56,7 @@ use crate::wire::{
     PresenceRequest, Unreachable, Version,
 };
 use gossip_neighbors::GossipNeighbors;
-use rebind::Rebinding;
+use rebind::{EndedLook, Rebinding};
 pub use registry_meeting::ReadRegistryKeys;
 use registry_meeting::{RegistryMeeting, card_answered};
 
@@ -338,6 +338,7 @@ pub(super) struct NodeState {
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
     stop: OnceLock<Stop>,
+    stop_begun: Notify,
     rows: PeerRows,
 }
 
@@ -375,6 +376,7 @@ impl NodeState {
             clock: Arc::clone(&effects.clock),
             to_loop,
             stop: OnceLock::new(),
+            stop_begun: Notify::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
         }
     }
@@ -408,9 +410,15 @@ impl NodeState {
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
         self.stop.get_or_init(Stop::just_begun);
+        self.stop_begun.notify_one();
         self.hand_to_loop(LoopEvent::Depart {
             stopped_at_ms: self.now_ms(),
         });
+    }
+
+    /// Waits until a stop has begun, for the presence loop alone while it takes no event.
+    async fn stop_begun(&self) {
+        self.stop_begun.notified().await;
     }
 
     /// Notes that the stop's departure wait has ended, when a stop has begun.
@@ -558,6 +566,7 @@ enum Wake {
     ReannounceDue,
     RelayLossDue,
     RebindDue(RebindCause),
+    LookEnded(EndedLook),
     MemberJoinDue,
     SnapshotDue,
     RegistryRoundDue,
@@ -702,6 +711,7 @@ impl PresenceLoop {
             () = deadline_reached(&*self.monotonic, self.announcer.put_off_until()) => Wake::ReannounceDue,
             () = deadline_reached(&*self.monotonic, relay_loss_due) => Wake::RelayLossDue,
             cause = rebind_cause_once_due(&*self.monotonic, next_rebind) => Wake::RebindDue(cause),
+            look = self.rebinding.look_ended() => Wake::LookEnded(look),
             () = deadline_reached(&*self.monotonic, member_join_due) => Wake::MemberJoinDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
             () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
@@ -744,6 +754,7 @@ impl PresenceLoop {
             }
             Wake::RelayLossDue => self.remove_lost_relays().await,
             Wake::RebindDue(cause) => return self.rebind(cause).await,
+            Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
             Wake::RegistryRoundDue => self.dial_registry_cards(),
@@ -977,9 +988,10 @@ impl PresenceLoop {
         self.send_requests(requests);
     }
 
-    /// Takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it and dialing no card of the registry any more, then records the stop's counters.
+    /// Ends the look under way, takes the Departure's seq from the moment the stop was taken, broadcasts the Departure when the topic may hold a neighbor and holds it for the first neighbor otherwise, announcing nothing after it and dialing no card of the registry any more, then records the stop's counters.
     async fn depart(&mut self, stopped_at_ms: u64) {
         self.registry_meeting = None;
+        self.rebinding.end_look();
         let seq = self.announcer.next_seq(stopped_at_ms);
         if self.neighbors.may_hold_one() {
             self.broadcast_departure(seq).await;
