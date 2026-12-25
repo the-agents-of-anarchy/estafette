@@ -32,7 +32,10 @@ pub fn bind_gated_endpoint(
         .block_on(NodeEndpoint::bind(
             key,
             gate_key,
-            relays,
+            estafette::net::way_to_relays::WayOut {
+                relays: relays.into_iter().collect(),
+                way_to_relays: Arc::default(),
+            },
             |nonce| *nonce = SecretKey::generate().to_bytes(),
             report_gate_closing,
             connections,

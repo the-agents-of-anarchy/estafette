@@ -1370,7 +1370,10 @@ mod tests {
                         let endpoint = NodeEndpoint::bind(
                             key,
                             gate_key,
-                            [relay.clone()],
+                            crate::net::way_to_relays::WayOut {
+                                relays: vec![relay.clone()],
+                                way_to_relays: Arc::default(),
+                            },
                             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
                             |_ignored| {},
                             crate::net::direct::HeldConnections::new(monotonic, transport),
@@ -1518,7 +1521,7 @@ mod tests {
             let endpoint = NodeEndpoint::bind(
                 secret_key(seed),
                 *network_keys().gate_key(),
-                Vec::new(),
+                crate::net::way_to_relays::WayOut::default(),
                 move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
                 |_ignored| {},
                 crate::net::direct::tests::unrecorded_register(),
@@ -2567,7 +2570,7 @@ mod tests {
         let endpoint = NodeEndpoint::bind(
             secret_key(MEMBER_SEED),
             *network_keys().gate_key(),
-            Vec::new(),
+            crate::net::way_to_relays::WayOut::default(),
             |nonce: &mut [u8; KEY_LEN]| *nonce = [MEMBER_SEED; KEY_LEN],
             |_ignored| {},
             crate::net::direct::tests::unrecorded_register(),

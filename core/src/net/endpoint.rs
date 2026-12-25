@@ -28,7 +28,7 @@ use super::gate::{
 use super::placement::{
     AnnouncedAddresses, EndpointNotBound, EndpointPlacement, PortsHad, bind_any_ipv6_port,
 };
-use super::way_to_relays::{WebProxy, relay_client};
+use super::way_to_relays::{WayOut, WayToRelays, WebProxy, relay_client};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
@@ -56,7 +56,7 @@ pub struct NodeEndpoint {
     binding: Binding,
 }
 
-/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one, the address lookup the node feeds, the relay map it edits, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
+/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one, the address lookup the node feeds, the relay map it edits, the way to the relays, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
 #[derive(Clone)]
 pub(crate) struct Binding {
     secret_key: SecretKey,
@@ -64,6 +64,7 @@ pub(crate) struct Binding {
     ports_had: Option<PortsHad>,
     address_lookup: MemoryLookup,
     relay_map: RelayMap,
+    way_to_relays: Arc<WayToRelays>,
     gate_key: GateKey,
     fill_nonce: FillGateNonce,
     report_gate_closing: ReportGateClosing,
@@ -71,14 +72,14 @@ pub(crate) struct Binding {
 }
 
 impl NodeEndpoint {
-    /// Binds an endpoint under the key where the placement says, with the relays, the fed lookup as its only address source, and the network secret gate on every gossip connection, which hands each closing reason to the sink and holds every connection it lets through in the register.
+    /// Binds an endpoint under the key where the placement says, with the relays of the way out and going out to them that way, the fed lookup as its only address source, and the network secret gate on every gossip connection, which hands each closing reason to the sink and holds every connection it lets through in the register.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
     pub async fn bind(
         secret_key: SecretKey,
         gate_key: GateKey,
-        relays: impl IntoIterator<Item = RelayUrl>,
+        way_out: WayOut,
         fill_nonce: impl Fn(&mut GateNonce) + Send + Sync + 'static,
         report_gate_closing: impl Fn(GateFailure) + Send + Sync + 'static,
         connections: HeldConnections,
@@ -89,7 +90,8 @@ impl NodeEndpoint {
             placement,
             ports_had: None,
             address_lookup: MemoryLookup::new(),
-            relay_map: relays.into_iter().collect(),
+            relay_map: way_out.relays.into_iter().collect(),
+            way_to_relays: way_out.way_to_relays,
             gate_key,
             fill_nonce: Arc::new(fill_nonce),
             report_gate_closing: Arc::new(report_gate_closing),
@@ -181,11 +183,7 @@ impl NodeEndpoint {
     #[must_use]
     pub(crate) fn web_proxy(&self) -> Option<WebProxy> {
         let relays: Vec<RelayUrl> = self.binding.relay_map.urls();
-        self.binding
-            .placement
-            .way_to_relays
-            .web_proxy_to(&relays)
-            .cloned()
+        self.binding.way_to_relays.web_proxy_to(&relays).cloned()
     }
 
     /// Whether the relay takes a relay client that comes through the web proxy, under a key of its own so the relay goes on serving this endpoint's connection.
@@ -385,7 +383,7 @@ impl Binding {
         self.bind_placed(Ok).await
     }
 
-    /// Binds an endpoint with the key, gate and relay map, the lookup as its only address source, where the placement says and then the ports given.
+    /// Binds an endpoint with the key, gate, relay map and way to the relays, the lookup as its only address source, where the placement says and then the ports given.
     ///
     /// # Errors
     /// `EndpointNotBound` when a port asked for is held or no socket can be bound.
@@ -400,7 +398,7 @@ impl Binding {
             Arc::clone(&self.report_gate_closing),
             self.connections.clone(),
         );
-        let builder = self.placement.way_to_relays.taken_by(
+        let builder = self.way_to_relays.taken_by(
             Endpoint::builder(presets::Minimal)
                 .secret_key(self.secret_key.clone())
                 .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
@@ -1088,7 +1086,10 @@ pub(crate) mod tests {
         NodeEndpoint::bind(
             SecretKey::from_bytes(&[seed; KEY_LEN]),
             gate_key_of(secret),
-            relays,
+            crate::net::way_to_relays::WayOut {
+                relays,
+                way_to_relays: Arc::default(),
+            },
             move |nonce: &mut [u8; KEY_LEN]| {
                 *nonce = drawn_nonce(draws.fetch_add(1, Ordering::SeqCst));
             },
@@ -1736,7 +1737,7 @@ pub(crate) mod tests {
         let node = NodeEndpoint::bind(
             SecretKey::from_bytes(&[MEMBER_SEED; KEY_LEN]),
             gate_key_of(MEMBER_SECRET),
-            Vec::new(),
+            crate::net::way_to_relays::WayOut::default(),
             |nonce: &mut [u8; KEY_LEN]| *nonce = drawn_nonce(0),
             |_ignored_reason: GateFailure| {},
             crate::net::direct::tests::unrecorded_register(),

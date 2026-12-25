@@ -45,7 +45,7 @@ use estafette::mcp::{self, ServedNetwork, ServerEffects};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
-use estafette::net::way_to_relays::WayToRelays;
+use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{
     Exit, Network, NodeEffects, NodeError, RuntimeShutdown, ShutdownSignal, relay_answers,
 };
@@ -703,17 +703,17 @@ fn recorded_endpoint(
         NodeEndpoint::bind(
             key,
             gate_key,
-            relays,
+            WayOut {
+                relays: relays.into_iter().collect(),
+                way_to_relays: Arc::clone(&process.way_to_relays),
+            },
             fill_with_secure_random_bytes,
             gate_closing_recorder(Arc::clone(&process.record)),
             HeldConnections::new(
                 monotonic,
                 TransportRecord::new(Arc::clone(&process.record), process.salt),
             ),
-            EndpointPlacement {
-                way_to_relays: Arc::clone(&process.way_to_relays),
-                ..placement
-            },
+            placement,
         ),
         process.trace.clone(),
     ))

@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::net::IpAddr;
 use std::ops::Deref;
+use std::sync::Arc;
 
 use iroh::dns::DnsResolver;
 use iroh::endpoint::Builder;
@@ -44,6 +45,13 @@ pub struct WayToRelays {
     exempt_hosts: Vec<String>,
     authorities: CaTlsConfig,
     authorities_unread: Vec<String>,
+}
+
+/// The relays a node is bound with and the way it goes out to them; the default holds no relay and goes past every web proxy.
+#[derive(Debug, Clone, Default)]
+pub struct WayOut {
+    pub relays: Vec<RelayUrl>,
+    pub way_to_relays: Arc<WayToRelays>,
 }
 
 /// The web proxy a variable of the environment names, printed without the user name and the password its address may hold.

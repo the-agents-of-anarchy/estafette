@@ -1516,7 +1516,7 @@ pub(crate) mod tests {
         NodeEndpoint::bind(
             SecretKey::from_bytes(&[seed; KEY_LEN]),
             *keys().gate_key(),
-            Vec::new(),
+            crate::net::way_to_relays::WayOut::default(),
             |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
             |_reason| {},
             connections,
@@ -2841,7 +2841,10 @@ pub(crate) mod tests {
         let this_node = NodeEndpoint::bind(
             SecretKey::from_bytes(&[SERVER_SEED; KEY_LEN]),
             *keys().gate_key(),
-            vec![relay_address.clone()],
+            crate::net::way_to_relays::WayOut {
+                relays: vec![relay_address.clone()],
+                way_to_relays: Arc::default(),
+            },
             |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
             |_reason| {},
             HeldConnections::new(
@@ -2855,7 +2858,10 @@ pub(crate) mod tests {
         let peer_node = NodeEndpoint::bind(
             SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]),
             *keys().gate_key(),
-            vec![relay_address.clone()],
+            crate::net::way_to_relays::WayOut {
+                relays: vec![relay_address.clone()],
+                way_to_relays: Arc::default(),
+            },
             |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
             |_reason| {},
             unrecorded_register(),
