@@ -25,6 +25,7 @@ mod network_commands {
     use clap::Parser;
     use data_encoding::HEXLOWER;
     use estafette::cli::cards::CardRegistryReader;
+    use estafette::cli::handed::{HandedValues, NetworkSources};
     use estafette::cli::network::{NetworkCommand, NetworkFilesystem, network_to_serve, run};
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
@@ -195,7 +196,7 @@ mod network_commands {
         assert!(!machine.root.join("data/estafette/infra").exists());
     }
 
-    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette run-prepared-host <bind IP>`, as ESTAFETTE_HOST_SETUP, and a copy belongs where passwords are kept: a lost line cannot be made again, and the host then needs another domain.\n";
+    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette run-prepared-host <bind IP>`, as ESTAFETTE_HOST_SETUP, and a copy belongs where passwords are kept: a lost line cannot be made again, and the host then needs another domain. Those who join later need an invitation that names it: `estafette network show-invitation home-lab` prints one on a machine whose network file names this host.\n";
 
     #[test]
     fn host_from_one_line_decision_3_prepare_host_says_on_standard_error_what_the_line_is_and_where_it_goes()
@@ -378,7 +379,15 @@ mod network_commands {
         let in_upper_case = line.to_uppercase();
         let network_file = fs::read_to_string(prepared.machine.config_file(NETWORK)).unwrap();
         let network_secret = network_file.split('"').nth(1).unwrap();
-        let cases: [&[&str]; 12] = [
+        stdout_of(&prepared.machine.run(&["network", "create", "other"]));
+        let owner_line = stdout_of(
+            &prepared
+                .machine
+                .run(&["network", "show-owner-key", "other"]),
+        );
+        let owner_line = owner_line.trim_end();
+        let owner_line_in_upper_case = owner_line.to_uppercase();
+        let cases: [&[&str]; 14] = [
             &["run-prepared-host", "127.0.0.1", &behind_the_variable],
             &["run-prepared-host", "127.0.0.1", &behind_an_option],
             &["run-prepared-host", hexadecimal],
@@ -391,6 +400,8 @@ mod network_commands {
             &["network", "join", &behind_an_escape],
             &["network", "join", network_secret],
             &["network", "join", &in_upper_case],
+            &["network", "join", owner_line],
+            &["mcp", &owner_line_in_upper_case],
         ];
 
         for arguments in cases {
@@ -407,6 +418,326 @@ mod network_commands {
             .run(&["test-send", NETWORK, "nobody", &prepared.line]);
 
         assert_eq!(sent.status.code(), Some(1), "{sent:?}");
+    }
+
+    const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
+    const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
+    const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+    const HANDED_DOMAIN: &str = "second.example";
+    const OWNER_LINE_NOTE: &str = "the line on standard output is the owner key of network home-lab: whoever reads it can add a relay to the network, and it belongs where passwords are kept\n";
+
+    struct Owner {
+        machine: Machine,
+        key_line: String,
+        invitation: String,
+    }
+
+    impl Owner {
+        fn with_one_host(test_name: &str) -> Self {
+            let machine = Machine::fresh(test_name);
+            stdout_of(&machine.run(&["network", "create", NETWORK]));
+            let other = host_address(7, "https://other.example/");
+            stdout_of(&machine.run(&["network", "add-host", NETWORK, &host_line(&other)]));
+            let key_line = stdout_of(&machine.run(&["network", "show-owner-key", NETWORK]));
+            let invitation = stdout_of(&machine.run(&["network", "show-invitation", NETWORK]));
+            Self {
+                machine,
+                key_line: key_line.trim_end().to_owned(),
+                invitation: invitation.trim_end().to_owned(),
+            }
+        }
+
+        fn handed_variables(&self) -> [(&'static str, &str); 2] {
+            [
+                (OWNER_KEY_VARIABLE, &self.key_line),
+                (INVITATION_VARIABLE, &self.invitation),
+            ]
+        }
+
+        fn require_no_secret_in(&self, text: &str, further: &[&str]) {
+            let network = NetworkConfig::load(&self.machine.config_file(NETWORK)).unwrap();
+            let digits = self.key_line.strip_prefix(OWNER_LINE_PREFIX).unwrap();
+            let invited = self.invitation.strip_prefix("estafette-invite-1:").unwrap();
+            let text = text.to_lowercase();
+            for secret in [digits, invited, network.secret.as_str()]
+                .into_iter()
+                .chain(further.iter().copied())
+            {
+                assert!(
+                    secret
+                        .to_lowercase()
+                        .as_bytes()
+                        .windows(LINE_PART_SEARCHED_FOR)
+                        .all(|part| !text.contains(std::str::from_utf8(part).unwrap())),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    fn prepared_on(machine: &Machine, variables: &[(&str, &str)], domain: &str) -> Output {
+        machine
+            .command(&["network", "prepare-host", NETWORK, domain])
+            .envs(variables.iter().copied())
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap()
+    }
+
+    fn require_refused(output: &Output, message: &str) {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("{message}\n")
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_13_show_owner_key_prints_the_line_alone_and_says_what_it_is() {
+        let machine = Machine::fresh("show-owner-key");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+
+        let shown = machine.run(&["network", "show-owner-key", NETWORK]);
+
+        let stored = fs::read_to_string(machine.owner_key_file(NETWORK)).unwrap();
+        assert_eq!(stdout_of(&shown), format!("{OWNER_LINE_PREFIX}{stored}"));
+        assert_eq!(String::from_utf8(shown.stderr).unwrap(), OWNER_LINE_NOTE);
+    }
+
+    #[test]
+    fn host_from_one_line_decision_13_show_owner_key_without_the_file_says_which_machine_has_it() {
+        let machine = Machine::fresh("show-owner-key-nowhere");
+
+        let shown = machine.run(&["network", "show-owner-key", NETWORK]);
+
+        require_refused(
+            &shown,
+            "network home-lab has no owner key file here: only the machine that created the network can certify a host",
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_two_variables_prepare_a_host_on_a_machine_that_keeps_nothing()
+    {
+        let owner = Owner::with_one_host("handed");
+        let elsewhere = Machine::fresh("handed-elsewhere");
+
+        let prepared = prepared_on(&elsewhere, &owner.handed_variables(), HANDED_DOMAIN);
+
+        let line = stdout_of(&prepared);
+        assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
+        let standard_error = String::from_utf8(prepared.stderr).unwrap();
+        assert!(
+            standard_error.contains("`estafette network show-invitation home-lab`"),
+            "{standard_error}"
+        );
+        owner.require_no_secret_in(&standard_error, &[]);
+        let bytes = HEXLOWER
+            .decode(
+                line.trim_end()
+                    .strip_prefix(SETUP_LINE_PREFIX)
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        let setup: wire::HostSetup = wire::decode(&bytes).unwrap();
+        let invited = parse_invitation(&owner.invitation).unwrap();
+        assert_eq!(setup.secret.as_bytes(), invited.secret.as_bytes());
+        assert_eq!(setup.owner, invited.owner);
+        assert_eq!(setup.hosts, invited.hosts);
+        assert_eq!(setup.domain, HANDED_DOMAIN);
+        verify_host_certificate(
+            &PublicKey::from_bytes(setup.owner.as_bytes()).unwrap(),
+            &SecretKey::from_bytes(setup.key.as_bytes()).public(),
+            &Signature::from_bytes(&setup.certificate.0),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_variables_that_say_what_the_files_say_change_nothing() {
+        let owner = Owner::with_one_host("handed-beside-files");
+
+        let prepared = prepared_on(&owner.machine, &owner.handed_variables(), HANDED_DOMAIN);
+
+        stdout_of(&prepared);
+        let network = NetworkConfig::load(&owner.machine.config_file(NETWORK)).unwrap();
+        assert_eq!(network.hosts.len(), 2);
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_a_variable_that_differs_from_the_file_is_refused_naming_both()
+    {
+        let owner = Owner::with_one_host("handed-differs");
+        let stranger = Owner::with_one_host("handed-differs-stranger");
+        let config_file = owner.machine.config_file(NETWORK);
+        let before = fs::read(&config_file).unwrap();
+        let cases = [
+            (
+                OWNER_KEY_VARIABLE,
+                &stranger.key_line,
+                format!(
+                    "ESTAFETTE_OWNER_KEY holds another key than {}: unset the variable, since the file wins; nothing was written",
+                    owner.machine.owner_key_file(NETWORK).display()
+                ),
+            ),
+            (
+                INVITATION_VARIABLE,
+                &stranger.invitation,
+                format!(
+                    "ESTAFETTE_INVITATION holds another network, secret or owner than {}: unset the variable, since the file wins; nothing was written",
+                    config_file.display()
+                ),
+            ),
+        ];
+
+        for (variable, value, message) in cases {
+            let refused = prepared_on(&owner.machine, &[(variable, value)], HANDED_DOMAIN);
+
+            require_refused(&refused, &message);
+            assert_eq!(fs::read(&config_file).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_an_unusable_variable_is_refused_unrepeated_with_nothing_kept()
+    {
+        let owner = Owner::with_one_host("handed-unusable");
+        let stranger = Owner::with_one_host("handed-unusable-stranger");
+        let elsewhere = Machine::fresh("handed-unusable-elsewhere");
+        let no_owner_key = "ESTAFETTE_OWNER_KEY holds no owner key: it takes `estafette-owner-1:` followed by 64 lowercase hexadecimal characters, as `estafette network show-owner-key home-lab` prints it";
+        let foreign_owner_key = "ESTAFETTE_OWNER_KEY: this owner key is not the one network home-lab names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written";
+        let no_invitation = "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`";
+        let cut_invitation = "ESTAFETTE_INVITATION holds no invitation: after the prefix come lowercase hexadecimal digits 0-9 and a-f only, in pairs";
+        let digits = owner.key_line.strip_prefix(OWNER_LINE_PREFIX).unwrap();
+        let cut_owner_line = owner.key_line.split_at(owner.key_line.len() - 1).0;
+        let upper_digits = format!("{OWNER_LINE_PREFIX}{}", digits.to_uppercase());
+        let mut cut_invitation_text = owner.invitation.clone();
+        cut_invitation_text.pop();
+        let upper_invitation = owner.invitation.to_uppercase();
+        let cases = [
+            (OWNER_KEY_VARIABLE, digits, no_owner_key),
+            (OWNER_KEY_VARIABLE, cut_owner_line, no_owner_key),
+            (OWNER_KEY_VARIABLE, upper_digits.as_str(), no_owner_key),
+            (
+                OWNER_KEY_VARIABLE,
+                stranger.key_line.as_str(),
+                foreign_owner_key,
+            ),
+            (INVITATION_VARIABLE, owner.key_line.as_str(), no_invitation),
+            (
+                INVITATION_VARIABLE,
+                cut_invitation_text.as_str(),
+                cut_invitation,
+            ),
+            (
+                INVITATION_VARIABLE,
+                upper_invitation.as_str(),
+                no_invitation,
+            ),
+        ];
+
+        for (variable, value, message) in cases {
+            let mut variables = owner.handed_variables();
+            for handed in &mut variables {
+                if handed.0 == variable {
+                    handed.1 = value;
+                }
+            }
+
+            let refused = prepared_on(&elsewhere, &variables, HANDED_DOMAIN);
+
+            require_refused(&refused, message);
+            owner.require_no_secret_in(
+                &String::from_utf8(refused.stderr).unwrap(),
+                &[stranger.key_line.strip_prefix(OWNER_LINE_PREFIX).unwrap()],
+            );
+            assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
+        }
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_an_invitation_of_another_network_name_is_refused() {
+        let owner = Owner::with_one_host("handed-another-name");
+        let elsewhere = Machine::fresh("handed-another-name-elsewhere");
+        let mut invited = parse_invitation(&owner.invitation).unwrap();
+        "other".clone_into(&mut invited.network);
+        let renamed = render_invitation(&invited).unwrap();
+
+        let refused = prepared_on(
+            &elsewhere,
+            &[
+                (OWNER_KEY_VARIABLE, &owner.key_line),
+                (INVITATION_VARIABLE, &renamed),
+            ],
+            HANDED_DOMAIN,
+        );
+
+        require_refused(
+            &refused,
+            "ESTAFETTE_INVITATION is the invitation of another network than home-lab",
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_a_missing_file_with_no_variable_names_the_variable_that_stands_for_it()
+     {
+        let owner = Owner::with_one_host("handed-missing");
+        let elsewhere = Machine::fresh("handed-missing-elsewhere");
+
+        let without_the_key = prepared_on(
+            &elsewhere,
+            &[(INVITATION_VARIABLE, &owner.invitation)],
+            HANDED_DOMAIN,
+        );
+        let without_the_network = prepared_on(
+            &elsewhere,
+            &[(OWNER_KEY_VARIABLE, &owner.key_line)],
+            HANDED_DOMAIN,
+        );
+
+        require_refused(
+            &without_the_key,
+            "network home-lab has no owner key file here: only the machine that created the network holds it, and `estafette network show-owner-key home-lab` prints there the line to put in ESTAFETTE_OWNER_KEY",
+        );
+        require_refused(
+            &without_the_network,
+            "network home-lab has no configuration file here: put its invitation, as `estafette network show-invitation home-lab` prints it, in ESTAFETTE_INVITATION, or create or join the network",
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_a_relay_the_handed_invitation_names_is_refused() {
+        let owner = Owner::with_one_host("handed-named");
+        let elsewhere = Machine::fresh("handed-named-elsewhere");
+
+        let refused = prepared_on(&elsewhere, &owner.handed_variables(), "other.example");
+
+        require_refused(
+            &refused,
+            "network home-lab already names a host with the relay https://other.example/: two hosts of one domain would take each other's members, so prepare a host of another domain",
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_14_an_unwritten_line_leaves_a_machine_that_keeps_nothing_as_it_was()
+     {
+        let owner = Owner::with_one_host("handed-unprinted");
+        let elsewhere = Machine::fresh("handed-unprinted-elsewhere");
+        let (closed_reader, standard_output) = io::pipe().unwrap();
+        drop(closed_reader);
+
+        let unprinted = elsewhere
+            .command(&["network", "prepare-host", NETWORK, HANDED_DOMAIN])
+            .envs(owner.handed_variables())
+            .stdout(standard_output)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let unprinted = wait_with_output_within(unprinted, COMMAND_ENDS_WITHIN).unwrap();
+
+        assert_eq!(unprinted.status.code(), Some(1), "{unprinted:?}");
+        assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
     }
 
     fn files_beneath(directory: &Path) -> Vec<PathBuf> {
@@ -564,7 +895,10 @@ mod network_commands {
 
         let refusal = run(
             &command,
-            &directories_of(&machine),
+            &NetworkSources {
+                directories: &directories_of(&machine),
+                handed: HandedValues::default(),
+            },
             &filesystem,
             |bytes| bytes.fill(5),
             1_700_000_000,
@@ -728,7 +1062,10 @@ mod network_commands {
             &NetworkCommand::Create {
                 network: NETWORK.parse().unwrap(),
             },
-            &directories_of(&machine),
+            &NetworkSources {
+                directories: &directories_of(&machine),
+                handed: HandedValues::default(),
+            },
             &filesystem,
             |bytes| bytes.fill(5),
             1_700_000_000,
@@ -806,7 +1143,10 @@ mod network_commands {
             &NetworkCommand::Create {
                 network: NETWORK.parse().unwrap(),
             },
-            &directories_of(machine),
+            &NetworkSources {
+                directories: &directories_of(machine),
+                handed: HandedValues::default(),
+            },
             filesystem,
             |bytes| bytes.fill(5),
             1_700_000_000,
@@ -872,7 +1212,10 @@ mod network_commands {
             &NetworkCommand::Join {
                 invitation: parse_invitation(invitation_text.trim_end()).unwrap(),
             },
-            &directories_of(&member_machine),
+            &NetworkSources {
+                directories: &directories_of(&member_machine),
+                handed: HandedValues::default(),
+            },
             &ExistenceTestMissesTheFile {
                 filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
             },
@@ -977,7 +1320,10 @@ mod network_commands {
                     network: NETWORK.parse().unwrap(),
                     host_line: host_address(MOVED_HOST_SEED, NEW_RELAY),
                 },
-                &directories_of(&machine),
+                &NetworkSources {
+                    directories: &directories_of(&machine),
+                    handed: HandedValues::default(),
+                },
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
                 |bytes| bytes.fill(5),
                 ADDED_AT_SECONDS,
@@ -1037,7 +1383,10 @@ mod network_commands {
                 network: NETWORK.parse().unwrap(),
                 host_line: host_address(MOVED_HOST_SEED, NEW_RELAY),
             },
-            &directories_of(&machine),
+            &NetworkSources {
+                directories: &directories_of(&machine),
+                handed: HandedValues::default(),
+            },
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             |bytes| bytes.fill(5),
             ADDED_AT_SECONDS,
@@ -1677,7 +2026,10 @@ mod network_commands {
             &NetworkCommand::Create {
                 network: LOCAL.parse().unwrap(),
             },
-            &directories_of(&machine),
+            &NetworkSources {
+                directories: &directories_of(&machine),
+                handed: HandedValues::default(),
+            },
             &filesystem,
             |bytes| bytes.fill(5),
             1_700_000_000,
@@ -1940,7 +2292,10 @@ mod network_commands {
     fn run_on(command: &NetworkCommand, directories: &Directories, filesystem: &TurnTaking<'_>) {
         drop(run(
             command,
-            directories,
+            &NetworkSources {
+                directories,
+                handed: HandedValues::default(),
+            },
             filesystem,
             |bytes| bytes.fill(CREATE_FILL),
             1_700_000_000,
