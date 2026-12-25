@@ -667,6 +667,9 @@ impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
     }
 }
 
+/// What a look at the process table gives when the table cannot be read and the session is gone.
+struct SessionGone;
+
 /// A process table that answers once it can be read or the session is gone, telling each cause of failure once and pausing between tries.
 struct AwaitedProcessTable<'a, P, T, G, W> {
     processes: &'a P,
@@ -683,18 +686,21 @@ where
     G: Fn() -> bool,
     W: Fn(Duration),
 {
-    /// Lists every process, pausing after each failed reading by its place in the row until the table can be read, and lists none once the session is gone while it cannot.
-    fn entries(&self, pause_after_failure: impl Fn(u32) -> Duration) -> Vec<ProcessEntry> {
+    /// Lists every process, pausing after each failed reading by its place in the row until the table can be read or, while it cannot, the session is gone.
+    fn entries(
+        &self,
+        pause_after_failure: impl Fn(u32) -> Duration,
+    ) -> Result<Vec<ProcessEntry>, SessionGone> {
         let mut failures_in_a_row: u32 = 0;
         loop {
             match self.processes.list() {
-                Ok(entries) => return entries,
+                Ok(entries) => return Ok(entries),
                 Err(fault) => {
                     if self.told_causes.borrow_mut().insert(fault.to_string()) {
                         (self.tell)(fault);
                     }
                     if (self.session_is_gone)() {
-                        return Vec::new();
+                        return Err(SessionGone);
                     }
                     failures_in_a_row = failures_in_a_row.saturating_add(1);
                     (self.pause)(pause_after_failure(failures_in_a_row));
@@ -730,28 +736,30 @@ fn is_missing(looked_at: io::Result<EntryFacts>) -> bool {
 /// How serving a session ended.
 #[derive(Debug, Eq, PartialEq)]
 enum BridgeOutcome {
-    HarnessExited,
+    SessionEnded,
     AlreadyServed { bridge_pid: Pid },
 }
 
 /// Names the other bridge that keeps the session, and gives none when this one is to serve: beside a lower pid that stands past one poll this one yields, beside higher pids alone past a second one, so that bridges started in one moment leave the lowest.
 fn bridge_to_leave_the_session_to(
     own_pid: Pid,
-    other_bridges: impl Fn() -> BTreeSet<Pid>,
+    other_bridges: impl Fn() -> Result<BTreeSet<Pid>, SessionGone>,
     wait_one_poll: impl Fn(),
-) -> Option<Pid> {
-    let still_there_after_a_poll = |seen: &BTreeSet<Pid>| -> BTreeSet<Pid> {
+) -> Result<Option<Pid>, SessionGone> {
+    let still_there_after_a_poll = |seen: &BTreeSet<Pid>| -> Result<BTreeSet<Pid>, SessionGone> {
         wait_one_poll();
-        other_bridges().intersection(seen).copied().collect()
+        Ok(other_bridges()?.intersection(seen).copied().collect())
     };
-    let seen = other_bridges();
-    seen.first()?;
-    let still_there = still_there_after_a_poll(&seen);
-    let lowest = *still_there.first()?;
-    if lowest < own_pid {
-        return Some(lowest);
+    let seen = other_bridges()?;
+    if seen.is_empty() {
+        return Ok(None);
     }
-    still_there_after_a_poll(&still_there).first().copied()
+    let still_there = still_there_after_a_poll(&seen)?;
+    match still_there.first() {
+        None => Ok(None),
+        Some(lowest) if *lowest < own_pid => Ok(Some(*lowest)),
+        Some(_) => Ok(still_there_after_a_poll(&still_there)?.first().copied()),
+    }
 }
 
 /// Everything a serving bridge touches beyond its own state: sockets, files, clock, spawner and pauses.
@@ -857,18 +865,18 @@ where
             session_is_gone: || is_missing(bridge.session.files.entry_facts(&session_socket)),
             pause: &pause_between_polls,
         };
-        if let Some(bridge_pid) = bridge_to_leave_the_session_to(
+        match bridge_to_leave_the_session_to(
             own_pid,
             || {
-                other_bridges_of(
-                    harness_pid,
-                    own_pid,
-                    &processes.entries(pause_while_deciding),
-                )
+                processes
+                    .entries(pause_while_deciding)
+                    .map(|entries| other_bridges_of(harness_pid, own_pid, &entries))
             },
             || pause_between_polls(POLL_INTERVAL),
         ) {
-            return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
+            Err(SessionGone) => return Ok(BridgeOutcome::SessionEnded),
+            Ok(Some(bridge_pid)) => return Ok(BridgeOutcome::AlreadyServed { bridge_pid }),
+            Ok(None) => {}
         }
         require_usable_runtime_directory(&bridge.runtime_inputs, |directory| {
             bridge.session.files.entry_facts(directory)
@@ -882,11 +890,11 @@ where
         follow_binary_sockets(
             harness_pid,
             &bridge.runtime_inputs,
-            &mut || processes.entries(|_| POLL_INTERVAL),
+            &mut || processes.entries(|_| POLL_INTERVAL).unwrap_or_default(),
             &mut |pause| pause_between_polls(pause),
             &mut |sockets| bridge.follow_new_sockets(sockets),
         );
-        Ok(BridgeOutcome::HarnessExited)
+        Ok(BridgeOutcome::SessionEnded)
     }
 
     /// Builds the session of the harness process from the effects, with its registry, transcripts and state files named under the directories the effects carry.
@@ -1566,7 +1574,7 @@ mod tests {
         let wiring = wiring();
         assert_eq!(
             ServingBridge::serve(HARNESS_PID, wiring.effects, &running).expect("start"),
-            BridgeOutcome::HarnessExited
+            BridgeOutcome::SessionEnded
         );
     }
 
@@ -1804,7 +1812,7 @@ mod tests {
                     .map(|(outcome, _)| outcome)
                     .collect::<Vec<_>>(),
                 [
-                    &BridgeOutcome::HarnessExited,
+                    &BridgeOutcome::SessionEnded,
                     &BridgeOutcome::AlreadyServed {
                         bridge_pid: LOWER_PID
                     },
@@ -1829,7 +1837,7 @@ mod tests {
 
             assert_eq!(
                 ends.get(&serving).map(|(outcome, _)| outcome),
-                Some(&BridgeOutcome::HarnessExited)
+                Some(&BridgeOutcome::SessionEnded)
             );
             assert_eq!(
                 ends.get(&newcomer),
@@ -1871,7 +1879,7 @@ mod tests {
 
             assert_eq!(
                 ServingBridge::serve(HARNESS_PID, effects, &polls).expect("bridge runs"),
-                BridgeOutcome::HarnessExited
+                BridgeOutcome::SessionEnded
             );
             assert_eq!(lock(&wiring.factory_paths).len(), 1, "{own} beside {ended}");
         }
@@ -1934,7 +1942,7 @@ mod tests {
 
             let serving = ends_of_bridges_on_one_machine(&starts)
                 .into_values()
-                .filter(|(outcome, _)| *outcome == BridgeOutcome::HarnessExited)
+                .filter(|(outcome, _)| *outcome == BridgeOutcome::SessionEnded)
                 .count();
 
             assert_eq!(serving, 1, "seed {seed}: {starts:?}");
@@ -1961,7 +1969,7 @@ mod tests {
 
                     let serving = ends_of_bridges_on_one_machine(&starts)
                         .into_values()
-                        .filter(|(outcome, _)| *outcome == BridgeOutcome::HarnessExited)
+                        .filter(|(outcome, _)| *outcome == BridgeOutcome::SessionEnded)
                         .count();
 
                     assert_eq!(serving, 1, "{failing} fails {run} in a row at look {look}");
@@ -2135,7 +2143,7 @@ mod tests {
         let wiring = wiring();
         assert_eq!(
             ServingBridge::serve(HARNESS_PID, wiring.effects, &polls).expect("bridge runs"),
-            BridgeOutcome::HarnessExited
+            BridgeOutcome::SessionEnded
         );
         assert_eq!(
             *lock(&wiring.factory_paths),
@@ -4259,6 +4267,63 @@ mod tests {
             ),
             (ExitCode::SUCCESS, FIRST_POLL_AFTER_THE_HARNESS_EXITS)
         );
+    }
+
+    /// A process table that can be read as often as it has listings left, beside a session that removes its messaging socket right after the last of them.
+    struct ReadableUntilTheSessionEnds {
+        listings: RefCell<VecDeque<Vec<ProcessEntry>>>,
+        entries: Arc<Mutex<BTreeMap<PathBuf, EntryFacts>>>,
+    }
+
+    impl ProcessTable for ReadableUntilTheSessionEnds {
+        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+            self.listings.borrow_mut().pop_front().ok_or_else(|| {
+                lock(&self.entries).remove(Path::new(SESSION_SOCKET));
+                ProcessTableError::MalformedListingLine
+            })
+        }
+    }
+
+    #[test]
+    fn claude_code_plugin_8_a_bridge_that_finds_the_session_gone_while_it_decides_ends_and_touches_nothing_of_it()
+     {
+        let both_bridges = vec![
+            harness_entry(),
+            bridge_process(LOWER_PID.0, &HARNESS_PID.to_string()),
+            bridge_process(HIGHER_PID.0, &HARNESS_PID.to_string()),
+        ];
+        for looks_before_the_end in 0..LOOKS_OF_A_BRIDGE_THAT_DECIDES {
+            let wiring = wiring();
+            let entries = Arc::clone(&wiring.effects.files.entries);
+            lock(&entries).insert(
+                PathBuf::from(RUNTIME_DIRECTORY_OF_WIRING),
+                directory_facts(GROUP_OTHER_READABLE_DIRECTORY_MODE),
+            );
+            let processes = ReadableUntilTheSessionEnds {
+                listings: RefCell::new(
+                    std::iter::repeat_n(both_bridges.clone(), looks_before_the_end).collect(),
+                ),
+                entries,
+            };
+            let effects = BridgeEffects {
+                own_pid: LOWER_PID,
+                ..wiring.effects
+            };
+
+            let outcome = ServingBridge::serve(HARNESS_PID, effects, &processes)
+                .map_err(|error| error.to_string());
+
+            assert_eq!(
+                outcome,
+                Ok(BridgeOutcome::SessionEnded),
+                "gone after {looks_before_the_end} looks"
+            );
+            assert_eq!(
+                *lock(&wiring.errors),
+                [ProcessTableError::MalformedListingLine.to_string()]
+            );
+            assert_eq!(*lock(&wiring.writes), []);
+        }
     }
 
     #[test]
