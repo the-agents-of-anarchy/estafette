@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{
-    ConnectError, Connection, ConnectionError, QuicTransportConfig, RelayStatus, Side, VarInt,
-    presets,
+    Builder, ConnectError, Connection, ConnectionError, QuicTransportConfig, RelayStatus, Side,
+    VarInt, presets,
 };
 use iroh::metrics::SocketMetrics;
 use iroh::protocol::{Router, RouterBuilder};
@@ -25,7 +25,7 @@ use super::gate::{
     FillGateNonce, GATE_REFUSAL_REASON, GateNonce, NetworkSecretGate, ReportGateClosing,
 };
 use super::placement::{
-    AnnouncedAddresses, EndpointNotBound, EndpointPlacement, bind_any_ipv6_port,
+    AnnouncedAddresses, EndpointNotBound, EndpointPlacement, PortsHad, bind_any_ipv6_port,
 };
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
@@ -54,11 +54,12 @@ pub struct NodeEndpoint {
     binding: Binding,
 }
 
-/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the address lookup the node feeds, the relay map it edits, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
+/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one, the address lookup the node feeds, the relay map it edits, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
 #[derive(Clone)]
 pub(crate) struct Binding {
     secret_key: SecretKey,
     placement: EndpointPlacement,
+    ports_had: Option<PortsHad>,
     address_lookup: MemoryLookup,
     relay_map: RelayMap,
     gate_key: GateKey,
@@ -84,6 +85,7 @@ impl NodeEndpoint {
         Binding {
             secret_key,
             placement,
+            ports_had: None,
             address_lookup: MemoryLookup::new(),
             relay_map: relays.into_iter().collect(),
             gate_key,
@@ -97,8 +99,17 @@ impl NodeEndpoint {
 
     /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and lets its sockets go once no one else holds it, keeping what the next one is bound with (spec 3.8, Rebind).
     pub(crate) async fn released(self) -> Binding {
+        let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
         within_the_bound(self.endpoint.iroh.close()).await;
-        self.binding
+        Binding {
+            ports_had: self
+                .binding
+                .placement
+                .udp_port
+                .is_none()
+                .then_some(ports_had),
+            ..self.binding
+        }
     }
 
     /// The register holding every connection this endpoint and each endpoint it rebinds to lets through, of any protocol, dialed or accepted.
@@ -318,11 +329,31 @@ pub(crate) async fn within_the_bound<Output>(
 }
 
 impl Binding {
-    /// Binds an endpoint with the key, placement, gate and relay map, and the lookup as its only address source.
+    /// Binds an endpoint on the ports the last one had, taking any port at once in place of one that is held, or where the placement says when there was none.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
     pub(crate) async fn bind(&self) -> Result<NodeEndpoint, EndpointNotBound> {
+        for ports in self
+            .ports_had
+            .into_iter()
+            .flat_map(PortsHad::both_then_each_alone)
+        {
+            if let Ok(endpoint) = self.bind_placed(|builder| ports.place(builder)).await {
+                return Ok(endpoint);
+            }
+        }
+        self.bind_placed(Ok).await
+    }
+
+    /// Binds an endpoint with the key, gate and relay map, the lookup as its only address source, where the placement says and then the ports given.
+    ///
+    /// # Errors
+    /// `EndpointNotBound` when a port asked for is held or no socket can be bound.
+    async fn bind_placed(
+        &self,
+        on_ports: impl FnOnce(Builder) -> Result<Builder, EndpointNotBound>,
+    ) -> Result<NodeEndpoint, EndpointNotBound> {
         let gate = NetworkSecretGate::new(
             self.gate_key,
             self.secret_key.public(),
@@ -337,9 +368,7 @@ impl Binding {
             .transport_config(quic_transport_config())
             .address_lookup(self.address_lookup.clone())
             .hooks(gate);
-        let bound = self
-            .placement
-            .place(builder, bind_any_ipv6_port)?
+        let bound = on_ports(self.placement.place(builder, bind_any_ipv6_port)?)?
             .bind()
             .await
             .map_err(|refusal| self.placement.not_bound(refusal))?;
@@ -1683,6 +1712,49 @@ pub(crate) mod tests {
 
         assert!(rebound.endpoint.wire_addr().direct().starts_with(&sockets));
         assert_iroh_was_given(&rebound.endpoint, &sockets);
+    }
+
+    /// The sockets of the endpoint, the IPv4 one before the IPv6 one.
+    fn sockets_by_family(endpoint: &BoundEndpoint) -> Vec<SocketAddr> {
+        let mut sockets = endpoint.iroh.bound_sockets();
+        sockets.sort_unstable();
+        sockets
+    }
+
+    #[tokio::test]
+    async fn a_rebind_keeps_its_ports_5_an_endpoint_is_rebound_on_the_ports_it_had_on_ipv4_and_on_ipv6()
+     {
+        let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+        let had = sockets_by_family(&node.endpoint);
+
+        let rebound = node.released().await.bind().await.unwrap();
+
+        assert_eq!(sockets_by_family(&rebound.endpoint), had);
+    }
+
+    #[tokio::test]
+    async fn a_rebind_keeps_its_ports_5_a_port_taken_meanwhile_gives_another_one_on_its_family_alone()
+     {
+        for taken_by_family in [[true, false], [false, true], [true, true]] {
+            let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+            let had = sockets_by_family(&node.endpoint);
+            let released = node.released().await;
+            let _takers: Vec<std::net::UdpSocket> = had
+                .iter()
+                .zip(taken_by_family)
+                .filter(|(_socket, taken)| *taken)
+                .map(|(socket, _taken)| std::net::UdpSocket::bind(socket).unwrap())
+                .collect();
+
+            let rebound = released.bind().await.unwrap();
+
+            let changed: Vec<bool> = sockets_by_family(&rebound.endpoint)
+                .iter()
+                .zip(&had)
+                .map(|(has, had)| has != had)
+                .collect();
+            assert_eq!(changed, taken_by_family[..had.len()]);
+        }
     }
 
     #[tokio::test]

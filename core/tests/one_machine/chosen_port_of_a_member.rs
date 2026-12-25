@@ -151,3 +151,30 @@ fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_i
     bob.counters_snapshot_of_moment(REBOUND_MOMENT, REBOUND_ONCE_DEAF_WITHIN);
     assert_holds_the_port(&bob, port);
 }
+
+/// Whether a port of those before is among those after, as one an endpoint keeps is and one a name lookup held is not.
+fn shares_a_port(before: &[u16], after: &[u16]) -> bool {
+    before.iter().any(|port| after.contains(port))
+}
+
+#[test]
+fn a_rebind_keeps_its_ports_5_a_member_given_no_port_rebinds_on_the_ports_the_system_gave_it() {
+    let network = LocalNetwork::create("p5", &KeptFilesPolicy::from_environment());
+    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    network.add_host_that_never_answers();
+    let mut amy = network.start_member();
+    let claim = amy
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&card.name));
+    assert!(call_succeeded(&claim), "{claim}");
+    let on_ipv4 = amy.bound_udp_ports();
+    let on_ipv6 = amy.ipv6_udp_ports();
+
+    amy.counters_snapshot_of_moment(REBOUND_MOMENT, REBOUND_WITHIN);
+
+    assert!(shares_a_port(&on_ipv4, &amy.ipv4_udp_ports()));
+    assert_eq!(
+        shares_a_port(&on_ipv6, &amy.ipv6_udp_ports()),
+        machine_has_ipv6()
+    );
+}
