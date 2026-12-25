@@ -17,7 +17,7 @@ use common::{
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
-use estafette_trace::{TraceDirectory, events_trace_file_name};
+use estafette_trace::{TraceDirectory, VARIABLES, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 
@@ -402,6 +402,86 @@ fn spec_3_12_the_binary_run_without_a_home_for_the_harness_files_exits_1_naming_
         "HOME is not set\n"
     );
     assert!(!fixture.root.join(common::CONFIG_HOME).exists());
+}
+
+/// The digits of a secret, as a line writes them.
+const SECRET_DIGITS: &str = "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1";
+/// How many characters of a secret's text in a row count as a part of it.
+const SECRET_PART_LENGTH: usize = 12;
+/// The variables that are not refused for a line in them: the three that hand one over, and those of a web proxy, which the bridge never reads.
+const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
+    "ESTAFETTE_INVITATION",
+    "ESTAFETTE_OWNER_KEY",
+    "ESTAFETTE_HOST_SETUP",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// Requires that the output holds no part of the secret, in either case.
+fn assert_no_part_of_the_secret_is_told(output: &Output, context: &str) {
+    for stream in [&output.stdout, &output.stderr] {
+        let tells_a_part = stream
+            .to_ascii_lowercase()
+            .windows(SECRET_PART_LENGTH)
+            .any(|told| {
+                SECRET_DIGITS
+                    .as_bytes()
+                    .windows(SECRET_PART_LENGTH)
+                    .any(|part| part == told)
+            });
+        assert!(!tells_a_part, "{context}");
+    }
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_told_nowhere_and_refuses_the_run_and_the_doctor_by_its_name()
+ {
+    let harness_pid = exited_harness_pid().unwrap();
+    let line = format!("estafette-invite-1:0103{SECRET_DIGITS}");
+    for (variable, _content) in VARIABLES {
+        for text in [&line, &line.to_ascii_uppercase()] {
+            for words in [
+                &["doctor"][..],
+                &["run", &harness_pid],
+                &["run", &harness_pid, "--no-debug"],
+            ] {
+                let fixture = Fixture::new().unwrap();
+
+                let output = fixture
+                    .bridge()
+                    .env(variable, text)
+                    .args(words)
+                    .output_within(COMMAND_ENDS_WITHIN)
+                    .unwrap();
+
+                let context = format!("{variable} {words:?}");
+                assert_no_part_of_the_secret_is_told(&output, &context);
+                if VARIABLES_WITH_ANOTHER_RULE.contains(&variable) {
+                    continue;
+                }
+                assert_eq!(
+                    output.status.code(),
+                    Some(START_REFUSED_EXIT_CODE),
+                    "{context}"
+                );
+                let told = String::from_utf8(output.stderr).unwrap();
+                assert!(
+                    told.starts_with(&format!("{variable} holds an invitation, ")),
+                    "{context}: {told}"
+                );
+                assert_eq!(told.lines().count(), 1, "{context}: {told}");
+                assert!(!fixture.data_home().exists(), "{context}");
+                assert!(
+                    !fixture.root.join(common::CONFIG_HOME).exists(),
+                    "{context}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

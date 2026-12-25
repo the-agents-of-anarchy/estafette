@@ -15,13 +15,13 @@ use crate::dropped_frames::DroppedFrames;
 use crate::owned_entry::check_runtime_directory;
 use crate::permission_class::PermissionClass;
 use estafette_private_entry::EntryFacts;
+use estafette_trace::MESSAGING_SOCKET_VARIABLE;
 
 /// The file name of the bridge's executable.
 pub const BRIDGE_EXECUTABLE_NAME: &str = "estafette-bridge-claude";
 const DROPPED_FRAMES_SUFFIX: &str = ".dropped-frames";
 const PERMISSION_CLASS_SUFFIX: &str = ".permission-class";
 pub const RUN_SUBCOMMAND: &str = "run";
-pub const MESSAGING_SOCKET_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 const CROSS_SESSION_INBOUND_KEY: &str = "crossSessionInbound";
 const SETTINGS_FLAG: &str = "--settings";
 const JSON_OBJECT_OPENER: char = '{';

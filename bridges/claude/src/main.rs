@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -15,9 +14,8 @@ use estafette_bridge_claude::discover::{
     RuntimeDirectoryInputs, SystemProcessTable, follow_binary_sockets, runtime_directory,
 };
 use estafette_bridge_claude::doctor::{
-    BRIDGE_EXECUTABLE_NAME, DoctorInputs, MESSAGING_SOCKET_VARIABLE, MessagingSocket,
-    RUN_SUBCOMMAND, SettingsFile, dropped_frames_path, other_bridges_of, permission_class_path,
-    run_doctor,
+    BRIDGE_EXECUTABLE_NAME, DoctorInputs, MessagingSocket, RUN_SUBCOMMAND, SettingsFile,
+    dropped_frames_path, other_bridges_of, permission_class_path, run_doctor,
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
@@ -35,9 +33,12 @@ use estafette_bridge_claude::session_files::{
 
 use estafette_private_entry::{EntryFacts, ProcessUserUnknown, process_user_id};
 use estafette_trace::{
-    BaseDirectoryUnresolvable, BoundsInHelpUnits, DEBUG_FLAG_SUMMARY, PRODUCT_NAME, Program,
-    ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES, TraceBounds, TraceClocks, TraceDirectory, TraceEffects,
-    TraceRefused, Tracing, events_trace_file_name, non_empty_variable, run_name_pattern,
+    BaseDirectoryUnresolvable, BoundsInHelpUnits, CLAUDE_CONFIG_DIRECTORY_VARIABLE,
+    CONFIG_HOME_VARIABLE, DEBUG_FLAG_SUMMARY, HOME_VARIABLE, MESSAGING_SOCKET_VARIABLE,
+    MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine, PRODUCT_NAME, Program, ROLLED_OVER_TRACE_SUFFIX,
+    RUN_ID_BYTES, RUNTIME_DIRECTORY_VARIABLE, TEMPORARY_DIRECTORY_VARIABLE, TraceBounds,
+    TraceClocks, TraceDirectory, TraceEffects, TraceRefused, Tracing, events_trace_file_name,
+    non_empty_variable, process_variable, require_no_misplaced_secret_line, run_name_pattern,
     xdg_base_directory,
 };
 
@@ -74,13 +75,7 @@ const SECURE_RANDOM_DEVICE: &str = "/dev/urandom";
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_CHECK_FAILED: u8 = 3;
-const MESSAGING_TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
-const HOME_VARIABLE: &str = "HOME";
-const CONFIG_HOME_VARIABLE: &str = "XDG_CONFIG_HOME";
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
-const CLAUDE_CONFIG_DIR_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
-const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
-const TEMPORARY_DIRECTORY_VARIABLE: &str = "TMPDIR";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 const CLAUDE_DIRECTORY: &str = ".claude";
 const SESSIONS_DIRECTORY: &str = "sessions";
@@ -201,11 +196,6 @@ impl Environment {
     }
 }
 
-/// Reads an environment variable of this process.
-fn process_variable(name: &str) -> Option<OsString> {
-    std::env::var_os(name)
-}
-
 /// Captures the process environment, the own pid and the start time once at the entry.
 fn read_environment() -> Environment {
     Environment {
@@ -214,7 +204,7 @@ fn read_environment() -> Environment {
             .and_then(|token| token.into_os_string().into_string().ok()),
         home: non_empty_variable(&process_variable, HOME_VARIABLE),
         xdg_config_home: non_empty_variable(&process_variable, CONFIG_HOME_VARIABLE),
-        claude_config_dir: non_empty_variable(&process_variable, CLAUDE_CONFIG_DIR_VARIABLE),
+        claude_config_dir: non_empty_variable(&process_variable, CLAUDE_CONFIG_DIRECTORY_VARIABLE),
         xdg_runtime_dir: non_empty_variable(&process_variable, RUNTIME_DIRECTORY_VARIABLE),
         temporary_dir: non_empty_variable(&process_variable, TEMPORARY_DIRECTORY_VARIABLE)
             .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY)),
@@ -226,6 +216,7 @@ fn read_environment() -> Environment {
 /// Why a command could not run to its end.
 #[derive(Debug)]
 enum CommandError {
+    SecretLineMisplaced(MisplacedSecretLine),
     MissingVariable(&'static str),
     ConfigBaseUnresolvable(BaseDirectoryUnresolvable),
     ConfigDirectoryCreationFailed { path: PathBuf, source: io::Error },
@@ -244,6 +235,7 @@ enum CommandError {
 impl fmt::Display for CommandError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SecretLineMisplaced(refused) => refused.fmt(formatter),
             Self::MissingVariable(name) => write!(formatter, "{name} is not set"),
             Self::ConfigBaseUnresolvable(source) => source.fmt(formatter),
             Self::ConfigDirectoryCreationFailed { path, source } => {
@@ -1228,6 +1220,13 @@ fn trace_clocks_since(started: Instant) -> TraceClocks {
     }
 }
 
+/// The files a command works on once no variable of the environment holds a line with a secret in it where another thing belongs.
+fn files_of_a_checked_environment() -> Result<OperatingSystemFiles, CommandError> {
+    require_no_misplaced_secret_line(process_variable)
+        .map_err(CommandError::SecretLineMisplaced)?;
+    OperatingSystemFiles::of_this_process()
+}
+
 /// Runs the subcommand named on the command line and exits with its status.
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -1238,7 +1237,7 @@ fn main() -> ExitCode {
         Some(Command::Run {
             harness_pid,
             tracing,
-        }) => match OperatingSystemFiles::of_this_process() {
+        }) => match files_of_a_checked_environment() {
             Err(error) => exit_code_of(Err(error), &record),
             Ok(files) => run_command(
                 harness_pid,
@@ -1274,7 +1273,7 @@ fn main() -> ExitCode {
             exit_code_of(outcome, &record)
         }
         Some(Command::Doctor) => {
-            let outcome = OperatingSystemFiles::of_this_process().and_then(|files| {
+            let outcome = files_of_a_checked_environment().and_then(|files| {
                 let working_dir =
                     std::env::current_dir().map_err(CommandError::WorkingDirectoryUnreadable)?;
                 run_doctor_command(
@@ -1304,6 +1303,7 @@ mod tests {
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    use std::ffi::OsString;
     use std::ops::Range;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
