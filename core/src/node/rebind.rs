@@ -632,7 +632,7 @@ fn without_relays(address: EndpointAddr, down: &BTreeSet<RelayUrl>) -> EndpointA
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use std::ops::ControlFlow;
@@ -1596,7 +1596,7 @@ mod tests {
     /// How often a rebind tries again to bind a port still held (spec/member-wishes.md decision 8).
     const WISHED_PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
     const PORT_RETRY_WAITER: &str = "the rebind's next try for its port";
-    const PORT_AWAITED: &str = "transport.port_awaited";
+    pub(in crate::node) const PORT_AWAITED: &str = "transport.port_awaited";
 
     /// The UDP ports the endpoint's sockets are bound to, each once.
     fn ports_bound(endpoint: &BoundEndpoint) -> BTreeSet<u16> {
@@ -1608,7 +1608,7 @@ mod tests {
     }
 
     /// Moves the clock to a rebind's next try for its port, once it has asked to be woken exactly one retry interval on.
-    async fn moved_to_the_next_try(clock: &StandingClock) {
+    pub(in crate::node) async fn moved_to_the_next_try(clock: &StandingClock) {
         clock
             .moved_by_the_span_a_waiter_waits(PORT_RETRY_WAITER, WISHED_PORT_RETRY_INTERVAL)
             .await;
@@ -1732,7 +1732,7 @@ mod tests {
     }
 
     const SNAPSHOT_AT_THE_REBIND_WITHIN: Duration = Duration::from_secs(10);
-    const REBOUND_MOMENT: &str = "rebound";
+    pub(in crate::node) const REBOUND_MOMENT: &str = "rebound";
     const RECEIVED_DATAGRAMS: &str = "socket.recv_datagrams";
     /// The requests a gossip instance has taken, its topic joins among them, so a fresh instance counts none before its join.
     const GOSSIP_REQUESTS_TAKEN: &str = "gossip.actor_tick_rx";
