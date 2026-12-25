@@ -372,15 +372,23 @@ mod tests {
     #[test]
     fn session_from_what_it_is_handed_decision_8_an_http_address_that_cannot_be_read_is_refused_naming_the_variable_alone()
      {
+        const CHARACTERS_THAT_CUT_A_PASSWORD: [char; 4] = ['/', '\\', '?', '#'];
+        let holding_a_cut_password: Vec<OsString> = CHARACTERS_THAT_CUT_A_PASSWORD
+            .into_iter()
+            .map(|cut| format!("{PROXY_USER}:12{cut}{PROXY_PASSWORD}@proxy.example:3128"))
+            .flat_map(|address| [format!("http://{address}"), address])
+            .map(OsString::from)
+            .collect();
         for variable in SPEC_PROXY_VARIABLES {
             for value in [
                 format!("http://{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:port").into(),
                 format!("{PROXY_USER}:{PROXY_PASSWORD}@proxy.example:65536").into(),
-                format!("http://{PROXY_USER}:12/{PROXY_PASSWORD}@proxy.example:3128").into(),
-                format!("{PROXY_USER}:12#{PROXY_PASSWORD}@proxy.example:3128").into(),
                 "http://".into(),
                 OsString::from_vec(b"http://proxy.example:3128/\xff".to_vec()),
-            ] {
+            ]
+            .into_iter()
+            .chain(holding_a_cut_password.clone())
+            {
                 let refused = way_named_by(&[(variable, value)]).unwrap_err();
 
                 assert_eq!(
