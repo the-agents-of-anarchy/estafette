@@ -907,14 +907,13 @@ impl PresenceLoop {
                 self.state.rows.take_unreachable(&report, now_ms);
             }
             OpenedPayload::Infrastructure(record) => {
+                let relay = if self.endpoint.is_on_loopback_alone() {
+                    RelayOfRecord::LeaveOutOfRelayMap
+                } else {
+                    RelayOfRecord::AddToRelayMap
+                };
                 self.known_hosts
-                    .take_infrastructure(
-                        &record,
-                        now_ms,
-                        &self.endpoint,
-                        RelayOfRecord::AddToRelayMap,
-                        &*self.report,
-                    )
+                    .take_infrastructure(&record, now_ms, &self.endpoint, relay, &*self.report)
                     .await;
             }
             OpenedPayload::PresenceRequest(request) => {
@@ -1202,7 +1201,7 @@ pub(super) mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
-    use crate::clock::{RuntimeClock, later_by};
+    use crate::clock::{MILLIS_PER_SECOND, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::dirs::{CardsDirectoryOverride, Directories, OperatingSystemFilesystem};
@@ -1223,6 +1222,7 @@ pub(super) mod tests {
     use crate::net::placement::EndpointPlacement;
     use crate::net::way_to_relays::WayOut;
     use crate::node::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
+    use crate::node::known_hosts::tests::opened_record;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
@@ -2412,6 +2412,33 @@ pub(super) mod tests {
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
         })
+    }
+
+    /// Whether a member at the placement holds the relay of a host in its relay map once it has taken that host's record.
+    async fn takes_the_relay_of_a_host_it_learns(tag: &str, placement: EndpointPlacement) -> bool {
+        let scratch = Scratch::new(tag).await;
+        let mut member = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .placed(placement)
+                .with_clock(frozen_clock(FROZEN_CLOCK_MS)),
+        )
+        .await;
+        let record = opened_record(HOST_SEED, HOST_RELAY, FROZEN_CLOCK_MS / MILLIS_PER_SECOND);
+        member.take_payload(record.unwrap(), FROZEN_CLOCK_MS).await;
+        let takes = member.endpoint.relay_map().contains(&relay_url(HOST_RELAY));
+        drop(scratch);
+        takes
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_1_a_member_on_loopback_takes_no_relay_of_a_host_it_learns_and_one_on_every_address_does()
+     {
+        let on_loopback = EndpointPlacement::OnLoopbackAlone;
+        let on_every_address = EndpointPlacement::default();
+
+        assert!(!takes_the_relay_of_a_host_it_learns("loopback", on_loopback).await);
+        assert!(takes_the_relay_of_a_host_it_learns("every", on_every_address).await);
     }
 
     #[tokio::test]

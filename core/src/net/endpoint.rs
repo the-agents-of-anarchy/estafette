@@ -159,6 +159,14 @@ impl NodeEndpoint {
             .map(EndpointAddr::from)
     }
 
+    /// Whether the endpoint is placed where no other machine can reach it, and so is to go out to no relay.
+    pub(crate) const fn is_on_loopback_alone(&self) -> bool {
+        match &self.binding.placement {
+            EndpointPlacement::OnEveryAddress(_) => false,
+            EndpointPlacement::OnLoopbackAlone => true,
+        }
+    }
+
     /// Adds the relay of the known host to the relay map unless the map already holds it, so a held relay keeps its entry, recording an addition.
     pub async fn add_relay(&self, relay: RelayUrl, host: ShortId) {
         if !self.binding.relay_map.contains(&relay) {
