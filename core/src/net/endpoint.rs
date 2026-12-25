@@ -330,7 +330,7 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Waits, no longer than the shutdown bound, for a blocking thread to come free after every socket close queued on them, where a dropped endpoint's sockets are closed.
+/// Waits, no longer than the shutdown bound, for a blocking thread to come free after every socket close queued on them, where the sockets of a dropped endpoint, or of a bind that failed on another socket, are closed.
 async fn queued_socket_closes_started() {
     drop(within_the_bound(tokio::task::spawn_blocking(|| ())).await);
 }
@@ -349,6 +349,7 @@ impl Binding {
             if let Ok(endpoint) = self.bind_placed(|builder| ports.place(builder)).await {
                 return Ok(endpoint);
             }
+            queued_socket_closes_started().await;
         }
         self.bind_placed(Ok).await
     }
