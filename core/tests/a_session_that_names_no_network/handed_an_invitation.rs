@@ -4,6 +4,7 @@
 mod secret_leak_forms;
 
 use std::os::unix::fs::MetadataExt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
 
@@ -270,6 +271,75 @@ fn leaves_a_file_that_names_every_invited_host_as_it_stands_decision_2() {
     session.shake_hands();
 
     assert_eq!(home.network_text(INVITED), kept);
+}
+
+/// Writes the network's file with a note of the person's and its last host as one learned from a peer that heard it now, and gives its text.
+fn write_last_host_as_learned(home: &Home) -> String {
+    let heard = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let learned = format!("# mine\n{}heard = {heard}\n", home.network_text(INVITED));
+    fs::write(home.network_file(INVITED), &learned).unwrap();
+    learned
+}
+
+#[test]
+fn leaves_a_file_that_learned_the_invited_host_as_it_stands_decision_2() {
+    let home = Home::empty("learned-host");
+    let line = line_of(&invitation());
+    let joined = home.run(&["network", "join", &line]);
+    assert!(joined.status.success(), "{joined:?}");
+    let learned = write_last_host_as_learned(&home);
+    let home = home.handed(&line);
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(home.network_text(INVITED), learned);
+    assert_eq!(session.standard_error(), "");
+}
+
+#[test]
+fn is_told_nothing_of_memory_where_an_unwritable_file_learned_the_invited_host_decision_2() {
+    let home = Home::empty("learned-unwritable");
+    let line = line_of(&invitation());
+    let joined = home.run(&["network", "join", &line]);
+    assert!(joined.status.success(), "{joined:?}");
+    let learned = write_last_host_as_learned(&home);
+    let unwritable = home.networks_directory();
+    let home = home.with_unwritable(unwritable).handed(&line);
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.standard_error(), "");
+    assert_eq!(home.network_text(INVITED), learned);
+}
+
+#[test]
+fn keeps_a_learned_host_learned_where_the_invitation_adds_another_decision_2() {
+    let home = Home::empty("learned-beside");
+    let joined = home.run(&["network", "join", &line_of(&invitation())]);
+    assert!(joined.status.success(), "{joined:?}");
+    write_last_host_as_learned(&home);
+    let config_file = home.network_file(INVITED);
+    let learned = NetworkConfig::load(&config_file).unwrap().hosts;
+    let both = Invitation {
+        hosts: vec![
+            host(FIRST_HOST_SEED, FIRST_RELAY),
+            host(SECOND_HOST_SEED, SECOND_RELAY),
+        ],
+        ..invitation()
+    };
+    let home = home.handed(&line_of(&both));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    let hosts = NetworkConfig::load(&config_file).unwrap().hosts;
+    assert_eq!(home.relays_of(INVITED), [FIRST_RELAY, SECOND_RELAY]);
+    assert!(hosts.contains(&learned[0]), "{hosts:?}");
 }
 
 #[test]

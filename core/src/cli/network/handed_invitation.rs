@@ -202,30 +202,39 @@ pub(super) fn network_of_invitation(
             .into(),
         );
     }
-    match joined.kept_in_file {
-        Ok(()) => Ok(NetworkToServe::configured_here(network)),
-        Err(Failure::Io { path, source }) if !is_unsafe_directory(&source) => {
+    match joined.unkept {
+        None => Ok(NetworkToServe::configured_here(network)),
+        Some(Unkept {
+            held,
+            config,
+            failure: Failure::Io { path, source },
+        }) if !is_unsafe_directory(&source) => {
             record(
                 ProcessEvent::NetworkServedFromMemory {
                     network: network.clone(),
-                    held: joined.lacking_in_file,
+                    held,
                     path,
                     source,
                 }
                 .into(),
             );
-            Ok(NetworkToServe::held_in_memory(network, joined.config))
+            Ok(NetworkToServe::held_in_memory(network, config))
         }
-        Err(failure) => Err(failure.into()),
+        Some(unkept) => Err(unkept.failure.into()),
     }
 }
 
-/// The configuration of the network joined, the hosts that its file and the invitation name at different relays, whether the file holds it, and what the file lacks where it could not be written.
+/// What came of joining: the hosts that the network's file and the invitation name at different relays, and what the file lacks, none where it holds all.
 struct Joined {
-    config: NetworkConfig,
     hosts_not_moved: Vec<HostAtTwoRelays>,
-    kept_in_file: Result<(), Failure>,
-    lacking_in_file: HeldInMemory,
+    unkept: Option<Unkept>,
+}
+
+/// What the network's file lacks since it could not be written, with the configuration it would hold.
+struct Unkept {
+    held: HeldInMemory,
+    config: NetworkConfig,
+    failure: Failure,
 }
 
 /// Writes the network's file where none stands, else adds the invited hosts to the one that stands, which another session may have written in the same moment.
@@ -246,11 +255,13 @@ fn joined_configuration(
                 super::read_network_config(filesystem, &config_file).map_err(Failure::from)?;
             with_invited_hosts(&standing, invited, directories, filesystem)
         }
-        kept_in_file => Ok(Joined {
-            config: invited.config.clone(),
+        written => Ok(Joined {
             hosts_not_moved: Vec::new(),
-            kept_in_file,
-            lacking_in_file: HeldInMemory::Network,
+            unkept: written.err().map(|failure| Unkept {
+                held: HeldInMemory::Network,
+                config: invited.config.clone(),
+                failure,
+            }),
         }),
     }
 }
@@ -275,7 +286,7 @@ fn is_out_of_reach(path: &Path, filesystem: &impl NetworkFilesystem) -> bool {
     matches!(filesystem.path_exists(path), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
 }
 
-/// Adds the invited hosts to the standing configuration, a host that both name staying where the file has it, writing its file only when that changes it, and refuses a file of another secret or owner.
+/// Adds the invited hosts that the standing configuration lacks to its file, leaving a file that lacks none as it stands, and refuses a file of another secret or owner.
 fn with_invited_hosts(
     standing: &NetworkConfig,
     invited: &InvitedNetwork,
@@ -283,22 +294,26 @@ fn with_invited_hosts(
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Joined, NetworkToServeError> {
     invited.require_same_network(standing, directories)?;
-    let config_file = directories.network_config_file(&invited.network);
-    let standing = standing.with_one_entry_for_each_host();
-    let (config, hosts_not_moved) = standing.with_hosts_added_from(&invited.config);
-    let text = config.validated_text(&config_file).map_err(Failure::from)?;
-    let kept_in_file = if config == standing {
-        Ok(())
-    } else {
-        filesystem
-            .replace_file(&config_file, &text)
-            .map_err(io_failure(&config_file))
+    let (grown, hosts_not_moved) = standing.with_hosts_added_from(&invited.config);
+    let unkept = match grown {
+        None => None,
+        Some(config) => {
+            let config_file = directories.network_config_file(&invited.network);
+            let text = config.validated_text(&config_file).map_err(Failure::from)?;
+            filesystem
+                .replace_file(&config_file, &text)
+                .map_err(io_failure(&config_file))
+                .err()
+                .map(|failure| Unkept {
+                    held: HeldInMemory::AddedHosts,
+                    config,
+                    failure,
+                })
+        }
     };
     Ok(Joined {
-        config,
         hosts_not_moved,
-        kept_in_file,
-        lacking_in_file: HeldInMemory::AddedHosts,
+        unkept,
     })
 }
 
