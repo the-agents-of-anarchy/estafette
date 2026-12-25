@@ -16,7 +16,7 @@ Unit `members-on-one-machine-meet-without-a-host`.
 2. The port follows from the card. BLAKE3 in key-derivation mode, context `estafette loopback port v1`, over the 32 bytes of the card's public key and one byte that counts 0, 1, 2, gives three candidates: the first two bytes of each output, little-endian, modulo 12000, plus 20000. The session binds the first candidate that is free. When none is, it binds any free port: nobody can find it then, and it still finds the others.
 3. A session with no other member among its gossip neighbors dials every other card of the registry at its three candidate ports, at once and again every 3000 milliseconds until it has a neighbor. A card made after the session began is read at the next round.
 4. Gossip is given a card only after a dial to that card's key has been answered, since gossip never dials a peer again once a dial has failed (D46). Another estafette on a candidate port, which answers with a key of its own, thus never keeps two members apart.
-5. A network without a host never rebinds on silence. What D46 cures, a dead relay that blocks an endpoint, cannot happen there, and silence means that nobody else is present.
+5. A session of a network without a host never rebinds on silence, whatever host it learns while it runs. What D46 cures, a dead relay that blocks an endpoint, cannot happen there, and silence means that nobody else is present.
 6. `--udp-port` and `--announce` are usage errors in such a network: they serve members of other machines, and the message names `estafette network add-host`.
 7. A network whose file names a host works as before, on one machine too. A running session reads the hosts at its start, so after the first host is added every session of the network is started again.
 
