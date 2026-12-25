@@ -794,7 +794,7 @@ mod tests {
             .await;
 
         let said = format!(
-            "the other members of this machine were not dialed: the card registry at {} could not be read: {}",
+            "the cards kept here could not be read, so this session looks for no other now: the card registry at {} could not be read: {}",
             cards.display(),
             std::io::Error::from_raw_os_error(NOT_A_DIRECTORY)
         );

@@ -151,7 +151,7 @@ fn network_on_one_machine_decision_7_a_session_of_a_network_with_a_host_listens_
 #[test]
 fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_a_usage_error_that_names_the_command_adding_a_host()
  {
-    const REFUSAL: &str = "--udp-port and --announce serve members of other machines, and the network acme names no host, so its members meet on this machine alone: leave them out, or add a host with estafette network add-host acme '<host address line>'";
+    const REFUSAL: &str = "--udp-port and --announce serve members of other machines, and the network acme names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host acme '<host address line>'`";
     let network = LocalNetwork::create("n6", &KeptFilesPolicy::from_environment());
     for flags in [
         &["--udp-port", "4242"][..],
