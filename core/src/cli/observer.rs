@@ -215,6 +215,9 @@ enum Failure {
     Sidecar(SidecarError),
     Card(CardFailure),
     Session(ErrorCode),
+    NoPresentMember {
+        network: Handle,
+    },
     NotDelivered(ErrorCode),
     TopicClosed,
     RouterShutdown(JoinError),
@@ -245,6 +248,12 @@ impl fmt::Display for Failure {
                     "the listeners did not shut down cleanly: {source}"
                 )
             }
+            Self::NoPresentMember { network } => write!(
+                formatter,
+                "the message was not delivered: No present member has that handle, so nothing was sent. `estafette {} {}` lists who is in the network now.",
+                ServingCommand::ShowPeers.name(),
+                network.as_str()
+            ),
             Self::NotDelivered(code) => write!(formatter, "the message was not delivered: {code}"),
             Self::Output(source) => write!(formatter, "cannot write the result: {source}"),
             Self::PayloadRender { kind, source } => {
@@ -281,6 +290,7 @@ impl ObserverCommandError {
             | Failure::Sidecar(_)
             | Failure::Card(_)
             | Failure::Session(_)
+            | Failure::NoPresentMember { .. }
             | Failure::NotDelivered(_)
             | Failure::TopicClosed
             | Failure::RouterShutdown(_)
@@ -474,7 +484,7 @@ async fn send_as_operator(
             probe_relay,
             read_registry_keys: registry_reader_at(
                 &setup.placement,
-                registry_keys_of(setup.name, read_registry_keys),
+                registry_keys_of(setup.name.clone(), read_registry_keys),
             ),
         },
     )
@@ -486,7 +496,15 @@ async fn send_as_operator(
         .map_err(Failure::Session)?;
     let delivery = node.send(to.as_str(), body).await;
     release_card(&session).await;
-    delivery.map_err(|undelivered| Failure::NotDelivered(undelivered.into()))
+    delivery.map_err(|undelivered| {
+        if *undelivered.code() == ErrorCode::UnknownHandle {
+            Failure::NoPresentMember {
+                network: setup.name,
+            }
+        } else {
+            Failure::NotDelivered(undelivered.into())
+        }
+    })
 }
 
 /// Claims the reserved operator card from the registry, creating it first when absent.
