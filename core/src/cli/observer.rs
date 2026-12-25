@@ -895,13 +895,7 @@ impl Observation {
                 Step::Loop(event) => self.take_loop_event(event),
                 Step::SnapshotDue => self.record_counters(),
                 Step::RegistryRoundDue => self.dial_registry_cards(),
-                Step::CardAnswered(connection) => {
-                    if let Some(meeting) = &self.registry_meeting {
-                        meeting
-                            .join_through(connection, &self.gossip, &self.monotonic, &*self.report)
-                            .await;
-                    }
-                }
+                Step::CardAnswered(connection) => self.join_through_card(connection).await,
             }
         }
         let now_ms = self.host.now_ms();
@@ -939,13 +933,7 @@ impl Observation {
                 Step::Loop(event) => self.take_loop_event(event),
                 Step::SnapshotDue => self.record_counters(),
                 Step::RegistryRoundDue => self.dial_registry_cards(),
-                Step::CardAnswered(connection) => {
-                    if let Some(meeting) = &self.registry_meeting {
-                        meeting
-                            .join_through(connection, &self.gossip, &self.monotonic, &*self.report)
-                            .await;
-                    }
-                }
+                Step::CardAnswered(connection) => self.join_through_card(connection).await,
             }
         }
     }
@@ -977,6 +965,19 @@ impl Observation {
     fn dial_registry_cards(&mut self) {
         if let Some(meeting) = &mut self.registry_meeting {
             meeting.dial_cards(self.endpoint.endpoint(), &self.monotonic, &*self.report);
+        }
+    }
+
+    /// Joins the topic through the card that answered, in a network without a host alone.
+    fn join_through_card(&self, answered: Connection) -> impl Future<Output = ()> + Send + '_ {
+        let meeting = self.registry_meeting.as_deref();
+        let (gossip, monotonic, report) = (&self.gossip, &self.monotonic, &*self.report);
+        async move {
+            if let Some(meeting) = meeting {
+                meeting
+                    .join_through(answered, gossip, monotonic, report)
+                    .await;
+            }
         }
     }
 
