@@ -1943,7 +1943,7 @@ mod network_commands {
                 message.lines().next(),
                 Some(
                     format!(
-                        "error: invalid value '{damaged}' for '<INVITATION>': the text is cut short or damaged: copy the whole line again"
+                        "error: invalid value '{ARGUMENT_NOT_SHOWN}' for '<INVITATION>': the text is cut short or damaged: copy the whole line again"
                     )
                     .as_str()
                 )
