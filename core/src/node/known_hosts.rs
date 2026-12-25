@@ -85,7 +85,7 @@ enum RecordVerdict {
     FromNewHost,
 }
 
-/// What a node does with the relay of a host record it takes: a member adds it to its relay map, a bootstrap host keeps its own relay alone (spec 3.14).
+/// What a node does with the relay of a host record it takes: a member adds it to its relay map unless it is on loopback alone (`spec/network-on-one-machine.md` decision 1), a bootstrap host keeps its own relay alone (spec 3.14).
 #[derive(Debug, Clone, Copy)]
 pub enum RelayOfRecord {
     AddToRelayMap,
@@ -296,7 +296,7 @@ const fn seconds_of(milliseconds: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::node::presence::tests::{
         FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED, NETWORK_FILE_NAME, OWNER_SEED,
@@ -336,7 +336,8 @@ mod tests {
             .saturating_sub(SECONDS_DRAWN_EACH_SIDE_OF_A_WHOLE_DAY)
     }
 
-    fn opened_record(
+    /// The host's record as a member opens it from the topic.
+    pub(in crate::node) fn opened_record(
         host_seed: u8,
         relay: &str,
         ts: u64,
