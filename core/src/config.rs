@@ -512,28 +512,31 @@ impl NetworkConfig {
         change
     }
 
-    /// This configuration with one entry for each host, sorted by id, as a rewrite leaves it.
-    pub(crate) fn with_one_entry_for_each_host(&self) -> Self {
-        self.merged_with(None)
-    }
-
-    /// This configuration, of one entry for each host, with the other's hosts, a host that both name staying at its relay here, and each such host that the other names at another relay.
-    pub(crate) fn with_hosts_added_from(&self, other: &Self) -> (Self, Vec<HostAtTwoRelays>) {
-        let mut added = other.clone();
+    /// This configuration grown by the other's hosts that it lacks, none where it lacks none, and each host it has that the other names at another relay, which stays as it is here.
+    pub(crate) fn with_hosts_added_from(
+        &self,
+        other: &Self,
+    ) -> (Option<Self>, Vec<HostAtTwoRelays>) {
+        let mut grown = self.merged_with(None);
         let mut at_two_relays = Vec::new();
-        for host in &mut added.hosts {
-            let Some(held) = self.hosts.iter().find(|held| held.id == host.id) else {
-                continue;
-            };
-            if host_relay_url(&held.relay) != host_relay_url(&host.relay) {
-                at_two_relays.push(HostAtTwoRelays {
-                    stays: held.relay.clone(),
-                    other: host.relay.clone(),
-                });
+        let mut lacked = Vec::new();
+        for host in &other.hosts {
+            match grown.hosts.iter().find(|held| held.id == host.id) {
+                None => lacked.push(host.clone()),
+                Some(held) if host_relay_url(&held.relay) != host_relay_url(&host.relay) => {
+                    at_two_relays.push(HostAtTwoRelays {
+                        stays: held.relay.clone(),
+                        other: host.relay.clone(),
+                    });
+                }
+                Some(_at_the_same_relay) => {}
             }
-            host.relay.clone_from(&held.relay);
         }
-        (added.merged_with(Some(self.clone())), at_two_relays)
+        if lacked.is_empty() {
+            return (None, at_two_relays);
+        }
+        grown.hosts.append(&mut lacked);
+        (Some(grown.merged_with(None)), at_two_relays)
     }
 
     /// Merges the hosts of the configuration on disk with these hosts, combining each host's two records as `Host::merged_with` does and keeping these hosts' secret and owner.
