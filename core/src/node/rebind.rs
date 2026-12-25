@@ -23,8 +23,8 @@ use crate::node::addresses::endpoint_id;
 use crate::node::direct_requests::DirectAnswer;
 use crate::node::known_hosts::{KnownHostAddress, seed_lookup_with_known_hosts};
 use crate::node::presence::{
-    LoopEvent, PresenceLoop, home_relay_changes, own_address_changes, record_counters, serve,
-    snapshot_due_after,
+    GossipNeighbors, LoopEvent, PresenceLoop, home_relay_changes, own_address_changes,
+    record_counters, serve, snapshot_due_after,
 };
 use crate::node::relay_loss::RelayLossWatch;
 use crate::peers::{Effect, Status};
@@ -155,13 +155,11 @@ impl MemberJoins {
     }
 }
 
-/// What the rebind of spec 3.8 keeps between wakes: when it is due, the last look at it while it is held back, the member join loop after it, the gossip neighbors and the relay probe.
+/// What the rebind of spec 3.8 keeps between wakes: when it is due, the last look at it while it is held back, the member join loop after it and the relay probe.
 pub(super) struct Rebinding {
     schedule: RebindSchedule,
     held_back_at: Option<Instant>,
     member_joins: MemberJoins,
-    neighbors: BTreeSet<EndpointId>,
-    topic_lagged: bool,
     probe_relay: RelayProbe,
 }
 
@@ -172,8 +170,6 @@ impl Rebinding {
             schedule: RebindSchedule::new(subscribed),
             held_back_at: None,
             member_joins: MemberJoins::Idle,
-            neighbors: BTreeSet::new(),
-            topic_lagged: false,
             probe_relay,
         }
     }
@@ -200,16 +196,6 @@ impl Rebinding {
             .map(|looked_at| later_by(looked_at, HELD_REBIND_LOOK_INTERVAL))
     }
 
-    /// Notes a gossip neighbor that came up.
-    pub(super) fn neighbor_up(&mut self, node: EndpointId) {
-        self.neighbors.insert(node);
-    }
-
-    /// Notes a gossip neighbor that went down.
-    pub(super) fn neighbor_down(&mut self, node: EndpointId) {
-        self.neighbors.remove(&node);
-    }
-
     /// Notes that the topic reported joined, starting the member join wait when the join was a rebind's.
     pub(super) fn joined(&mut self, now: Instant) {
         self.schedule.joined();
@@ -231,33 +217,11 @@ impl Rebinding {
         self.member_joins.next_ask()
     }
 
-    /// Notes a rebind: the next one waits the rebind interval, none is held back, the fresh topic's join is awaited, no neighbor is held and no lag is noted.
-    pub(super) fn rebound(&mut self, now: Instant) {
+    /// Notes a rebind: the next one waits the rebind interval, none is held back, and the fresh topic's join is awaited.
+    pub(super) const fn rebound(&mut self, now: Instant) {
         self.schedule.rebound(now);
         self.held_back_at = None;
         self.member_joins = MemberJoins::AwaitingRebindJoin;
-        self.neighbors.clear();
-        self.topic_lagged = false;
-    }
-
-    /// Notes that the topic lagged, so events were dropped and the neighbors noted may be missing one.
-    pub(super) const fn topic_lagged(&mut self) {
-        self.topic_lagged = true;
-    }
-
-    /// Whether the topic may hold a gossip neighbor: one is noted, or the topic lagged since it was joined.
-    pub(super) fn may_hold_a_neighbor(&self) -> bool {
-        self.topic_lagged || !self.neighbors.is_empty()
-    }
-
-    /// How many of the members are gossip neighbors, none when no member is.
-    fn neighbors_among(&self, members: &[EndpointId]) -> Option<NonZeroUsize> {
-        NonZeroUsize::new(
-            members
-                .iter()
-                .filter(|member| self.neighbors.contains(*member))
-                .count(),
-        )
     }
 
     /// Stops the asks to join the members.
@@ -322,12 +286,14 @@ impl PresenceLoop {
         self.rejoin_on_a_fresh_endpoint(probed).await
     }
 
-    /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, and closes the endpoint.
+    /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, forgets the neighbors of the topic that ends, so a member that meets the others by the registry dials at once, and closes the endpoint.
     async fn close_for_rebind(&mut self, cause: RebindCause) {
         (self.report)(TransportEvent::Rebinding(cause).into());
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.now());
+        self.neighbors = GossipNeighbors::default();
+        self.bring_the_registry_round_forward();
         self.close_endpoint().await;
     }
 
@@ -388,7 +354,7 @@ impl PresenceLoop {
     /// Asks the gossip layer to join the Online and Unreachable members, stopping the asks when there are none or one of them is a gossip neighbor already.
     pub(super) async fn ask_members_to_join(&mut self) {
         let members = self.other_members();
-        if members.is_empty() || self.rebinding.neighbors_among(&members).is_some() {
+        if members.is_empty() || self.neighbors.count_among(&members).is_some() {
             self.rebinding.stop_asking();
             return;
         }
@@ -416,7 +382,7 @@ impl PresenceLoop {
 
     /// How many other members are gossip neighbors, none when no member is.
     fn member_neighbors(&self) -> Option<NonZeroUsize> {
-        self.rebinding.neighbors_among(&self.other_members())
+        self.neighbors.count_among(&self.other_members())
     }
 
     /// The node ids of the peers whose status is `wanted`.
@@ -696,7 +662,7 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, timeout};
 
-    use super::{MemberJoins, PresenceLoop, RebindSchedule, Rebinding, RelayProbe, relay_answers};
+    use super::{MemberJoins, PresenceLoop, RebindSchedule, RelayProbe, relay_answers};
     use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
@@ -2071,24 +2037,36 @@ mod tests {
         drop(scratch);
     }
 
-    #[test]
-    fn spec_3_8_a_rebind_ends_the_lag_noted_on_the_topic_it_replaces() {
-        let mut rebinding = Rebinding::new(
-            Instant::now(),
-            Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
-        );
-        rebinding.topic_lagged();
+    #[tokio::test]
+    async fn spec_3_8_a_rebind_ends_the_lag_noted_on_the_topic_it_replaces() {
+        let scratch = Scratch::new("lag-ends").await;
+        let mut presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        presence_loop.neighbors.topic_lagged();
         assert!(
-            rebinding.may_hold_a_neighbor(),
+            presence_loop.neighbors.may_hold_one(),
             "a lagged topic is not held to have no neighbor"
         );
 
-        rebinding.rebound(Instant::now());
+        let flow = answered_within(
+            REBIND_ENDS_WITHIN,
+            "end of the rebind",
+            Box::pin(presence_loop.rebind(RebindCause::Deaf)),
+        )
+        .await
+        .or_fail_the_test();
 
+        let ControlFlow::Continue(rebound) = flow else {
+            panic!("the rebind stopped the loop");
+        };
         assert!(
-            !rebinding.may_hold_a_neighbor(),
+            !rebound.neighbors.may_hold_one(),
             "the fresh topic after a rebind still carries the lag of the topic it replaced"
         );
+        drop(scratch);
     }
 
     #[tokio::test]
