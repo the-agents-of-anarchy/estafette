@@ -1312,3 +1312,119 @@ fn spec_3_3_the_bridge_keeps_its_state_files_in_the_system_temporary_directory_w
     assert_eq!(output.status.code(), Some(0), "{errors}");
     assert_eq!(count.unwrap(), "0 0 0", "{errors}");
 }
+
+const PLUGIN_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin/estafette.sh");
+const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
+const INSTALLED_PROGRAMS_UNDER_HOME: &str = ".local/bin";
+const ESTAFETTE_PROGRAM: &str = "estafette";
+const BRIDGE_PROGRAM: &str = "estafette-bridge-claude";
+const HARNESS_PID_OF_THE_HOOK: &str = "4242";
+const EXECUTABLE_FILE_MODE: u32 = 0o700;
+const BRIDGE_ARGUMENTS_FILE: &str = "bridge-arguments";
+const BRIDGE_ARGUMENTS_DEADLINE: Duration = Duration::from_secs(30);
+/// Answers as the released `estafette` 0.1.0 does, whose help shows the network's name as required and whose server refuses to start without it.
+const ESTAFETTE_0_1_0: &str = r#"#!/bin/sh
+case "$*" in
+"mcp --help") printf 'Usage: estafette mcp [OPTIONS] <NETWORK>\n\nArguments:\n  <NETWORK>\n' ;;
+*) printf 'error: the following required arguments were not provided:\n  <NETWORK>\n' >&2; exit 2 ;;
+esac
+"#;
+/// Writes the arguments it was started with into the home directory, whole at once.
+const BRIDGE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
+printf '%s' "$*" >"$HOME/arguments-being-written" && mv "$HOME/arguments-being-written" "$HOME/bridge-arguments"
+"#;
+
+fn install_program(fixture: &Fixture, name: &str, script: &str) -> io::Result<()> {
+    let program = installed_programs_of(fixture)?.join(name);
+    fs::write(&program, script)?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(EXECUTABLE_FILE_MODE))
+}
+
+fn installed_programs_of(fixture: &Fixture) -> io::Result<PathBuf> {
+    let directory = fixture
+        .root
+        .join(common::HOME_DIRECTORY)
+        .join(INSTALLED_PROGRAMS_UNDER_HOME);
+    fs::create_dir_all(&directory)?;
+    Ok(directory)
+}
+
+/// What the plugin's session-start hook gives Claude to read, with the programs the fixture's home holds.
+fn told_by_the_plugin_at_session_start(fixture: &Fixture) -> io::Result<String> {
+    let hook = Command::new(SHELL)
+        .args([PLUGIN_SCRIPT, "bridge", HARNESS_PID_OF_THE_HOOK])
+        .env_clear()
+        .env("HOME", fixture.root.join(common::HOME_DIRECTORY))
+        .env("PATH", SYSTEM_PROGRAMS_PATH)
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    if !hook.status.success() || !hook.stderr.is_empty() {
+        return Err(io::Error::other(format!("the hook failed: {hook:?}")));
+    }
+    String::from_utf8(hook.stdout).map_err(io::Error::other)
+}
+
+/// The arguments the plugin started the bridge with, waited for until the bridge has told them.
+fn arguments_of_the_started_bridge(fixture: &Fixture) -> Result<String, String> {
+    let home = fixture.root.join(common::HOME_DIRECTORY);
+    let mut watch = GrowthWatch::of_path(&home)?;
+    first_found_as_files_grow(
+        &mut watch,
+        BRIDGE_ARGUMENTS_DEADLINE,
+        Instant::now,
+        || {},
+        |_watch| fs::read_to_string(home.join(BRIDGE_ARGUMENTS_FILE)).ok(),
+    )
+    .map_err(|ending| match ending {
+        WaitEnded::RanOut => {
+            format!("the plugin started no bridge within {BRIDGE_ARGUMENTS_DEADLINE:?}")
+        }
+        WaitEnded::Watcher(ending) => ending.to_string(),
+    })
+}
+
+#[test]
+fn claude_code_plugin_5_a_program_of_0_1_is_told_of_with_the_line_that_installs_a_newer_one_and_the_bridge_still_starts()
+ {
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_1_0).unwrap();
+    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_at_session_start(&fixture).unwrap(),
+        "estafette is installed but older than this plugin, whose server needs a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n"
+    );
+    assert_eq!(
+        arguments_of_the_started_bridge(&fixture).unwrap(),
+        format!("run {HARNESS_PID_OF_THE_HOOK}")
+    );
+}
+
+#[test]
+fn claude_code_plugin_5_the_program_built_beside_this_plugin_starts_the_bridge_with_nothing_told() {
+    let fixture = Fixture::new().unwrap();
+    std::os::unix::fs::symlink(
+        Path::new(BRIDGE).with_file_name(ESTAFETTE_PROGRAM),
+        installed_programs_of(&fixture)
+            .unwrap()
+            .join(ESTAFETTE_PROGRAM),
+    )
+    .unwrap();
+    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+
+    assert_eq!(told_by_the_plugin_at_session_start(&fixture).unwrap(), "");
+    assert_eq!(
+        arguments_of_the_started_bridge(&fixture).unwrap(),
+        format!("run {HARNESS_PID_OF_THE_HOOK}")
+    );
+}
+
+#[test]
+fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_installs_it() {
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_1_0).unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_at_session_start(&fixture).unwrap(),
+        "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n"
+    );
+}
