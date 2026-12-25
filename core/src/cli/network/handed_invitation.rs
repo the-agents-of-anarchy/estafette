@@ -9,26 +9,24 @@ use super::{
     invited_configuration, invited_network, io_failure, write_new_network_file,
 };
 use crate::config::{ConfigError, NetworkConfig};
-use crate::dirs::{Directories, INVITATION_VARIABLE, is_unsafe_directory};
+use crate::dirs::{Directories, INVITATION_VARIABLE, handed_invitation_text, is_unsafe_directory};
 use crate::event::{Event, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
 use crate::wire::Invitation;
-use estafette_trace::non_empty_variable;
 
 /// The text of the invitation handed to a process in its environment, which nothing prints.
-pub struct HandedInvitation(OsString);
+pub struct HandedInvitation(String);
 
 impl HandedInvitation {
-    /// The text the environment hands over, none where the variable is unset or empty.
+    /// The text the environment hands over, none where the variable is unset or holds blanks alone.
     pub fn in_environment(environment: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        non_empty_variable(&environment, INVITATION_VARIABLE)
-            .map(|text| Self(text.into_os_string()))
+        handed_invitation_text(&environment).map(Self)
     }
 
     /// The invitation the text renders.
     fn read(&self) -> Result<Invitation, InvitationUnreadable> {
-        parse_invitation(&self.0.to_string_lossy()).map_err(InvitationUnreadable::from)
+        parse_invitation(&self.0).map_err(InvitationUnreadable::from)
     }
 }
 
