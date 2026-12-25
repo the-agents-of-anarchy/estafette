@@ -671,10 +671,12 @@ mod a_session_that_names_no_network {
             help.contains("Usage: estafette mcp [OPTIONS] [NETWORK]"),
             "{help}"
         );
-        assert!(
-            help.contains("The network to serve, which must exist; without a name, the network `local` where this machine has it, else its only network, else a new network `local`, and a machine with several others needs the name"),
-            "{help}"
-        );
+        for told in [
+            "Serve one network to an agent over MCP, on standard input and output",
+            "The network to serve, which must exist. Without a name: `local`, else the only network here, else a new network `local`. With several and none named `local`, name one",
+        ] {
+            assert!(help.contains(told), "{told}: {help}");
+        }
     }
     #[test]
     fn that_starts_together_with_another_on_a_machine_with_no_network_shares_one_network_with_it_decision_9()
