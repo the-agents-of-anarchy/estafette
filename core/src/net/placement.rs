@@ -362,7 +362,7 @@ pub mod tests {
     /// The ports of every card given out so far, so no two tests of one run hold a port of each other's card.
     static PORTS_GIVEN_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
 
-    /// A card no other test has, drawn from this process's id and the seed, whose three ports no test that chooses a port and no other card given out can hold.
+    /// A card no other test has, drawn from this process's id and the seed, whose three ports nobody holds now and no test that chooses a port and no other card given out can hold.
     pub(crate) fn card_with_ports_of_its_own(seed: u64) -> SecretKey {
         let mut draws = Draws::seeded(u64::from(std::process::id()).rotate_left(32) ^ seed);
         std::iter::repeat_with(|| SecretKey::from_bytes(&[(); KEY_LEN].map(|()| draws.byte())))
@@ -370,7 +370,7 @@ pub mod tests {
             .unwrap()
     }
 
-    /// Whether the card's three ports differ, no other test can hold one of them, and they are now given out to the card.
+    /// Whether the card's three ports differ, no other test can hold one of them and nobody does now, and they are now given out to the card.
     fn ports_were_given_out(card: &PublicKey) -> bool {
         let ports: BTreeSet<u16> = loopback_ports_of(card)
             .map(|port| port.socket().port())
@@ -378,7 +378,10 @@ pub mod tests {
         let mut given_out = PORTS_GIVEN_OUT.lock().unwrap();
         let are_free = ports.len() == PORTS_OF_A_CARD
             && ports.first() >= Some(&LOWEST_PORT_OF_A_TEST_CARD)
-            && ports.is_disjoint(&given_out);
+            && ports.is_disjoint(&given_out)
+            && ports
+                .iter()
+                .all(|port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, *port)).is_ok());
         if are_free {
             given_out.extend(ports);
         }
