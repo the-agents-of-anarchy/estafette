@@ -20,7 +20,7 @@ use crate::dirs::{
 };
 use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
-use crate::sidecar::{CARD_FILE_MODE, SEED_BYTES, SidecarError, create_card};
+use crate::sidecar::{CARD_FILE_MODE, CreationError, SEED_BYTES, create_card};
 
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
 const LIST_CARDS_ABOUT: &str = "List the cards of a network";
@@ -87,7 +87,7 @@ pub enum CardCommand {
 #[derive(Debug)]
 pub(crate) enum CardFailure {
     Directories(DirectoriesError),
-    Sidecar(SidecarError),
+    Sidecar(CreationError),
     CardsDirectoryUncreatable { path: PathBuf, source: io::Error },
     Unreadable { path: PathBuf, source: io::Error },
     CardNameRefused { path: PathBuf, source: HandleError },

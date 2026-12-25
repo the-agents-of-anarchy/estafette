@@ -36,13 +36,11 @@ pub enum InvalidSidecar {
     PublicKeyDiffersFromCard,
 }
 
-/// A refusal or failure of reading, locking, or creating a card with its sidecar.
+/// A refusal or failure of reading or locking a sidecar.
 #[derive(Debug)]
 pub enum SidecarError {
     Invalid(InvalidSidecar),
     CardHeld,
-    AlreadyExists { path: PathBuf },
-    StandingKeyUnusable { path: PathBuf, refusal: Box<Self> },
     Io(io::Error),
 }
 
@@ -63,6 +61,35 @@ impl fmt::Display for SidecarError {
                 "the public key derived from the sidecar differs from the public_key of the card",
             ),
             Self::CardHeld => formatter.write_str("another process holds this card"),
+            Self::Io(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for SidecarError {}
+
+impl From<io::Error> for SidecarError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// A refusal or failure of creating a card with its sidecar.
+#[derive(Debug)]
+pub enum CreationError {
+    AlreadyExists {
+        path: PathBuf,
+    },
+    StandingKeyUnusable {
+        path: PathBuf,
+        refusal: SidecarError,
+    },
+    Io(io::Error),
+}
+
+impl fmt::Display for CreationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             Self::AlreadyExists { path } => write!(
                 formatter,
                 "{} already exists; create never overwrites",
@@ -78,9 +105,9 @@ impl fmt::Display for SidecarError {
     }
 }
 
-impl std::error::Error for SidecarError {}
+impl std::error::Error for CreationError {}
 
-impl From<io::Error> for SidecarError {
+impl From<io::Error> for CreationError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
@@ -141,7 +168,7 @@ pub fn create_card(
     sidecar_path: &Path,
     handle: &Handle,
     seed: [u8; SEED_BYTES],
-) -> Result<PublicKey, SidecarError> {
+) -> Result<PublicKey, CreationError> {
     create_card_removing_files_with(
         remove_file_if_present,
         |path: &Path| remove_file(path),
@@ -162,14 +189,14 @@ fn create_card_removing_files_with(
     sidecar_path: &Path,
     handle: &str,
     seed: [u8; SEED_BYTES],
-) -> Result<PublicKey, SidecarError> {
+) -> Result<PublicKey, CreationError> {
     require_directory_of(card_path)?;
     let sidecar_directory = require_directory_of(sidecar_path)?;
     refuse_existing_card(card_path)?;
     let standing_key =
-        key_to_keep_at(sidecar_path).map_err(|refusal| SidecarError::StandingKeyUnusable {
+        key_to_keep_at(sidecar_path).map_err(|refusal| CreationError::StandingKeyUnusable {
             path: sidecar_path.to_path_buf(),
-            refusal: Box::new(refusal),
+            refusal,
         })?;
     let (secret_key, origin) = match standing_key {
         Some(standing_key) => (standing_key, KeyOrigin::StoodAlone),
@@ -192,7 +219,7 @@ enum KeyOrigin {
 }
 
 /// Writes the key of the seed whole at the path, never over an existing file.
-fn mint_key(sidecar_path: &Path, seed: &[u8; SEED_BYTES]) -> Result<SecretKey, SidecarError> {
+fn mint_key(sidecar_path: &Path, seed: &[u8; SEED_BYTES]) -> Result<SecretKey, CreationError> {
     let secret_key = SecretKey::from_bytes(seed);
     write_new_file_atomically(
         sidecar_path,
@@ -248,7 +275,7 @@ fn failed_creation(
     card_path: &Path,
     sidecar_path: &Path,
     remove_sidecar: impl FnOnce(&Path) -> io::Result<()>,
-) -> SidecarError {
+) -> CreationError {
     let cleanup = card_path.try_exists().and_then(|card_exists| {
         if card_exists {
             Ok(())
@@ -258,14 +285,14 @@ fn failed_creation(
     });
     match cleanup {
         Ok(()) => creation_failure(failure, card_path),
-        Err(_) => SidecarError::Io(with_cleanup_outcome(failure, sidecar_path, cleanup)),
+        Err(_) => CreationError::Io(with_cleanup_outcome(failure, sidecar_path, cleanup)),
     }
 }
 
 /// Refuses a card path that already holds an entry.
-fn refuse_existing_card(card_path: &Path) -> Result<(), SidecarError> {
+fn refuse_existing_card(card_path: &Path) -> Result<(), CreationError> {
     if card_path.try_exists()? {
-        Err(SidecarError::AlreadyExists {
+        Err(CreationError::AlreadyExists {
             path: card_path.to_path_buf(),
         })
     } else {
@@ -274,11 +301,11 @@ fn refuse_existing_card(card_path: &Path) -> Result<(), SidecarError> {
 }
 
 /// Returns the directory that holds the path, refusing a path that names none.
-fn require_directory_of(path: &Path) -> Result<&Path, SidecarError> {
+fn require_directory_of(path: &Path) -> Result<&Path, CreationError> {
     path.parent()
         .filter(|directory| !directory.as_os_str().is_empty())
         .ok_or_else(|| {
-            SidecarError::Io(io::Error::new(
+            CreationError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} names no directory", path.display()),
             ))
@@ -315,12 +342,12 @@ fn write_card(
 }
 
 /// Reads an entry already at the path as `AlreadyExists` and any other failure as input-output.
-fn creation_failure(error: io::Error, path: &Path) -> SidecarError {
+fn creation_failure(error: io::Error, path: &Path) -> CreationError {
     match error.kind() {
-        io::ErrorKind::AlreadyExists => SidecarError::AlreadyExists {
+        io::ErrorKind::AlreadyExists => CreationError::AlreadyExists {
             path: path.to_path_buf(),
         },
-        _ => SidecarError::Io(error),
+        _ => CreationError::Io(error),
     }
 }
 
@@ -829,7 +856,7 @@ mod tests {
 
         let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(12));
 
-        assert!(matches!(outcome, Err(SidecarError::AlreadyExists { .. })));
+        assert!(matches!(outcome, Err(CreationError::AlreadyExists { .. })));
         assert_eq!(std::fs::read_to_string(&card).unwrap(), "handle: old\n");
         assert!(!sidecar.exists());
     }
@@ -901,7 +928,7 @@ mod tests {
 
         let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(16));
 
-        assert!(matches!(outcome, Err(SidecarError::Io(_))));
+        assert!(matches!(outcome, Err(CreationError::Io(_))));
         assert!(!sidecar.exists());
     }
 
@@ -922,7 +949,7 @@ mod tests {
 
         assert!(matches!(
             &outcome,
-            Err(SidecarError::Io(failure)) if failure.kind() == io::ErrorKind::InvalidInput
+            Err(CreationError::Io(failure)) if failure.kind() == io::ErrorKind::InvalidInput
         ));
         assert!(!card.exists());
         assert!(!Path::new(BARE_FILE_NAME).exists());
@@ -988,7 +1015,7 @@ mod tests {
         );
 
         assert!(
-            matches!(&outcome, Err(SidecarError::Io(failure)) if failure.kind() == io::ErrorKind::StorageFull),
+            matches!(&outcome, Err(CreationError::Io(failure)) if failure.kind() == io::ErrorKind::StorageFull),
             "{outcome:?}"
         );
         assert_eq!(names_in(&directory), Vec::<OsString>::new());
@@ -1007,7 +1034,7 @@ mod tests {
             seed_of(26),
         );
 
-        assert!(matches!(outcome, Err(SidecarError::Io(_))), "{outcome:?}");
+        assert!(matches!(outcome, Err(CreationError::Io(_))), "{outcome:?}");
         assert!(
             std::fs::read(&sidecar).unwrap() == left,
             "the key was replaced"
@@ -1065,7 +1092,7 @@ mod tests {
         );
 
         assert!(
-            matches!(outcome, Err(SidecarError::AlreadyExists { .. })),
+            matches!(outcome, Err(CreationError::AlreadyExists { .. })),
             "{outcome:?}"
         );
         assert_eq!(
@@ -1159,7 +1186,7 @@ mod tests {
             );
 
             assert!(
-                matches!(outcome, Err(SidecarError::Io(_))),
+                matches!(outcome, Err(CreationError::Io(_))),
                 "case {case}, {oversized_bytes} bytes"
             );
             assert_eq!(
@@ -1310,7 +1337,7 @@ mod tests {
                 "case {case}"
             );
             assert!(
-                matches!(&failure, SidecarError::Io(error) if error.kind() == missing_directory_failure.kind()),
+                matches!(&failure, CreationError::Io(error) if error.kind() == missing_directory_failure.kind()),
                 "case {case}: {failure:?}"
             );
             assert!(sidecar.exists(), "case {case}");
@@ -1330,7 +1357,7 @@ mod tests {
         let failure = outcome.unwrap_err();
         assert_eq!(failure.to_string(), missing_directory_failure.to_string());
         assert!(
-            matches!(&failure, SidecarError::Io(error) if error.kind() == missing_directory_failure.kind()),
+            matches!(&failure, CreationError::Io(error) if error.kind() == missing_directory_failure.kind()),
             "{failure:?}"
         );
         assert!(!sidecar.exists());
@@ -1361,7 +1388,7 @@ mod tests {
 
         let failure = outcome.unwrap_err();
         assert!(
-            matches!(failure, SidecarError::AlreadyExists { .. }),
+            matches!(failure, CreationError::AlreadyExists { .. }),
             "{failure:?}"
         );
         assert_eq!(
