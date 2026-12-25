@@ -828,7 +828,7 @@ fn serve_mcp(
         .map_err(CommandLineFailure::NetworkToServe)?;
     if let NetworkToServe::New(network) = &to_serve {
         placement
-            .refuse_without_a_host(network)
+            .refuse_without_a_network(network)
             .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     }
     let network = to_serve

@@ -34,7 +34,7 @@ impl PlacementArgs {
         config: &NetworkConfig,
     ) -> Result<EndpointPlacement, FlagsWithoutAHost> {
         if config.hosts.is_empty() {
-            self.refuse_without_a_host(network)
+            self.refused_when_given(|| FlagsWithoutAHost::NoHostIn(network.clone()))
                 .map(|()| EndpointPlacement::OnLoopbackAlone)
         } else {
             Ok(EndpointPlacement::OnEveryAddress(ChosenPlacement {
@@ -44,34 +44,51 @@ impl PlacementArgs {
         }
     }
 
-    /// Refuses every flag given for a member of the network, which names no host.
+    /// Refuses every flag given for a member of the network, which this machine does not have yet.
     ///
     /// # Errors
     /// `FlagsWithoutAHost` when a flag is given.
-    pub fn refuse_without_a_host(&self, network: &Handle) -> Result<(), FlagsWithoutAHost> {
+    pub fn refuse_without_a_network(&self, network: &Handle) -> Result<(), FlagsWithoutAHost> {
+        self.refused_when_given(|| FlagsWithoutAHost::NoNetworkYet(network.clone()))
+    }
+
+    /// The refusal when either flag is given.
+    fn refused_when_given(
+        &self,
+        refusal: impl FnOnce() -> FlagsWithoutAHost,
+    ) -> Result<(), FlagsWithoutAHost> {
         if self.udp_port.is_none() && self.announced.is_empty() {
             Ok(())
         } else {
-            Err(FlagsWithoutAHost {
-                network: network.clone(),
-            })
+            Err(refusal())
         }
     }
 }
 
-/// A port or an address to announce, given for a member of a network that names no host.
+/// A port or an address to announce, given where no host can be known.
 #[derive(Debug)]
-pub struct FlagsWithoutAHost {
-    network: Handle,
+pub enum FlagsWithoutAHost {
+    /// The machine has the network, which names no host.
+    NoHostIn(Handle),
+    /// The machine has no network, and this is the one a session would make.
+    NoNetworkYet(Handle),
 }
 
 impl fmt::Display for FlagsWithoutAHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "--udp-port and --announce serve members of other machines, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
-            network = self.network.as_str()
-        )
+        formatter.write_str("--udp-port and --announce serve members of other machines, and ")?;
+        match self {
+            Self::NoHostIn(network) => write!(
+                formatter,
+                "the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
+                network = network.as_str()
+            ),
+            Self::NoNetworkYet(network) => write!(
+                formatter,
+                "no network `{network}` is here yet: leave them out, or make it with a host first: `estafette network create {network}`, then `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
+                network = network.as_str()
+            ),
+        }
     }
 }
 
