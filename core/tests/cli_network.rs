@@ -713,7 +713,7 @@ mod network_commands {
         let cases = [
             (
                 with_a_relay_that_is_no_url,
-                "ESTAFETTE_INVITATION: the relay of entry 1 in hosts must be an https URL of at most 128 bytes",
+                "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes",
             ),
             (
                 with_a_host_of_no_key,
