@@ -444,7 +444,7 @@ If your terminal does not know `estafette`, add the line that the installer prin
 In that session, run:
 
 ```
-! estafette-bridge-claude doctor
+! ~/.local/bin/estafette-bridge-claude doctor
 ```
 
 It prints seven lines. The first five are the checks, and each must start with `ok`; the last two, the permission class and the dropped frames, are no checks. A check that is not `ok` gives its reason. Mend that, and open a new session, because the bridge starts only with a session. Until it is mended, tell the agent to read its estafette inbox: the messages are there.
@@ -479,9 +479,9 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `unrecognized subcommand 'run-infrastructure'`, or the same with `'run-prepared-host'`: this `estafette` is not from the `infrastructure` archive.
 - `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
 - `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
-- `already has a configuration file or an owner key file here`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
+- `already exists here and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host is down. `estafette show-peers local` lists the handles. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
-- `Another live process on this machine holds that card.`: another running session uses this card. End it, or take another name.
+- `Another running session holds that card.`: end that session, or take another name.
 
 ### Try it without an agent
 
@@ -500,7 +500,7 @@ Paste these three lines into it, and press Enter:
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"card":"benjamin"}}}
 ```
 
-Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached; if a line that starts with `rebinding the endpoint` follows, the host did not answer.
+Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached; if a line that starts with `connecting anew` follows, the host did not answer.
 
 In a second terminal, look and send:
 
