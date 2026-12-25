@@ -285,7 +285,9 @@ mod network_commands {
     }
 
     const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
-    const LINE_PART_SEARCHED_FOR: usize = 16;
+    const LINE_PART_SEARCHED_FOR: usize = 12;
+    const CUTS_APART: usize = 7;
+    const TERMINAL_WIDTHS: [usize; 4] = [20, 40, 60, 80];
 
     struct PreparedLine {
         machine: Machine,
@@ -408,6 +410,55 @@ mod network_commands {
 
         for arguments in cases {
             prepared.standard_error_of_the_refusal(arguments);
+        }
+    }
+
+    #[test]
+    fn host_from_one_line_decision_3_no_secret_line_cut_or_wrapped_on_its_way_is_repeated_in_part()
+    {
+        let prepared = PreparedLine::on_a_fresh_machine("lines-in-parts");
+        let owner_line = stdout_of(
+            &prepared
+                .machine
+                .run(&["network", "show-owner-key", NETWORK]),
+        );
+        let lines = [
+            prepared.line.as_str(),
+            prepared.invitation.as_str(),
+            owner_line.trim_end(),
+        ];
+        let repeats_a_part_of = |line: &str, told: &str| {
+            let (_prefix, digits) = line.split_once(':').unwrap();
+            digits
+                .as_bytes()
+                .windows(LINE_PART_SEARCHED_FOR)
+                .any(|part| told.contains(std::str::from_utf8(part).unwrap()))
+        };
+
+        for line in lines {
+            let (prefix, _digits) = line.split_once(':').unwrap();
+            let cuts = (prefix.len() + 1..line.len())
+                .step_by(CUTS_APART)
+                .map(|end| vec![line.split_at(end).0]);
+            let wrapped = TERMINAL_WIDTHS.map(|width| {
+                line.as_bytes()
+                    .chunks(width)
+                    .map(|part| std::str::from_utf8(part).unwrap())
+                    .collect()
+            });
+            for typed in cuts.chain(wrapped) {
+                for command in [&["network", "join"][..], &["mcp"], &["run-prepared-host"]] {
+                    let refused = prepared.machine.run(&[command, typed.as_slice()].concat());
+
+                    assert_eq!(refused.status.code(), Some(2), "{command:?}");
+                    let told = String::from_utf8(refused.stderr).unwrap();
+                    assert!(
+                        !repeats_a_part_of(line, &told),
+                        "{command:?} repeated a part of a line of {} characters",
+                        line.len()
+                    );
+                }
+            }
         }
     }
 
