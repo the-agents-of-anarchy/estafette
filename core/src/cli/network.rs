@@ -56,9 +56,17 @@ const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 
 /// The help of the name a command that serves one network can do without.
 #[must_use]
-pub fn network_to_serve_help() -> String {
+pub fn network_to_serve_help(where_none_stands: WhereNoneStands) -> String {
+    let without_a_name = match where_none_stands {
+        WhereNoneStands::MakeOne => format!(
+            "The network to serve, which must exist; without a name, the network `{LOCAL_NETWORK}` where this machine has it, else its only network, else a new network `{LOCAL_NETWORK}`, and a machine with several others needs the name"
+        ),
+        WhereNoneStands::End => format!(
+            "The network to look into, which must exist; without a name, the network `{LOCAL_NETWORK}` where it stands here, else the only one here, and among several others the name is needed"
+        ),
+    };
     format!(
-        "The network to serve, which must exist; without a name, the network `{LOCAL_NETWORK}` where this machine has it, else its only network, else a new network `{LOCAL_NETWORK}`, and a machine with several others needs the name; where {INVITATION_VARIABLE} holds an invitation, the network it invites to and no other, joined here first"
+        "{without_a_name}; where {INVITATION_VARIABLE} holds an invitation, the network it invites to and no other, joined here first"
     )
 }
 
@@ -444,9 +452,19 @@ pub fn run(
     .map_err(NetworkCommandError)
 }
 
+/// What a command that was told of no network does where none stands here.
+#[derive(Debug, Clone, Copy)]
+pub enum WhereNoneStands {
+    /// It makes the network `local` and serves it.
+    MakeOne,
+    /// It ends and says how to make or join one.
+    End,
+}
+
 /// What a command was told of the network it is to serve: the name on its command line and the invitation in its environment.
 pub struct NetworkAsked {
     pub command: &'static str,
+    pub where_none_stands: WhereNoneStands,
     pub named: Option<Handle>,
     pub handed: Option<HandedInvitation>,
 }
@@ -521,6 +539,8 @@ pub enum NetworkToServeError {
         first: Handle,
         others: Vec<Handle>,
     },
+    /// The command names no network, and none stands here for it to look into.
+    NoneStands,
     /// The text handed over is no invitation to join by.
     InvitationUnreadable(InvitationUnreadable),
     /// The invitation handed over names a network nobody can join.
@@ -543,6 +563,7 @@ impl NetworkToServeError {
     pub const fn exit_status(&self) -> ExitStatus {
         match self {
             Self::NameNeeded { .. }
+            | Self::NoneStands
             | Self::InvitationUnreadable(_)
             | Self::InvitationUnusable(_)
             | Self::NotTheInvitedNetwork { .. } => ExitStatus::UsageError,
@@ -570,6 +591,10 @@ impl fmt::Display for NetworkToServeError {
                     first.as_str()
                 )
             }
+            Self::NoneStands => write!(
+                formatter,
+                "no network stands here: `estafette network create {LOCAL_NETWORK}` makes one, and `estafette network join '<invitation>'` joins one"
+            ),
             Self::InvitationUnreadable(refusal) => refusal.fmt(formatter),
             Self::InvitationUnusable(refusal) => write!(
                 formatter,
@@ -660,6 +685,7 @@ pub fn network_to_serve(
 ) -> Result<SettledNetwork, NetworkToServeError> {
     let NetworkAsked {
         command,
+        where_none_stands,
         named,
         handed,
     } = asked;
@@ -674,14 +700,15 @@ pub fn network_to_serve(
         .map(SettledNetwork::Existing);
     }
     named.map_or_else(
-        || network_of_this_machine(command, directories, filesystem),
+        || network_of_this_machine(command, where_none_stands, directories, filesystem),
         |network| Ok(SettledNetwork::standing(network)),
     )
 }
 
-/// The network of a command that was told none: `local` where the machine has it, else the machine's only network, else a new one named `local`.
+/// The network of a command that was told none: `local` where the machine has it, else the machine's only network, else a new one named `local` for a command that makes one.
 fn network_of_this_machine(
     command: &'static str,
+    where_none_stands: WhereNoneStands,
     directories: &Directories,
     filesystem: &impl CardRegistryReader,
 ) -> Result<SettledNetwork, NetworkToServeError> {
@@ -695,7 +722,10 @@ fn network_of_this_machine(
             first: first.clone(),
             others: others.to_vec(),
         }),
-        [] => Ok(SettledNetwork::New(local)),
+        [] => match where_none_stands {
+            WhereNoneStands::End => Err(NetworkToServeError::NoneStands),
+            WhereNoneStands::MakeOne => Ok(SettledNetwork::New(local)),
+        },
     }
 }
 
