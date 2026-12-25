@@ -40,6 +40,7 @@ use crate::net::endpoint::{
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::net::placement::EndpointNotBound;
+use crate::net::way_to_relays::{LONGEST_LABEL, has_labels_of_a_name};
 use crate::node::{
     Clock, KnownHostAddress, KnownHosts, Network, NodeError, RelayOfRecord,
     broadcast_recording_outcome, known_host_addresses, next_recorded_gossip_event, record_counters,
@@ -178,7 +179,7 @@ impl RelayDomain {
     }
 }
 
-/// A domain name refused because it is not the whole host of its relay URL or that URL is over the wire's limit.
+/// A domain name refused because it is not the whole host of its relay URL, one of its labels is too long for a name, or that URL is over the wire's limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RelayDomainRefused;
 
@@ -186,7 +187,7 @@ impl fmt::Display for RelayDomainRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "must be a lowercase host name with no port or path whose relay URL {RELAY_URL_SCHEME_PREFIX}<domain>{RELAY_URL_ROOT_PATH} is at most {MAX_RELAY_URL_BYTES} bytes"
+            "must be a lowercase host name with no port or path, each label of at most {LONGEST_LABEL} characters, whose relay URL {RELAY_URL_SCHEME_PREFIX}<domain>{RELAY_URL_ROOT_PATH} is at most {MAX_RELAY_URL_BYTES} bytes"
         )
     }
 }
@@ -530,7 +531,7 @@ async fn start_bootstrap_node(
 pub(super) fn parse_relay_domain(text: &str) -> Result<RelayDomain, RelayDomainRefused> {
     let written = format!("{RELAY_URL_SCHEME_PREFIX}{text}{RELAY_URL_ROOT_PATH}");
     let url: RelayUrl = written.parse().map_err(|_unparsed| RelayDomainRefused)?;
-    if url.domain() != Some(text) {
+    if url.domain() != Some(text) || !has_labels_of_a_name(text) {
         return Err(RelayDomainRefused);
     }
     let wire_url =
