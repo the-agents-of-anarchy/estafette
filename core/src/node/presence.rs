@@ -1240,6 +1240,7 @@ pub(super) mod tests {
     pub(in crate::node) const SECOND_EFFECTIVE_FIRST_HANDLE: &str = "amy-2";
     pub(in crate::node) const WITNESS_SEED: u8 = 70;
     pub(in crate::node) const WITNESS_PUBLIC: &[u8] = br#"{"role":"witness"}"#;
+    /// The longest a witness takes for each step of its start: to bind its endpoint, to join the topic, to meet its neighbor there.
     const WITNESS_JOIN_WAIT: Duration = Duration::from_secs(8);
     pub(in crate::node) const MARKER_SEED: u8 = 80;
     pub(in crate::node) const SECOND_MARKER_SEED: u8 = 81;
@@ -2038,7 +2039,13 @@ pub(super) mod tests {
             handle: Option<&'static str>,
             through: &BoundEndpoint,
         ) -> Self {
-            let node_endpoint = bind(seed).await;
+            let node_endpoint = answered_within(
+                WITNESS_JOIN_WAIT,
+                "endpoint bound for the witness",
+                Box::pin(bind(seed)),
+            )
+            .await
+            .or_fail_the_test();
             node_endpoint.replace_address(through.addr());
             let gossip = node_endpoint.endpoint().spawn_gossip();
             let probes_answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2062,14 +2069,19 @@ pub(super) mod tests {
                     .accept(DIRECT_ALPN, counting)
                     .accept(GOSSIP_ALPN, gossip.clone())
             });
-            let mut topic = NetworkTopic::join(
-                &gossip,
-                keys(),
-                secret_key(OWNER_SEED).public(),
-                vec![through.id()],
-                Arc::new(RuntimeClock),
+            let mut topic = answered_within(
+                WITNESS_JOIN_WAIT,
+                "topic subscribed to by the witness",
+                NetworkTopic::join(
+                    &gossip,
+                    keys(),
+                    secret_key(OWNER_SEED).public(),
+                    vec![through.id()],
+                    Arc::new(RuntimeClock),
+                ),
             )
             .await
+            .or_fail_the_test()
             .unwrap();
             answered_within(WITNESS_JOIN_WAIT, "the witness's join", async {
                 while topic.next_event().await.unwrap().unwrap() != GossipEvent::Joined {}
