@@ -32,13 +32,24 @@ impl PlacementArgs {
         network: &Handle,
         config: &NetworkConfig,
     ) -> Result<EndpointPlacement, FlagsWithoutAHost> {
-        if !config.hosts.is_empty() {
+        if config.hosts.is_empty() {
+            self.refuse_without_a_host(network)
+                .map(|()| EndpointPlacement::OnLoopbackAlone)
+        } else {
             Ok(EndpointPlacement::OnEveryAddress(ChosenPlacement {
                 udp_port: self.udp_port,
                 announced: self.announced,
             }))
-        } else if self.udp_port.is_none() && self.announced.is_empty() {
-            Ok(EndpointPlacement::OnLoopbackAlone)
+        }
+    }
+
+    /// Refuses every flag given for a member of the network, which names no host.
+    ///
+    /// # Errors
+    /// `FlagsWithoutAHost` when a flag is given.
+    pub fn refuse_without_a_host(&self, network: &Handle) -> Result<(), FlagsWithoutAHost> {
+        if self.udp_port.is_none() && self.announced.is_empty() {
+            Ok(())
         } else {
             Err(FlagsWithoutAHost {
                 network: network.clone(),

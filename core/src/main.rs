@@ -24,7 +24,9 @@ use estafette::cli::host_setup::{self, PreparedHostCommand};
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
 };
-use estafette::cli::network::{self, NetworkCommand, NetworkCommandError, NetworkToServeError};
+use estafette::cli::network::{
+    self, NetworkCommand, NetworkCommandError, NetworkToServe, NetworkToServeError,
+};
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
@@ -822,14 +824,21 @@ fn serve_mcp(
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    let network = network::network_to_serve(
-        named,
-        &directories,
-        &filesystem,
-        fill_with_secure_random_bytes,
-        process.record.as_ref(),
-    )
-    .map_err(CommandLineFailure::NetworkToServe)?;
+    let to_serve = network::network_to_serve(named, &directories, &filesystem)
+        .map_err(CommandLineFailure::NetworkToServe)?;
+    if let NetworkToServe::New(network) = &to_serve {
+        placement
+            .refuse_without_a_host(network)
+            .map_err(CommandLineFailure::FlagsWithoutAHost)?;
+    }
+    let network = to_serve
+        .made_where_new(
+            &directories,
+            &filesystem,
+            fill_with_secure_random_bytes,
+            process.record.as_ref(),
+        )
+        .map_err(CommandLineFailure::NetworkToServe)?;
     let config_path = directories.network_config_file(&network);
     let config = NetworkConfig::load(&config_path).map_err(CommandLineFailure::NetworkConfig)?;
     Network::new(config.clone(), config_path.clone())

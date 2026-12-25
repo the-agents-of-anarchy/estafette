@@ -467,7 +467,45 @@ impl From<Failure> for NetworkToServeError {
     }
 }
 
-/// The network a session serves: the one named, else `local` where the machine has it, else the machine's only network, else a new one named `local`, whose making is recorded.
+/// The network a session serves, settled before the session makes anything.
+#[derive(Debug)]
+pub enum NetworkToServe {
+    /// The one named, or one the machine has.
+    Existing(Handle),
+    /// The one a session makes on a machine that has none.
+    New(Handle),
+}
+
+impl NetworkToServe {
+    /// The network's name once the machine has the network, a new one made and its making recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NetworkToServeError`] when the new network could not be made.
+    pub fn made_where_new(
+        self,
+        directories: &Directories,
+        filesystem: &impl NetworkFilesystem,
+        fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
+        record: &dyn Fn(Event),
+    ) -> Result<Handle, NetworkToServeError> {
+        match self {
+            Self::Existing(network) => Ok(network),
+            Self::New(network) => {
+                create_network_unless_another_session_does(
+                    &network,
+                    directories,
+                    filesystem,
+                    fill_from_secure_source,
+                    record,
+                )?;
+                Ok(network)
+            }
+        }
+    }
+}
+
+/// The network a session serves: the one named, else `local` where the machine has it, else the machine's only network, else a new one named `local`.
 ///
 /// # Errors
 ///
@@ -475,32 +513,21 @@ impl From<Failure> for NetworkToServeError {
 pub fn network_to_serve(
     named: Option<Handle>,
     directories: &Directories,
-    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
-    fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
-    record: &dyn Fn(Event),
-) -> Result<Handle, NetworkToServeError> {
+    filesystem: &impl CardRegistryReader,
+) -> Result<NetworkToServe, NetworkToServeError> {
     if let Some(network) = named {
-        return Ok(network);
+        return Ok(NetworkToServe::Existing(network));
     }
     let local = Handle::local_network();
     let configured = configured_networks(directories, filesystem)?;
     match configured.as_slice() {
-        [only] => Ok(only.clone()),
-        several if several.contains(&local) => Ok(local),
+        [only] => Ok(NetworkToServe::Existing(only.clone())),
+        several if several.contains(&local) => Ok(NetworkToServe::Existing(local)),
         [first, others @ ..] => Err(NetworkToServeError::NameNeeded {
             first: first.clone(),
             others: others.to_vec(),
         }),
-        [] => {
-            create_network_unless_another_session_does(
-                &local,
-                directories,
-                filesystem,
-                fill_from_secure_source,
-                record,
-            )?;
-            Ok(local)
-        }
+        [] => Ok(NetworkToServe::New(local)),
     }
 }
 
