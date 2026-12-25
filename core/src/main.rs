@@ -92,8 +92,8 @@ const DOCTOR_COMMAND: &str = "doctor";
 const COMMAND_LINE_FILE: &str = "/proc/self/cmdline";
 const WORD_END: u8 = 0;
 
-/// How many hexadecimal digits in a row make an argument one that may hold a secret, as many as a key or a network secret is written with.
-const SECRET_HEXADECIMAL_DIGITS: usize = 64;
+/// How many hexadecimal digits in a row make an argument one that may hold a part of a secret, as a line cut or wrapped on its way leaves one.
+const SECRET_PART_HEXADECIMAL_DIGITS: usize = 12;
 /// What a refused command line shows in place of an argument which may hold a secret.
 const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
 
@@ -370,10 +370,10 @@ fn refusal_without_secrets(refusal: &str, arguments: &[OsString]) -> Option<Stri
     Some(shown)
 }
 
-/// Whether the text holds as many hexadecimal digits in a row as a key or a network secret is written with.
+/// Whether the text holds enough hexadecimal digits in a row to be a part of a key or a network secret.
 fn may_hold_a_secret(text: &str) -> bool {
     text.split(|character: char| !character.is_ascii_hexdigit())
-        .any(|digits| digits.len() >= SECRET_HEXADECIMAL_DIGITS)
+        .any(|digits| digits.len() >= SECRET_PART_HEXADECIMAL_DIGITS)
 }
 
 /// Says on standard error why the command line was refused, or prints the help it asked for, and gives the status the process ends with.
