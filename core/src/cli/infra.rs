@@ -2609,7 +2609,7 @@ mod tests {
                 report: Arc::new(|_record| {}),
                 inbox: Arc::new(inbox),
                 probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
-                read_registry_keys: Arc::new(|| Ok(Vec::new())),
+                read_registry_keys: None,
             },
         )
         .await

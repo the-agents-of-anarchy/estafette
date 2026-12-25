@@ -143,8 +143,8 @@ pub struct NodeEffects {
     pub inbox: Arc<InboxSocket>,
     /// Whether a relay answers the way the node goes to it: in production `relay_answers` past every web proxy, and the doctor's check through one; the node gives it the relay probe timeout.
     pub probe_relay: RelayProbe,
-    /// Reads the keys of this machine's cards of the network, which a node of a network without a host dials.
-    pub read_registry_keys: ReadRegistryKeys,
+    /// Reads the keys of this machine's cards of the network, for a node that meets the others by dialing those cards; none for a node that meets them through hosts.
+    pub read_registry_keys: Option<ReadRegistryKeys>,
 }
 
 /// A running member: joined to the topic, serving the direct protocol, keeping its peer table by spec 3.8, and rebinding when it falls deaf.
@@ -642,9 +642,9 @@ impl PresenceLoop {
             relay_loss: RelayLossWatch::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
             rebinding: Rebinding::new(subscribed, effects.probe_relay),
-            registry_meeting: hosts
-                .is_empty()
-                .then(|| RegistryMeeting::starting_at(subscribed, effects.read_registry_keys)),
+            registry_meeting: effects
+                .read_registry_keys
+                .map(|read| RegistryMeeting::starting_at(subscribed, read)),
             departure_hold: DepartureHold::Released,
             fill_probe_nonce: effects.fill_probe_nonce,
             monotonic: effects.monotonic,
@@ -1519,7 +1519,7 @@ pub(super) mod tests {
         report: RunRecord,
         inbox: Option<Arc<InboxSocket>>,
         probe_relay: RelayProbe,
-        read_registry_keys: ReadRegistryKeys,
+        read_registry_keys: Option<ReadRegistryKeys>,
         register: HeldConnections,
         placement: EndpointPlacement,
     }
@@ -1538,7 +1538,7 @@ pub(super) mod tests {
                 report: record_dropping_every_event(),
                 inbox: None,
                 probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
-                read_registry_keys: Arc::new(|| Ok(Vec::new())),
+                read_registry_keys: None,
                 register: HeldConnections::new(
                     Arc::new(RuntimeClock),
                     crate::net::direct::tests::dropping_transport(),
@@ -1573,10 +1573,10 @@ pub(super) mod tests {
             }
         }
 
-        /// The plan whose node reads the keys of its machine's cards through the reader.
+        /// The plan whose node meets the others by the cards whose keys the reader reads.
         pub(in crate::node) fn with_registry(self, read_registry_keys: ReadRegistryKeys) -> Self {
             Self {
-                read_registry_keys,
+                read_registry_keys: Some(read_registry_keys),
                 ..self
             }
         }
