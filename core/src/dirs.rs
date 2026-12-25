@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::handle::Handle;
 pub use estafette_private_entry::ProcessUserUnknown;
 use estafette_private_entry::{
-    DirectoryFinding, EntryFacts, ExistingDirectoryRefused, process_user_id,
-    require_private_directory,
+    EntryFacts, is_unsafe_directory, process_user_id, require_private_directory,
 };
 #[cfg(test)]
 pub(crate) use estafette_trace::DATA_HOME_VARIABLE;
@@ -381,19 +380,6 @@ fn create_base_directory_where_writable(
     }
 }
 
-/// Whether the failure refuses a directory that stands and is not private to the user who could enter it, where every other failure is the disk's.
-pub(crate) fn is_unsafe_directory(failure: &io::Error) -> bool {
-    failure
-        .get_ref()
-        .and_then(|refusal| refusal.downcast_ref::<ExistingDirectoryRefused>())
-        .is_some_and(|refused| match refused.found {
-            DirectoryFinding::ClosedByItsOwner { .. } => false,
-            DirectoryFinding::Untrusted(_)
-            | DirectoryFinding::NotADirectory
-            | DirectoryFinding::GrantsAccessBeyondOwner { .. } => true,
-        })
-}
-
 /// Creates the runtime directory, naming the variable that gives it another place where the disk cannot take it; one that stands and is not private is refused as every base directory is.
 fn create_runtime_directory(
     filesystem: &impl DirectoryFilesystem,
@@ -551,7 +537,7 @@ mod tests {
         runtime_directory_under, scratch_directory, scratch_environment,
     };
     use super::*;
-    use estafette_private_entry::UntrustedEntry;
+    use estafette_private_entry::{DirectoryFinding, ExistingDirectoryRefused, UntrustedEntry};
     use estafette_trace::HOME_VARIABLE;
     use std::cell::RefCell;
     use std::fs;

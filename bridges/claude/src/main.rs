@@ -31,7 +31,9 @@ use estafette_bridge_claude::session_files::{
     latest_permission_mode, session_id_of_registry_entry, transcript_file_name,
 };
 
-use estafette_private_entry::{EntryFacts, ProcessUserUnknown, process_user_id};
+use estafette_private_entry::{
+    EntryFacts, ProcessUserUnknown, is_unsafe_directory, process_user_id,
+};
 use estafette_trace::{
     BaseDirectoryUnresolvable, BoundsInHelpUnits, CLAUDE_CONFIG_DIRECTORY_VARIABLE,
     CONFIG_HOME_VARIABLE, DEBUG_FLAG_SUMMARY, HOME_VARIABLE, MESSAGING_SOCKET_VARIABLE,
@@ -128,7 +130,7 @@ fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. Where the file cannot be written, the run serves without one and says so on standard error; a trace directory that others can read or write refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
         one_poll = POLL_INTERVAL.as_secs(),
         two_polls = POLL_INTERVAL.saturating_mul(2).as_secs(),
         directory = TraceDirectory::described(),
@@ -791,11 +793,18 @@ fn bridge_effects<F: Files>(
     let claude_config_directory = environment
         .claude_config_directory()
         .ok_or(CommandError::MissingVariable(HOME_VARIABLE))?;
-    create_config_directory(
+    match create_config_directory(
         environment.xdg_config_home.as_deref(),
         environment.home.as_deref(),
         |directory| files.create_private_directory(directory),
-    )?;
+    ) {
+        Err(CommandError::ConfigDirectoryCreationFailed { path, source })
+            if !is_unsafe_directory(&source) =>
+        {
+            record(BridgeEvent::ConfigDirectoryNotMade { path, source });
+        }
+        made => made?,
+    }
     let started = environment.started;
     Ok(BridgeEffects {
         own_pid: environment.own_pid,
@@ -1154,7 +1163,7 @@ fn run_record_on<Errors: Write + Send + 'static>(
     })
 }
 
-/// Serves the harness process under the tracing asked for, recording every event on the error output and, under `--debug`, in the events file it names first, and gives the exit status.
+/// Serves the harness process under the tracing asked for, or without a trace where the disk cannot take one, recording every event on the error output and, under `--debug`, in the events file it names first, and gives the exit status.
 fn run_command<S, B, C, F>(
     harness_pid: Pid,
     tracing: Tracing,
@@ -1171,6 +1180,10 @@ where
 {
     let trace = match DebugTrace::start(tracing, trace_inputs) {
         Ok(trace) => trace.map(Arc::new),
+        Err(CommandError::TraceRefused(refused)) if !refused.names_an_unsafe_directory() => {
+            run_record_on(Arc::clone(&errors), None)(BridgeEvent::TraceNotStarted(refused));
+            None
+        }
         Err(error) => return exit_code_of(Err(error), &run_record_on(errors, None)),
     };
     if let Some(trace) = &trace {
@@ -2062,8 +2075,8 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_3_a_config_directory_the_bridge_cannot_create_is_refused_with_the_message_core_gives()
-    {
+    fn session_from_what_it_is_handed_decision_3_a_config_directory_the_disk_cannot_take_is_told_once_and_gone_without()
+     {
         let environment = Environment {
             messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
             messaging_token: Some("token".to_owned()),
@@ -2076,11 +2089,20 @@ mod tests {
             PathBuf::from("/cfg/estafette"),
             io::ErrorKind::PermissionDenied,
         );
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
+        let record: RunRecord = {
+            let told = Arc::clone(&told);
+            Arc::new(move |event| lock(&told).extend(event.run_record_line()))
+        };
+
+        let effects = bridge_effects(&environment, files, record).unwrap();
+
+        assert_eq!(effects.session_token, "token");
         assert_eq!(
-            bridge_effects(&environment, files, silent_record())
-                .err()
-                .map(|error| error.to_string()),
-            Some("cannot create /cfg/estafette: permission denied".to_owned())
+            *lock(&told),
+            [
+                "no configuration directory is made: cannot create /cfg/estafette: permission denied; the bridge serves without it"
+            ]
         );
     }
 
@@ -3761,15 +3783,6 @@ mod tests {
         without_a_data_directory.data_home_variable = "VARIABLE_UNSET_IN_THIS_TEST";
         let mut without_a_run_id = TraceProbe::new("refused-run-id");
         without_a_run_id.run_id_source_fails = true;
-        let mut without_a_trace_directory = TraceProbe::new("refused-directory");
-        without_a_trace_directory.directory_creation_fails = true;
-        let refused_trace_directory = format!(
-            "cannot create the trace directory {}: permission denied; run with --no-debug to write no trace\n",
-            without_a_trace_directory
-                .data_home
-                .join("estafette")
-                .display()
-        );
 
         for (probe, refusal) in [
             (
@@ -3780,7 +3793,6 @@ mod tests {
                 &without_a_run_id,
                 "cannot read the secure random source for the run id of the debug trace: a stand-in failure; run with --no-debug to write no trace\n",
             ),
-            (&without_a_trace_directory, refused_trace_directory.as_str()),
         ] {
             let (status, written) = probe.run(
                 Tracing::Debug,
@@ -3791,6 +3803,28 @@ mod tests {
             assert_eq!(status, ExitCode::from(EXIT_FAILURE), "{written}");
             assert_eq!(written, refusal);
         }
+    }
+
+    #[test]
+    fn session_from_what_it_is_handed_decision_3_a_run_whose_trace_the_disk_cannot_take_says_so_first_and_serves()
+     {
+        let mut probe = TraceProbe::new("disk-takes-no-trace");
+        probe.directory_creation_fails = true;
+
+        let (status, written) = probe.run(
+            Tracing::Debug,
+            TraceEffects::of_the_operating_system(frozen_trace_clocks()),
+            TraceBounds::SPEC,
+        );
+
+        assert_eq!(status, ExitCode::SUCCESS, "{written}");
+        assert_eq!(
+            written,
+            format!(
+                "no debug trace is written: cannot create the trace directory {}: permission denied; once that is put right, the next start writes one\n{UNREADABLE_CLASS_LINE}",
+                probe.data_home.join("estafette").display()
+            )
+        );
     }
 
     struct UncuttableFile {

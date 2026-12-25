@@ -1,12 +1,13 @@
 use std::io;
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use estafette_bridge_claude::discover::{BinarySocket, Pid};
 use estafette_bridge_claude::inbox_client::{InboxClientError, InboxFrame};
 use estafette_bridge_claude::inject::{InjectError, NoticeOutcome, RefusedSenderName};
 use estafette_bridge_claude::permission_class::PermissionClass;
-use estafette_trace::{FRAME_FIELD, MESSAGE_FIELD, VERSION_FIELD};
+use estafette_trace::{FRAME_FIELD, MESSAGE_FIELD, TraceRefused, VERSION_FIELD};
 use serde_json::Value;
 
 use crate::{ClassSource, CommandError, LiveClassError, usage};
@@ -52,6 +53,8 @@ bridge_event_names! {
     UsageRefused => "process.usage_refused",
     AlreadyServed => "process.already_served",
     CommandFailed => "process.command_failed",
+    ConfigDirectoryNotMade => "process.config_directory_not_made",
+    TraceNotStarted => "process.trace_not_started",
     TraceNotDrained => "process.trace_not_drained",
     TraceNotCut => "process.trace_not_cut",
     TraceLossUnreported => "process.trace_loss_unreported",
@@ -109,6 +112,10 @@ pub enum BridgeEvent {
     AlreadyServed { bridge_pid: Pid, harness_pid: Pid },
     /// The command ended in failure, stated for whoever ran it.
     CommandFailed(CommandError),
+    /// The configuration directory could not be made, which the bridge goes on without.
+    ConfigDirectoryNotMade { path: PathBuf, source: io::Error },
+    /// The debug trace could not start, which the bridge goes on without.
+    TraceNotStarted(TraceRefused),
     /// The writer of the events file did not report within the drain bound at the stop that it took every queued line.
     TraceNotDrained { drain: Duration },
     /// The events file could not be cut back to its last line at the stop.
@@ -176,6 +183,8 @@ impl BridgeEvent {
             Self::UsageRefused => BridgeEventName::UsageRefused,
             Self::AlreadyServed { .. } => BridgeEventName::AlreadyServed,
             Self::CommandFailed(_) => BridgeEventName::CommandFailed,
+            Self::ConfigDirectoryNotMade { .. } => BridgeEventName::ConfigDirectoryNotMade,
+            Self::TraceNotStarted(_) => BridgeEventName::TraceNotStarted,
             Self::TraceNotDrained { .. } => BridgeEventName::TraceNotDrained,
             Self::TraceNotCut(_) => BridgeEventName::TraceNotCut,
             Self::TraceLossUnreported { .. } => BridgeEventName::TraceLossUnreported,
@@ -251,6 +260,8 @@ impl BridgeEvent {
             Self::UsageRefused
             | Self::Alive
             | Self::CommandFailed(_)
+            | Self::ConfigDirectoryNotMade { .. }
+            | Self::TraceNotStarted(_)
             | Self::TraceNotDrained { .. }
             | Self::TraceNotCut(_)
             | Self::TraceLossUnreported { .. }
@@ -278,6 +289,14 @@ impl BridgeEvent {
                 "bridge {bridge_pid} already serves process {harness_pid}"
             )),
             Self::CommandFailed(error) => Some(error.to_string()),
+            Self::ConfigDirectoryNotMade { path, source } => Some(format!(
+                "no configuration directory is made: cannot create {}: {source}; the bridge serves without it",
+                path.display()
+            )),
+            Self::TraceNotStarted(refused) => Some(format!(
+                "no debug trace is written: {}; once that is put right, the next start writes one",
+                refused.cause()
+            )),
             Self::TraceNotDrained { drain } => Some(format!(
                 "the debug trace did not finish writing its events file within {} ms of the stop: the file's last lines may be missing",
                 drain.as_millis()
@@ -354,12 +373,14 @@ mod tests {
 
     const SPEC_FORMAT_VERSION: u64 = 2;
     const SPEC_DROPPED_LINE_NAME: &str = "dropped";
-    const PINNED_EVENT_NAMES: [&str; 22] = [
+    const PINNED_EVENT_NAMES: [&str; 24] = [
         "process.started",
         "process.alive",
         "process.usage_refused",
         "process.already_served",
         "process.command_failed",
+        "process.config_directory_not_made",
+        "process.trace_not_started",
         "process.trace_not_drained",
         "process.trace_not_cut",
         "process.trace_loss_unreported",

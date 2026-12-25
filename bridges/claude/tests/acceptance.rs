@@ -12,14 +12,15 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
-    watch_each_file_in,
+    events_lines_of, watch_each_file_in,
 };
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
-use estafette_trace::{TraceDirectory, VARIABLES, events_trace_file_name};
+use estafette_trace::{Program, TraceDirectory, VARIABLES, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
+use serde_json::json;
 
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
@@ -1309,8 +1310,8 @@ fn spec_3_3_the_bridge_creates_its_directories_private_under_a_umask_that_strips
 }
 
 #[test]
-fn spec_3_3_the_bridge_refuses_a_missing_ancestor_under_a_umask_that_strips_the_owners_search_bit()
-{
+fn session_from_what_it_is_handed_decision_3_the_bridge_goes_on_where_its_umask_closes_the_ancestors_it_makes()
+ {
     let fixture = Fixture::new().unwrap();
 
     let output = bridge_under_umask(&fixture, STRIPS_OWNER_SEARCH_AND_ALL_OTHER_ACCESS_UMASK)
@@ -1318,14 +1319,22 @@ fn spec_3_3_the_bridge_refuses_a_missing_ancestor_under_a_umask_that_strips_the_
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(START_REFUSED_EXIT_CODE));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let told = String::from_utf8(output.stderr).unwrap();
     let traces_directory = fixture.traces_directory().unwrap();
     assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        format!(
-            "cannot create the trace directory {}: Permission denied (os error 13); run with --no-debug to write no trace\n",
-            traces_directory.parent().unwrap().display()
-        )
+        told.lines().take(2).collect::<Vec<_>>(),
+        [
+            format!(
+                "{NO_TRACE_WRITTEN}cannot create the trace directory {}: Permission denied (os error 13); once that is put right, the next start writes one",
+                traces_directory.parent().unwrap().display()
+            ),
+            format!(
+                "{NO_CONFIG_DIRECTORY}cannot create {}: Permission denied (os error 13); the bridge serves without it",
+                config_directory_of(&fixture).display()
+            )
+        ],
+        "{told}"
     );
 }
 
@@ -1568,4 +1577,232 @@ fn claude_code_plugin_5_a_hook_without_a_time_limit_starts_the_bridge_and_ends_t
         arguments_of_the_started_bridge(&fixture).unwrap(),
         arguments_of_a_bridge_for_this_process()
     );
+}
+
+/// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
+const CLOSED_DIRECTORY_MODE: u32 = 0o000;
+/// The event a member records when a client connects to its inbox.
+const INBOX_CLIENT_CONNECTED_EVENT: &str = "inbox.client_connected";
+/// How the bridge says that it goes on without a trace.
+const NO_TRACE_WRITTEN: &str = "no debug trace is written: ";
+/// How the bridge says that it goes on without its configuration directory.
+const NO_CONFIG_DIRECTORY: &str = "no configuration directory is made: ";
+const OTHER_CARD: &str = "ben-card";
+const OTHER_HANDLE: &str = "ben";
+const MEMBERS_MEET_WITHIN: Duration = Duration::from_secs(60);
+const DOMAIN_LEADING_NOWHERE: &str = "relay.estafette.invalid";
+
+/// Directories at a mode that keeps this user from writing in them, private to it again when dropped.
+struct KeptFromWriting(Vec<PathBuf>);
+
+impl KeptFromWriting {
+    fn at_mode(mode: u32, directories: Vec<PathBuf>) -> io::Result<Self> {
+        let kept = Self(directories);
+        for directory in &kept.0 {
+            fs::create_dir_all(directory)?;
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode))?;
+        }
+        Ok(kept)
+    }
+}
+
+impl Drop for KeptFromWriting {
+    fn drop(&mut self) {
+        for directory in &self.0 {
+            drop(fs::set_permissions(
+                directory,
+                fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
+            ));
+        }
+    }
+}
+
+/// Forwards every line written to the session's messaging socket.
+fn lines_written_to(messaging_socket: UnixListener) -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for connection in messaging_socket.incoming().map_while(Result::ok) {
+            for line in io::BufReader::new(connection).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    receiver
+}
+
+/// What the bridge started for this test process wrote to standard error so far.
+fn told_by_the_bridge(fixture: &Fixture) -> io::Result<String> {
+    fs::read_to_string(fixture.root.join(common::BRIDGE_STDERR_FILE))
+}
+
+/// The lines of the text that start with the prefix.
+fn lines_starting_with<'text>(told: &'text str, prefix: &str) -> Vec<&'text str> {
+    told.lines()
+        .filter(|line| line.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_written_gets_its_notice()
+ {
+    let mut fixture = Fixture::new().unwrap();
+    for arguments in [
+        &["network", "create", NETWORK][..],
+        &["create-card", NETWORK, CARD, HANDLE],
+        &["create-card", NETWORK, OTHER_CARD, OTHER_HANDLE],
+    ] {
+        fixture.run_estafette_successfully(arguments).unwrap();
+    }
+    let temporary_directory = fixture.root.join("temporary-directory-of-the-disk");
+    fixture.variables = vec![("TMPDIR", temporary_directory.clone().into())];
+    let _disk = KeptFromWriting::at_mode(
+        READ_SEARCH_ONLY_DIRECTORY_MODE,
+        vec![
+            fixture.data_home().join(PRODUCT_DIRECTORY),
+            config_directory_of(&fixture),
+            temporary_directory,
+        ],
+    )
+    .unwrap();
+    let written = lines_written_to(UnixListener::bind(&fixture.messaging_socket).unwrap());
+    let ana = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    assert_eq!(ana.claimed["ok"], true, "{}", ana.claimed);
+    let mut ben = fixture.spawn_claimed_member(NETWORK, OTHER_CARD).unwrap();
+    assert_eq!(ben.claimed["ok"], true, "{}", ben.claimed);
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _bridge = fixture.spawn_bridge().unwrap();
+
+    let started_sending = Instant::now();
+    while ben
+        .call("send", &json!({"to": HANDLE, "body": "a first message"}))
+        .unwrap()
+        .pointer("/result/delivered")
+        != Some(&json!(true))
+    {
+        assert!(
+            started_sending.elapsed() < MEMBERS_MEET_WITHIN,
+            "the members did not meet within {MEMBERS_MEET_WITHIN:?}"
+        );
+    }
+
+    loop {
+        let line = written
+            .recv_timeout(BRIDGE_START_DEADLINE)
+            .unwrap_or_else(|ended| {
+                panic!(
+                    "no notice within {BRIDGE_START_DEADLINE:?}: {ended}; the bridge told: {}",
+                    told_by_the_bridge(&fixture).unwrap()
+                )
+            });
+        if line.contains("a first message") {
+            break;
+        }
+    }
+    let told = told_by_the_bridge(&fixture).unwrap();
+    assert_eq!(
+        lines_starting_with(&told, NO_TRACE_WRITTEN),
+        [format!(
+            "{NO_TRACE_WRITTEN}cannot create the trace directory {}: Permission denied (os error 13); once that is put right, the next start writes one",
+            fixture.traces_directory().unwrap().display()
+        )],
+        "{told}"
+    );
+    assert_eq!(
+        lines_starting_with(&told, DROPPED_FRAME_COUNT_NOT_WRITTEN).len(),
+        1,
+        "{told}"
+    );
+}
+
+/// Whether a member that writes the traces recorded within the bridge's start that a client connected to its inbox.
+fn an_inbox_client_connected_by(traces: &Path) -> bool {
+    let Ok(mut watch) = GrowthWatch::of_path(traces) else {
+        return false;
+    };
+    first_found_as_files_grow(
+        &mut watch,
+        BRIDGE_START_DEADLINE,
+        Instant::now,
+        || {},
+        |watch| {
+            watch_each_file_in(traces, watch)
+                .and_then(|()| events_lines_of(Program::Estafette, traces))
+                .is_ok_and(|lines| {
+                    lines
+                        .iter()
+                        .any(|line| line.event == INBOX_CLIENT_CONNECTED_EVENT)
+                })
+                .then_some(())
+        },
+    )
+    .is_ok()
+}
+
+/// The invitation to a network that names a host nobody runs, a card of it made in the cards directory.
+fn invitation_with_a_card_in(cards: &Path) -> io::Result<String> {
+    let mut owner = Fixture::new()?;
+    owner.variables = vec![("ESTAFETTE_CARDS_DIR", cards.into())];
+    for arguments in [
+        &["network", "create", NETWORK][..],
+        &["network", "prepare-host", NETWORK, DOMAIN_LEADING_NOWHERE],
+        &["create-card", NETWORK, CARD, HANDLE],
+    ] {
+        owner.run_estafette_successfully(arguments)?;
+    }
+    let shown = owner.run_estafette(&["network", "show-invitation", NETWORK])?;
+    String::from_utf8(shown.stdout).map_err(io::Error::other)
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_3_an_invited_session_is_served_where_its_directories_can_be_neither_made_nor_entered()
+ {
+    for (directories_beneath, mode) in [
+        (
+            [common::CONFIG_HOME, common::DATA_HOME].map(PathBuf::from),
+            READ_SEARCH_ONLY_DIRECTORY_MODE,
+        ),
+        (
+            [common::CONFIG_HOME, common::DATA_HOME]
+                .map(|base| Path::new(base).join(PRODUCT_DIRECTORY)),
+            CLOSED_DIRECTORY_MODE,
+        ),
+    ] {
+        let mut fixture = Fixture::new().unwrap();
+        let cards = fixture.root.join("cards");
+        let invitation = invitation_with_a_card_in(&cards).unwrap();
+        fixture.variables = vec![
+            ("ESTAFETTE_INVITATION", invitation.into()),
+            ("ESTAFETTE_CARDS_DIR", cards.into()),
+        ];
+        let directories = directories_beneath.map(|beneath| fixture.root.join(beneath));
+        let _disk = KeptFromWriting::at_mode(mode, directories.into()).unwrap();
+        let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+        let data_home_of_the_server = fixture.root.join("data-of-the-server");
+        let member = fixture
+            .spawn_claimed_member_with_data_home(NETWORK, CARD, &data_home_of_the_server)
+            .unwrap();
+        assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
+        let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let _bridge = fixture.spawn_bridge().unwrap();
+
+        let traces = common::traces_directory_under(&data_home_of_the_server).unwrap();
+        let connected = an_inbox_client_connected_by(&traces);
+
+        let told = told_by_the_bridge(&fixture).unwrap();
+        assert!(
+            connected,
+            "mode {mode:o}: no bridge connected to the inbox within {BRIDGE_START_DEADLINE:?}: {told}"
+        );
+        for prefix in [NO_TRACE_WRITTEN, NO_CONFIG_DIRECTORY] {
+            assert_eq!(lines_starting_with(&told, prefix).len(), 1, "{told}");
+        }
+        let doctor = fixture
+            .bridge()
+            .arg("doctor")
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert_eq!(doctor.status.code(), Some(0), "mode {mode:o}: {doctor:?}");
+    }
 }

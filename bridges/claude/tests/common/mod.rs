@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -18,8 +18,7 @@ const SHORT_SCRATCH_PARENT: &str = "/tmp";
 const SCRATCH_PREFIX: &str = "eb35";
 const DEFAULT_MESSAGING_TOKEN: &str = "acceptance-token";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
-const INITIALIZE_REQUEST_ID: u64 = 1;
-const INIT_REQUEST_ID: u64 = 2;
+const FIRST_REQUEST_ID: u64 = 1;
 const MCP_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const SETTINGS_HOOK: &str = include_str!("../../hooks/session-start.json");
 const BINARY_NAME: &str = "estafette";
@@ -28,7 +27,7 @@ const CLAUDE_DIRECTORY: &str = ".claude";
 const RUNTIME_DIRECTORY: &str = "runtime";
 const TMP_DIRECTORY: &str = "tmp";
 pub const CONFIG_HOME: &str = "config";
-const DATA_HOME: &str = "data";
+pub const DATA_HOME: &str = "data";
 const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
 mod alive_event;
 pub use alive_event::BRIDGE_ALIVE_EVENT;
@@ -56,6 +55,8 @@ pub struct Fixture {
     pub messaging_socket: PathBuf,
     pub messaging_token: String,
     pub claude_config_dir: Option<PathBuf>,
+    /// The variables that every program of the fixture has beside or in place of its own.
+    pub variables: Vec<(&'static str, OsString)>,
 }
 
 impl Fixture {
@@ -80,6 +81,7 @@ impl Fixture {
             messaging_socket: root.join(MESSAGING_SOCKET_FILE),
             messaging_token: DEFAULT_MESSAGING_TOKEN.to_owned(),
             claude_config_dir: None,
+            variables: Vec::new(),
             root,
         })
     }
@@ -94,7 +96,8 @@ impl Fixture {
             .env_clear()
             .env("XDG_CONFIG_HOME", self.root.join(CONFIG_HOME))
             .env(DATA_HOME_VARIABLE, self.data_home())
-            .env("XDG_RUNTIME_DIR", self.root.join(RUNTIME_DIRECTORY));
+            .env("XDG_RUNTIME_DIR", self.root.join(RUNTIME_DIRECTORY))
+            .envs(self.variables.iter().cloned());
         command
     }
 
@@ -104,12 +107,7 @@ impl Fixture {
 
     /// The trace directory every program the fixture starts writes its runs under.
     pub fn traces_directory(&self) -> io::Result<PathBuf> {
-        let data_home = self.data_home();
-        TraceDirectory::resolve(&|name: &str| {
-            (name == DATA_HOME_VARIABLE).then(|| data_home.clone().into_os_string())
-        })
-        .map(|directory| directory.path())
-        .map_err(io::Error::other)
+        traces_directory_under(&self.data_home())
     }
 
     pub fn temporary_directory(&self) -> PathBuf {
@@ -128,6 +126,7 @@ impl Fixture {
             .env("XDG_RUNTIME_DIR", self.root.join(RUNTIME_DIRECTORY))
             .env("CLAUDE_CODE_MESSAGING_SOCKET", &self.messaging_socket)
             .env("CLAUDE_CODE_MESSAGING_TOKEN", &self.messaging_token)
+            .envs(self.variables.iter().cloned())
             .current_dir(&self.root);
         if let Some(claude_config_dir) = &self.claude_config_dir {
             command.env("CLAUDE_CONFIG_DIR", claude_config_dir);
@@ -152,23 +151,35 @@ impl Fixture {
     }
 
     pub fn spawn_claimed_member(&self, network: &str, card: &str) -> Outcome<Member> {
+        self.spawn_claimed_member_with_data_home(network, card, &self.data_home())
+    }
+
+    /// Starts a member of the network that keeps its data under the data home given, and claims the card for it.
+    pub fn spawn_claimed_member_with_data_home(
+        &self,
+        network: &str,
+        card: &str,
+        data_home: &Path,
+    ) -> Outcome<Member> {
         let mut process = Spawned(
             self.estafette()
+                .env(DATA_HOME_VARIABLE, data_home)
                 .args(["mcp", network])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?,
         );
-        let mut input = process.0.stdin.take().ok_or(MISSING_PIPE)?;
-        let answers = forward_json_lines(process.0.stdout.take().ok_or(MISSING_PIPE)?);
-        let claimed = claim_card_over_mcp(&mut input, &answers, card)?;
-        Ok(Member {
-            claimed,
-            _input: input,
-            _answers: answers,
+        let mut member = Member {
+            claimed: Value::Null,
+            input: process.0.stdin.take().ok_or(MISSING_PIPE)?,
+            answers: forward_json_lines(process.0.stdout.take().ok_or(MISSING_PIPE)?),
+            next_request_id: FIRST_REQUEST_ID,
             _process: process,
-        })
+        };
+        member.shake_hands()?;
+        member.claimed = member.call("init", &json!({"card": card}))?;
+        Ok(member)
     }
 
     /// Starts the bridge for this test process's pid, its standard error written to `BRIDGE_STDERR_FILE` under the fixture's root.
@@ -182,6 +193,15 @@ impl Fixture {
     }
 }
 
+/// The trace directory of a program that keeps its data under the data home.
+pub fn traces_directory_under(data_home: &Path) -> io::Result<PathBuf> {
+    TraceDirectory::resolve(&|name: &str| {
+        (name == DATA_HOME_VARIABLE).then(|| data_home.as_os_str().to_owned())
+    })
+    .map(|directory| directory.path())
+    .map_err(io::Error::other)
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         scratch_removal::remove_when_the_test_ends(&self.root);
@@ -190,9 +210,49 @@ impl Drop for Fixture {
 
 pub struct Member {
     pub claimed: Value,
-    _input: ChildStdin,
-    _answers: Receiver<MemberLine>,
+    input: ChildStdin,
+    answers: Receiver<MemberLine>,
+    next_request_id: u64,
     _process: Spawned,
+}
+
+impl Member {
+    /// Completes the MCP handshake.
+    fn shake_hands(&mut self) -> Outcome<()> {
+        self.request(
+            "initialize",
+            &json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "acceptance", "version": "0"},
+            }),
+        )?;
+        send_message(
+            &mut self.input,
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )?;
+        Ok(())
+    }
+
+    /// The envelope the member answers the tool call with.
+    pub fn call(&mut self, tool: &str, arguments: &Value) -> Outcome<Value> {
+        let answer = self.request("tools/call", &json!({"name": tool, "arguments": arguments}))?;
+        Ok(answer
+            .pointer("/result/structuredContent")
+            .cloned()
+            .unwrap_or(answer))
+    }
+
+    /// The message the member answers the request with.
+    fn request(&mut self, method: &str, params: &Value) -> Outcome<Value> {
+        let request_id = self.next_request_id;
+        self.next_request_id = request_id.saturating_add(1);
+        send_message(
+            &mut self.input,
+            &json!({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}),
+        )?;
+        answer_to(&self.answers, request_id)
+    }
 }
 
 pub struct Spawned(pub Child);
@@ -212,7 +272,7 @@ impl Drop for Spawned {
 pub fn bridge_alive_line_stamped_from(traces: &Path, window_ends: SystemTime) -> io::Result<bool> {
     for entry in fs::read_dir(traces)? {
         let path = entry?.path();
-        if is_bridge_events_file(&path)
+        if is_events_file_of(Program::Bridge, &path)
             && holds_alive_line_stamped_from(&fs::read(&path)?, window_ends)?
         {
             return Ok(true);
@@ -223,10 +283,15 @@ pub fn bridge_alive_line_stamped_from(traces: &Path, window_ends: SystemTime) ->
 
 /// Every line of the events files of the bridge runs in the trace directory, a file still being written read up to its last landed line.
 pub fn bridge_events_lines(traces: &Path) -> io::Result<Vec<TraceLine>> {
+    events_lines_of(Program::Bridge, traces)
+}
+
+/// Every line of the events files of the program's runs in the trace directory, a file still being written read up to its last landed line.
+pub fn events_lines_of(program: Program, traces: &Path) -> io::Result<Vec<TraceLine>> {
     let mut lines = Vec::new();
     for entry in fs::read_dir(traces)? {
         let path = entry?.path();
-        if is_bridge_events_file(&path) {
+        if is_events_file_of(program, &path) {
             lines.extend(
                 parse_trace_lines(&fs::read(&path)?, WritingProcess::MayStillBeWriting)
                     .map_err(|failure| io::Error::other(failure.to_string()))?,
@@ -244,14 +309,14 @@ pub fn watch_each_file_in(directory: &Path, watch: &mut GrowthWatch) -> io::Resu
     Ok(())
 }
 
-/// Whether the path names the events file of a bridge run, or the file it rolled over into.
-fn is_bridge_events_file(path: &Path) -> bool {
+/// Whether the path names the events file of a run of the program, or the file it rolled over into.
+fn is_events_file_of(program: Program, path: &Path) -> bool {
     path.file_name()
         .and_then(OsStr::to_str)
         .and_then(trace_file_of)
         .is_some_and(|(run_name, kind)| {
             kind == TraceFileKind::Events
-                && run_name.rsplit(RUN_NAME_SEPARATOR).next() == Some(Program::Bridge.name())
+                && run_name.rsplit(RUN_NAME_SEPARATOR).next() == Some(program.name())
         })
 }
 
@@ -297,36 +362,4 @@ fn answer_to(answers: &Receiver<MemberLine>, request_id: u64) -> Outcome<Value> 
             return Ok(answer);
         }
     }
-}
-
-fn claim_card_over_mcp(
-    input: &mut ChildStdin,
-    answers: &Receiver<MemberLine>,
-    card: &str,
-) -> Outcome<Value> {
-    send_message(
-        input,
-        &json!({"jsonrpc": "2.0", "id": INITIALIZE_REQUEST_ID, "method": "initialize", "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "acceptance", "version": "0"},
-        }}),
-    )?;
-    answer_to(answers, INITIALIZE_REQUEST_ID)?;
-    send_message(
-        input,
-        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    )?;
-    send_message(
-        input,
-        &json!({"jsonrpc": "2.0", "id": INIT_REQUEST_ID, "method": "tools/call", "params": {
-            "name": "init",
-            "arguments": {"card": card},
-        }}),
-    )?;
-    let answer = answer_to(answers, INIT_REQUEST_ID)?;
-    Ok(answer
-        .pointer("/result/structuredContent")
-        .cloned()
-        .unwrap_or(answer))
 }
