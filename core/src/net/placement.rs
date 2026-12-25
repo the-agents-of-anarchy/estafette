@@ -9,7 +9,7 @@ use std::str::FromStr;
 use iroh::endpoint::{BindError, Builder, InvalidSocketAddr, PortmapperConfig};
 use iroh::{Endpoint, PublicKey};
 
-use super::loopback::{ANY_LOOPBACK_SOCKET, LoopbackPort, loopback_ports_of};
+use super::loopback::{ANY_LOOPBACK_SOCKET, loopback_ports_of};
 use crate::wire::{MAX_DIRECT_ADDRS_PER_ADDR, is_link_local_v6};
 
 /// The number of the operating system's error for an address family it does not have, `EAFNOSUPPORT`.
@@ -169,11 +169,11 @@ impl fmt::Display for EndpointNotBound {
 }
 
 impl EndpointPlacement {
-    /// The ports the next endpoint is to be bound on in place of one that had these, none where its user chose the port.
+    /// The ports the next endpoint is to be bound on in place of one that had these, none where its user chose the port and none on loopback alone, where no member rebinds.
     pub(super) fn lets_a_rebind_keep(&self, ports: PortsHad) -> Option<PortsHad> {
         match self {
             Self::OnEveryAddress(chosen) => chosen.udp_port.is_none().then_some(ports),
-            Self::OnLoopbackAlone => Some(ports),
+            Self::OnLoopbackAlone => None,
         }
     }
 
@@ -260,11 +260,6 @@ impl PortsHad {
         }
     }
 
-    /// Whether the endpoint had the card's port.
-    fn has_on_ipv4(self, port: LoopbackPort) -> bool {
-        self.ipv4.map(NonZeroU16::get) == Some(port.socket().port())
-    }
-
     /// The ports to try in turn: both, then each alone, for one of them may be held.
     pub(super) const fn both_then_each_alone(self) -> [Self; 3] {
         [
@@ -290,15 +285,12 @@ impl PortsHad {
     }
 }
 
-/// Binds an endpoint of the card on 127.0.0.1 alone, on the first of the card's ports that can be bound, the one the last endpoint had before the others, or on any free port when none can: the others of the network dial the card at its own ports alone.
+/// Binds an endpoint of the card on 127.0.0.1 alone, on the first of the card's ports that can be bound, or on any free port when none can: the others of the network dial the card at its own ports alone.
 pub(super) async fn bind_on_loopback(
     card: &PublicKey,
-    ports_had: Option<PortsHad>,
     fresh_builder: impl Fn() -> Builder,
 ) -> Result<Endpoint, EndpointNotBound> {
-    let mut ports = loopback_ports_of(card);
-    ports.sort_by_key(|port| !ports_had.is_some_and(|had| had.has_on_ipv4(*port)));
-    for port in ports {
+    for port in loopback_ports_of(card) {
         if let Ok(endpoint) = bind_on_loopback_socket(fresh_builder(), port.socket()).await {
             return Ok(endpoint);
         }
@@ -434,26 +426,6 @@ pub mod tests {
                     None => assert!(!ports.contains(&port), "{port} is held"),
                 }
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_rebind_keeps_its_ports_5_an_endpoint_on_loopback_is_rebound_on_the_port_of_its_card_it_had_and_on_the_first_when_it_had_none()
-     {
-        for held in 0..=PORTS_OF_A_CARD {
-            let card = card_with_ports_of_its_own(200);
-            let ports = loopback_ports_of(&card.public()).map(|port| port.socket().port());
-            let strangers: Vec<UdpSocket> = ports[..held]
-                .iter()
-                .map(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, *port)).unwrap())
-                .collect();
-            let bound = bound_on_loopback(card).await;
-            drop(strangers);
-
-            let rebound = bound.released().await.bind(&BTreeSet::new()).await.unwrap();
-
-            let kept = ports.get(held).unwrap_or(&ports[0]);
-            assert_eq!(loopback_port_of(&rebound), *kept, "{held} held at first");
         }
     }
 
