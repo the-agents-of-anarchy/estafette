@@ -810,12 +810,12 @@ pub(crate) mod tests {
     use crate::event::test_fixtures::{
         RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
     };
-    use crate::net::direct::tests::dropping_transport;
+    use crate::net::direct::tests::{closed_within_the_documented_latency, dropping_transport};
     use crate::net::placement::{AnnouncedAddress, HeldPort};
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, found_within, unexpectedly_found_within,
+        LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, found_within, unexpectedly_found_within,
     };
 
     impl NodeEndpoint {
@@ -1763,6 +1763,53 @@ pub(crate) mod tests {
                 .collect();
             assert_eq!(changed, taken_by_family[..had.len()]);
         }
+    }
+
+    /// Past the shutdown bound, by which a rebind whose sockets close late must have ended.
+    const LATE_CLOSES_AND_REBIND_WITHIN: Duration = SHUTDOWN_BOUND.saturating_mul(2);
+
+    /// Runs the test on a runtime with a single blocking thread, where sockets close one after another.
+    fn on_a_single_blocking_thread(test: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
+
+    /// The endpoint the rebind binds while the single blocking thread is busy until the rebind first waits, so no socket it lets go closes before.
+    async fn rebound_with_late_closes(
+        rebinding: impl Future<Output = Result<NodeEndpoint, EndpointNotBound>>,
+    ) -> NodeEndpoint {
+        let (thread_freed, busy_until_freed) = std::sync::mpsc::channel::<()>();
+        let _busy = tokio::task::spawn_blocking(move || busy_until_freed.recv());
+        let (rebound, ()) = tokio::join!(
+            biased;
+            answered_within(
+                LATE_CLOSES_AND_REBIND_WITHIN,
+                "end of the rebind once its blocking thread came free",
+                rebinding,
+            ),
+            async { drop(thread_freed) },
+        );
+        rebound.or_fail_the_test().unwrap()
+    }
+
+    #[test]
+    fn a_rebind_keeps_its_ports_6_a_rebind_waits_for_the_old_sockets_to_close_and_binds_their_ports()
+     {
+        on_a_single_blocking_thread(async {
+            let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+            let had = sockets_by_family(&node.endpoint);
+            closed_within_the_documented_latency(node.endpoint.close()).await;
+
+            let rebound =
+                rebound_with_late_closes(Box::pin(async { node.released().await.bind().await }))
+                    .await;
+
+            assert_eq!(sockets_by_family(&rebound.endpoint), had);
+        });
     }
 
     #[tokio::test]
