@@ -15,6 +15,7 @@ mod vendored 'just/vendored.just'
 
 alias check := gate::check
 alias check-light := gate::check-light
+alias check-installer := gate::check-installer
 alias check-heavy := gate::check-heavy
 
 [doc('List every recipe of every module')]
