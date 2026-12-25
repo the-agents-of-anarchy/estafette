@@ -562,6 +562,36 @@ mod network_commands {
     }
 
     #[test]
+    fn host_from_one_line_decision_14_blanks_around_the_invitation_count_for_nothing() {
+        let owner = Owner::with_one_host("handed-blanks");
+        let elsewhere = Machine::fresh("handed-blanks-elsewhere");
+        let between_blanks = format!(" \t{}\r\n", owner.invitation);
+
+        let prepared = prepared_on(
+            &elsewhere,
+            &[
+                (OWNER_KEY_VARIABLE, &owner.key_line),
+                (INVITATION_VARIABLE, &between_blanks),
+            ],
+            HANDED_DOMAIN,
+        );
+        let handed_blanks_alone = prepared_on(
+            &elsewhere,
+            &[
+                (OWNER_KEY_VARIABLE, &owner.key_line),
+                (INVITATION_VARIABLE, " \n"),
+            ],
+            HANDED_DOMAIN,
+        );
+
+        assert!(stdout_of(&prepared).starts_with(SETUP_LINE_PREFIX));
+        require_refused(
+            &handed_blanks_alone,
+            "network home-lab has no configuration file here: put its invitation, as `estafette network show-invitation home-lab` prints it, in ESTAFETTE_INVITATION, or create or join the network",
+        );
+    }
+
+    #[test]
     fn host_from_one_line_decision_14_variables_that_say_what_the_files_say_change_nothing() {
         let owner = Owner::with_one_host("handed-beside-files");
 
@@ -613,9 +643,11 @@ mod network_commands {
         let mut of_another_owner = invited;
         of_another_owner.owner = other.owner;
         let differing_invitation = format!(
-            "ESTAFETTE_INVITATION holds another network, secret or owner than {}: unset the variable, since the file wins; nothing was written",
-            config_file.display()
+            "network home-lab already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name home-lab. To put the invited one in its place, end its sessions and move {} and, where it stands, {} to another directory; keep the owner key, since only with it can that network get another host",
+            config_file.display(),
+            owner.machine.owner_key_file(NETWORK).display()
         );
+        let differing_name = "network home-lab is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable".to_owned();
         let differing_owner_key = format!(
             "ESTAFETTE_OWNER_KEY holds another key than {}: unset the variable, since the file wins; nothing was written",
             owner.machine.owner_key_file(NETWORK).display()
@@ -625,7 +657,7 @@ mod network_commands {
             (
                 INVITATION_VARIABLE,
                 render_invitation(&of_another_name).unwrap(),
-                &differing_invitation,
+                &differing_name,
             ),
             (
                 INVITATION_VARIABLE,
@@ -655,8 +687,8 @@ mod network_commands {
         let elsewhere = Machine::fresh("handed-unusable-elsewhere");
         let no_owner_key = "ESTAFETTE_OWNER_KEY holds no owner key: it takes `estafette-owner-1:` followed by 64 lowercase hexadecimal characters, as `estafette network show-owner-key home-lab` prints it";
         let foreign_owner_key = "ESTAFETTE_OWNER_KEY: this owner key is not the one network home-lab names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written";
-        let no_invitation = "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`";
-        let cut_invitation = "ESTAFETTE_INVITATION holds no invitation: after the prefix come lowercase hexadecimal digits 0-9 and a-f only, in pairs";
+        let no_invitation = "ESTAFETTE_INVITATION holds no invitation: its text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
+        let cut_invitation = "ESTAFETTE_INVITATION holds no invitation: after the prefix come lowercase hexadecimal digits only, in pairs; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
         let digits = owner.key_line.strip_prefix(OWNER_LINE_PREFIX).unwrap();
         let cut_owner_line = owner.key_line.split_at(owner.key_line.len() - 1).0;
         let upper_digits = format!("{OWNER_LINE_PREFIX}{}", digits.to_uppercase());
@@ -720,15 +752,15 @@ mod network_commands {
         let cases = [
             (
                 with_a_relay_that_is_no_url,
-                "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes",
+                "ESTAFETTE_INVITATION: the host relay of entry 1 in hosts must be an https URL of at most 128 bytes; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
             ),
             (
                 with_a_host_of_no_key,
-                "ESTAFETTE_INVITATION: the host's node id is not an Ed25519 public key",
+                "ESTAFETTE_INVITATION: the host's node id is not an Ed25519 public key; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
             ),
             (
                 with_an_owner_of_no_key,
-                "ESTAFETTE_INVITATION: the invitation's owner is not an Ed25519 public key",
+                "ESTAFETTE_INVITATION: the invitation's owner is not an Ed25519 public key; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made",
             ),
         ];
 
@@ -768,7 +800,7 @@ mod network_commands {
 
         require_refused(
             &refused,
-            "ESTAFETTE_INVITATION is the invitation of another network than home-lab",
+            "network home-lab is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable",
         );
     }
 

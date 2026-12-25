@@ -15,6 +15,7 @@ use iroh::SecretKey;
 
 const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 const INVITED: &str = "handed";
+const NEW_HOST_DOMAIN: &str = "relay-three.example";
 const SECRET_SEED: u8 = 5;
 const OWNER_SEED: u8 = 3;
 const FIRST_HOST_SEED: u8 = 7;
@@ -534,7 +535,7 @@ fn beside_another_name_on_the_command_line_is_a_usage_error_decision_5() {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             told_by(&refused),
-            "network garden is not the one that the invitation in ESTAFETTE_INVITATION names: leave the name out, or unset the variable\n"
+            "network garden is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable\n"
         );
         assert_eq!(home.network_file_names(), files_before);
     }
@@ -608,6 +609,47 @@ fn that_cannot_be_read_ends_the_start_naming_the_variable_and_nothing_of_its_con
         assert!(!home.networks_directory().exists(), "{context}");
         assert_ne!(home.trace_texts().len(), 0, "{context}");
         home.assert_nothing_holds_the_secret(&secret, &refused, &context);
+    }
+}
+
+#[test]
+fn is_refused_by_prepare_host_in_the_words_a_session_is_refused_in_decision_7() {
+    let invited = invitation();
+    let of_another_secret = Invitation {
+        secret: NetworkSecret::from_bytes(bytes_of(OWNER_SEED)),
+        ..invited.clone()
+    };
+    let of_another_owner = Invitation {
+        owner: WirePublicKey::from_bytes(bytes_of(SECRET_SEED)),
+        ..invited.clone()
+    };
+    let of_another_name = Invitation {
+        network: "other".to_owned(),
+        ..invited.clone()
+    };
+    let naming_no_host = Invitation {
+        hosts: Vec::new(),
+        ..invited.clone()
+    };
+    let home = Home::empty("same-words");
+    let joined = home.run(&["network", "join", &line_of(&invited)]);
+    assert!(joined.status.success(), "{joined:?}");
+    let mut home = home;
+
+    for text in unusable_texts_of(&invited).into_iter().chain([
+        line_of(&of_another_secret),
+        line_of(&of_another_owner),
+        line_of(&of_another_name),
+        line_with_bytes_changed(&naming_no_host, |_bytes| {}),
+    ]) {
+        home = home.handed(&text);
+
+        let session = home.run(&["mcp", INVITED, NO_DEBUG]);
+        let prepared = home.run(&["network", "prepare-host", INVITED, NEW_HOST_DOMAIN]);
+
+        assert!(!session.status.success(), "{}", told_by(&session));
+        assert_eq!(prepared.status.code(), Some(FAILURE_CODE));
+        assert_eq!(told_by(&prepared), told_by(&session));
     }
 }
 
