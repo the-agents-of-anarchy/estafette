@@ -20,7 +20,7 @@ use super::infra::{
 use super::network::{
     Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, configured_host,
     create_parent_directory, giving_a_network_up, invitation_naming_every_host, io_failure,
-    read_network_config, rewrite_network_config, write_new_owner_only_file,
+    left_behind_of, read_network_config, rewrite_network_config,
 };
 use crate::config::{ConfigError, Host, NetworkConfig, host_relay_url};
 use crate::crypto::{
@@ -509,7 +509,7 @@ fn place_host_files(
     }
     for (file, path) in missing {
         let contents = file.contents(prepared);
-        if let Some(text) = write_unless_another_start_did(network, &path, &contents, filesystem)? {
+        if let Some(text) = write_unless_another_start_did(&path, &contents, filesystem)? {
             prepared.require_own(file, &path, &text)?;
         }
     }
@@ -531,7 +531,6 @@ fn name_host_in_network_file(
     let standing = match standing_text(config_file, filesystem)? {
         Some(text) => Some(text),
         None => write_unless_another_start_did(
-            &prepared.network,
             config_file,
             &text_naming_this_host(&prepared.config_without_this_host)?,
             filesystem,
@@ -552,25 +551,25 @@ fn name_host_in_network_file(
 
 /// Writes a new file readable by its owner alone, in a private directory, returning the text of the one that another start wrote there first, none where this start wrote its own.
 fn write_unless_another_start_did(
-    network: &Handle,
     path: &Path,
     contents: &str,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Option<String>, Failure> {
     create_parent_directory(filesystem, path)?;
-    match write_new_owner_only_file(filesystem, network, path, contents) {
+    match filesystem.create_new_owner_only_file(path, contents) {
         Ok(()) => Ok(None),
-        Err(Failure::NetworkAlreadyExists {
-            left_behind: None, ..
-        }) => filesystem
-            .read_text(path)
-            .map(Some)
-            .map_err(io_failure(path)),
-        Err(Failure::NetworkAlreadyExists {
-            left_behind: Some(left_behind),
-            ..
-        }) => Err(io_failure(path)(io::Error::other(left_behind.sentence()))),
-        Err(failure) => Err(failure),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            match left_behind_of(source) {
+                None => filesystem
+                    .read_text(path)
+                    .map(Some)
+                    .map_err(io_failure(path)),
+                Some(left_behind) => {
+                    Err(io_failure(path)(io::Error::other(left_behind.sentence())))
+                }
+            }
+        }
+        Err(source) => Err(io_failure(path)(source)),
     }
 }
 
