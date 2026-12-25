@@ -303,7 +303,11 @@ fn is_refused_where_its_network_name_is_taken_and_nothing_is_written_decision_2(
             assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
             assert_eq!(
                 told_by(&refused),
-                "network handed already has a configuration file here, of another secret or owner than the invitation in ESTAFETTE_INVITATION: hand over an invitation to a network of another name, or remove the configuration file and the owner key file here if that network is abandoned\n"
+                format!(
+                    "network handed already stands here with another secret or owner than the invitation in ESTAFETTE_INVITATION, so nothing was written. To use it as it is, unset the variable and give the name handed. To put the invited one in its place, end its sessions and move {} and, where it stands, {} to another directory; keep the owner key, since only with it can that network get another host\n",
+                    home.network_file(INVITED).display(),
+                    home.owner_key_file(INVITED).display()
+                )
             );
             assert_eq!(home.network_text(INVITED), text_before);
             assert_eq!(home.network_file_names(), [format!("{INVITED}.toml")]);
@@ -355,7 +359,7 @@ fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so
     assert_eq!(
         session.standard_error(),
         format!(
-            "network handed is served from memory, since its file cannot be written: {}: Permission denied (os error 13)\n",
+            "network handed is held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps the network\n",
             home.network_file(INVITED).display()
         )
     );
@@ -378,7 +382,7 @@ fn serves_from_memory_where_the_config_directory_cannot_be_made_decision_3() {
     assert_eq!(
         session.standard_error(),
         format!(
-            "network handed is served from memory, since its file cannot be written: {}: Permission denied (os error 13)\n",
+            "network handed is held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps the network\n",
             home.networks_directory().display()
         )
     );
@@ -404,7 +408,7 @@ fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_
     assert!(report.contains(FIRST_RELAY), "{report}");
     assert!(report.contains(SECOND_RELAY), "{report}");
     assert!(
-        told_by(&diagnosed).starts_with("network handed is served from memory"),
+        told_by(&diagnosed).starts_with("network handed is held in memory alone"),
         "{diagnosed:?}"
     );
     assert_eq!(home.network_text(INVITED), text_before);
@@ -498,7 +502,7 @@ fn that_names_no_host_is_refused_with_the_reason_and_writes_nothing_decision_4()
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             told_by(&refused),
-            "the invitation in ESTAFETTE_INVITATION names no host: sessions that share no machine meet through a host alone, so add one to the network and hand over the invitation it has then\n"
+            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, give it one with `estafette network prepare-host`, and hand over the invitation it has then\n"
         );
         assert!(!home.networks_directory().exists());
     }
@@ -680,7 +684,7 @@ fn is_judged_by_the_doctor_from_memory_where_the_disk_cannot_be_written_decision
         (
             "pass".to_owned(),
             format!(
-                "{} cannot be written: the network is served from memory",
+                "{} cannot be written: the network is held in memory alone",
                 home.network_file(INVITED).display()
             )
         )

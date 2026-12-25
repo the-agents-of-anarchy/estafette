@@ -15,6 +15,9 @@ use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
 use crate::wire::Invitation;
 
+/// What to do about a text that is no whole invitation.
+const PUT_THE_WHOLE_LINE: &str = "put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
+
 /// The text of the invitation handed to a process in its environment, which nothing prints.
 pub struct HandedInvitation(String);
 
@@ -59,19 +62,19 @@ impl fmt::Display for InvitationUnreadable {
         match self {
             Self::WrongPrefix => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds no invitation: the text must start with `{INVITATION_PREFIX}`"
+                "{INVITATION_VARIABLE} holds no invitation: its text must start with `{INVITATION_PREFIX}`; {PUT_THE_WHOLE_LINE}"
             ),
             Self::NotHexadecimal => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds no invitation: after the prefix come lowercase hexadecimal digits only, in pairs"
+                "{INVITATION_VARIABLE} holds no invitation: after the prefix come lowercase hexadecimal digits only, in pairs; {PUT_THE_WHOLE_LINE}"
             ),
             Self::NotWhole => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds no whole invitation of this version: hand over the line that `estafette network show-invitation` prints, unchanged"
+                "{INVITATION_VARIABLE} holds an invitation that is cut short, damaged or of another version of estafette; {PUT_THE_WHOLE_LINE}"
             ),
             Self::NoHost => write!(
                 formatter,
-                "the invitation in {INVITATION_VARIABLE} names no host: sessions that share no machine meet through a host alone, so add one to the network and hand over the invitation it has then"
+                "the invitation in {INVITATION_VARIABLE} names no host, and sessions that share no machine meet through a host alone: where the network was made, give it one with `estafette network prepare-host`, and hand over the invitation it has then"
             ),
         }
     }
@@ -94,7 +97,7 @@ pub(super) fn network_of_invitation(
     }
     let config_file = directories.network_config_file(&network);
     let invited = invited_configuration(&invitation, &config_file).map_err(unusable)?;
-    let joined = joined_configuration(&network, invited, &config_file, filesystem)?;
+    let joined = joined_configuration(&network, invited, directories, filesystem)?;
     match joined.kept_in_file {
         Ok(()) => Ok(NetworkToServe::configured_here(network)),
         Err(Failure::Io { path, source }) if !is_unsafe_directory(&source) => {
@@ -127,19 +130,20 @@ struct Joined {
 fn joined_configuration(
     network: &Handle,
     invited: NetworkConfig,
-    config_file: &Path,
+    directories: &Directories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Joined, NetworkToServeError> {
-    if let Some(standing) = standing_configuration(config_file, filesystem)? {
-        return with_invited_hosts(network, &standing, &invited, config_file, filesystem);
+    let config_file = directories.network_config_file(network);
+    if let Some(standing) = standing_configuration(&config_file, filesystem)? {
+        return with_invited_hosts(network, &standing, &invited, directories, filesystem);
     }
-    match write_new_network_file(network, &invited, config_file, filesystem) {
+    match write_new_network_file(network, &invited, &config_file, filesystem) {
         Err(Failure::NetworkAlreadyExists {
             left_behind: None, ..
         }) => {
             let standing =
-                super::read_network_config(filesystem, config_file).map_err(Failure::from)?;
-            with_invited_hosts(network, &standing, &invited, config_file, filesystem)
+                super::read_network_config(filesystem, &config_file).map_err(Failure::from)?;
+            with_invited_hosts(network, &standing, &invited, directories, filesystem)
         }
         kept_in_file => Ok(Joined {
             config: invited,
@@ -167,22 +171,25 @@ fn with_invited_hosts(
     network: &Handle,
     standing: &NetworkConfig,
     invited: &NetworkConfig,
-    config_file: &Path,
+    directories: &Directories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Joined, NetworkToServeError> {
+    let config_file = directories.network_config_file(network);
     if (&standing.secret, &standing.owner) != (&invited.secret, &invited.owner) {
         return Err(NetworkToServeError::AnotherNetworkOfInvitedName {
             network: network.clone(),
+            config_file,
+            owner_key_file: directories.owner_key_file(network),
         });
     }
     let config = standing.with_hosts_of(invited);
-    let text = config.validated_text(config_file).map_err(Failure::from)?;
+    let text = config.validated_text(&config_file).map_err(Failure::from)?;
     let kept_in_file = if config == standing.with_hosts_of(standing) {
         Ok(())
     } else {
         filesystem
-            .replace_file(config_file, &text)
-            .map_err(io_failure(config_file))
+            .replace_file(&config_file, &text)
+            .map_err(io_failure(&config_file))
     };
     Ok(Joined {
         config,
@@ -354,7 +361,7 @@ mod tests {
         assert_eq!(
             told,
             [
-                "network handed is served from memory, since its file cannot be written: /scratch/c/estafette/networks/handed.toml: Read-only file system (os error 30)"
+                "network handed is held in memory alone, since its file cannot be written: /scratch/c/estafette/networks/handed.toml: Read-only file system (os error 30); each start reads the invitation again, and a disk that can be written there keeps the network"
             ]
         );
     }
