@@ -168,11 +168,11 @@ pub struct Directories {
 }
 
 impl Directories {
-    /// Resolves the base directories, creates them with mode 0700, and applies the cards directory override of a command that offers one.
+    /// Resolves the base directories, creates them with mode 0700, and applies the cards directory override of a command that offers one; where the environment hands over an invitation, a disk that cannot take the config directory is no failure.
     ///
     /// # Errors
     ///
-    /// Fails when a base cannot be resolved or created, or the owner of the config directory cannot be read.
+    /// Fails when a base cannot be resolved or created, or the owner of the config directory cannot be read, or of the data directory where the config directory was not made.
     pub fn establish(
         environment: impl Fn(&str) -> Option<OsString>,
         filesystem: &impl DirectoryFilesystem,
@@ -182,14 +182,18 @@ impl Directories {
             xdg_base_directory(&environment, CONFIG_HOME_VARIABLE, CONFIG_HOME_UNDER_HOME)?
                 .join(PRODUCT_NAME);
         let data = estafette_trace::data_base_directory(&environment)?;
-        create_base_directory(filesystem, &config)?;
+        let directory_of_the_user =
+            match create_config_base_or_leave_it_out(filesystem, &config, &environment)? {
+                ConfigBase::Stands => &config,
+                ConfigBase::LeftOut => &data,
+            };
         create_base_directory(filesystem, &data)?;
-        let user_id = filesystem.owner_user_id(&config).map_err(|source| {
-            DirectoriesError::OwnerUnreadable {
-                path: config.clone(),
+        let user_id = filesystem
+            .owner_user_id(directory_of_the_user)
+            .map_err(|source| DirectoriesError::OwnerUnreadable {
+                path: directory_of_the_user.clone(),
                 source,
-            }
-        })?;
+            })?;
         let runtime = runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{user_id}"));
         create_base_directory(filesystem, &runtime)?;
         let cards = match cards_directory_override {
@@ -301,6 +305,30 @@ fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
     non_empty_variable(environment, RUNTIME_DIRECTORY_VARIABLE)
         .or_else(|| non_empty_variable(environment, TEMPORARY_DIRECTORY_VARIABLE))
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
+}
+
+/// Whether the config base directory stands once the bases are created.
+enum ConfigBase {
+    Stands,
+    LeftOut,
+}
+
+/// Creates the config base directory, or leaves it out where the disk cannot take it and the environment hands over the invitation that stands in for the network's file.
+fn create_config_base_or_leave_it_out(
+    filesystem: &impl DirectoryFilesystem,
+    config: &Path,
+    environment: &impl Fn(&str) -> Option<OsString>,
+) -> Result<ConfigBase, DirectoriesError> {
+    match create_base_directory(filesystem, config) {
+        Ok(()) => Ok(ConfigBase::Stands),
+        Err(DirectoriesError::CreationFailed { source, .. })
+            if !is_unsafe_directory(&source)
+                && non_empty_variable(environment, INVITATION_VARIABLE).is_some() =>
+        {
+            Ok(ConfigBase::LeftOut)
+        }
+        Err(failure) => Err(failure),
+    }
 }
 
 /// Whether the failure refuses a directory that stands and is not private to the user, where every other failure is the disk's.

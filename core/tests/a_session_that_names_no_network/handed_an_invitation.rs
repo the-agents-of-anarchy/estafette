@@ -328,6 +328,28 @@ fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so
 }
 
 #[test]
+fn serves_from_memory_where_the_config_directory_cannot_be_made_decision_3() {
+    let home = Home::empty("no-config");
+    home.make_card_told_by_its_network(INVITED);
+    fs::remove_dir(home.root.join(".config/estafette")).unwrap();
+    let unwritable = home.root.join(".config");
+    let home = home.with_unwritable(unwritable);
+    let home = home.handed(&line_of(&invitation()));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.listed_cards(), [INVITED]);
+    assert_eq!(
+        session.standard_error(),
+        format!(
+            "network handed is served from memory, since its file cannot be written: {}: Permission denied (os error 13)\n",
+            home.networks_directory().display()
+        )
+    );
+}
+
+#[test]
 fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_decision_3() {
     let home = Home::empty("unwritable-file");
     let joined = home.run(&["network", "join", &line_of(&invitation())]);
@@ -402,6 +424,24 @@ fn of_none_is_kept_out_by_a_disk_that_cannot_be_written_as_before_decision_3() {
         format!(
             "{}: Permission denied (os error 13)\n",
             home.owner_key_file(LOCAL).display()
+        )
+    );
+}
+
+#[test]
+fn of_none_is_kept_out_where_the_config_directory_cannot_be_made_as_before_decision_3() {
+    let home = Home::empty("no-config-unhanded");
+    let config = home.root.join(".config");
+    let home = home.with_unwritable(config.clone());
+
+    let refused = home.run(&["mcp", NO_DEBUG]);
+
+    assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+    assert_eq!(
+        told_by(&refused),
+        format!(
+            "cannot create {}: Permission denied (os error 13)\n",
+            config.join("estafette").display()
         )
     );
 }
