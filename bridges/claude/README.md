@@ -20,7 +20,7 @@ The harness's own rewrite of `</cross-session-message>` to `<\/cross-session-mes
 
 At most 10 notices per sender in 60 seconds, and no repeat of the previous body from a sender within 30 seconds; the frames that limit drops are counted. A frame whose notice cannot be written into the session, because the connection to the messaging socket or a write on it fails, is counted as dropped for that reason and is not injected again, not even after the bridge reconnects to the inbox socket.
 
-The bridge exits when the session ends. A second start for the same session, as a `/resume` causes, exits 0 at once and names the bridge already running.
+The bridge exits when the session ends; while it cannot read the process table, it exits once the session's messaging socket is gone. A second start for the same session, as a `/resume` causes, exits 0 after 2 or 4 seconds and names the bridge already running. Of bridges that start together, the one with the lowest process id stays.
 
 ## Debug trace
 

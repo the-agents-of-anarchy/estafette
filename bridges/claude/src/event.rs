@@ -105,7 +105,7 @@ pub enum BridgeEvent {
     Alive,
     /// The command line was neither `run` nor `doctor` in a form either takes.
     UsageRefused,
-    /// Another bridge already serves the harness process, so this one ends at once.
+    /// Another bridge of the harness process still stood after one or two polls, so this one ends and leaves it the session.
     AlreadyServed { bridge_pid: Pid, harness_pid: Pid },
     /// The command ended in failure, stated for whoever ran it.
     CommandFailed(CommandError),
