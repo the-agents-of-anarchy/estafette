@@ -295,7 +295,7 @@ pub(super) fn key_file_refusal(
         ) => format!("`{}` and `{}`", card_file.display(), key_file.display()),
     };
     format!(
-        "{problem}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `estafette create-card {} {} {}{}`",
+        "{problem}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `estafette create-card {} {} {}{}`, which the others then see as a new member",
         network.as_str(),
         card.as_str(),
         handle.as_str(),

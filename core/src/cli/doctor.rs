@@ -1143,19 +1143,19 @@ mod tests {
                     .unwrap();
                 },
                 format!(
-                    "the card's key file holds the key of another card: restore it from your backup, or move `{card_file}` and `{key_path}` to another place and make the card anew with `estafette create-card lab ned ned`"
+                    "the card's key file holds the key of another card: restore it from your backup, or move `{card_file}` and `{key_path}` to another place and make the card anew with `estafette create-card lab ned ned`, which the others then see as a new member"
                 ),
             ),
             (
                 |file| fs::write(file, "no key").unwrap(),
                 format!(
-                    "the card's key file holds no key, which is 64 hexadecimal characters: restore it from your backup, or move `{card_file}` and `{key_path}` to another place and make the card anew with `estafette create-card lab ned ned`"
+                    "the card's key file holds no key, which is 64 hexadecimal characters: restore it from your backup, or move `{card_file}` and `{key_path}` to another place and make the card anew with `estafette create-card lab ned ned`, which the others then see as a new member"
                 ),
             ),
             (
                 |file| fs::remove_file(file).unwrap(),
                 format!(
-                    "the card's key file is missing: restore it from your backup, or move `{card_file}` to another place and make the card anew with `estafette create-card lab ned ned`"
+                    "the card's key file is missing: restore it from your backup, or move `{card_file}` to another place and make the card anew with `estafette create-card lab ned ned`, which the others then see as a new member"
                 ),
             ),
         ];
