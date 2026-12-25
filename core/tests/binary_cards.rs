@@ -223,7 +223,9 @@ fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refus
                 "Create a card",
                 "Reads: ",
                 "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <card>.yaml with mode 0644 and the key file <card>.key, readable by you alone",
+                "a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced",
                 "Refuses: a network, a card or a handle",
+                "a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than 0600 or holds a key among other bytes, leaving it as it is.",
             ],
         ),
         (
