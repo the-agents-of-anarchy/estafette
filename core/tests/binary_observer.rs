@@ -776,11 +776,14 @@ fn binary_help_describes_each_observer_command_and_leaves_the_program_descriptio
             .lines()
             .any(|line| line.trim_start().starts_with(name) && line.contains(words))
     };
-    assert!(described("show-peers", "Join the network without a card"));
+    assert!(described(
+        "show-peers",
+        "List who is in the network: a line each with handle, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network with no file here"
+    ));
     assert!(described("tail", "print each gossip payload"));
     assert!(described(
         "test-send",
-        "Send one message as the reserved operator card"
+        "Send one test message to a member, from the name `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network with no file here, and a card `operator` that another process holds"
     ));
     assert!(!help_text.contains("The operator commands"));
     assert!(
