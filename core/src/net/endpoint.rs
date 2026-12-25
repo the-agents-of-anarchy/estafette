@@ -342,7 +342,7 @@ async fn queued_socket_closes_started() {
 }
 
 impl Binding {
-    /// Binds an endpoint where the placement says, on every address keeping the ports the last one had.
+    /// Binds an endpoint where the placement says, keeping the ports the last one had.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
@@ -350,7 +350,10 @@ impl Binding {
         let bound = match &self.placement {
             EndpointPlacement::OnEveryAddress(chosen) => self.bind_on_every_address(chosen).await,
             EndpointPlacement::OnLoopbackAlone => {
-                bind_on_loopback(&self.secret_key.public(), || self.unplaced_builder()).await
+                bind_on_loopback(&self.secret_key.public(), self.ports_had, || {
+                    self.unplaced_builder()
+                })
+                .await
             }
         }?;
         Ok(NodeEndpoint {
