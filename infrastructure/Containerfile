@@ -1,0 +1,29 @@
+# The container image of an estafette host. The build context holds the
+# estafette of each architecture's infrastructure archive at
+# <amd64|arm64>/estafette; nothing is compiled here.
+#
+# Run it with ESTAFETTE_HOST_SETUP set to the line `estafette network
+# prepare-host` printed, a volume at /data, and TCP 8080 behind a proxy that
+# holds the domain's certificate.
+
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS debian
+
+# glibc 2.41 of the same Debian, with the sh and wget a health check needs.
+FROM busybox:1.38-glibc@sha256:e4d2621adcb9d3faccbe09f959971a16c1b34e1fdeafa8b62d37f8b139abf67b
+LABEL org.opencontainers.image.source=https://github.com/the-agents-of-anarchy/estafette
+
+# The one library estafette links that busybox lacks.
+COPY --from=debian /usr/lib/*-linux-gnu/libgcc_s.so.1 /lib/
+ARG TARGETARCH
+COPY ${TARGETARCH}/estafette /usr/local/bin/
+
+USER 65532:65532
+# Made as that user's, and a new volume mounted there takes its owner.
+WORKDIR /data
+ENV HOME=/data XDG_RUNTIME_DIR=/data
+VOLUME /data
+
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=2s --start-period=30s \
+    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+CMD ["estafette", "run-prepared-host", "0.0.0.0", "--behind-proxy", "8080"]
