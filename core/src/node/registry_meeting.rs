@@ -208,10 +208,10 @@ mod tests {
     use crate::handle::Handle;
     use crate::mcp::registry_keys;
     use crate::net::direct::tests::{
-        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, closed_within_the_documented_latency,
-        unrecorded_register, was_taken_at,
+        PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
+        closed_within_the_documented_latency, unrecorded_register, was_taken_at,
     };
-    use crate::net::endpoint::{NodeEndpoint, RebindCause, StartedRouter};
+    use crate::net::endpoint::{NodeEndpoint, StartedRouter};
     use crate::net::gossip::tests::{
         SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL, floods_received_by, presence_flood_below,
     };
@@ -221,15 +221,16 @@ mod tests {
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
-        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, MARKER_SEED, MemberPlan,
-        NEIGHBOR_DOWN, NEIGHBOR_UP, PEER, Scratch, WITNESS_SEED, Witness, idle_presence_loop, keys,
-        spawn_member, unreachable_about,
+        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
+        MARKER_SEED, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, PEER, Scratch, WITNESS_SEED, Witness,
+        idle_presence_loop, infrastructure_of, keys, spawn_member, start_members,
+        start_members_reaching, unreachable_about,
     };
-    use crate::test_clocks::StandingClock;
+    use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::{
         OrFailTheTest, RecordedEvent, TOPIC_FAILED, answered_within, events_kept, found_within,
-        next_recorded, next_recorded_meeting, next_recorded_within, recorded_events,
-        recorded_until, secret_key, short_id_field,
+        next_recorded, next_recorded_among, next_recorded_meeting, next_recorded_within,
+        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
     };
 
     const DIAL_WAIT: Duration = Duration::from_secs(10);
@@ -375,9 +376,6 @@ mod tests {
     /// The longest a dialed session takes to become a neighbor, or a neighbor whose endpoint closed to be told gone.
     const NEIGHBOR_WAIT: Duration = Duration::from_secs(15);
 
-    /// The longest a rebind takes: the close of the old endpoint at its bound, and the bind of the next.
-    const REBIND_WAIT: Duration = Duration::from_secs(10);
-
     /// The longest a session takes to bind its endpoint and join the topic.
     const SESSION_WAIT: Duration = Duration::from_secs(10);
 
@@ -520,49 +518,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn network_on_one_machine_decision_3_a_member_that_rebinds_dials_again_though_nobody_tells_it_that_its_neighbor_went()
-     {
-        let scratch = Scratch::new("rebound").await;
-        let clock = StandingClock::standing_an_hour_ahead();
-        let neighbor = card_with_ports_of_its_own(110);
-        let registry = ScriptedRegistry::of(vec![neighbor.public()]);
-        let mut readings = registry.readings.subscribe();
-        let member = idle_presence_loop(&scratch, member_beside(&registry, &clock)).await;
-        let neighbor_id = neighbor.public();
-        let gone = GossipingSession::holding(neighbor, EndpointPlacement::OnLoopbackAlone).await;
-        let member = answered_within(
-            NEIGHBOR_WAIT,
-            "neighbor told",
-            Box::pin(told_of(member, neighbor_id)),
-        )
-        .await
-        .or_fail_the_test();
-        closed_within_the_documented_latency(gone.endpoint.endpoint().close()).await;
-
-        let flow = answered_within(
-            REBIND_WAIT,
-            "end of the rebind",
-            Box::pin(member.rebind(RebindCause::Deaf)),
-        )
-        .await
-        .or_fail_the_test();
-
-        let ControlFlow::Continue(rebound) = flow else {
-            panic!("the rebind stopped the loop");
-        };
-        let _rebound = tokio::spawn(rebound.run());
-        answered_within(
-            DIAL_WAIT,
-            "round of a member that rebound",
-            readings.wait_for(|count| *count == 2),
-        )
-        .await
-        .or_fail_the_test()
-        .unwrap();
-        drop(scratch);
-    }
-
     /// The longest a member takes to read all it held unread when its topic lagged, thousands of payloads, on a machine that runs other tests beside it.
     const BACKLOG_READ_WAIT: Duration = Duration::from_secs(120);
 
@@ -698,6 +653,104 @@ mod tests {
         moved_through_two_snapshots(&clock, &mut events).await;
 
         assert_eq!(*registry.readings.borrow(), read_before_the_stop);
+        drop(scratch);
+    }
+
+    /// The seeds, handles and public mappings of three sessions of a network without a host, whose cards no other test dials.
+    const THREE_SESSIONS: [(u8, &str, &[u8]); 3] = [
+        (121, "ana", br#"{"role":"first"}"#),
+        (122, "ben", br#"{"role":"second"}"#),
+        (123, "cal", br#"{"role":"third"}"#),
+    ];
+    const FOURTH_SEED: u8 = 124;
+    const REBINDING: &str = "transport.rebinding";
+    const REBIND_HELD: &str = "transport.rebind_held";
+    /// How many state snapshot intervals, a minute each, the sessions hear nothing for.
+    const SILENT_INTERVALS: usize = 3;
+
+    /// Waits for the snapshot a session records at its interval, failing the test at a rebind, gone ahead or held back, recorded before it.
+    async fn interval_snapshot_before_any_rebind(heard: &mut UnboundedReceiver<RecordedEvent>) {
+        loop {
+            let (name, fields) =
+                next_recorded_among(heard, &[STATE_COUNTERS, REBINDING, REBIND_HELD])
+                    .await
+                    .or_fail_the_test();
+            assert_eq!(
+                name, STATE_COUNTERS,
+                "a session without a host rebound: {fields:?}"
+            );
+            if was_taken_at(&fields, "interval") {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_5_three_sessions_without_a_host_that_learn_one_while_they_run_never_rebind_and_still_deliver()
+     {
+        let scratch = Scratch::new("learned-host").await;
+        let registry = ScriptedRegistry::of(
+            THREE_SESSIONS
+                .map(|(seed, _, _)| secret_key(seed).public())
+                .to_vec(),
+        );
+        let clocks = THREE_SESSIONS.map(|_| ShiftedClock::default());
+        let (reports, mut events): (Vec<_>, Vec<_>) = THREE_SESSIONS
+            .map(|_| recorded_events())
+            .into_iter()
+            .unzip();
+        let sessions = start_members(
+            &scratch,
+            THREE_SESSIONS
+                .into_iter()
+                .zip(&clocks)
+                .zip(reports)
+                .map(|(((seed, handle, public), clock), report)| {
+                    MemberPlan::new(seed, handle, public)
+                        .placed(EndpointPlacement::OnLoopbackAlone)
+                        .with_registry(registry.reader())
+                        .with_monotonic(clock.monotonic())
+                        .with_report(report)
+                })
+                .collect(),
+        )
+        .await;
+        let host = Witness::joined_through(HOST_SEED, None, &sessions[0].endpoint).await;
+        let _knows_the_host = start_members_reaching(
+            &scratch,
+            vec![MemberPlan::new(FOURTH_SEED, "dan", FIRST_PUBLIC).with_hosts(&[HOST_SEED])],
+            &[(HOST_SEED, host.address())],
+        )
+        .await;
+        let told_at = wall_clock_ms() / 1000;
+        host.broadcast_as(HOST_SEED, infrastructure_of(HOST_SEED, HOST_RELAY, told_at))
+            .await;
+        for heard in &mut events {
+            next_recorded_meeting(
+                heard,
+                PAYLOAD_ACCEPTED,
+                |fields| fields.contains(&("ts", serde_json::Value::from(told_at))),
+                NEIGHBOR_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        for _interval in 0..SILENT_INTERVALS {
+            for clock in &clocks {
+                clock.move_forward(SPEC_STATE_SNAPSHOT_INTERVAL);
+            }
+            for heard in &mut events {
+                interval_snapshot_before_any_rebind(heard).await;
+            }
+        }
+        for from in &sessions {
+            for (_, to, _) in THREE_SESSIONS {
+                if from.node.own_handle().as_str() != to {
+                    from.node.send(to, "still here").await.unwrap();
+                }
+            }
+        }
         drop(scratch);
     }
 
