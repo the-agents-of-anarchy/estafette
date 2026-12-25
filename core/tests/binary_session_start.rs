@@ -946,7 +946,7 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused["error"]["message"],
             json!(format!(
-                "This session did not join the network {LOCAL}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 5 seconds; else end that process or start the server with another `--udp-port`."
+                "This session did not join the network {LOCAL}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 5 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             ))
         );
     }
@@ -1042,7 +1042,7 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused,
             format!(
-                "the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator operator`",
+                "the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator operator`, which the others then see as a new member",
                 cards.join("operator.yaml").display()
             )
         );
