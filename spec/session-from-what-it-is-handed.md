@@ -16,16 +16,20 @@ Unit `a-session-joins-by-the-invitation-it-is-handed`, on the unit `a-session-st
 4. An invitation that names no host is refused at the start with a message that says why: sessions that share no machine meet through a host alone.
 5. A name given on the command line beside the variable must be the invitation's; another is a usage error.
 6. The invitation holds the network's secret. It stands in no trace, no output, no error and no debug text, whole or in part, the command line's own errors included. The guide says who can read it: whoever sees the container's settings, and the agent itself.
-7. `estafette doctor` and `show-peers` read the same variable by the same rules, so that a container can be judged from inside before a session starts in it.
+7. `estafette doctor` and `show-peers` read the same variable by the same rules, so that a container can be judged from inside before a session starts in it. Without the variable and without a name they take the network that stands here, by the cases of decision 8 of `spec/network-on-one-machine.md`, and make none: where none stands they end and say how one is made. Blanks and a newline at the ends of the variable count for nothing, since a platform's secret often ends in one.
 
 ## Out through a web proxy
 
 Unit `a-session-gets-out-through-a-web-proxy`.
 
-8. Every endpoint of the program reaches its relays through the proxy the environment names, as `curl` does: `HTTPS_PROXY`, then `https_proxy`, `ALL_PROXY`, `all_proxy`. A relay whose host `NO_PROXY` or `no_proxy` names is reached without it; where a member's relays differ in that, the proxy is used. A value that is no `http://` address of a proxy is a usage error that names the variable and never its content, since it may hold a password. Closest alternative: the proxy only after a direct try has failed, which costs seconds at every start and hides which way was taken.
+8. Every endpoint of the program reaches its relays through the proxy the environment names, as `curl` does: `HTTPS_PROXY`, then `https_proxy`, `ALL_PROXY`, `all_proxy`. A relay whose host `NO_PROXY` or `no_proxy` names is reached without it; where a member's relays differ in that, the proxy is used. A value without a scheme means `http://`, as for `curl`. A value of another scheme, such as `socks5://`, is meant for other programs: it is passed over and the next variable is judged, and standard error says once which variable was passed over; no command ends for it, since a session that started before must start still. An `http://` address that cannot be read is a usage error. Each of these texts names the variable and never its content, since it may hold a password. Closest alternative: the proxy only after a direct try has failed, which costs seconds at every start and hides which way was taken.
 9. The relay client trusts the certificate authorities of the system's store beside those compiled in, and the file that `SSL_CERT_FILE` names, since a sandbox's proxy may open TLS with an authority of its own. What members say to each other stays sealed end to end, and the gate still proves the network's secret, so such a proxy sees who talks and when, and no word of it. The guide says so.
 10. The check `relays` of the doctor goes the way a member goes: through the proxy where one is named, and as far as the relay's own answer over TLS, so that it no longer passes where a member is refused. It says which way it took, without a password.
 11. A direct path stays open as before wherever UDP passes; behind a proxy alone every message goes through a host.
+
+Unit `the-relay-library-asks-the-way-the-program-chose`.
+
+16. Every connection to a relay goes the way decision 8 chose, those that the relay library opens by itself among them. iroh 1.3.0 asks a relay for its latency through a client that reads the proxy variables by its own rules wherever the program names no proxy; beside a variable that is passed over, or a relay that only the second exempt list names, a member then finds no home relay and tells the others no relay address. Where the program chose no proxy and such a variable stands, it therefore starts itself again in place, once, before it writes or opens anything: the same process id, the same pipes, the same arguments, the proxy variables taken away. The line on standard error of decision 8 is still said once, and the doctor still names what was passed over. Closest alternative: a patched copy of iroh, one more library to keep.
 
 ## A killed session leaves no trap
 
