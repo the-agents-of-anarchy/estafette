@@ -14,12 +14,15 @@ use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of};
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
-use crate::cli::network::{NetworkToServe, ServingCommand, network_to_serve_help};
+use crate::cli::network::{
+    NetworkAsked, NetworkFilesystem, NetworkToServe, NetworkToServeError, ServingCommand,
+    SettledNetwork, configured_networks, names_of, network_to_serve, network_to_serve_help,
+};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
 use crate::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
-use crate::event::ExitStatus;
+use crate::event::{Event, ExitStatus};
 use crate::handle::{Handle, HandleError};
 use crate::net::relay_check::{RelayAnswer, RelayCheck};
 use crate::net::way_to_relays::WayToRelays;
@@ -156,13 +159,13 @@ impl<'stream, Stream: Write> Report<'stream, Stream> {
     }
 }
 
-/// Runs the five checks of spec 3.13 on the network served, printing one line per check and returning the exit status.
+/// Runs the five checks of spec 3.13 on the network to check, printing one line per check and returning the exit status, the first check alone where no network is here yet.
 ///
 /// # Errors
 ///
 /// Returns [`DoctorError`] when the result stream refuses; a failed check is a line and an exit status, not an error.
 pub async fn run(
-    served: &NetworkToServe,
+    to_check: &SettledNetwork,
     directories: &Directories,
     filesystem: &(impl DoctorFilesystem + Sync),
     effects: ObserverEffects,
@@ -170,12 +173,19 @@ pub async fn run(
     check_relay: RelayCheck,
     stdout: &mut impl Write,
 ) -> Result<ExitStatus, DoctorError> {
+    let mut report = Report::new(stdout);
+    let served = match to_check {
+        SettledNetwork::Existing(served) => served,
+        SettledNetwork::New(first) => {
+            report.record(Check::ConfigurationFile, &no_network_yet(first))?;
+            return Ok(report.exit_status());
+        }
+    };
     let network = served.network();
     let config_path = directories.network_config_file(network);
-    let mut report = Report::new(stdout);
     report.record(
         Check::ConfigurationFile,
-        &configuration_file_verdict(filesystem, &config_path, served),
+        &configuration_file_verdict(directories, filesystem, &config_path, served),
     )?;
     let registry = read_registry(filesystem, directories, network);
     report.record(Check::Cards, &cards_verdict(&registry))?;
@@ -209,8 +219,49 @@ async fn finish_with_visible_peer_check(
     Ok(report.exit_status())
 }
 
-/// Passes only a configuration file whose permissions are the owner-only mode, or none where the network is served from memory.
+/// The network to check: the one a command is to serve by what it was told, or, where no network is here yet, the one the first session makes, which the command may name.
+///
+/// # Errors
+///
+/// Returns [`NetworkToServeError`] naming what the operator must change.
+pub fn network_to_check(
+    asked: NetworkAsked,
+    directories: &Directories,
+    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
+    record: &dyn Fn(Event),
+) -> Result<SettledNetwork, NetworkToServeError> {
+    if let NetworkAsked {
+        command,
+        named: Some(named),
+        handed: None,
+    } = &asked
+    {
+        let unnamed = NetworkAsked {
+            command: *command,
+            named: None,
+            handed: None,
+        };
+        if let Ok(SettledNetwork::New(first)) =
+            network_to_serve(unnamed, directories, filesystem, record)
+            && first == *named
+        {
+            return Ok(SettledNetwork::New(first));
+        }
+    }
+    network_to_serve(asked, directories, filesystem, record)
+}
+
+/// Passes a machine that no session has joined from yet, naming the network the first one makes.
+fn no_network_yet(first: &Handle) -> Verdict {
+    Verdict::Passed(format!(
+        "no network is here yet: the first session that joins makes `{}`",
+        first.as_str()
+    ))
+}
+
+/// Passes only a configuration file whose permissions are the owner-only mode, or none where the network is served from memory, naming the networks here beside one that is missing.
 fn configuration_file_verdict(
+    directories: &Directories,
     filesystem: &impl DoctorFilesystem,
     path: &Path,
     served: &NetworkToServe,
@@ -228,7 +279,21 @@ fn configuration_file_verdict(
             "{} cannot be written: the network is held in memory alone",
             path.display()
         )),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Verdict::Failed(format!(
+            "{}: {source}{}",
+            path.display(),
+            networks_here(directories, filesystem)
+        )),
         Err(source) => Verdict::Failed(format!("{}: {source}", path.display())),
+    }
+}
+
+/// The end of a line on a missing network: the networks that are here, nothing where none is, or why they cannot be listed.
+fn networks_here(directories: &Directories, filesystem: &impl CardRegistryReader) -> String {
+    match configured_networks(directories, filesystem) {
+        Ok(networks) if networks.is_empty() => String::new(),
+        Ok(networks) => format!("{ITEM_SEPARATOR}networks here: {}", names_of(&networks)),
+        Err(failure) => format!("{ITEM_SEPARATOR}{failure}"),
     }
 }
 
@@ -811,7 +876,9 @@ mod tests {
         ) -> (ExitStatus, Vec<String>) {
             let mut output = Vec::new();
             let status = run(
-                &NetworkToServe::configured_here(NETWORK_NAME.parse().unwrap()),
+                &SettledNetwork::Existing(NetworkToServe::configured_here(
+                    NETWORK_NAME.parse().unwrap(),
+                )),
                 &self.directories,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
                 effects,

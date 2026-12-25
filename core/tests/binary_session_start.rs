@@ -463,6 +463,149 @@ mod a_session_that_names_no_network {
         );
         assert_eq!(home.network_file_names(), files_before);
     }
+    /// The exit code of a doctor that found a failed check.
+    const FAILED_CHECK_CODE: i32 = 3;
+
+    impl Home {
+        /// What the doctor printed when run with the arguments, with its exit code.
+        fn diagnosed(&self, arguments: &[&str]) -> (Option<i32>, String) {
+            let diagnosed = self.run(&[&["doctor", NO_DEBUG], arguments].concat());
+            assert_eq!(
+                String::from_utf8(diagnosed.stderr).unwrap(),
+                "",
+                "{arguments:?}"
+            );
+            (
+                diagnosed.status.code(),
+                String::from_utf8(diagnosed.stdout).unwrap(),
+            )
+        }
+
+        /// How the doctor's first line begins when it checked the network's file and passed it.
+        fn passed_configuration_of(&self, network: &str) -> String {
+            format!(
+                "config\tpass\t{}/{network}.toml has permissions 0600\n",
+                self.networks_directory().display()
+            )
+        }
+    }
+
+    #[test]
+    fn the_doctor_passes_and_says_that_no_network_is_here_yet_before_the_first_session_decision_16()
+    {
+        let home = Home::empty("doctor-first");
+
+        for arguments in [&[LOCAL][..], &[]] {
+            assert_eq!(
+                home.diagnosed(arguments),
+                (
+                    Some(0),
+                    String::from(
+                        "config\tpass\tno network is here yet: the first session that joins makes `local`\n"
+                    )
+                ),
+                "{arguments:?}"
+            );
+        }
+        assert!(!home.networks_directory().exists());
+    }
+
+    #[test]
+    fn the_doctor_fails_a_name_that_does_not_stand_and_names_the_networks_that_do_decision_16() {
+        let home = Home::empty("doctor-missing");
+        let missing = |network: &str| {
+            format!(
+                "config\tfail\t{}/{network}.toml: No such file or directory (os error 2)",
+                home.networks_directory().display()
+            )
+        };
+
+        let (code_of_none, of_none) = home.diagnosed(&["garden"]);
+        for network in ["work", "society"] {
+            home.create_network_told_by_its_card(network);
+        }
+        let (code_beside_two, beside_two) = home.diagnosed(&[LOCAL]);
+
+        assert_eq!(
+            (code_of_none, of_none.lines().next()),
+            (Some(FAILED_CHECK_CODE), Some(missing("garden").as_str()))
+        );
+        assert_eq!(
+            (code_beside_two, beside_two.lines().next()),
+            (
+                Some(FAILED_CHECK_CODE),
+                Some(format!("{}; networks here: society, work", missing(LOCAL)).as_str())
+            )
+        );
+    }
+
+    #[test]
+    fn the_doctor_fails_where_it_cannot_tell_whether_a_network_is_here_decision_16() {
+        let home = Home::empty("doctor-unlistable");
+        home.create_network_told_by_its_card("garden");
+        let networks = home.networks_directory();
+        fs::set_permissions(&networks, fs::Permissions::from_mode(UNLISTABLE_MODE)).unwrap();
+
+        let named = home.run(&["doctor", LOCAL, NO_DEBUG]);
+        let unnamed = home.run(&["doctor", NO_DEBUG]);
+
+        fs::set_permissions(
+            &networks,
+            fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE),
+        )
+        .unwrap();
+        let unlistable = format!("{}: Permission denied (os error 13)", networks.display());
+        assert_eq!(named.status.code(), Some(FAILED_CHECK_CODE), "{named:?}");
+        assert_eq!(
+            String::from_utf8(named.stdout).unwrap().lines().next(),
+            Some(
+                format!(
+                    "config\tfail\t{}/{LOCAL}.toml: No such file or directory (os error 2); {unlistable}",
+                    networks.display()
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(unnamed.status.code(), Some(FAILURE_CODE), "{unnamed:?}");
+        assert_eq!(
+            String::from_utf8(unnamed.stderr).unwrap(),
+            format!("{unlistable}\n")
+        );
+    }
+
+    #[test]
+    fn the_doctor_without_a_name_checks_the_network_a_session_without_one_serves_decision_16() {
+        let home = Home::empty("doctor-unnamed");
+
+        home.create_network_told_by_its_card("garden");
+        let (_, beside_none) = home.diagnosed(&[]);
+        home.create_network_told_by_its_card("work");
+        let of_several = home.run(&["doctor", NO_DEBUG]);
+        home.create_network_told_by_its_card(LOCAL);
+        let (_, beside_local) = home.diagnosed(&[]);
+
+        assert!(
+            beside_none.starts_with(&home.passed_configuration_of("garden")),
+            "{beside_none}"
+        );
+        assert_eq!(
+            (
+                of_several.status.code(),
+                String::from_utf8(of_several.stderr).unwrap().as_str(),
+                of_several.stdout.as_slice()
+            ),
+            (
+                Some(USAGE_ERROR_CODE),
+                "this machine has several networks and none is named local: garden, work; name the one to serve: estafette doctor garden\n",
+                &[][..]
+            )
+        );
+        assert!(
+            beside_local.starts_with(&home.passed_configuration_of(LOCAL)),
+            "{beside_local}"
+        );
+    }
+
     #[test]
     fn on_a_machine_whose_networks_cannot_be_listed_fails_naming_their_directory_and_makes_none_decision_8()
      {
