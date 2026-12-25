@@ -6,32 +6,33 @@ Three changes on the side of a member, from the wishlist of the first agents tha
 
 Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no tool, input, result field or error code is added, removed or renamed.
 
-1. The MCP server's answer to `initialize` carries `instructions`, this text, with `{network}` the network the server serves:
+1. The MCP server's answer to `initialize` carries `instructions`, this text:
 
-   > estafette carries text messages between agents, on this machine and on others. To take part you need a card, your identity here. `list_cards` shows the cards of this machine. If there is none for you, run `estafette create-card {network} <card> <handle>` in a shell. Then call `init` with the card's name, once.
+   > estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.
    >
-   > Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` lists that member.
+   > Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`.
    >
-   > `inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops, and a reconnect starts a new one. Where a bridge is installed, messages also reach you as they arrive; `attached: true` in the result of a send says that the receiver has a client listening. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails.
+   > `inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails.
 
 2. These messages of the error table change; the codes and their occasions stand:
 
    | Code | Message |
    |---|---|
-   | `card_not_found` | No card with that name on this machine. `list_cards` shows the cards there are; to make one, run `estafette create-card {network} <card> <handle>`. |
-   | `card_held` | Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it. |
-   | `unknown_handle` | No present member has that handle, so nothing was sent. `peers` lists who is here now. |
+   | `card_not_found` | No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`. |
+   | `card_held` | Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card. |
+   | `unknown_handle` | No present member has that handle, so nothing was sent. `peers` shows who is `online` now. |
    | `unreachable` | Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back. |
    | `timeout` | The member did not acknowledge in time. It may or may not have the message. |
    | `refused` | The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly. |
 
    Where a message carries a detail today, such as the reason of a refusal, the detail stays.
 
-   `init` answers `unreachable` too, when it cannot open this machine's endpoint or join, and there the message speaks of no member: `Could not open this machine's connection to the network {network}. Run estafette doctor {network} in a shell to see why.`, with backticks around the command.
+   `init` answers `unreachable` too, when it cannot open this session's endpoint or join, and there the message speaks of no member: `This session could not join the network {network}. estafette doctor {network} in a shell tells why (the installer puts it at ~/.local/bin/estafette).`, with `{network}` the network the server serves and backticks around the command and the path.
 
 3. These tool descriptions change:
 
-   - `list_cards`: List the identity cards on this machine and whether each is in use. If the list is empty, create one with `estafette create-card`.
+   - `list_cards`: List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.
+   - `init`: Claim one card for this session. Returns the handle you must use. Call it once for each start of this server.
    - `send`: Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.
    - `inbox`: Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones.
 
@@ -41,7 +42,7 @@ The holder of a held card is not named: spec 3.16 bars a file of process ids, an
 
 Unit `peers-show-whether-a-path-is-direct-or-relayed`.
 
-4. Each entry of the `peers` tool's result gains one field, `path`: `"direct"` or `"relay"`, by the selected path of the connection the next send to that peer would use, and `null` when this process holds no open connection to it or no path of it is selected. The field is always present. It is read when the tool is called and stored nowhere. The tool's description says so: `List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens.`
+4. Each entry of the `peers` tool's result gains one field, `path`: `"direct"` or `"relay"`, by the selected path of the connection the next send to that peer would use, and `null` when this process holds no open connection to it or no path of it is selected. The field is always present. It is read when the tool is called and stored nowhere. The tool's description says so: `List the members this session knows, with their handles and descriptions. Only one with status online is known to be present; one that is unreachable could not be reached last time, and one that is gone has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, estafette doctor {network} in a shell tells why.`, with `{network}` the network the server serves and backticks around the three statuses and the command.
 5. `show-peers` and `doctor` gain nothing: each joins as an observer of its own, and its paths are not those of any member. Why a path is relayed is not told: iroh reads both causes behind an unstable feature. Closest alternative: that feature turned on.
 
 ## A fixed port and announced addresses
