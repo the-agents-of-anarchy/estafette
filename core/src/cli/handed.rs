@@ -12,6 +12,7 @@ use super::network::{
 };
 use crate::config::NetworkConfig;
 use crate::dirs::Directories;
+use crate::event::ExitStatus;
 use crate::handle::Handle;
 use crate::keys::{parse_secret_key, render_key_bytes};
 
@@ -75,6 +76,19 @@ impl fmt::Display for HandedRefused {
                 "{OWNER_KEY_VARIABLE} holds another key than {}: unset the variable, since the file wins; nothing was written",
                 path.display()
             ),
+        }
+    }
+}
+
+impl HandedRefused {
+    /// How a process ends that this stops: as a usage error when a value handed over is not what its variable takes.
+    pub(super) const fn exit_status(&self) -> ExitStatus {
+        match self {
+            Self::NotAnOwnerLine { .. } => ExitStatus::UsageError,
+            Self::Invitation(refusal) => refusal.exit_status(),
+            Self::NoOwnerKey { .. } | Self::NoNetwork { .. } | Self::OwnerKeyDiffers { .. } => {
+                ExitStatus::Failure
+            }
         }
     }
 }

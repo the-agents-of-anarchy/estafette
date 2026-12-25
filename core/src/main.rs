@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
+use estafette::argument_shown::{ARGUMENT_NOT_SHOWN, may_hold_a_secret};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
@@ -57,9 +58,7 @@ use estafette::trace::{
     TraceEffects, TraceRefused, TraceStop,
 };
 use estafette::wire::Nonce;
-use estafette_trace::{
-    holds_hexadecimal_digits_in_a_row, process_variable, require_no_misplaced_secret_line,
-};
+use estafette_trace::{process_variable, require_no_misplaced_secret_line};
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
@@ -80,11 +79,6 @@ const INTERRUPT_SIGNAL: &str = "SIGINT";
 const TERMINATE_SIGNAL: &str = "SIGTERM";
 /// The name of the hangup signal, which a failure to listen for it names.
 const HANGUP_SIGNAL: &str = "SIGHUP";
-
-/// How many hexadecimal digits in a row make an argument one that may hold a part of a secret, as a line cut or wrapped on its way leaves one.
-const SECRET_PART_HEXADECIMAL_DIGITS: usize = 12;
-/// What a refused command line shows in place of an argument which may hold a secret.
-const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
 
 /// Sends iroh's own lines into a trace's raw file, done once per process by the composition root.
 type InstallIrohLines = fn(Arc<Trace>) -> Result<(), IrohLinesRefused>;
@@ -216,6 +210,7 @@ impl CommandLineFailure {
     const fn exit_status(&self) -> ExitStatus {
         match self {
             Self::NetworkToServe(source) => source.exit_status(),
+            Self::Network(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
             Self::FlagsWithoutAHost(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
@@ -224,7 +219,6 @@ impl CommandLineFailure {
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch
             | Self::Cards(_)
-            | Self::Network(_)
             | Self::NetworkConfig(_)
             | Self::NetworkRefused(_)
             | Self::Runtime(_)
@@ -308,11 +302,6 @@ fn refusal_without_secrets(refusal: &str, arguments: &[OsString]) -> Option<Stri
         return Some(format!("error: {ARGUMENT_NOT_SHOWN}\n"));
     }
     Some(shown)
-}
-
-/// Whether the text holds enough hexadecimal digits in a row to be a part of a key or a network secret.
-fn may_hold_a_secret(text: &str) -> bool {
-    holds_hexadecimal_digits_in_a_row(text, SECRET_PART_HEXADECIMAL_DIGITS)
 }
 
 /// Says on standard error why the command line was refused, or prints the help it asked for, and gives the status the process ends with.

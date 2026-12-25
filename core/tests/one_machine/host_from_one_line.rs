@@ -218,9 +218,25 @@ fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_kee
     assert_eq!(after, before);
 }
 
-/// Runs the machine's host from the line to its refusal and requires that it ends with status 1 naming the file that differs.
+/// How the refusal names the network that stands where the line's network would.
+fn another_network_stands_in(config_file: &Path) -> String {
+    format!(
+        "network {NETWORK} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Run this host with a data and a configuration directory of its own, or hand it a line that was made for the network that stands",
+        config_file.display()
+    )
+}
+
+/// How the refusal names the host that stands where the line's host would, by the file that differs.
+fn another_host_stands_by_its(differing: &str, path: &Path) -> String {
+    format!(
+        "a host of network {NETWORK} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or run this one with a data and a configuration directory of its own",
+        path.display()
+    )
+}
+
+/// Runs the machine's host from the line to its refusal and requires that it ends with status 1 and the words expected.
 #[track_caller]
-fn require_refused_naming(mut command: Command, differing: &Path) {
+fn require_refused_saying(mut command: Command, expected: &str) {
     let refused = command.output_within(COMMAND_ENDS_WITHIN).unwrap();
     assert_eq!(
         refused.status.code(),
@@ -229,11 +245,23 @@ fn require_refused_naming(mut command: Command, differing: &Path) {
     );
     assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
     let standard_error = String::from_utf8(refused.stderr).unwrap();
-    let expected = format!(
-        "{} holds another value than the setup line, so this machine was set up from another line: give it that line again, or a data and configuration directory that holds no host; nothing was written",
-        differing.display()
+    assert_eq!(standard_error.lines().last(), Some(expected));
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_start_beside_a_network_no_line_was_used_for_names_that_network()
+{
+    let prepared = PreparedHost::of_a_fresh_network("oa");
+    prepared.machine.run(&["network", "create", NETWORK]);
+    let config_file = prepared
+        .machine
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+
+    require_refused_saying(
+        prepared.command(free_tcp_port()),
+        &another_network_stands_in(&config_file),
     );
-    assert_eq!(standard_error.lines().last(), Some(expected.as_str()));
 }
 
 #[test]
@@ -250,7 +278,7 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_secret_or_owner_is_r
     let mut command = prepared.command(free_tcp_port());
     command.env(HOST_SETUP_VARIABLE, &other.setup_line);
 
-    require_refused_naming(command, &config_file);
+    require_refused_saying(command, &another_network_stands_in(&config_file));
     assert_eq!(fs::read(&config_file).unwrap(), before);
 }
 
@@ -273,7 +301,7 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_key_is_refused_namin
     let mut command = prepared.command(free_tcp_port());
     command.env(HOST_SETUP_VARIABLE, second_line.trim_end());
 
-    require_refused_naming(command, &key_file);
+    require_refused_saying(command, &another_host_stands_by_its("host key", &key_file));
     assert_eq!(fs::read(&key_file).unwrap(), before);
 }
 
@@ -290,7 +318,10 @@ fn host_from_one_line_decision_6_a_start_that_finds_another_certificate_writes_n
         .unwrap();
     fs::write(&certificate_file, OTHER_CERTIFICATE).unwrap();
 
-    require_refused_naming(prepared.command(free_tcp_port()), &certificate_file);
+    require_refused_saying(
+        prepared.command(free_tcp_port()),
+        &another_host_stands_by_its("certificate", &certificate_file),
+    );
 
     assert_eq!(
         fs::read_to_string(&certificate_file).unwrap(),
@@ -598,7 +629,10 @@ fn require_a_changed_configuration_refused(
     fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
     let before = fs::read(&config_file).unwrap();
 
-    require_refused_naming(prepared.command(free_tcp_port()), &config_file);
+    require_refused_saying(
+        prepared.command(free_tcp_port()),
+        &another_network_stands_in(&config_file),
+    );
 
     assert_eq!(fs::read(&config_file).unwrap(), before);
 }

@@ -13,7 +13,7 @@ use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
 use crate::dirs::{Directories, is_out_of_reach, is_unsafe_directory};
-use crate::event::{Event, HeldInMemory, ProcessEvent};
+use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
 
@@ -94,6 +94,18 @@ pub enum InvitationRefused {
         config_file: PathBuf,
         owner_key_file: PathBuf,
     },
+}
+
+impl InvitationRefused {
+    /// How a process ends that this stops: as a usage error when the invitation or the name beside it is at fault.
+    pub(in crate::cli) const fn exit_status(&self) -> ExitStatus {
+        match self {
+            Self::Unreadable(_) | Self::Unusable(_) | Self::OfAnotherName { .. } => {
+                ExitStatus::UsageError
+            }
+            Self::AnotherNetworkStands { .. } => ExitStatus::Failure,
+        }
+    }
 }
 
 impl From<InviteError> for InvitationRefused {

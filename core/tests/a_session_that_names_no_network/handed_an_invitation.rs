@@ -913,7 +913,12 @@ fn is_refused_by_prepare_host_in_the_words_a_session_is_refused_in_decision_7() 
         let prepared = home.run(&["network", "prepare-host", INVITED, NEW_HOST_DOMAIN]);
 
         assert!(!session.status.success(), "{}", told_by(&session));
-        assert_eq!(prepared.status.code(), Some(FAILURE_CODE));
+        assert_eq!(
+            prepared.status.code(),
+            session.status.code(),
+            "{}",
+            told_by(&prepared)
+        );
         assert_eq!(told_by(&prepared), told_by(&session));
     }
 }
@@ -1153,7 +1158,7 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
 /// Texts that hold a line with the secret in them, as a slip puts them where a path belongs.
 fn lines_put_where_a_path_belongs() -> Vec<String> {
     let line = line_of(&invitation());
-    let [uppercase, _, lowercase] = text_forms_of(&bytes_of(SECRET_SEED));
+    let [_, _, digits] = text_forms_of(&bytes_of(SECRET_SEED));
     vec![
         line.clone(),
         line.get(..line.len() / 2).unwrap().to_owned(),
@@ -1161,14 +1166,12 @@ fn lines_put_where_a_path_belongs() -> Vec<String> {
         wrapped_at(TERMINAL_WIDTHS[0], &line).join("\n"),
         format!("/srv/{line}/cards"),
         line.replace("invite-1:", "invite-2:"),
-        format!("estafette-owner-1:{lowercase}"),
-        format!("estafette-host-setup-1:{lowercase}"),
-        lowercase,
-        uppercase,
+        format!("estafette-owner-1:{digits}"),
+        format!("estafette-host-setup-1:{digits}"),
     ]
 }
 
-/// The variable that holds the token of the harness's session, which may be written in hexadecimal digits.
+/// The variable that holds the token of the harness's session.
 const TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
 /// The variables that are not refused for a line in them: the three that hand one over, and those of a web proxy, which have a rule of their own.
 const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
@@ -1183,10 +1186,10 @@ const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
     "no_proxy",
 ];
 
-/// What the refusal of the text says belongs in the variable, none where the text is not refused there.
-fn belongs_in(variable: &str, text: &str) -> Option<&'static str> {
+/// What the refusal of a line says belongs in the variable, none where a line is not refused there.
+fn belongs_in(variable: &str) -> Option<&'static str> {
     match variable {
-        TOKEN_VARIABLE => text.contains(':').then_some("the session's token"),
+        TOKEN_VARIABLE => Some("the session's token"),
         other => (!VARIABLES_WITH_ANOTHER_RULE.contains(&other)).then_some("a path"),
     }
 }
@@ -1199,7 +1202,7 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
         for (case, text) in texts.iter().enumerate() {
             let mut home = Home::empty("line-as-value");
             home.variables = vec![(variable, text.clone())];
-            let refused_for = belongs_in(variable, text);
+            let refused_for = belongs_in(variable);
             let commands: &[&[&str]] = if refused_for.is_some() {
                 &[&["mcp"], &["list-cards", LOCAL], &["doctor"]]
             } else {
@@ -1265,6 +1268,30 @@ fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_plac
     }
 }
 
+/// The name of a directory that is called by the digest of its content, as a container's volume is.
+const PATH_OF_A_DIGEST: &str = "9b74c9897bac770ffc029102a200c5de2f4a1c3e5b6d7f8091a2b3c4d5e6f708";
+
+#[test]
+fn is_not_seen_in_the_home_nor_in_a_base_directory_under_the_name_of_a_digest_decision_6() {
+    for variable in [
+        "HOME",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        let mut home = Home::empty("digest");
+        let named_by_a_digest = home.root.join(PATH_OF_A_DIGEST);
+        fs::create_dir(&named_by_a_digest).unwrap();
+        home.variables = vec![(variable, named_by_a_digest.display().to_string())];
+
+        let made = home.run(&["create-card", LOCAL, LOCAL, LOCAL]);
+
+        assert!(made.status.success(), "{variable}: {made:?}");
+        assert_eq!(told_by(&made), "", "{variable}");
+    }
+}
+
 #[test]
 fn is_not_seen_in_a_path_that_holds_an_id_or_the_name_of_a_line_decision_6() {
     let home = Home::empty("id-in-path");
@@ -1273,6 +1300,8 @@ fn is_not_seen_in_a_path_that_holds_an_id_or_the_name_of_a_line_decision_6() {
         "84a77d86-06bd-4ae1-b9bc-16ba4e7fd1de",
         "5f04fa50971d86ba37c8646d7ea7b1ae67e41c07",
         "estafette-owner-keys",
+        "estafette-cache-1:01",
+        PATH_OF_A_DIGEST,
     ] {
         let cards = home.root.join(name);
 
@@ -1307,5 +1336,92 @@ fn whose_secret_is_given_as_a_domain_is_refused_and_not_repeated_decision_6() {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert!(told_by(&refused).contains("DOMAIN"), "{refused:?}");
         home.assert_nothing_holds_the_secret(&secret, &refused, "a domain");
+    }
+}
+
+/// The most characters a recipient has before the tools refuse it for its length.
+const LONGEST_RECIPIENT: usize = 74;
+
+/// Requires that the tool refuses the arguments and that neither its answer nor standard error holds a part of the secret.
+#[track_caller]
+fn assert_refused_and_not_repeated(
+    session: &mut Session,
+    secret: &[u8; 32],
+    (tool, arguments): (&str, Value),
+) {
+    let answer = session.call(tool, &arguments);
+
+    assert!(
+        !answer["error"].is_null() || !answer["result"]["results"][0]["error"].is_null(),
+        "{tool}"
+    );
+    let told = format!("{answer}{}", session.standard_error());
+    for form in text_forms_of(secret) {
+        for part in form.as_bytes().windows(LEAKED_PART_LENGTH) {
+            assert!(
+                !told.contains(std::str::from_utf8(part).unwrap()),
+                "{tool} repeats a part of the secret"
+            );
+        }
+    }
+}
+
+#[test]
+fn given_to_a_tool_as_a_name_or_a_handle_is_refused_and_not_repeated_decision_6() {
+    let secret = bytes_of(SECRET_SEED);
+    let [uppercase, _, lowercase] = text_forms_of(&secret);
+    let home = Home::empty("line-to-a-tool");
+    let mut unclaimed = home.start_session("unclaimed", &[]);
+    unclaimed.shake_hands();
+    let mut claimed = home.start_session("claimed", &[]);
+    claimed.take_part_as("ana");
+
+    for text in lines_put_where_a_path_belongs()
+        .into_iter()
+        .chain([uppercase, lowercase])
+    {
+        for call in [
+            ("create_card", json!({"card": text, "handle": "ana"})),
+            ("create_card", json!({"card": "bob", "handle": text})),
+            ("init", json!({"card": text})),
+        ] {
+            assert_refused_and_not_repeated(&mut unclaimed, &secret, call);
+        }
+        let longest_recipient = text.get(..text.len().min(LONGEST_RECIPIENT)).unwrap();
+        for call in [
+            ("send", json!({"to": longest_recipient, "body": "hello"})),
+            (
+                "broadcast",
+                json!({"to": [longest_recipient], "body": "hello"}),
+            ),
+            ("send", json!({"to": text, "body": "hello"})),
+            ("broadcast", json!({"to": [text], "body": "hello"})),
+        ] {
+            assert_refused_and_not_repeated(&mut claimed, &secret, call);
+        }
+    }
+    assert_eq!(unclaimed.listed_cards(), ["ana"]);
+}
+
+#[test]
+fn given_to_create_card_as_a_name_is_refused_by_the_argument_and_the_rule_decision_6() {
+    let home = Home::empty("words-to-a-tool");
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+    let line = line_of(&invitation());
+
+    for (argument, arguments) in [
+        ("card", json!({"card": line, "handle": "ana"})),
+        ("handle", json!({"card": "ana", "handle": line})),
+    ] {
+        let refused = session.call("create_card", &arguments);
+
+        assert_eq!(
+            refused["error"],
+            json!({
+                "code": "bad_request",
+                "message": format!("invalid value '<an argument which may hold a secret, not shown>' for '{argument}': handle must match ^[a-z][a-z0-9-]*$, at most 32 characters")
+            })
+        );
     }
 }

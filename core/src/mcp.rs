@@ -19,6 +19,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{Card, UsableCard};
 use crate::cli::cards::{
     CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
@@ -681,11 +682,11 @@ fn card_name(card: &str) -> Result<Handle, ErrorCode> {
         .map_err(|_not_a_card_name| ErrorCode::CardNotFound)
 }
 
-/// The argument's value as a handle, refused in the words of the command line when it is none.
+/// The argument's value as a handle, refused in the words of the command line when it is none, which show no value that may hold a secret.
 fn handle_argument(argument: &'static str, value: &str) -> Result<Handle, ErrorCode> {
     value.parse().map_err(|rule| ErrorCode::ArgumentNotAHandle {
         argument,
-        value: value.to_owned(),
+        value: shown_in_a_refusal(value).to_owned(),
         rule,
     })
 }
@@ -923,18 +924,25 @@ enum BroadcastOutcome {
 }
 
 impl BroadcastOutcome {
-    /// The broadcast result of one handle.
+    /// The broadcast result of one handle, which shows no text that may hold a secret where no member has it as a handle.
     fn of(result: BroadcastResult) -> Self {
         match result.outcome {
             Ok(delivery) => Self::Delivered {
                 to: result.to,
                 sent: SentMessage::of(delivery),
             },
-            Err(undelivered) => Self::Failed {
-                to: result.to,
-                delivered: false,
-                error: undelivered.into(),
-            },
+            Err(undelivered) => {
+                let error = undelivered.into();
+                Self::Failed {
+                    to: if error == ErrorCode::UnknownHandle {
+                        shown_in_a_refusal(&result.to).to_owned()
+                    } else {
+                        result.to
+                    },
+                    delivered: false,
+                    error,
+                }
+            }
         }
     }
 }
