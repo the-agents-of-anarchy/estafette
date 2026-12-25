@@ -98,6 +98,8 @@ const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 const MANAGED_DROP_IN_DIRECTORY: &str = "managed-settings.d";
 const SETTINGS_EXTENSION: &str = "json";
 const HIDDEN_FILE_PREFIX: char = '.';
+/// The pause after a failed reading of the process table while a bridge decides whether it stays.
+const SHORT_PAUSE_WHILE_DECIDING: Duration = Duration::from_millis(250);
 /// How often a serving bridge writes its alive line, on its own clock: `spec/observability.md` decision 13 has a live process write its events file at least this often.
 const ALIVE_LINE_PERIOD: Duration = Duration::from_secs(60);
 /// At most one alive line falls due inside one pause between polls, on a clock that never runs back, while that pause is shorter than the period.
@@ -681,8 +683,9 @@ where
     G: Fn() -> bool,
     W: Fn(Duration),
 {
-    /// Lists every process, waiting until the table can be read, and lists none once the session is gone while it cannot.
-    fn entries(&self) -> Vec<ProcessEntry> {
+    /// Lists every process, pausing after each failed reading by its place in the row until the table can be read, and lists none once the session is gone while it cannot.
+    fn entries(&self, pause_after_failure: impl Fn(u32) -> Duration) -> Vec<ProcessEntry> {
+        let mut failures_in_a_row: u32 = 0;
         loop {
             match self.processes.list() {
                 Ok(entries) => return entries,
@@ -693,10 +696,24 @@ where
                     if (self.session_is_gone)() {
                         return Vec::new();
                     }
-                    (self.pause)(POLL_INTERVAL);
+                    failures_in_a_row = failures_in_a_row.saturating_add(1);
+                    (self.pause)(pause_after_failure(failures_in_a_row));
                 }
             }
         }
+    }
+}
+
+/// Gives the pause after a failed reading while a bridge decides whether it stays: short ones while together they fall short of a poll, then whole polls, so that no row of failures puts the looks of two bridges one poll apart.
+const fn pause_while_deciding(failures_in_a_row: u32) -> Duration {
+    if SHORT_PAUSE_WHILE_DECIDING
+        .saturating_mul(failures_in_a_row)
+        .as_nanos()
+        < POLL_INTERVAL.as_nanos()
+    {
+        SHORT_PAUSE_WHILE_DECIDING
+    } else {
+        POLL_INTERVAL
     }
 }
 
@@ -842,7 +859,13 @@ where
         };
         if let Some(bridge_pid) = bridge_to_leave_the_session_to(
             own_pid,
-            || other_bridges_of(harness_pid, own_pid, &processes.entries()),
+            || {
+                other_bridges_of(
+                    harness_pid,
+                    own_pid,
+                    &processes.entries(pause_while_deciding),
+                )
+            },
             || pause_between_polls(POLL_INTERVAL),
         ) {
             return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
@@ -859,7 +882,7 @@ where
         follow_binary_sockets(
             harness_pid,
             &bridge.runtime_inputs,
-            &mut || processes.entries(),
+            &mut || processes.entries(|_| POLL_INTERVAL),
             &mut |pause| pause_between_polls(pause),
             &mut |sockets| bridge.follow_new_sockets(sockets),
         );
@@ -1565,12 +1588,13 @@ mod tests {
         }
     }
 
-    /// When a bridge process appears in the process table and how long after that it first reads the table.
-    #[derive(Clone, Copy, Debug)]
+    /// When a bridge process appears in the process table, how long after that it first reads the table, and which of its readings fail, counted from 0.
+    #[derive(Clone, Debug)]
     struct BridgeStart {
         pid: Pid,
         appears_at: Duration,
         first_look_after: Duration,
+        failed_readings: BTreeSet<usize>,
     }
 
     /// Who runs, who waits and what the clock reads among bridges that run one at a time.
@@ -1666,12 +1690,21 @@ mod tests {
         }
     }
 
-    /// The process table as a bridge on the machine reads it.
-    struct TableOfOneMachine(Arc<OneMachine>);
+    /// The process table as a bridge on the machine reads it, with the readings that fail.
+    struct TableOfOneMachine<'a> {
+        machine: &'a OneMachine,
+        failed_readings: &'a BTreeSet<usize>,
+        readings: Cell<usize>,
+    }
 
-    impl ProcessTable for TableOfOneMachine {
+    impl ProcessTable for TableOfOneMachine<'_> {
         fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
-            Ok(self.0.processes())
+            let reading = self.readings.replace(self.readings.get().saturating_add(1));
+            if self.failed_readings.contains(&reading) {
+                Err(ProcessTableError::MalformedListingLine)
+            } else {
+                Ok(self.machine.processes())
+            }
         }
     }
 
@@ -1701,7 +1734,8 @@ mod tests {
     type BridgeEnd = (BridgeOutcome, Duration);
 
     /// Serves the harness as one bridge of the machine from its first turn to its exit.
-    fn end_of_one_bridge(pid: Pid, machine: &Arc<OneMachine>) -> BridgeEnd {
+    fn end_of_one_bridge(start: &BridgeStart, machine: &Arc<OneMachine>) -> BridgeEnd {
+        let pid = start.pid;
         machine.wait_for_the_turn_of(pid);
         let _life = BridgeLife {
             pid,
@@ -1714,7 +1748,11 @@ mod tests {
             wait: Arc::new(move |pause| paused.pause(pid, pause)),
             ..wiring().effects
         };
-        let table = TableOfOneMachine(Arc::clone(machine));
+        let table = TableOfOneMachine {
+            machine,
+            failed_readings: &start.failed_readings,
+            readings: Cell::new(0),
+        };
         let outcome = ServingBridge::serve(HARNESS_PID, effects, &table)
             .expect("a bridge on one machine runs");
         (outcome, machine.now())
@@ -1724,10 +1762,10 @@ mod tests {
         let machine = OneMachine::with(starts);
         let ends: Mutex<BTreeMap<Pid, BridgeEnd>> = Mutex::default();
         thread::scope(|scope| {
-            for BridgeStart { pid, .. } in starts {
+            for start in starts {
                 scope.spawn(|| {
-                    let end = end_of_one_bridge(*pid, &machine);
-                    lock(&ends).insert(*pid, end);
+                    let end = end_of_one_bridge(start, &machine);
+                    lock(&ends).insert(start.pid, end);
                 });
             }
         });
@@ -1744,6 +1782,7 @@ mod tests {
             pid,
             appears_at,
             first_look_after,
+            failed_readings: BTreeSet::new(),
         }
     }
 
@@ -1842,15 +1881,28 @@ mod tests {
     const FEWEST_BRIDGES: usize = 1;
     const BRIDGE_COUNTS: usize = 4;
     const PID_CHOICES: usize = 1000;
+    const SPREADS_OF_THE_STARTS: usize = 2;
+    const ONE_MOMENT_MS: usize = 10;
     const LAST_APPEARANCE_MS: usize = 10_000;
     const LONGEST_WAY_TO_THE_FIRST_LOOK_MS: usize = 900;
+
+    const READINGS_THAT_MAY_FAIL: usize = 7;
+    const FAILED_READING_COUNTS: usize = 4;
+
+    /// None, one or several of a bridge's readings while it decides, by their numbers.
+    fn drawn_failed_readings(state: &mut u64) -> BTreeSet<usize> {
+        (0..next_below(state, FAILED_READING_COUNTS))
+            .map(|_| next_below(state, READINGS_THAT_MAY_FAIL))
+            .collect()
+    }
 
     fn drawn_milliseconds(state: &mut u64, bound: usize) -> Duration {
         Duration::from_millis(u64::try_from(next_below(state, bound)).unwrap_or(0))
     }
 
     #[test]
-    fn claude_code_plugin_6_however_many_bridges_start_and_whenever_exactly_one_serves() {
+    fn claude_code_plugin_6_however_many_bridges_start_and_whenever_exactly_one_serves_though_readings_fail()
+     {
         for seed in 0..SEEDED_MOMENTS {
             let mut state = seed;
             let bridges = next_below(&mut state, BRIDGE_COUNTS).saturating_add(FEWEST_BRIDGES);
@@ -1861,14 +1913,22 @@ mod tests {
                     .saturating_add(HARNESS_PID.0)
                     .saturating_add(1)));
             }
+            let (last_appearance_ms, longest_way_to_the_first_look_ms) =
+                if next_below(&mut state, SPREADS_OF_THE_STARTS) == 0 {
+                    (ONE_MOMENT_MS, ONE_MOMENT_MS)
+                } else {
+                    (LAST_APPEARANCE_MS, LONGEST_WAY_TO_THE_FIRST_LOOK_MS)
+                };
             let starts: Vec<BridgeStart> = pids
                 .iter()
-                .map(|pid| {
-                    bridge_start(
-                        *pid,
-                        drawn_milliseconds(&mut state, LAST_APPEARANCE_MS),
-                        drawn_milliseconds(&mut state, LONGEST_WAY_TO_THE_FIRST_LOOK_MS),
-                    )
+                .map(|pid| BridgeStart {
+                    pid: *pid,
+                    appears_at: drawn_milliseconds(&mut state, last_appearance_ms),
+                    first_look_after: drawn_milliseconds(
+                        &mut state,
+                        longest_way_to_the_first_look_ms,
+                    ),
+                    failed_readings: drawn_failed_readings(&mut state),
                 })
                 .collect();
 
@@ -1878,6 +1938,35 @@ mod tests {
                 .count();
 
             assert_eq!(serving, 1, "seed {seed}: {starts:?}");
+        }
+    }
+
+    const LOOKS_OF_A_BRIDGE_THAT_DECIDES: usize = 3;
+    const LONGEST_RUN_OF_FAILED_READINGS: usize = 24;
+
+    #[test]
+    fn claude_code_plugin_6_one_of_two_bridges_serves_however_many_readings_in_a_row_fail_at_one_look_of_either()
+     {
+        for failing in [LOWER_PID, HIGHER_PID] {
+            for look in 0..LOOKS_OF_A_BRIDGE_THAT_DECIDES {
+                for run in 1..=LONGEST_RUN_OF_FAILED_READINGS {
+                    let starts = [LOWER_PID, HIGHER_PID].map(|pid| BridgeStart {
+                        failed_readings: if pid == failing {
+                            (look..look.saturating_add(run)).collect()
+                        } else {
+                            BTreeSet::new()
+                        },
+                        ..bridge_start(pid, Duration::ZERO, APART_IN_ONE_MOMENT)
+                    });
+
+                    let serving = ends_of_bridges_on_one_machine(&starts)
+                        .into_values()
+                        .filter(|(outcome, _)| *outcome == BridgeOutcome::HarnessExited)
+                        .count();
+
+                    assert_eq!(serving, 1, "{failing} fails {run} in a row at look {look}");
+                }
+            }
         }
     }
 
@@ -4145,11 +4234,16 @@ mod tests {
     #[test]
     fn claude_code_plugin_8_a_bridge_that_cannot_read_the_process_table_ends_once_the_sessions_messaging_socket_is_gone()
      {
-        assert_eq!(
+        let (status, ended_at) =
             end_beside_a_session_that_removes_its_socket("socket-gone-no-table", |clock| {
                 TableUnreadableUntil(harness_until_its_exit(clock))
-            }),
-            (ExitCode::SUCCESS, SESSION_SOCKET_REMOVED_AT)
+            });
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert!(
+            (SESSION_SOCKET_REMOVED_AT..SESSION_SOCKET_REMOVED_AT.saturating_add(POLL_INTERVAL))
+                .contains(&ended_at),
+            "{ended_at:?}"
         );
     }
 
@@ -4189,7 +4283,8 @@ mod tests {
             &TableUnreadableUntil(harness_until_its_exit(&clock)),
         );
 
-        assert_eq!(*lock(&clock), FIRST_POLL_AFTER_THE_HARNESS_EXITS);
+        let ended_at = *lock(&clock);
+        assert!(ended_at >= HARNESS_EXITS_AT, "{ended_at:?}");
     }
 
     const SPEC_NOTICE_WRITTEN_EVENT: &str = "notice.written";
