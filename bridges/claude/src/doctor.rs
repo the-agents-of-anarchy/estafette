@@ -502,13 +502,14 @@ fn harness_of_bridge_for_session(own_pid: Pid, entries: &[ProcessEntry]) -> Opti
         .find(|harness_pid| ancestors.contains(harness_pid))
 }
 
-/// Names the pid of a bridge process other than this one that already serves the harness process.
+/// Names the pid of every bridge process of the harness process other than this one.
 #[must_use]
-pub fn running_bridge_for(harness_pid: Pid, own_pid: Pid, entries: &[ProcessEntry]) -> Option<Pid> {
+pub fn other_bridges_of(harness_pid: Pid, own_pid: Pid, entries: &[ProcessEntry]) -> BTreeSet<Pid> {
     entries
         .iter()
-        .find(|entry| entry.pid != own_pid && served_harness_pid(entry) == Some(harness_pid))
+        .filter(|entry| entry.pid != own_pid && served_harness_pid(entry) == Some(harness_pid))
         .map(|entry| entry.pid)
+        .collect()
 }
 
 /// Reads the harness pid a bridge process serves from its arguments.

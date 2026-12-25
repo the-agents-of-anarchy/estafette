@@ -16,8 +16,8 @@ use estafette_bridge_claude::discover::{
 };
 use estafette_bridge_claude::doctor::{
     BRIDGE_EXECUTABLE_NAME, DoctorInputs, MESSAGING_SOCKET_VARIABLE, MessagingSocket,
-    RUN_SUBCOMMAND, SettingsFile, dropped_frames_path, permission_class_path, run_doctor,
-    running_bridge_for,
+    RUN_SUBCOMMAND, SettingsFile, dropped_frames_path, other_bridges_of, permission_class_path,
+    run_doctor,
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
@@ -58,6 +58,8 @@ mod remove_scratch;
 #[cfg(test)]
 #[path = "../../../core/src/scratch_removal.rs"]
 mod scratch_removal;
+#[cfg(test)]
+mod seeded;
 #[cfg(test)]
 #[path = "../../../core/tests/common/this_process_directory.rs"]
 mod this_process_directory;
@@ -129,7 +131,9 @@ fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. Exits 0 at once when another bridge already serves the session.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        one_poll = POLL_INTERVAL.as_secs(),
+        two_polls = POLL_INTERVAL.saturating_mul(2).as_secs(),
         directory = TraceDirectory::described(),
         rollover_mib = bounds.rollover_mib,
         run_file_mib = bounds.run_file_mib,
@@ -703,6 +707,26 @@ enum BridgeOutcome {
     AlreadyServed { bridge_pid: Pid },
 }
 
+/// Names the other bridge that keeps the session, and gives none when this one is to serve: beside a lower pid that stands past one poll this one yields, beside higher pids alone past a second one, so that bridges started in one moment leave the lowest.
+fn bridge_to_leave_the_session_to(
+    own_pid: Pid,
+    other_bridges: impl Fn() -> BTreeSet<Pid>,
+    wait_one_poll: impl Fn(),
+) -> Option<Pid> {
+    let still_there_after_a_poll = |seen: &BTreeSet<Pid>| -> BTreeSet<Pid> {
+        wait_one_poll();
+        other_bridges().intersection(seen).copied().collect()
+    };
+    let seen = other_bridges();
+    seen.first()?;
+    let still_there = still_there_after_a_poll(&seen);
+    let lowest = *still_there.first()?;
+    if lowest < own_pid {
+        return Some(lowest);
+    }
+    still_there_after_a_poll(&still_there).first().copied()
+}
+
 /// Everything a serving bridge touches beyond its own state: sockets, files, clock, spawner and pauses.
 struct BridgeEffects<S, C, F> {
     own_pid: Pid,
@@ -802,8 +826,11 @@ where
             },
             pause: &pause_between_polls,
         };
-        let entries = processes.entries();
-        if let Some(bridge_pid) = running_bridge_for(harness_pid, own_pid, &entries) {
+        if let Some(bridge_pid) = bridge_to_leave_the_session_to(
+            own_pid,
+            || other_bridges_of(harness_pid, own_pid, &processes.entries()),
+            || pause_between_polls(POLL_INTERVAL),
+        ) {
             return Ok(BridgeOutcome::AlreadyServed { bridge_pid });
         }
         require_usable_runtime_directory(&bridge.runtime_inputs, |directory| {
@@ -1226,13 +1253,16 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use crate::alive_event::BRIDGE_ALIVE_EVENT;
+    use crate::seeded::next_below;
     use estafette_bridge_claude::discover::{ExecutablePath, ProcessEntry};
     use estafette_private_entry::EntryKind;
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    use std::ops::Range;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
+    use std::sync::Condvar;
 
     fn silent_record() -> RunRecord {
         Arc::new(|_event| {})
@@ -1305,6 +1335,20 @@ mod tests {
         ] {
             assert!(help.contains(stated), "{stated:?} missing from:\n{help}");
         }
+    }
+
+    #[test]
+    fn claude_code_plugin_6_the_help_of_run_says_when_a_bridge_ends_beside_another_and_which_one_stays()
+     {
+        let help = run_help();
+
+        assert!(
+            help.contains(
+                "When another bridge serves the session, exits 0 after 2 or 4 seconds; of bridges that start together, the one with the lowest process id stays."
+            ),
+            "{help}"
+        );
+        assert!(!help.contains("at once"), "{help}");
     }
 
     #[test]
@@ -1479,6 +1523,322 @@ mod tests {
                 },
                 "{flag}"
             );
+        }
+    }
+
+    /// When a bridge process appears in the process table and how long after that it first reads the table.
+    #[derive(Clone, Copy, Debug)]
+    struct BridgeStart {
+        pid: Pid,
+        appears_at: Duration,
+        first_look_after: Duration,
+    }
+
+    /// Who runs, who waits and what the clock reads among bridges that run one at a time.
+    struct Turns {
+        now: Duration,
+        wakes: BTreeMap<Pid, Duration>,
+        running: Option<Pid>,
+        listed: BTreeMap<Pid, Range<Duration>>,
+    }
+
+    impl Turns {
+        fn hand_to_the_next_to_wake(&mut self) {
+            let next = self
+                .wakes
+                .iter()
+                .min_by_key(|(pid, wakes_at)| (**wakes_at, **pid))
+                .map(|(pid, wakes_at)| (*pid, *wakes_at));
+            self.running = next.map(|(pid, _)| pid);
+            if let Some((pid, wakes_at)) = next {
+                self.wakes.remove(&pid);
+                self.now = self.now.max(wakes_at);
+            }
+        }
+    }
+
+    /// Several bridges of one harness, one running at a time in the order they wake and, at one instant, in the order of their pids, on a clock their pauses alone move.
+    struct OneMachine {
+        turns: Mutex<Turns>,
+        turn_passed: Condvar,
+    }
+
+    impl OneMachine {
+        fn with(starts: &[BridgeStart]) -> Arc<Self> {
+            let mut turns = Turns {
+                now: Duration::ZERO,
+                wakes: starts
+                    .iter()
+                    .map(|start| {
+                        (
+                            start.pid,
+                            start.appears_at.saturating_add(start.first_look_after),
+                        )
+                    })
+                    .collect(),
+                running: None,
+                listed: starts
+                    .iter()
+                    .map(|start| (start.pid, start.appears_at..Duration::MAX))
+                    .collect(),
+            };
+            turns.hand_to_the_next_to_wake();
+            Arc::new(Self {
+                turns: Mutex::new(turns),
+                turn_passed: Condvar::new(),
+            })
+        }
+
+        fn now(&self) -> Duration {
+            lock(&self.turns).now
+        }
+
+        fn wait_for_the_turn_of(&self, pid: Pid) {
+            drop(
+                self.turn_passed
+                    .wait_while(lock(&self.turns), |turns| turns.running != Some(pid))
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+
+        fn pause(&self, pid: Pid, pause: Duration) {
+            {
+                let mut turns = lock(&self.turns);
+                let wakes_at = turns.now.saturating_add(pause);
+                turns.wakes.insert(pid, wakes_at);
+                turns.hand_to_the_next_to_wake();
+            }
+            self.turn_passed.notify_all();
+            self.wait_for_the_turn_of(pid);
+        }
+
+        fn processes(&self) -> Vec<ProcessEntry> {
+            let turns = lock(&self.turns);
+            if turns.now >= HARNESS_EXITS_AT {
+                return Vec::new();
+            }
+            turns
+                .listed
+                .iter()
+                .filter(|(_, listed)| listed.contains(&turns.now))
+                .map(|(pid, _)| bridge_process(pid.0, &HARNESS_PID.to_string()))
+                .chain([harness_entry()])
+                .collect()
+        }
+    }
+
+    /// The process table as a bridge on the machine reads it.
+    struct TableOfOneMachine(Arc<OneMachine>);
+
+    impl ProcessTable for TableOfOneMachine {
+        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+            Ok(self.0.processes())
+        }
+    }
+
+    const EXIT_TAKES: Duration = Duration::from_millis(20);
+
+    /// The life of one bridge process, which hands its turn on when it is dropped and leaves the process table once its exit is done.
+    struct BridgeLife {
+        pid: Pid,
+        machine: Arc<OneMachine>,
+    }
+
+    impl Drop for BridgeLife {
+        fn drop(&mut self) {
+            {
+                let mut turns = lock(&self.machine.turns);
+                let gone_at = turns.now.saturating_add(EXIT_TAKES);
+                if let Some(listed) = turns.listed.get_mut(&self.pid) {
+                    listed.end = gone_at;
+                }
+                turns.hand_to_the_next_to_wake();
+            }
+            self.machine.turn_passed.notify_all();
+        }
+    }
+
+    /// How one bridge ended and what the clock read then.
+    type BridgeEnd = (BridgeOutcome, Duration);
+
+    /// Serves the harness as one bridge of the machine from its first turn to its exit.
+    fn end_of_one_bridge(pid: Pid, machine: &Arc<OneMachine>) -> BridgeEnd {
+        machine.wait_for_the_turn_of(pid);
+        let _life = BridgeLife {
+            pid,
+            machine: Arc::clone(machine),
+        };
+        let (clock, paused) = (Arc::clone(machine), Arc::clone(machine));
+        let effects = BridgeEffects {
+            own_pid: pid,
+            elapsed: Arc::new(move || clock.now()),
+            wait: Arc::new(move |pause| paused.pause(pid, pause)),
+            ..wiring().effects
+        };
+        let table = TableOfOneMachine(Arc::clone(machine));
+        let outcome = ServingBridge::serve(HARNESS_PID, effects, &table)
+            .expect("a bridge on one machine runs");
+        (outcome, machine.now())
+    }
+
+    fn ends_of_bridges_on_one_machine(starts: &[BridgeStart]) -> BTreeMap<Pid, BridgeEnd> {
+        let machine = OneMachine::with(starts);
+        let ends: Mutex<BTreeMap<Pid, BridgeEnd>> = Mutex::default();
+        thread::scope(|scope| {
+            for BridgeStart { pid, .. } in starts {
+                scope.spawn(|| {
+                    let end = end_of_one_bridge(*pid, &machine);
+                    lock(&ends).insert(*pid, end);
+                });
+            }
+        });
+        ends.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    const LOWER_PID: Pid = Pid(700);
+    const PID_BETWEEN: Pid = Pid(800);
+    const HIGHER_PID: Pid = Pid(900);
+    const APART_IN_ONE_MOMENT: Duration = Duration::from_millis(14);
+
+    fn bridge_start(pid: Pid, appears_at: Duration, first_look_after: Duration) -> BridgeStart {
+        BridgeStart {
+            pid,
+            appears_at,
+            first_look_after,
+        }
+    }
+
+    #[test]
+    fn claude_code_plugin_6_of_two_bridges_that_start_in_one_moment_the_one_with_the_lower_pid_stays()
+     {
+        for (lower_looks_after, higher_looks_after) in [
+            (Duration::ZERO, APART_IN_ONE_MOMENT),
+            (APART_IN_ONE_MOMENT, Duration::ZERO),
+            (Duration::ZERO, Duration::ZERO),
+        ] {
+            let ends = ends_of_bridges_on_one_machine(&[
+                bridge_start(LOWER_PID, Duration::ZERO, lower_looks_after),
+                bridge_start(HIGHER_PID, Duration::ZERO, higher_looks_after),
+            ]);
+
+            assert_eq!(
+                ends.values()
+                    .map(|(outcome, _)| outcome)
+                    .collect::<Vec<_>>(),
+                [
+                    &BridgeOutcome::HarnessExited,
+                    &BridgeOutcome::AlreadyServed {
+                        bridge_pid: LOWER_PID
+                    },
+                ],
+                "{lower_looks_after:?} {higher_looks_after:?}"
+            );
+        }
+    }
+
+    const SERVING_SINCE_BEFORE: Duration = Duration::from_secs(9);
+
+    #[test]
+    fn claude_code_plugin_6_a_bridge_that_already_serves_stays_alone_whatever_the_pid_of_the_one_that_starts_beside_it()
+     {
+        for (serving, newcomer, polls_until_the_newcomer_ends) in
+            [(LOWER_PID, HIGHER_PID, 1), (HIGHER_PID, LOWER_PID, 2)]
+        {
+            let ends = ends_of_bridges_on_one_machine(&[
+                bridge_start(serving, Duration::ZERO, Duration::ZERO),
+                bridge_start(newcomer, SERVING_SINCE_BEFORE, Duration::ZERO),
+            ]);
+
+            assert_eq!(
+                ends.get(&serving).map(|(outcome, _)| outcome),
+                Some(&BridgeOutcome::HarnessExited)
+            );
+            assert_eq!(
+                ends.get(&newcomer),
+                Some(&(
+                    BridgeOutcome::AlreadyServed {
+                        bridge_pid: serving
+                    },
+                    SERVING_SINCE_BEFORE.saturating_add(
+                        POLL_INTERVAL.saturating_mul(polls_until_the_newcomer_ends)
+                    )
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn claude_code_plugin_6_a_bridge_takes_the_place_of_another_that_ended_whoever_started_meanwhile()
+     {
+        for ended in [LOWER_PID, HIGHER_PID] {
+            let own = if ended == LOWER_PID {
+                HIGHER_PID
+            } else {
+                LOWER_PID
+            };
+            let own_entry = bridge_process(own.0, &HARNESS_PID.to_string());
+            let ended_entry = bridge_process(ended.0, &HARNESS_PID.to_string());
+            let newcomer_entry = bridge_process(PID_BETWEEN.0, &HARNESS_PID.to_string());
+            let polls = SnapshotSequence(RefCell::new(vec![
+                vec![harness_entry(), own_entry.clone(), ended_entry],
+                vec![harness_entry(), own_entry.clone(), newcomer_entry],
+                vec![harness_entry(), own_entry, mcp_binary(101)],
+                Vec::new(),
+            ]));
+            let wiring = wiring();
+            let effects = BridgeEffects {
+                own_pid: own,
+                ..wiring.effects
+            };
+
+            assert_eq!(
+                ServingBridge::serve(HARNESS_PID, effects, &polls).expect("bridge runs"),
+                BridgeOutcome::HarnessExited
+            );
+            assert_eq!(lock(&wiring.factory_paths).len(), 1, "{own} beside {ended}");
+        }
+    }
+
+    const SEEDED_MOMENTS: u64 = 300;
+    const FEWEST_BRIDGES: usize = 1;
+    const BRIDGE_COUNTS: usize = 4;
+    const PID_CHOICES: usize = 1000;
+    const LAST_APPEARANCE_MS: usize = 10_000;
+    const LONGEST_WAY_TO_THE_FIRST_LOOK_MS: usize = 900;
+
+    fn drawn_milliseconds(state: &mut u64, bound: usize) -> Duration {
+        Duration::from_millis(u64::try_from(next_below(state, bound)).unwrap_or(0))
+    }
+
+    #[test]
+    fn claude_code_plugin_6_however_many_bridges_start_and_whenever_exactly_one_serves() {
+        for seed in 0..SEEDED_MOMENTS {
+            let mut state = seed;
+            let bridges = next_below(&mut state, BRIDGE_COUNTS).saturating_add(FEWEST_BRIDGES);
+            let mut pids = BTreeSet::new();
+            while pids.len() < bridges {
+                pids.insert(Pid(u32::try_from(next_below(&mut state, PID_CHOICES))
+                    .unwrap_or(0)
+                    .saturating_add(HARNESS_PID.0)
+                    .saturating_add(1)));
+            }
+            let starts: Vec<BridgeStart> = pids
+                .iter()
+                .map(|pid| {
+                    bridge_start(
+                        *pid,
+                        drawn_milliseconds(&mut state, LAST_APPEARANCE_MS),
+                        drawn_milliseconds(&mut state, LONGEST_WAY_TO_THE_FIRST_LOOK_MS),
+                    )
+                })
+                .collect();
+
+            let serving = ends_of_bridges_on_one_machine(&starts)
+                .into_values()
+                .filter(|(outcome, _)| *outcome == BridgeOutcome::HarnessExited)
+                .count();
+
+            assert_eq!(serving, 1, "seed {seed}: {starts:?}");
         }
     }
 
