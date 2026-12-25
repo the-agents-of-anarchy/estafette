@@ -185,6 +185,7 @@ mod tests {
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::{oneshot, watch};
+    use tokio::time::Instant;
 
     use super::{PresenceLoop, ReadRegistryKeys};
     use crate::clock::{MonotonicTime, RuntimeClock, later_by};
@@ -666,8 +667,9 @@ mod tests {
     }
 
     const SPEC_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
-    /// How many dials in a row a stranger answers before the card's own session begins.
-    const DIALS_THE_STRANGER_ANSWERS: usize = 3;
+    const SPEC_DIALS_OF_A_CARD_IN_A_ROUND: u32 = 32;
+    /// How many dials in a row a stranger answers before the card's own session begins: a whole round, and the first ones of the next.
+    const DIALS_THE_STRANGER_ANSWERS: u32 = SPEC_DIALS_OF_A_CARD_IN_A_ROUND + 3;
 
     /// The longest another estafette takes to listen, its own bound on its session and what its thread and runtime take to start.
     const STRANGER_WAIT: Duration = Duration::from_secs(15);
@@ -701,14 +703,39 @@ mod tests {
         end
     }
 
-    /// Moves the clock past the pause that follows a dial another key answered.
-    async fn moved_past_a_pause_after_another_key(clock: &StandingClock) {
-        clock
-            .moved_by_the_span_a_waiter_waits(
-                "the dial after one another key answered",
-                SPEC_PAUSE_AFTER_ANOTHER_KEY,
-            )
-            .await;
+    /// The dials of one card a stranger answers, on a clock moved past the pause after each and, once a round has had all of its dials, on to the next round.
+    struct DialsAStrangerAnswers {
+        clock: StandingClock,
+        next_round: Instant,
+        answered_in_the_round: u32,
+    }
+
+    impl DialsAStrangerAnswers {
+        /// The dials from the first round on, which begins at the clock's reading.
+        fn from_now(clock: &StandingClock) -> Self {
+            Self {
+                clock: clock.clone(),
+                next_round: later_by(clock.now(), SPEC_REGISTRY_ROUND_INTERVAL),
+                answered_in_the_round: 0,
+            }
+        }
+
+        /// Waits until the stranger has answered the next dial, then moves the clock past the pause that follows it.
+        async fn next_answered(&mut self) {
+            if self.answered_in_the_round == SPEC_DIALS_OF_A_CARD_IN_A_ROUND {
+                self.clock
+                    .move_forward(self.next_round.duration_since(self.clock.now()));
+                self.next_round = later_by(self.next_round, SPEC_REGISTRY_ROUND_INTERVAL);
+                self.answered_in_the_round = 0;
+            }
+            self.clock
+                .moved_by_the_span_a_waiter_waits(
+                    "the dial after one another key answered",
+                    SPEC_PAUSE_AFTER_ANOTHER_KEY,
+                )
+                .await;
+            self.answered_in_the_round = self.answered_in_the_round.saturating_add(1);
+        }
     }
 
     #[tokio::test]
@@ -732,9 +759,10 @@ mod tests {
         )
         .await;
         let gossip = first.gossip.clone();
+        let mut dials = DialsAStrangerAnswers::from_now(&clock);
         let _first = tokio::spawn(first.run());
         for _dial in 0..DIALS_THE_STRANGER_ANSWERS {
-            moved_past_a_pause_after_another_key(&clock).await;
+            dials.next_answered().await;
         }
 
         let _second =
@@ -749,7 +777,7 @@ mod tests {
             ) => drop(met.or_fail_the_test()),
             () = async {
                 loop {
-                    moved_past_a_pause_after_another_key(&clock).await;
+                    dials.next_answered().await;
                 }
             } => {}
         }
