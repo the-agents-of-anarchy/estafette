@@ -26,7 +26,7 @@ use estafette::cli::infra::{
 };
 use estafette::cli::network::{
     self, HandedInvitation, NetworkAsked, NetworkCommand, NetworkCommandError, NetworkToServe,
-    NetworkToServeError, SettledNetwork, WhereNoneStands,
+    NetworkToServeError, ServingCommand, SettledNetwork,
 };
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
@@ -83,10 +83,6 @@ const INTERRUPT_SIGNAL: &str = "SIGINT";
 const TERMINATE_SIGNAL: &str = "SIGTERM";
 /// The name of the hangup signal, which a failure to listen for it names.
 const HANGUP_SIGNAL: &str = "SIGHUP";
-/// The name the command line parses the MCP server by and its trace writes.
-const MCP_COMMAND: &str = "mcp";
-/// The name the command line parses the doctor by and its trace writes.
-const DOCTOR_COMMAND: &str = "doctor";
 
 /// Where Linux keeps the words it was given to start this process, and what ends each of them.
 const COMMAND_LINE_FILE: &str = "/proc/self/cmdline";
@@ -141,9 +137,9 @@ enum Command {
     #[command(flatten)]
     Observer(ObserverCommand),
     /// Serve the seven MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
-    #[command(name = MCP_COMMAND)]
+    #[command(name = ServingCommand::Mcp.name())]
     Mcp {
-        #[arg(help = network::network_to_serve_help(WhereNoneStands::MakeOne))]
+        #[arg(help = network::network_to_serve_help(ServingCommand::Mcp))]
         network: Option<Handle>,
         #[command(flatten)]
         cards_directory: CardsDirectoryArg,
@@ -153,7 +149,7 @@ enum Command {
         debug: DebugArgs,
     },
     /// Check the configuration file permissions, each card, each sidecar, each known relay and the visibility of a peer, print one line per check, and exit 3 when any check fails
-    #[command(name = DOCTOR_COMMAND)]
+    #[command(name = ServingCommand::Doctor.name())]
     Doctor {
         #[command(flatten)]
         arguments: DoctorArgs,
@@ -437,7 +433,7 @@ fn run_command(
             standard_error_record().as_ref(),
         ),
         Command::Observer(command) => run_traced(
-            command.name(),
+            TracedCommand::of_observer(&command),
             command.debug().tracing(),
             &environment,
             command.cards_directory_override(),
@@ -461,7 +457,7 @@ fn run_command(
             placement,
             debug,
         } => run_traced(
-            MCP_COMMAND,
+            TracedCommand::Serving(ServingCommand::Mcp),
             debug.tracing(),
             &environment,
             CardsDirectoryOverride::Offered(cards_directory.cards_dir),
@@ -469,8 +465,7 @@ fn run_command(
             setup,
             |directories, process| {
                 let asked = NetworkAsked {
-                    command: MCP_COMMAND,
-                    where_none_stands: WhereNoneStands::MakeOne,
+                    command: ServingCommand::Mcp,
                     named: network,
                     handed: HandedInvitation::in_environment(&environment),
                 };
@@ -478,7 +473,7 @@ fn run_command(
             },
         ),
         Command::Doctor { arguments, debug } => run_traced(
-            DOCTOR_COMMAND,
+            TracedCommand::Serving(ServingCommand::Doctor),
             debug.tracing(),
             &environment,
             CardsDirectoryOverride::Offered(arguments.cards_directory.cards_dir),
@@ -486,8 +481,7 @@ fn run_command(
             setup,
             |directories, process| {
                 let asked = NetworkAsked {
-                    command: DOCTOR_COMMAND,
-                    where_none_stands: WhereNoneStands::End,
+                    command: ServingCommand::Doctor,
                     named: arguments.network,
                     handed: HandedInvitation::in_environment(&environment),
                 };
@@ -508,7 +502,7 @@ struct ProcessRecord {
 
 /// Runs the named command that starts an endpoint, traced unless `--no-debug`, and says how the process ends, a usage error before anything is written when the environment names a web proxy by an address that cannot be read.
 fn run_traced<StandardError: Write + Send + 'static>(
-    command_name: &'static str,
+    traced: TracedCommand,
     tracing: Tracing,
     environment: impl Fn(&str) -> Option<OsString>,
     cards_directory_override: CardsDirectoryOverride,
@@ -525,7 +519,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
         }
     };
     let passed_over = variables_passed_over(&environment, setup.process_id);
-    let unwritable_data = unwritable_data_of(command_name);
+    let unwritable_data = traced.unwritable_data();
     let trace = match started_trace(
         tracing,
         &environment,
@@ -544,7 +538,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
     let process = process_record_of(trace, &stderr, way_to_relays);
     (process.record)(
         ProcessEvent::Started {
-            command: command_name,
+            command: traced.name(),
         }
         .into(),
     );
@@ -568,12 +562,41 @@ fn run_traced<StandardError: Write + Send + 'static>(
     status
 }
 
-/// What a data directory that cannot be written does to the command of that name: a session, which its harness starts and nobody types, does without it.
-fn unwritable_data_of(command_name: &str) -> UnwritableBase {
-    if command_name == MCP_COMMAND {
-        UnwritableBase::IsDoneWithout
-    } else {
-        UnwritableBase::EndsTheCommand
+/// A command that starts an endpoint, and so runs traced.
+#[derive(Clone, Copy)]
+enum TracedCommand {
+    /// It serves the network it is told of or handed.
+    Serving(ServingCommand),
+    /// Its command line, or the line it is handed, names its network, and the command line parses it by this name.
+    NamingItsNetwork(&'static str),
+}
+
+impl TracedCommand {
+    /// The observer command as a traced one.
+    const fn of_observer(command: &ObserverCommand) -> Self {
+        match command {
+            ObserverCommand::ShowPeers { .. } => Self::Serving(ServingCommand::ShowPeers),
+            ObserverCommand::Tail { .. } | ObserverCommand::TestSend { .. } => {
+                Self::NamingItsNetwork(command.name())
+            }
+        }
+    }
+
+    /// The name the command line parses the command by and its trace writes.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Serving(command) => command.name(),
+            Self::NamingItsNetwork(name) => name,
+        }
+    }
+
+    /// What a data directory that cannot be written does to the command: a session, which its harness starts and nobody types, does without it.
+    const fn unwritable_data(self) -> UnwritableBase {
+        match self {
+            Self::Serving(ServingCommand::Mcp) => UnwritableBase::IsDoneWithout,
+            Self::Serving(ServingCommand::Doctor | ServingCommand::ShowPeers)
+            | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+        }
     }
 }
 
@@ -1306,7 +1329,7 @@ fn run_infrastructure_command(
 ) -> ExitStatus {
     let filesystem = setup.filesystem;
     run_traced(
-        infra::RUN_INFRASTRUCTURE_COMMAND,
+        TracedCommand::NamingItsNetwork(infra::RUN_INFRASTRUCTURE_COMMAND),
         command.debug().tracing(),
         environment,
         CardsDirectoryOverride::NotOffered,
@@ -1345,7 +1368,7 @@ fn run_prepared_host_command(
     };
     let filesystem = setup.filesystem;
     run_traced(
-        host_setup::RUN_PREPARED_HOST_COMMAND,
+        TracedCommand::NamingItsNetwork(host_setup::RUN_PREPARED_HOST_COMMAND),
         debug.tracing(),
         environment,
         CardsDirectoryOverride::NotOffered,
@@ -1529,7 +1552,7 @@ mod tests {
     /// Sets no panic hook: one test process runs many traced commands, and a process holds one panic hook.
     const PANICS_LEFT_UNRECORDED: RecordPanics = |_trace, _standard_error| {};
     /// The command name the traced commands of these tests run under.
-    const TRACED_COMMAND: &str = "mcp";
+    const TRACED_COMMAND: TracedCommand = TracedCommand::Serving(ServingCommand::Mcp);
 
     /// A scratch directory tree that is removed when this value is dropped, whether the test passed or failed.
     struct ScratchRoot(PathBuf);
@@ -2577,7 +2600,7 @@ mod tests {
             scratch_environment(SCRATCH_PREFIX);
 
         let status = run_traced(
-            SPEC_COMMAND,
+            TracedCommand::NamingItsNetwork(SPEC_COMMAND),
             Tracing::Debug,
             &environment,
             CardsDirectoryOverride::Offered(None),
@@ -2720,16 +2743,16 @@ mod tests {
         const RELAY_DOMAIN: &str = "relay.example";
         let command_line = EstafetteArguments::command();
         let traced = [
-            MCP_COMMAND,
-            DOCTOR_COMMAND,
-            observer::SHOW_PEERS_COMMAND,
+            ServingCommand::Mcp.name(),
+            ServingCommand::Doctor.name(),
+            ServingCommand::ShowPeers.name(),
             observer::TAIL_COMMAND,
             observer::TEST_SEND_COMMAND,
             #[cfg(feature = "relay")]
             infra::RUN_INFRASTRUCTURE_COMMAND,
         ];
         let observer_lines = [
-            vec![observer::SHOW_PEERS_COMMAND, NETWORK],
+            vec![ServingCommand::ShowPeers.name(), NETWORK],
             vec![observer::TAIL_COMMAND, NETWORK],
             vec![observer::TEST_SEND_COMMAND, NETWORK, HANDLE, BODY],
         ];
@@ -2753,8 +2776,8 @@ mod tests {
             .collect();
 
         let command_lines_that_start_an_endpoint: Vec<Vec<&str>> = [
-            vec![MCP_COMMAND, NETWORK],
-            vec![DOCTOR_COMMAND, NETWORK],
+            vec![ServingCommand::Mcp.name(), NETWORK],
+            vec![ServingCommand::Doctor.name(), NETWORK],
             #[cfg(feature = "relay")]
             vec![
                 infra::RUN_INFRASTRUCTURE_COMMAND,
