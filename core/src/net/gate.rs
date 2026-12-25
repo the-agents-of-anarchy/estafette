@@ -180,7 +180,9 @@ impl fmt::Display for GateFailureReason {
                 write!(formatter, "the gate stream failed to finish: {error}")
             }
             Self::StreamRead(error) => write!(formatter, "the gate stream failed to read: {error}"),
-            Self::WrongProof => formatter.write_str("the peer's proof is not the gate proof"),
+            Self::WrongProof => {
+                formatter.write_str("the other side does not hold this network's secret")
+            }
             Self::Timeout => formatter.write_str("the gate timeout passed before both proofs"),
         }
     }
