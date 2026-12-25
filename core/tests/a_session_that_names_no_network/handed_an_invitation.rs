@@ -23,6 +23,7 @@ const SECOND_HOST_SEED: u8 = 8;
 /// Relays of names that no server has.
 const FIRST_RELAY: &str = "https://relay-one.invalid/";
 const SECOND_RELAY: &str = "https://relay-two.invalid/";
+const THIRD_RELAY: &str = "https://relay-three.invalid/";
 const PERMISSION_BITS: u32 = 0o777;
 const OWNER_ONLY_FILE_MODE: u32 = 0o600;
 const FAILED_CHECK_CODE: i32 = 3;
@@ -269,6 +270,54 @@ fn leaves_a_file_that_names_every_invited_host_as_it_stands_decision_2() {
     session.shake_hands();
 
     assert_eq!(home.network_text(INVITED), kept);
+}
+
+#[test]
+fn that_names_a_host_of_the_file_at_another_domain_leaves_the_files_and_says_so_in_one_line_decision_2()
+ {
+    let home = Home::empty("moved");
+    let joined = home.run(&["network", "join", &line_of(&invitation())]);
+    assert!(joined.status.success(), "{joined:?}");
+    let moved = Invitation {
+        hosts: vec![
+            host(FIRST_HOST_SEED, SECOND_RELAY),
+            host(SECOND_HOST_SEED, THIRD_RELAY),
+        ],
+        ..invitation()
+    };
+    let home = home.handed(&line_of(&moved));
+
+    for command in SERVING_COMMANDS {
+        let started = home.run(&[command, NO_DEBUG]);
+
+        assert!(
+            told_by(&started).starts_with(
+                "the invitation in ESTAFETTE_INVITATION names a host of network handed at another domain than its file, and the file's stands, since an invitation carries no time: https://relay-one.invalid/ stays, not https://relay-two.invalid/. Where the host has moved, `estafette network add-host handed '<host address line>'` changes the file\n"
+            ),
+            "{command}: {}",
+            told_by(&started)
+        );
+        assert_eq!(home.relays_of(INVITED), [FIRST_RELAY, THIRD_RELAY]);
+    }
+}
+
+#[test]
+fn that_writes_the_domain_of_a_host_in_another_way_than_the_file_is_told_nothing_decision_2() {
+    let home = Home::empty("same-domain");
+    let joined = home.run(&["network", "join", &line_of(&invitation())]);
+    assert!(joined.status.success(), "{joined:?}");
+    let text_before = home.network_text(INVITED);
+    let written_otherwise = Invitation {
+        hosts: vec![host(FIRST_HOST_SEED, "https://RELAY-one.invalid")],
+        ..invitation()
+    };
+    let home = home.handed(&line_of(&written_otherwise));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.standard_error(), "");
+    assert_eq!(home.network_text(INVITED), text_before);
 }
 
 #[test]

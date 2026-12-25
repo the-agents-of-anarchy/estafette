@@ -9,7 +9,8 @@ use super::{
     invited_network, io_failure, write_new_network_file,
 };
 use crate::cli::handed::INVITATION_VARIABLE;
-use crate::config::{ConfigError, NetworkConfig};
+use crate::cli::lines::HOST_LINE_PLACEHOLDER;
+use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
 use crate::dirs::{Directories, is_unsafe_directory};
 use crate::event::{Event, ProcessEvent};
 use crate::handle::Handle;
@@ -189,6 +190,20 @@ pub(super) fn network_of_invitation(
     let invited = handed.network(named)?;
     let joined = joined_configuration(&invited, directories, filesystem)?;
     let network = invited.network;
+    if !joined.hosts_not_moved.is_empty() {
+        record(
+            ProcessEvent::InvitedHostsNotMoved {
+                network: network.clone(),
+                hosts: joined.hosts_not_moved,
+                variable: INVITATION_VARIABLE,
+                moving_command: format!(
+                    "estafette network add-host {} '{HOST_LINE_PLACEHOLDER}'",
+                    network.as_str()
+                ),
+            }
+            .into(),
+        );
+    }
     match joined.kept_in_file {
         Ok(()) => Ok(NetworkToServe::configured_here(network)),
         Err(Failure::Io { path, source }) if !is_unsafe_directory(&source) => {
@@ -206,9 +221,10 @@ pub(super) fn network_of_invitation(
     }
 }
 
-/// The configuration of the network joined, and whether its file holds it.
+/// The configuration of the network joined, the hosts that its file and the invitation name at different relays, and whether the file holds it.
 struct Joined {
     config: NetworkConfig,
+    hosts_not_moved: Vec<HostAtTwoRelays>,
     kept_in_file: Result<(), Failure>,
 }
 
@@ -232,6 +248,7 @@ fn joined_configuration(
         }
         kept_in_file => Ok(Joined {
             config: invited.config.clone(),
+            hosts_not_moved: Vec::new(),
             kept_in_file,
         }),
     }
@@ -251,7 +268,7 @@ fn standing_configuration(
     }
 }
 
-/// Adds the invited hosts to the standing configuration, writing its file only when that changes it, and refuses a file of another secret or owner.
+/// Adds the invited hosts to the standing configuration, a host that both name staying where the file has it, writing its file only when that changes it, and refuses a file of another secret or owner.
 fn with_invited_hosts(
     standing: &NetworkConfig,
     invited: &InvitedNetwork,
@@ -260,9 +277,10 @@ fn with_invited_hosts(
 ) -> Result<Joined, NetworkToServeError> {
     invited.require_same_network(standing, directories)?;
     let config_file = directories.network_config_file(&invited.network);
-    let config = standing.with_hosts_of(&invited.config);
+    let standing = standing.with_one_entry_for_each_host();
+    let (config, hosts_not_moved) = standing.with_hosts_added_from(&invited.config);
     let text = config.validated_text(&config_file).map_err(Failure::from)?;
-    let kept_in_file = if config == standing.with_hosts_of(standing) {
+    let kept_in_file = if config == standing {
         Ok(())
     } else {
         filesystem
@@ -271,6 +289,7 @@ fn with_invited_hosts(
     };
     Ok(Joined {
         config,
+        hosts_not_moved,
         kept_in_file,
     })
 }
