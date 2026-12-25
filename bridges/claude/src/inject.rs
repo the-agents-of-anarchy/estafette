@@ -125,7 +125,7 @@ impl fmt::Display for RefusedSenderName {
             .collect();
         write!(
             formatter,
-            "frame from {:?} dropped: the harness's envelope rebuild alters a sender name that is empty or holds anything but visible ASCII without {}",
+            "frame from {:?} dropped: Claude Code alters a sender name that is empty or holds anything but visible ASCII without {}",
             self.0,
             forbidden.join(" ")
         )
