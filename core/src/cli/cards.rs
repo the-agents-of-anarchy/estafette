@@ -278,13 +278,13 @@ fn list_registry_cards(
     directories: &Directories,
     network: &Handle,
 ) -> Result<String, CardFailure> {
-    let cards_directory = directories.cards_directory(network);
     let mut lines_by_card_name = BTreeMap::new();
-    let card_files =
-        card_files_in(filesystem, &cards_directory).map_err(|source| CardFailure::Unreadable {
-            path: cards_directory.clone(),
+    let card_files = card_files_of(filesystem, directories, network).map_err(|source| {
+        CardFailure::Unreadable {
+            path: directories.cards_directory(network),
             source,
-        })?;
+        }
+    })?;
     for card_file in card_files {
         let (name, line) = describe_card_file(filesystem, &card_file, network)?;
         lines_by_card_name.insert(name, line);
@@ -292,16 +292,20 @@ fn list_registry_cards(
     Ok(lines_by_card_name.into_values().collect())
 }
 
-/// Returns the card files of a cards directory, none when it does not exist.
+/// Returns the card files of a network, none when its cards directory does not exist or cannot.
 ///
 /// # Errors
 ///
 /// Fails when the directory exists and cannot be read.
-pub(crate) fn card_files_in(
-    filesystem: &impl CardRegistryReader,
-    cards_directory: &Path,
+pub(crate) fn card_files_of(
+    filesystem: &(impl CardRegistryReader + ?Sized),
+    directories: &Directories,
+    network: &Handle,
 ) -> io::Result<Vec<PathBuf>> {
-    let entries = match filesystem.read_directory(cards_directory) {
+    if !directories.cards_may_stand() {
+        return Ok(Vec::new());
+    }
+    let entries = match filesystem.read_directory(&directories.cards_directory(network)) {
         Ok(entries) => entries,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => return Err(source),

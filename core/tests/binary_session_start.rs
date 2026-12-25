@@ -57,6 +57,8 @@ mod a_session_that_names_no_network {
     const UNLISTABLE_MODE: u32 = 0o300;
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
+    /// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
+    const CLOSED_DIRECTORY_MODE: u32 = 0o000;
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
     const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
 
@@ -130,13 +132,19 @@ mod a_session_that_names_no_network {
         }
 
         /// This home with the directory, made where it is missing, that its user may not write in.
-        fn with_unwritable(mut self, directory: PathBuf) -> Self {
+        fn with_unwritable(self, directory: PathBuf) -> Self {
+            self.with_mode(directory, UNWRITABLE_DIRECTORY_MODE)
+        }
+
+        /// This home with the directory, made where it is missing, that its user may not enter.
+        fn with_closed(self, directory: PathBuf) -> Self {
+            self.with_mode(directory, CLOSED_DIRECTORY_MODE)
+        }
+
+        /// This home with the directory, made where it is missing, at a mode that keeps its user from writing in it.
+        fn with_mode(mut self, directory: PathBuf, mode: u32) -> Self {
             fs::create_dir_all(&directory).unwrap();
-            fs::set_permissions(
-                &directory,
-                Permissions::from_mode(UNWRITABLE_DIRECTORY_MODE),
-            )
-            .unwrap();
+            fs::set_permissions(&directory, Permissions::from_mode(mode)).unwrap();
             self.unwritable.push(directory);
             self
         }

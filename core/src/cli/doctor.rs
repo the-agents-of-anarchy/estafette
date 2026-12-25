@@ -11,7 +11,7 @@ use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
-use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_in, card_name_of};
+use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of};
 use crate::cli::lines::{HOST_LINE_PLACEHOLDER, tab_separated_line};
 use crate::cli::network::{NetworkToServe, ServingCommand, network_to_serve_help};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
@@ -171,13 +171,12 @@ pub async fn run(
 ) -> Result<ExitStatus, DoctorError> {
     let network = served.network();
     let config_path = directories.network_config_file(network);
-    let cards_directory = directories.cards_directory(network);
     let mut report = Report::new(stdout);
     report.record(
         Check::ConfigurationFile,
         &configuration_file_verdict(filesystem, &config_path, served),
     )?;
-    let registry = read_registry(filesystem, &cards_directory, network);
+    let registry = read_registry(filesystem, directories, network);
     report.record(Check::Cards, &cards_verdict(&registry))?;
     report.record(
         Check::Sidecars,
@@ -224,12 +223,10 @@ fn configuration_file_verdict(
             "{} has permissions {bits:04o}; only {OWNER_ONLY_FILE_MODE:04o} is accepted",
             path.display()
         )),
-        Err(source) if source.kind() == io::ErrorKind::NotFound && served.is_held_in_memory() => {
-            Verdict::Passed(format!(
-                "{} cannot be written: the network is held in memory alone",
-                path.display()
-            ))
-        }
+        Err(_not_there_to_read) if served.is_held_in_memory() => Verdict::Passed(format!(
+            "{} cannot be written: the network is held in memory alone",
+            path.display()
+        )),
         Err(source) => Verdict::Failed(format!("{}: {source}", path.display())),
     }
 }
@@ -278,15 +275,15 @@ impl fmt::Display for RegistryUnreadable {
     }
 }
 
-/// Reads and validates every card file of the cards directory, in path order.
+/// Reads and validates every card file of the network, in path order.
 fn read_registry(
     filesystem: &impl CardRegistryReader,
-    cards_directory: &Path,
+    directories: &Directories,
     network: &Handle,
 ) -> Result<Vec<RegistryCard>, RegistryUnreadable> {
     let card_files =
-        card_files_in(filesystem, cards_directory).map_err(|source| RegistryUnreadable {
-            directory: cards_directory.to_owned(),
+        card_files_of(filesystem, directories, network).map_err(|source| RegistryUnreadable {
+            directory: directories.cards_directory(network),
             source,
         })?;
     let mut cards: Vec<RegistryCard> = card_files
