@@ -28,18 +28,11 @@ pub enum ShutdownSignal {
     Hangup,
 }
 
-/// How the runtime is to be shut down once the process may exit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuntimeShutdown {
-    Awaited,
-    InBackground,
-}
-
-/// How the process is to end.
+/// How the session ended: by a second signal before its stop was over, or once it stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     AtOnce,
-    Stopped(RuntimeShutdown),
+    Stopped,
 }
 
 /// The card this session claimed and the effective handle its node assigned itself.
@@ -158,16 +151,16 @@ impl Session {
         (self.record)(event.into());
     }
 
-    /// Waits for the end of standard input or a signal, runs the stopping sequence of spec 3.8, and says how the process is to end.
+    /// Waits for the end of standard input or a signal, runs the stopping sequence of spec 3.8, and says how the session ended.
     pub async fn run_until_exit(
         &self,
         end_of_input: oneshot::Receiver<()>,
         mut signals: mpsc::UnboundedReceiver<ShutdownSignal>,
         departure_wait: Duration,
     ) -> Exit {
-        let runtime = self.first_stop(end_of_input, &mut signals).await;
+        self.first_stop(end_of_input, &mut signals).await;
         tokio::select! {
-            () = self.stop(departure_wait) => Exit::Stopped(runtime),
+            () = self.stop(departure_wait) => Exit::Stopped,
             Some(signal) = signals.recv() => {
                 self.record(ProcessEvent::SignalReceived { signal });
                 Exit::AtOnce
@@ -175,22 +168,17 @@ impl Session {
         }
     }
 
-    /// Waits for the end of standard input or the first signal, records which came, and says how the runtime is to shut down after it.
+    /// Waits for the end of standard input or the first signal and records which came.
     async fn first_stop(
         &self,
         end_of_input: oneshot::Receiver<()>,
         signals: &mut mpsc::UnboundedReceiver<ShutdownSignal>,
-    ) -> RuntimeShutdown {
-        tokio::select! {
-            _ended = end_of_input => {
-                self.record(ProcessEvent::InputEnded);
-                RuntimeShutdown::Awaited
-            }
-            Some(signal) = signals.recv() => {
-                self.record(ProcessEvent::SignalReceived { signal });
-                runtime_shutdown_after(signal)
-            }
-        }
+    ) {
+        let first = tokio::select! {
+            _ended = end_of_input => ProcessEvent::InputEnded,
+            Some(signal) = signals.recv() => ProcessEvent::SignalReceived { signal },
+        };
+        self.record(first);
     }
 
     /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, then waits the departure wait and ends it for the node, recording each step as it ends except the node's end of the wait.
@@ -226,14 +214,6 @@ impl Session {
                 None
             }
         }
-    }
-}
-
-/// Only SIGTERM has the runtime shut down in the background, so a pending read of standard input does not hold the exit.
-const fn runtime_shutdown_after(signal: ShutdownSignal) -> RuntimeShutdown {
-    match signal {
-        ShutdownSignal::Terminate => RuntimeShutdown::InBackground,
-        ShutdownSignal::Interrupt | ShutdownSignal::Hangup => RuntimeShutdown::Awaited,
     }
 }
 
@@ -354,10 +334,10 @@ mod tests {
     const NOTHING_MORE_WITHIN: Duration = Duration::from_millis(1500);
     const SOCKET_REMOVED_WITHIN: Duration = Duration::from_secs(2);
     const FIRST_MEMBER_PUBLIC: &[u8] = br#"{"role":"first"}"#;
-    const ALL_STOP_CAUSES: [(ShutdownSignal, RuntimeShutdown); 3] = [
-        (ShutdownSignal::Terminate, RuntimeShutdown::InBackground),
-        (ShutdownSignal::Interrupt, RuntimeShutdown::Awaited),
-        (ShutdownSignal::Hangup, RuntimeShutdown::Awaited),
+    const EVERY_SHUTDOWN_SIGNAL: [ShutdownSignal; 3] = [
+        ShutdownSignal::Terminate,
+        ShutdownSignal::Interrupt,
+        ShutdownSignal::Hangup,
     ];
 
     fn card_named(name: &str) -> Handle {
@@ -782,7 +762,7 @@ mod tests {
         drop(second.endpoint);
 
         gone.or_fail_the_test();
-        assert_eq!(exit, Exit::Stopped(RuntimeShutdown::Awaited));
+        assert_eq!(exit, Exit::Stopped);
         assert_eq!(
             second
                 .first
@@ -846,9 +826,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_9_each_of_sigterm_sigint_and_sighup_starts_stopping_and_only_sigterm_shuts_down_in_the_background()
-     {
-        for (signal, runtime) in ALL_STOP_CAUSES {
+    async fn spec_3_9_each_of_sigterm_sigint_and_sighup_starts_stopping() {
+        for signal in EVERY_SHUTDOWN_SIGNAL {
             let session = Arc::new(session_on_a_standing_clock(record_dropping_every_event()));
             let stopping = run(&session, LONG_DEPARTURE_WAIT);
 
@@ -862,7 +841,7 @@ mod tests {
             .or_fail_the_test()
             .unwrap();
 
-            assert_eq!(exit, Exit::Stopped(runtime));
+            assert_eq!(exit, Exit::Stopped);
             assert_eq!(session.node().err(), Some(ErrorCode::Refused));
         }
     }
@@ -964,13 +943,13 @@ mod tests {
 
         let exit = answered_within(
             EXITS_AT_ONCE_WITHIN,
-            "exit of the process whose runtime shutdown is awaited",
+            "exit of the process that claimed no card",
             stopping.exit,
         )
         .await
         .or_fail_the_test()
         .unwrap();
-        assert_eq!(exit, Exit::Stopped(RuntimeShutdown::Awaited));
+        assert_eq!(exit, Exit::Stopped);
     }
 
     #[tokio::test]

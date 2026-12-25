@@ -8,6 +8,9 @@ mod chosen_port_of_a_member;
 #[path = "support/driven_runtime.rs"]
 mod driven_runtime;
 #[cfg(test)]
+#[path = "one_machine/end_of_a_server.rs"]
+mod end_of_a_server;
+#[cfg(test)]
 #[path = "support/events_lines.rs"]
 mod events_lines;
 #[cfg(test)]

@@ -47,8 +47,7 @@ use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{
-    Exit, Network, NodeEffects, NodeError, RelayProbe, RuntimeShutdown, ShutdownSignal,
-    relay_answers,
+    Exit, Network, NodeEffects, NodeError, RelayProbe, ShutdownSignal, relay_answers,
 };
 use estafette::sidecar;
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
@@ -60,7 +59,6 @@ use estafette::wire::Nonce;
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
-use tokio::runtime::Runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -69,8 +67,6 @@ use tokio::time::Instant;
 const MILLISECONDS_PER_SECOND: u64 = 1000;
 /// The bytes one fresh secret key gives the secure random fill.
 const RANDOM_BYTES_PER_SECRET_KEY: usize = 32;
-/// The longest an awaited shutdown waits for the runtime's blocking work, which after SIGINT or SIGHUP includes a read of standard input that may never return.
-const AWAITED_SHUTDOWN_LIMIT: Duration = Duration::from_millis(1000);
 
 /// The sentence the command line gives as the program's purpose.
 const PROGRAM_PURPOSE: &str = "Messaging between agents across machines and harnesses";
@@ -797,7 +793,7 @@ fn serve_mcp(
         )
         .await)
     })?;
-    shut_down(runtime, exit);
+    runtime.shutdown_background();
     Ok(exit_status_of(exit))
 }
 
@@ -933,24 +929,10 @@ fn standard_error_record() -> RunRecord {
     run_record_on(&Arc::new(Mutex::new(io::stderr())), None)
 }
 
-/// Shuts the runtime down as the session asked: awaited within its limit, or in the background, so a pending read of standard input never holds the exit.
-fn shut_down(runtime: Runtime, exit: Exit) {
-    match exit {
-        Exit::Stopped(RuntimeShutdown::Awaited) => {
-            runtime.shutdown_timeout(AWAITED_SHUTDOWN_LIMIT);
-        }
-        Exit::Stopped(RuntimeShutdown::InBackground) | Exit::AtOnce => {
-            runtime.shutdown_background();
-        }
-    }
-}
-
 /// The process exit of a session: success once it stopped, failure when a second signal ended it at once.
 const fn exit_status_of(exit: Exit) -> ExitStatus {
     match exit {
-        Exit::Stopped(RuntimeShutdown::Awaited | RuntimeShutdown::InBackground) => {
-            ExitStatus::Success
-        }
+        Exit::Stopped => ExitStatus::Success,
         Exit::AtOnce => ExitStatus::Failure,
     }
 }
@@ -1356,7 +1338,7 @@ mod tests {
     use std::ffi::OsStr;
     use std::num::NonZeroU64;
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use std::sync::atomic::AtomicBool;
 
@@ -1372,8 +1354,6 @@ mod tests {
 
     const SECONDS_AFTER_EPOCH: u64 = 1_700_000_000;
     const MILLISECONDS_AFTER_EPOCH: u64 = 1_700_000_000_123;
-    const AWAITED_SHUTDOWN_ENDS_WITHIN: Duration = Duration::from_millis(2000);
-    const BLOCKING_READ_THAT_NEVER_RETURNS_IN_TIME: Duration = Duration::from_secs(10);
     const SPEC_PROGRAM_PURPOSE: &str = "Messaging between agents across machines and harnesses";
     /// Sends no iroh line anywhere: one test process runs many traced commands, and a process holds one global subscriber.
     const IROH_LINES_LEFT_OUT: InstallIrohLines = |_trace| Ok(());
@@ -1405,35 +1385,6 @@ mod tests {
         .unwrap();
         let environment = crate::scratch_environment::scratch_environment(&root);
         (ScratchRoot(root), environment)
-    }
-
-    #[test]
-    fn spec_3_9_an_awaited_shutdown_ends_while_a_blocking_read_of_standard_input_is_still_pending()
-    {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let (started, blocking_read_started) = std::sync::mpsc::channel();
-        let (input_arrives, pending_input) = std::sync::mpsc::channel::<()>();
-        drop(runtime.spawn_blocking(move || {
-            started.send(()).unwrap();
-            pending_input
-                .recv_timeout(BLOCKING_READ_THAT_NEVER_RETURNS_IN_TIME)
-                .unwrap_err();
-        }));
-        blocking_read_started.recv().unwrap();
-        let shutting_down = Instant::now();
-
-        shut_down(runtime, Exit::Stopped(RuntimeShutdown::Awaited));
-
-        let waited = shutting_down.elapsed();
-        assert!(
-            waited >= AWAITED_SHUTDOWN_LIMIT,
-            "an awaited shutdown waited only {waited:?} for the blocking read"
-        );
-        assert!(waited < AWAITED_SHUTDOWN_ENDS_WITHIN);
-        drop(input_arrives);
     }
 
     #[test]
@@ -1768,11 +1719,7 @@ mod tests {
     fn spec_3_9_a_session_that_stopped_exits_zero_and_one_ended_at_once_by_a_second_signal_exits_one()
      {
         let expected = [
-            (Exit::Stopped(RuntimeShutdown::Awaited), ExitStatus::Success),
-            (
-                Exit::Stopped(RuntimeShutdown::InBackground),
-                ExitStatus::Success,
-            ),
+            (Exit::Stopped, ExitStatus::Success),
             (Exit::AtOnce, ExitStatus::Failure),
         ];
         for (exit, status) in expected {
