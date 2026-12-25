@@ -11,14 +11,26 @@ use crate::modes::{GROUP_AND_OTHER_PERMISSION_BITS, OWNER_ONLY_DIRECTORY_MODE};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DirectoryFinding {
     Untrusted(UntrustedEntry),
+    /// Another user's, and the user may not enter it, so nothing in it is ever read or written.
+    ClosedByItsOwner {
+        owner: u32,
+        user: u32,
+    },
     NotADirectory,
-    GrantsAccessBeyondOwner { permission_bits: u32 },
+    GrantsAccessBeyondOwner {
+        permission_bits: u32,
+    },
 }
 
 impl fmt::Display for DirectoryFinding {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Untrusted(untrusted) => untrusted.fmt(formatter),
+            Self::ClosedByItsOwner { owner, user } => UntrustedEntry::OwnedByAnotherUser {
+                owner: *owner,
+                user: *user,
+            }
+            .fmt(formatter),
             Self::NotADirectory => write!(formatter, "not a directory"),
             Self::GrantsAccessBeyondOwner { permission_bits } => write!(
                 formatter,
@@ -115,10 +127,29 @@ pub fn create_private_directory(user_id: u32, path: &Path) -> io::Result<()> {
     {
         Ok(()) => make_directory_private_opened_by(user_id, path, |path: &Path| File::open(path)),
         Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {
-            inspect_private_directory_by_name(user_id, path).map(drop)
+            require_standing_private_directory(user_id, path)
         }
         Err(failure) => Err(failure),
     }
+}
+
+/// Refuses the entry that stands at the path unless it is a private directory of the user, telling another user's directory that the user may not enter from one that is open to it.
+fn require_standing_private_directory(user_id: u32, path: &Path) -> io::Result<()> {
+    let found = match directory_finding(EntryFacts::at(path)?, user_id) {
+        Some(DirectoryFinding::Untrusted(UntrustedEntry::OwnedByAnotherUser { owner, user }))
+            if may_not_be_entered(path) =>
+        {
+            DirectoryFinding::ClosedByItsOwner { owner, user }
+        }
+        Some(found) => found,
+        None => return Ok(()),
+    };
+    Err(ExistingDirectoryRefused::of(path, found).into())
+}
+
+/// Whether the system refuses the user every path through the directory.
+fn may_not_be_entered(directory: &Path) -> bool {
+    matches!(fs::symlink_metadata(directory.join(".")), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// Reads the entry at the path without following a link and refuses it unless it is a private directory of the user, returning what was read.

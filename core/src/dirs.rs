@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::handle::Handle;
 pub use estafette_private_entry::ProcessUserUnknown;
 use estafette_private_entry::{
-    EntryFacts, ExistingDirectoryRefused, process_user_id, require_private_directory,
+    DirectoryFinding, EntryFacts, ExistingDirectoryRefused, process_user_id,
+    require_private_directory,
 };
 pub(crate) use estafette_trace::ROLLED_OVER_TRACE_SUFFIX;
 use estafette_trace::{
@@ -351,9 +352,17 @@ fn create_base_directory_where_writable(
     }
 }
 
-/// Whether the failure refuses a directory that stands and is not private to the user, where every other failure is the disk's.
+/// Whether the failure refuses a directory that stands and is not private to the user who could enter it, where every other failure is the disk's.
 pub(crate) fn is_unsafe_directory(failure: &io::Error) -> bool {
-    matches!(failure.get_ref(), Some(refusal) if refusal.is::<ExistingDirectoryRefused>())
+    failure
+        .get_ref()
+        .and_then(|refusal| refusal.downcast_ref::<ExistingDirectoryRefused>())
+        .is_some_and(|refused| match refused.found {
+            DirectoryFinding::ClosedByItsOwner { .. } => false,
+            DirectoryFinding::Untrusted(_)
+            | DirectoryFinding::NotADirectory
+            | DirectoryFinding::GrantsAccessBeyondOwner { .. } => true,
+        })
 }
 
 /// Creates the runtime directory, naming the variable that gives it another place where the disk cannot take it; one that stands and is not private is refused as every base directory is.
@@ -513,7 +522,7 @@ mod tests {
         runtime_directory_under, scratch_directory, scratch_environment,
     };
     use super::*;
-    use estafette_private_entry::{DirectoryFinding, ExistingDirectoryRefused, UntrustedEntry};
+    use estafette_private_entry::UntrustedEntry;
     use std::cell::RefCell;
     use std::fs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -527,6 +536,7 @@ mod tests {
     const FAKE_USER_ID: u32 = 4242;
     const SPEC_PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const EXISTING_DIRECTORY_MODE: u32 = 0o755;
+    const CLOSED_DIRECTORY_MODE: u32 = 0o000;
 
     type DirectoryUnderRoot = fn(&Path) -> PathBuf;
     const MODE_BITS: u32 = 0o777;
@@ -588,6 +598,31 @@ mod tests {
 
     fn mode_of(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & MODE_BITS
+    }
+
+    #[test]
+    fn session_from_what_it_is_handed_decision_3_a_base_of_another_user_is_done_without_where_it_cannot_be_entered_and_refused_where_it_can()
+     {
+        let root = scratch_root("base-of-another-user");
+        let base = root.join("d/estafette");
+        fs::create_dir_all(&base).unwrap();
+        let another_user = OperatingSystemFilesystem {
+            user_id: filesystem_of_this_process().user_id.wrapping_add(1),
+        };
+        let established_at = |mode, unwritable| {
+            fs::set_permissions(&base, fs::Permissions::from_mode(mode)).unwrap();
+            create_base_directory_where_writable(&another_user, &base, unwritable)
+        };
+
+        let closed = established_at(CLOSED_DIRECTORY_MODE, UnwritableBase::IsDoneWithout);
+        let closed_and_needed =
+            established_at(CLOSED_DIRECTORY_MODE, UnwritableBase::EndsTheCommand);
+        let open = established_at(SPEC_PRIVATE_DIRECTORY_MODE, UnwritableBase::IsDoneWithout);
+
+        assert!(matches!(closed, Ok(false)), "{closed:?}");
+        let refusal = open.unwrap_err().to_string();
+        assert!(refusal.contains("owned by user"), "{refusal}");
+        assert_eq!(closed_and_needed.unwrap_err().to_string(), refusal);
     }
 
     #[test]
