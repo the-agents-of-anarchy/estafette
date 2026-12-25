@@ -712,7 +712,12 @@ impl PresenceLoop {
             }
             Wake::Topic(Some(Err(failure))) => {
                 match &failure {
-                    GossipError::Lagged => self.rebinding.topic_lagged(),
+                    GossipError::Lagged => {
+                        self.rebinding.topic_lagged();
+                        if let Some(meeting) = &mut self.registry_meeting {
+                            meeting.topic_lagged(self.monotonic.now());
+                        }
+                    }
                     GossipError::Seal(_) | GossipError::Topic(_) => {}
                 }
                 (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
@@ -751,13 +756,18 @@ impl PresenceLoop {
             GossipEvent::JoinTimedOut => self.take_join_timeout().await,
             GossipEvent::NeighborUp(node) => {
                 self.rebinding.neighbor_up(node);
+                if let Some(meeting) = &mut self.registry_meeting {
+                    meeting.neighbor_up(node);
+                }
                 self.broadcast_held_departure().await;
                 let effects = self.state.rows.take_neighbor_up(node, now_ms);
                 self.perform(effects).await;
             }
             GossipEvent::NeighborDown(node) => {
                 self.rebinding.neighbor_down(node);
-                self.owe_a_registry_round();
+                if let Some(meeting) = &mut self.registry_meeting {
+                    meeting.neighbor_down(node, self.monotonic.now());
+                }
                 let effects = self.state.rows.take_neighbor_down(node, now_ms);
                 self.perform(effects).await;
             }

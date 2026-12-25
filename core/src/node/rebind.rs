@@ -247,12 +247,7 @@ impl Rebinding {
 
     /// Whether the topic may hold a gossip neighbor: one is noted, or the topic lagged since it was joined.
     pub(super) fn may_hold_a_neighbor(&self) -> bool {
-        self.topic_lagged || self.notes_a_neighbor()
-    }
-
-    /// Whether a gossip neighbor is noted.
-    pub(super) fn notes_a_neighbor(&self) -> bool {
-        !self.neighbors.is_empty()
+        self.topic_lagged || !self.neighbors.is_empty()
     }
 
     /// How many of the members are gossip neighbors, none when no member is.

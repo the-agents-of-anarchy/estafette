@@ -441,9 +441,18 @@ pub(crate) mod tests {
 
     /// Waits until the gossip instance has received the whole flood, failing the test with the wait's name when the bound runs out first.
     pub async fn flood_received_by(gossip: &Gossip) {
-        received_data_messages_within(gossip, EVENTS_PAST_THE_SUBSCRIPTION_CAPACITY, DELIVERY_WAIT)
-            .await
-            .or_fail_the_test();
+        floods_received_by(gossip, 1).await;
+    }
+
+    /// Waits until the gossip instance has received that many whole floods, one after another, failing the test with the wait's name when the bound runs out first.
+    pub async fn floods_received_by(gossip: &Gossip, floods: u64) {
+        received_data_messages_within(
+            gossip,
+            EVENTS_PAST_THE_SUBSCRIPTION_CAPACITY.saturating_mul(floods),
+            DELIVERY_WAIT,
+        )
+        .await
+        .or_fail_the_test();
     }
 
     /// Waits until the gossip instance has received the data messages, failing with what was awaited and the bound when the bound runs out first.

@@ -1,5 +1,6 @@
 //! How a member of a network without a host finds the others of its machine: while no member is its gossip neighbor it dials every other card of the registry where that card's session listens, round after round, and hands gossip each connection a card answers (`spec/network-on-one-machine.md` decisions 3 and 4).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,9 +28,10 @@ const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
 pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
 
-/// The rounds of dials to the registry's cards: when the next is due, and the dials of the last one, which end with it at the next round or when this is dropped.
+/// The rounds of dials to the registry's cards: the neighbors the topic told of since it last lagged, which put the rounds off, when the next is due, and the dials of the last one, which end with it at the next round or when this is dropped.
 pub(super) struct RegistryMeeting {
     read_registry_keys: ReadRegistryKeys,
+    neighbors: BTreeSet<EndpointId>,
     next_round: Instant,
     dials: JoinSet<Option<Connection>>,
 }
@@ -39,9 +41,27 @@ impl RegistryMeeting {
     pub(super) fn starting_at(first_round: Instant, read_registry_keys: ReadRegistryKeys) -> Self {
         Self {
             read_registry_keys,
+            neighbors: BTreeSet::new(),
             next_round: first_round,
             dials: JoinSet::new(),
         }
+    }
+
+    /// Notes a neighbor the topic told of.
+    pub(super) fn neighbor_up(&mut self, node: EndpointId) {
+        self.neighbors.insert(node);
+    }
+
+    /// Notes that a neighbor went, and takes the next round to now, so a member whose last neighbor has gone dials at once.
+    pub(super) fn neighbor_down(&mut self, node: EndpointId, now: Instant) {
+        self.neighbors.remove(&node);
+        self.next_round = now;
+    }
+
+    /// Notes that the topic lagged, which may have swallowed the end of any neighbor: none counts until the topic tells of one anew, and the next round is due now.
+    pub(super) fn topic_lagged(&mut self, now: Instant) {
+        self.neighbors.clear();
+        self.next_round = now;
     }
 
     /// Dials every card of the registry but the endpoint's own, giving up the last round's dials, and takes the next round to one interval later.
@@ -114,11 +134,11 @@ fn is_answer_under_another_key(failure: &ConnectError) -> bool {
 }
 
 impl PresenceLoop {
-    /// When the next round of dials to the registry's cards is due, none in a network with a host and none while a member is a neighbor.
+    /// When the next round of dials to the registry's cards is due, none in a network with a host and none while a member is known to be a neighbor.
     pub(super) fn registry_round_due(&self) -> Option<Instant> {
         self.registry_meeting
             .as_ref()
-            .filter(|_| !self.rebinding.notes_a_neighbor())
+            .filter(|meeting| meeting.neighbors.is_empty())
             .map(|meeting| meeting.next_round)
     }
 
@@ -128,13 +148,6 @@ impl PresenceLoop {
             && let Err(failure) = meeting.start_round(self.endpoint.endpoint(), &self.monotonic)
         {
             (self.report)(GossipEvent::RegistryUnreadable(failure).into());
-        }
-    }
-
-    /// Takes the next round to now, so a member whose last neighbor has gone dials at once.
-    pub(super) fn owe_a_registry_round(&mut self) {
-        if let Some(meeting) = &mut self.registry_meeting {
-            meeting.next_round = self.monotonic.now();
         }
     }
 
@@ -164,15 +177,16 @@ mod tests {
     use std::fs;
     use std::net::{SocketAddr, UdpSocket};
     use std::num::NonZeroU16;
+    use std::ops::ControlFlow;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use iroh::{EndpointId, SecretKey};
-    use iroh_gossip::ALPN as GOSSIP_ALPN;
+    use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::{oneshot, watch};
 
-    use super::ReadRegistryKeys;
+    use super::{PresenceLoop, ReadRegistryKeys};
     use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::dirs::OperatingSystemFilesystem;
     use crate::handle::Handle;
@@ -182,19 +196,24 @@ mod tests {
         unrecorded_register, was_taken_at,
     };
     use crate::net::endpoint::{NodeEndpoint, StartedRouter};
-    use crate::net::gossip::NetworkTopic;
-    use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL};
+    use crate::net::gossip::tests::{
+        SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL, floods_received_by, presence_flood_below,
+    };
+    use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::loopback::loopback_address_of;
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
+    use crate::node::presence::Wake;
     use crate::node::presence::tests::{
-        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP,
-        PEER, Scratch, idle_presence_loop, keys, spawn_member,
+        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_SEED, MARKER_SEED,
+        MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, PEER, Scratch, WITNESS_SEED, Witness,
+        idle_presence_loop, keys, spawn_member, unreachable_about,
     };
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        OrFailTheTest, RecordedEvent, answered_within, events_kept, next_recorded,
-        next_recorded_meeting, next_recorded_within, recorded_events, secret_key, short_id_field,
+        OrFailTheTest, RecordedEvent, TOPIC_FAILED, answered_within, events_kept, found_within,
+        next_recorded, next_recorded_meeting, next_recorded_within, recorded_events,
+        recorded_until, secret_key, short_id_field,
     };
 
     const DIAL_WAIT: Duration = Duration::from_secs(10);
@@ -335,6 +354,8 @@ mod tests {
         assert_eq!(*registry.readings.borrow(), 3);
         drop(scratch);
     }
+    /// The seed of a card nobody holds, which the flood tells of.
+    const PEER_SEED: u8 = 97;
     /// The longest a dialed session takes to become a neighbor, or a neighbor whose endpoint closed to be told gone.
     const NEIGHBOR_WAIT: Duration = Duration::from_secs(15);
 
@@ -456,6 +477,109 @@ mod tests {
         .await
         .or_fail_the_test()
         .unwrap();
+        drop(scratch);
+    }
+
+    /// The loop once it has taken the wake that tells it of the neighbor.
+    async fn told_of(
+        mut presence_loop: Box<PresenceLoop>,
+        neighbor: EndpointId,
+    ) -> Box<PresenceLoop> {
+        loop {
+            let wake = presence_loop.next_wake().await;
+            let tells = matches!(
+                &wake,
+                Wake::Topic(Some(Ok(GossipEvent::NeighborUp(node)))) if *node == neighbor
+            );
+            let ControlFlow::Continue(after) = presence_loop.take(wake).await else {
+                panic!("the topic closed before it told of the neighbor");
+            };
+            if tells {
+                return after;
+            }
+            presence_loop = after;
+        }
+    }
+
+    /// Broadcasts from the witness of the seed more payloads than a subscription holds unread.
+    async fn flooded_by(witness: &Witness, seed: u8) {
+        presence_flood_below(FROZEN_CLOCK_MS, async |ts| {
+            witness
+                .broadcast_as(seed, unreachable_about(PEER_SEED, seed, ts))
+                .await;
+        })
+        .await;
+    }
+
+    /// Waits until the gossip instance has seen that many of its neighbors go, whether or not its topic was read since.
+    async fn neighbors_went_down(gossip: &Gossip, went: u64) {
+        found_within(NEIGHBOR_WAIT, "neighbor gone from the topic", async || {
+            (gossip.metrics().neighbor_down.get() == went).then_some(())
+        })
+        .await
+        .or_fail_the_test();
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_member_whose_topic_lagged_past_the_end_of_its_neighbor_dials_until_a_neighbor_is_told_anew()
+     {
+        let scratch = Scratch::new("lagged").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let registry = ScriptedRegistry::of(Vec::new());
+        let (record, mut events) = recorded_events();
+        let member = idle_presence_loop(
+            &scratch,
+            member_beside(&registry, &clock).with_report(record),
+        )
+        .await;
+        let gossip = member.gossip.clone();
+        let gone = Witness::joined_through(WITNESS_SEED, None, member.endpoint.endpoint()).await;
+        let member = answered_within(
+            NEIGHBOR_WAIT,
+            "first neighbor told",
+            Box::pin(told_of(member, secret_key(WITNESS_SEED).public())),
+        )
+        .await
+        .or_fail_the_test();
+        flooded_by(&gone, WITNESS_SEED).await;
+        floods_received_by(&gossip, 1).await;
+        closed_within_the_documented_latency(gone.close()).await;
+        neighbors_went_down(&gossip, 1).await;
+        let flooding = Witness::joined_through(MARKER_SEED, None, member.endpoint.endpoint()).await;
+        flooded_by(&flooding, MARKER_SEED).await;
+        floods_received_by(&gossip, 2).await;
+        closed_within_the_documented_latency(flooding.close()).await;
+        neighbors_went_down(&gossip, 2).await;
+        let present_card = card_with_ports_of_its_own(109);
+        registry.add(present_card.public());
+        let present = short_id_field(&present_card.public());
+        let _present =
+            GossipingSession::holding(present_card, EndpointPlacement::OnLoopbackAlone).await;
+
+        let _member = tokio::spawn(member.run());
+
+        let (until_told_anew, _told) = recorded_until(
+            &mut events,
+            NEIGHBOR_UP,
+            |fields| fields.contains(&(PEER, present.clone())),
+            NEIGHBOR_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        let end_of_the_first = (
+            NEIGHBOR_DOWN,
+            vec![(PEER, short_id_field(&secret_key(WITNESS_SEED).public()))],
+        );
+        assert!(
+            until_told_anew
+                .iter()
+                .any(|(name, _fields)| *name == TOPIC_FAILED)
+                && !until_told_anew.contains(&end_of_the_first),
+            "the topic did not lag past the end of the first neighbor"
+        );
+        let read_until_told_anew = *registry.readings.borrow();
+        moved_through_two_snapshots(&clock, &mut events).await;
+        assert_eq!(*registry.readings.borrow(), read_until_told_anew);
         drop(scratch);
     }
 
