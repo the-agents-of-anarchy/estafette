@@ -38,8 +38,10 @@ Unit `a-session-starts-without-a-name-or-a-shell`.
 Unit `observers-see-a-network-without-a-host`, on the first unit's head.
 
 12. `estafette show-peers`, `estafette test-send` and `estafette doctor` find the members of a network without a host: each dials the cards of the registry as decision 3 has a session do, and joins through those that answer.
-13. The check `relays` of the doctor passes for such a network and says what it is: `the network names no host: its members meet on this machine alone; estafette network add-host <network> '<host address line>' adds one`, the network's name filled in. It replaces decision 11 of `spec/host-behind-a-proxy.md`, which was true while no such network could work.
+13. The check `relays` of the doctor passes for such a network and says what it is: `the network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (ESTAFETTE_INVITATION, or estafette network join '<invitation>'), or give this one a host`, the variable and the command in backquotes. It replaces decision 11 of `spec/host-behind-a-proxy.md`, which was true while no such network could work.
 14. `estafette network add-host` that gives a network its first host says on standard error that every running session of the network must be started again to reach it.
+15. The answer of `init` gains one field, `reach`, written only where the network names no host: `this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host`. In a network with a host the answer keeps the fields it has. The description of the tool says in one sentence what the field means. On 2026-12-24 two agents, each in a container of its own, saw nobody, and no word told either why.
+16. Where no network at all stands here, `estafette doctor` with the name `local` or with none says in its first check, as passed, `no network is here yet: the first session that joins makes local`, the name in backquotes, asks nothing more and exits 0. A name that does not stand beside others that do fails as before and names those that stand. On 2026-12-25 an agent that checked a right setup before its first session read three failed checks and warned its person of a fault that was none.
 
 ## Left for a need
 
