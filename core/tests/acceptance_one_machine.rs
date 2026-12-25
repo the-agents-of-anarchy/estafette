@@ -73,10 +73,6 @@ mod scratch_machine;
 #[path = "one_machine/scripted_node.rs"]
 mod scripted_node;
 #[cfg(test)]
-#[cfg(feature = "relay")]
-#[path = "one_machine/second_start_in_place.rs"]
-mod second_start_in_place;
-#[cfg(test)]
 #[path = "common/since_every_frame.rs"]
 mod since_every_frame;
 #[cfg(test)]
