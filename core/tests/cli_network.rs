@@ -610,7 +610,7 @@ mod network_commands {
         let standard_error = String::from_utf8(prepared.stderr).unwrap();
         assert_eq!(
             standard_error,
-            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Nothing here records this host, and a second line for its domain would make a second host that takes the first one's members. What is left to do once it serves: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine\n"
+            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. What is left to do once it serves: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine\n"
         );
         owner.require_no_secret_in(&standard_error, &[]);
         let bytes = HEXLOWER

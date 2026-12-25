@@ -79,7 +79,7 @@ pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on 
 /// The command that starts a host of the network at the domain again from the files it wrote when it ran.
 pub(super) fn start_from_the_hosts_files(network: &str, domain: &str) -> String {
     format!(
-        "`estafette run-infrastructure {network} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that"
+        "`estafette {RUN_INFRASTRUCTURE_COMMAND} {network} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that"
     )
 }
 

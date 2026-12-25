@@ -52,8 +52,8 @@ impl From<ExitStatus> for u8 {
     }
 }
 
-/// What the help says of keeping a setup line and of what a lost one costs.
-pub const HOW_A_LOST_SETUP_LINE_IS_REPLACED: &str = "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
+/// What running prepare-host again does where no file names the host it prepared.
+pub const LOSS_OF_AN_UNRECORDED_LINE: &str = "the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
 
 super::event_names! {
     /// The names of the process's events: its command, its clock and its claim.
@@ -377,9 +377,9 @@ impl AreaEvent for ProcessEvent {
             } => {
                 let network = network.as_str();
                 let unrecorded = if *is_named_in_a_file_here {
-                    ""
+                    String::new()
                 } else {
-                    "Nothing here records this host, and a second line for its domain would make a second host that takes the first one's members. "
+                    format!("Nothing here records this host, so {LOSS_OF_AN_UNRECORDED_LINE}. ")
                 };
                 Some(format!(
                     "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. {unrecorded}What is left to do once it serves: {guide}#add-a-second-machine"

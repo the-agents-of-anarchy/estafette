@@ -14,8 +14,8 @@ use super::handed::{
 };
 use super::infra::{
     BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, DOMAIN_PLACEHOLDER, InfrastructureCommand,
-    NETWORK_PLACEHOLDER, RelayDomain, RelayDomainRefused, behind_proxy_long_help,
-    parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
+    NETWORK_PLACEHOLDER, RUN_INFRASTRUCTURE_COMMAND, RelayDomain, RelayDomainRefused,
+    behind_proxy_long_help, parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
 };
 use super::network::{
     Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, configured_host,
@@ -28,7 +28,7 @@ use crate::crypto::{
     verify_host_certificate,
 };
 use crate::dirs::{Directories, host_certificate_file_name, host_key_file_name};
-use crate::event::{HOW_A_LOST_SETUP_LINE_IS_REPLACED, ProcessEvent, write_run_record};
+use crate::event::{LOSS_OF_AN_UNRECORDED_LINE, ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
@@ -58,17 +58,26 @@ pub enum PreparedHostCommand {
     },
 }
 
+/// What the help says of keeping a setup line and of what a lost one costs.
+fn keeping_a_setup_line() -> String {
+    format!(
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with {RUN_INFRASTRUCTURE_COMMAND}. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, {LOSS_OF_AN_UNRECORDED_LINE}"
+    )
+}
+
 /// The long help of the run-prepared-host command.
 fn run_prepared_host_long_about() -> String {
     format!(
-        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain; a standing network configuration file names this host at the line's domain from then on, and keeps every other host it names.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} where the host runs; {HOW_A_LOST_SETUP_LINE_IS_REPLACED}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, or a standing network file that cannot be read, writing nothing."
+        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain; a standing network configuration file names this host at the line's domain from then on, and keeps every other host it names.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} where the host runs; {}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, or a standing network file that cannot be read, writing nothing.",
+        keeping_a_setup_line()
     )
 }
 
 /// The long help of the prepare-host command.
 pub(super) fn prepare_host_long_about() -> String {
     format!(
-        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file, and where one is missing the variable that stands for it: {INVITATION_VARIABLE} holds the invitation and {OWNER_KEY_VARIABLE} the line `network show-owner-key` prints. A file that stands wins.\nProduces: the configuration file, where one stands, rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Put it in {HOST_SETUP_VARIABLE} wherever `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>` is to run, and {HOW_A_LOST_SETUP_LINE_IS_REPLACED}.\nRefuses: a network with neither a configuration file here nor an invitation; a network with neither an owner key file here nor an owner key line; a variable that cannot be read or differs from its file; an owner key that is not the network's; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}."
+        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file, and where one is missing the variable that stands for it: {INVITATION_VARIABLE} holds the invitation and {OWNER_KEY_VARIABLE} the line `network show-owner-key` prints. A file that stands wins.\nProduces: the configuration file, where one stands, rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. Put it in {HOST_SETUP_VARIABLE} wherever `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>` is to run, and {}.\nRefuses: a network with neither a configuration file here nor an invitation; a network with neither an owner key file here nor an owner key line; a variable that cannot be read or differs from its file; an owner key that is not the network's; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}.",
+        keeping_a_setup_line()
     )
 }
 
