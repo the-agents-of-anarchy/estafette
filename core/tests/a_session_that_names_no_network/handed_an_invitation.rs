@@ -552,6 +552,30 @@ fn is_refused_a_config_directory_open_to_others_as_with_no_invitation_decision_3
 }
 
 #[test]
+fn is_refused_a_networks_directory_open_to_others_and_not_served_from_memory_decision_3() {
+    let home = Home::empty("loose-networks");
+    home.make_card_told_by_its_network(INVITED);
+    let networks = home.networks_directory();
+    fs::create_dir(&networks).unwrap();
+    fs::set_permissions(&networks, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
+    let home = home.handed(&line_of(&invitation()));
+
+    for command in SERVING_COMMANDS {
+        let refused = home.run(&[command, NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+        assert!(
+            told_by(&refused).starts_with(&format!(
+                "{path}: {path} already exists and is",
+                path = networks.display()
+            )),
+            "{refused:?}"
+        );
+        assert_eq!(home.network_file_names(), Vec::<String>::new());
+    }
+}
+
+#[test]
 fn of_none_is_kept_out_by_a_disk_that_cannot_be_written_as_before_decision_3() {
     let home = Home::empty("unwritable-unhanded");
     home.make_card_told_by_its_network(INVITED);
