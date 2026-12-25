@@ -465,6 +465,35 @@ fn once_probed_from(event: &'static str) -> impl FnMut(Vec<TraceLine>) -> Option
     }
 }
 
+/// Requires the member to rebind at the first look it takes once deaf, holding nothing back.
+#[track_caller]
+fn assert_rebinds_at_its_first_look(member: &Member) {
+    let looked = member.wait_until("look at the relay", LOOKED_ONCE_DEAF_WITHIN, |lines| {
+        lines
+            .iter()
+            .any(|line| [REBINDING_EVENT, REBIND_HELD_EVENT].contains(&line.event.as_str()))
+            .then_some(lines)
+    });
+    assert!(
+        !looked.iter().any(|line| line.event == REBIND_HELD_EVENT),
+        "the member held its rebind back though the way it goes reaches the relay"
+    );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_the_look_of_a_deaf_member_whose_relay_is_exempt_goes_past_a_proxy_that_does_not_reach_it()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp16").with_the_proxy_named();
+    network.network.set_variable(NO_PROXY, THIS_MACHINE.into());
+    network.proxy.open_tunnels(false);
+    let (amy, _bob) = network.amy_and_bob_met();
+
+    assert_rebinds_at_its_first_look(&amy);
+
+    let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
+    assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
+}
+
 #[test]
 fn session_from_what_it_is_handed_decision_8_the_look_a_deaf_member_with_a_neighbor_takes_before_it_closes_goes_through_the_proxy_under_a_key_of_its_own()
  {
@@ -480,17 +509,8 @@ fn session_from_what_it_is_handed_decision_8_the_look_a_deaf_member_with_a_neigh
         .copied()
         .collect();
 
-    let looked = amy.wait_until("look at the relay", LOOKED_ONCE_DEAF_WITHIN, |lines| {
-        lines
-            .iter()
-            .any(|line| [REBINDING_EVENT, REBIND_HELD_EVENT].contains(&line.event.as_str()))
-            .then_some(lines)
-    });
+    assert_rebinds_at_its_first_look(&amy);
 
-    assert!(
-        !looked.iter().any(|line| line.event == REBIND_HELD_EVENT),
-        "the member held its rebind back though the proxy reaches the relay"
-    );
     let clients = network.relay.clients.0.lock().unwrap().clone();
     assert!(
         clients
