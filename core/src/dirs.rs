@@ -307,6 +307,15 @@ fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
 }
 
+/// The text of the invitation the environment hands over, without the blanks at its ends, none where that leaves nothing.
+pub(crate) fn handed_invitation_text(
+    environment: &impl Fn(&str) -> Option<OsString>,
+) -> Option<String> {
+    environment(INVITATION_VARIABLE)
+        .map(|text| text.to_string_lossy().trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
 /// Whether the config base directory stands once the bases are created.
 enum ConfigBase {
     Stands,
@@ -322,8 +331,7 @@ fn create_config_base_or_leave_it_out(
     match create_base_directory(filesystem, config) {
         Ok(()) => Ok(ConfigBase::Stands),
         Err(DirectoriesError::CreationFailed { source, .. })
-            if !is_unsafe_directory(&source)
-                && non_empty_variable(environment, INVITATION_VARIABLE).is_some() =>
+            if !is_unsafe_directory(&source) && handed_invitation_text(environment).is_some() =>
         {
             Ok(ConfigBase::LeftOut)
         }

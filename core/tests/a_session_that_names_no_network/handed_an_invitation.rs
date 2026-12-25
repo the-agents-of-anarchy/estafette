@@ -185,6 +185,41 @@ fn whose_text_is_empty_serves_the_network_of_the_machine_as_with_none_decision_1
 }
 
 #[test]
+fn with_blanks_or_line_ends_around_it_serves_its_network_decision_1() {
+    let line = line_of(&invitation());
+    for (index, text) in [
+        format!("{line}\n"),
+        format!("{line}\r\n"),
+        format!(" \t{line} \n\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let home = Home::empty(&format!("blanks-{index}")).handed(text);
+
+        let ended = home.run(&["mcp", NO_DEBUG]);
+
+        assert!(ended.status.success(), "{}", told_by(&ended));
+        let shown = home.run(&["network", "show-invitation", INVITED]);
+        assert_eq!(
+            String::from_utf8(shown.stdout).unwrap(),
+            format!("{line}\n")
+        );
+    }
+}
+
+#[test]
+fn of_blanks_alone_serves_the_network_of_the_machine_as_with_none_decision_1() {
+    let home = Home::empty("handed-blanks").handed(" \n");
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    assert_eq!(session.standard_error(), LOCAL_CREATED);
+    assert_eq!(home.network_file_names(), ["local.owner.key", "local.toml"]);
+}
+
+#[test]
 fn leaves_the_network_file_that_join_leaves_for_every_other_command_decision_2() {
     let line = line_of(&invitation());
     let joined = Home::empty("joined");
@@ -515,7 +550,7 @@ fn unusable_texts_of(invitation: &Invitation) -> [String; 12] {
         format!("{INVITATION_PREFIX}{}", hexadecimal.to_uppercase()),
         cut_in_a_byte,
         cut_between_bytes,
-        format!("{line}\n"),
+        line.replacen(':', ":\n", 1),
         line_with_bytes_changed(invitation, |bytes| bytes.push(0)),
         line_with_bytes_changed(invitation, |bytes| bytes[0] = 9),
         line_of(&Invitation {
