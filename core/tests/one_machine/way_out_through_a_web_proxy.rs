@@ -27,14 +27,14 @@ use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, TlsFront, WebProxy, passw
 /// The name of the stand-in host's relay, which no resolver answers, so that a member reaches it through the web proxy alone.
 const RELAY_NAME: &str = "relay.estafette.invalid";
 /// The variable that names the web proxy for HTTPS.
-const HTTPS_PROXY: &str = "HTTPS_PROXY";
+pub const HTTPS_PROXY: &str = "HTTPS_PROXY";
 /// The variable that names the proxy for every scheme.
-const ALL_PROXY: &str = "ALL_PROXY";
+pub const ALL_PROXY: &str = "ALL_PROXY";
 /// The name of this machine that a relay on it is reached at with no proxy between.
-const THIS_MACHINE: &str = "localhost";
+pub const THIS_MACHINE: &str = "localhost";
 /// The two variables that name the hosts reached without the web proxy.
-const NO_PROXY: &str = "NO_PROXY";
-const NO_PROXY_IN_LOWER_CASE: &str = "no_proxy";
+pub const NO_PROXY: &str = "NO_PROXY";
+pub const NO_PROXY_IN_LOWER_CASE: &str = "no_proxy";
 /// The URL of the stand-in host's relay as the network's configuration names it.
 const RELAY_URL: &str = "https://relay.estafette.invalid/";
 /// The host and port a tunnel to the relay is asked to.
@@ -55,7 +55,7 @@ const REBOUND_AFTER_A_LOOK_WITHIN: Duration = Duration::from_secs(30);
 /// The event a member records for each change of its home relay's connection, and the field saying whether it is connected (spec/observability.md decision 9).
 const HOME_RELAY_EVENT: &str = "transport.home_relay";
 const CONNECTED_FIELD: &str = "connected";
-/// How long a member may take from its rebind to the connection to its home relay: chosen, not measured.
+/// How long a member may take from its claim or its rebind to the connection to its home relay: chosen, not measured.
 const HOME_RELAY_CONNECTED_WITHIN: Duration = Duration::from_secs(20);
 /// The field of an events line saying whether a probed relay answered.
 const ANSWERED_FIELD: &str = "answered";
@@ -111,21 +111,21 @@ impl RunningRelay {
 }
 
 /// The address of a proxy that speaks SOCKS and not HTTP, as programs for private networks set it, with a password.
-fn socks_proxy_address() -> OsString {
+pub fn socks_proxy_address() -> OsString {
     format!("socks5://session:{PROXY_PASSWORD}@127.0.0.1:1080").into()
 }
 
 /// What standard error says of a variable that names a proxy that speaks no HTTP.
-fn passed_over_line(variable: &str) -> String {
+pub fn passed_over_line(variable: &str) -> String {
     format!(
         "the environment variable {variable} is passed over: the proxy it names is not of the kind http://"
     )
 }
 
 /// A network whose one host is reached at its relay alone, and that relay through a web proxy by its name, or past every proxy.
-struct NetworkBehindAWebProxy {
+pub struct NetworkBehindAWebProxy {
     host: ScriptedNode,
-    network: LocalNetwork,
+    pub network: LocalNetwork,
     proxy: WebProxy,
     _front: TlsFront,
     relay: RunningRelay,
@@ -138,7 +138,7 @@ impl NetworkBehindAWebProxy {
     }
 
     /// Starts the same network with its relay reached at a port of this machine, past every proxy.
-    fn start_reached_directly(test_tag: &str) -> Self {
+    pub fn start_reached_directly(test_tag: &str) -> Self {
         Self::with_its_relay_named(test_tag, THIS_MACHINE, |front| {
             format!("https://{THIS_MACHINE}:{}/", front.port)
         })
@@ -210,7 +210,7 @@ impl NetworkBehindAWebProxy {
 
     /// Requires no file under the machine's scratch root to hold the proxy's password, as it is or as it is sent.
     #[track_caller]
-    fn assert_no_file_holds_the_password(&self) {
+    pub fn assert_no_file_holds_the_password(&self) {
         let root = fs::read_dir(&self.network.machine().root).unwrap();
         let run_records = root
             .map(|entry| entry.unwrap().path())
@@ -228,7 +228,7 @@ impl NetworkBehindAWebProxy {
 
     /// Starts a member that claims the card, the host taking it in at its relay.
     #[track_caller]
-    fn member_claiming(&self, card: &Card) -> Member {
+    pub fn member_claiming(&self, card: &Card) -> Member {
         let mut member = self.network.start_member();
         let init = member
             .server_mut()
@@ -481,13 +481,23 @@ fn session_from_what_it_is_handed_decision_8_a_member_behind_a_proxy_rebinds_on_
             lines
                 .iter()
                 .skip_while(|line| !is_counters_snapshot_of_moment(line, REBOUND_MOMENT))
-                .any(|line| {
-                    line.event == HOME_RELAY_EVENT
-                        && line.value(CONNECTED_FIELD) == Some(&json!(true))
-                })
+                .any(is_home_relay_connected)
                 .then_some(())
         },
     );
+}
+
+/// Whether the line says that a home relay is connected.
+fn is_home_relay_connected(line: &TraceLine) -> bool {
+    line.event == HOME_RELAY_EVENT && line.value(CONNECTED_FIELD) == Some(&json!(true))
+}
+
+/// Requires the member to find its home relay and to connect to it.
+#[track_caller]
+pub fn assert_finds_its_home_relay(member: &Member) {
+    member.wait_until("a home relay", HOME_RELAY_CONNECTED_WITHIN, |lines| {
+        lines.iter().any(is_home_relay_connected).then_some(())
+    });
 }
 
 /// Whether each relay probe among the lines answered, in order.

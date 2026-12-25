@@ -21,6 +21,7 @@ fn standard_error_after_a_survived_panic(trace_effects: &TraceEffects) -> Vec<St
         CardsDirectoryOverride::Offered(None),
         standard_error.clone(),
         ProcessSetup {
+            process_id: std::process::id(),
             filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
             effects: trace_effects,
             bounds: TraceBounds {
