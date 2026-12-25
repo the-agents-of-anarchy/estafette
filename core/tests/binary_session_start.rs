@@ -60,7 +60,7 @@ mod a_session_that_names_no_network {
     /// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
     const CLOSED_DIRECTORY_MODE: u32 = 0o000;
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
-    const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
+    const LOCAL_CREATED: &str = "created network local: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation\n";
 
     mod handed_an_invitation;
     mod on_a_disk_that_cannot_be_written;
@@ -459,7 +459,7 @@ mod a_session_that_names_no_network {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "this machine has several networks and none is named local: garden, society, work; name the one to serve: estafette mcp garden\n"
+            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. The Claude Code plugin gives no name: for it, make a network `local` with `estafette network create local`, or connect by hand as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand shows\n"
         );
         assert_eq!(home.network_file_names(), files_before);
     }
@@ -515,8 +515,7 @@ mod a_session_that_names_no_network {
         let home = Home::empty("doctor-missing");
         let missing = |network: &str| {
             format!(
-                "config\tfail\t{}/{network}.toml: No such file or directory (os error 2)",
-                home.networks_directory().display()
+                "config\tfail\tthere is no network {network} here: `estafette network create {network}` makes it, `estafette network join '<invitation>'` joins one"
             )
         };
 
@@ -560,8 +559,7 @@ mod a_session_that_names_no_network {
             String::from_utf8(named.stdout).unwrap().lines().next(),
             Some(
                 format!(
-                    "config\tfail\t{}/{LOCAL}.toml: No such file or directory (os error 2); {unlistable}",
-                    networks.display()
+                    "config\tfail\tthere is no network {LOCAL} here: `estafette network create {LOCAL}` makes it, `estafette network join '<invitation>'` joins one; {unlistable}"
                 )
                 .as_str()
             )
@@ -637,18 +635,21 @@ mod a_session_that_names_no_network {
             for network in networks {
                 home.create_network_told_by_its_card(network);
             }
-            for missing in ["societty", LOCAL] {
+            for (missing, told) in [
+                (
+                    "societty",
+                    "there is no network societty here: `estafette network create societty` makes it now, and `estafette network join '<invitation>'` joins one\n",
+                ),
+                (
+                    LOCAL,
+                    "there is no network local here: a session makes it if it names no network and finds none here, `estafette network create local` makes it now, and `estafette network join '<invitation>'` joins one\n",
+                ),
+            ] {
                 let refused = home.run(&["mcp", NO_DEBUG, missing]);
 
                 let message = String::from_utf8(refused.stderr).unwrap();
                 assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{message}");
-                assert_eq!(
-                    message,
-                    format!(
-                        "{}: No such file or directory (os error 2)\n",
-                        home.network_file(missing).display()
-                    )
-                );
+                assert_eq!(message, told);
                 assert!(!home.network_file(missing).exists());
                 assert!(!home.owner_key_file(missing).exists());
             }

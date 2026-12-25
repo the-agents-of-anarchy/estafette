@@ -495,13 +495,12 @@ fn list_cards_fails_naming_a_card_file_whose_name_is_outside_the_handle_grammar_
     let listed = execute(&root, list_cards(None).unwrap(), 0);
     assert_eq!(listed.status, ExitStatus::Failure);
     assert_eq!(listed.stdout, "");
-    assert!(
-        listed.stderr.starts_with(&format!(
-            "{} is not a valid card name: handle must match",
+    assert_eq!(
+        listed.stderr,
+        format!(
+            "{} is not a valid card name: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters\n",
             misnamed.display()
-        )),
-        "{}",
-        listed.stderr
+        )
     );
 }
 

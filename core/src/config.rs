@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::MILLIS_PER_SECOND;
 use crate::crypto::KEY_LEN;
+use crate::handle::LOCAL_NETWORK;
 use crate::keys::{HEX_CHARS_PER_KEY, render_key_bytes};
 use crate::wire::{self, MAX_RELAY_URL_BYTES};
 
@@ -256,6 +257,28 @@ impl MalformedProblem {
     }
 }
 
+/// The command that joins a network, as it is typed.
+pub(crate) const JOIN_NETWORK_COMMAND: &str = "`estafette network join '<invitation>'`";
+
+/// The command that makes the network, as it is typed.
+pub(crate) fn create_network_command(network: &str) -> String {
+    format!("`estafette network create {network}`")
+}
+
+/// Writes that no network stands at the path of a configuration file, and every way to get one there.
+fn write_no_network_here(formatter: &mut fmt::Formatter<'_>, path: &Path) -> fmt::Result {
+    let network = path.file_stem().unwrap_or_default().to_string_lossy();
+    write!(formatter, "there is no network {network} here: ")?;
+    if network == LOCAL_NETWORK {
+        formatter.write_str("a session makes it if it names no network and finds none here, ")?;
+    }
+    write!(
+        formatter,
+        "{} makes it now, and {JOIN_NETWORK_COMMAND} joins one",
+        create_network_command(&network)
+    )
+}
+
 /// A refusal to load or rewrite a network configuration file.
 #[derive(Debug)]
 pub enum ConfigError {
@@ -304,6 +327,9 @@ impl fmt::Display for ConfigError {
                 "{}: the {field} of entry {entry} in hosts must be {accepted}",
                 path.display()
             ),
+            Self::Read { path, source } if source.kind() == io::ErrorKind::NotFound => {
+                write_no_network_here(formatter, path)
+            }
             Self::Read { path, source } | Self::Write { path, source } => {
                 write!(formatter, "{}: {source}", path.display())
             }

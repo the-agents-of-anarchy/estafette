@@ -1111,7 +1111,7 @@ fn of_none_leaves_the_doctor_and_show_peers_the_network_a_session_would_serve_de
         assert_eq!(
             told_by(&refused),
             format!(
-                "this machine has several networks and none is named local: garden, work; name the one to serve: estafette {command} garden\n"
+                "there are several networks here and none is named local: garden, work; name one, as in `estafette {command} garden`\n"
             )
         );
     }
@@ -1127,7 +1127,7 @@ fn of_none_has_show_peers_end_where_no_network_stands_and_make_none_decision_7()
     assert!(ended.stdout.is_empty(), "{ended:?}");
     assert_eq!(
         told_by(&ended),
-        "no network stands here: `estafette network create local` makes one, and `estafette network join '<invitation>'` joins one\n"
+        "there is no network here: `estafette network create local` makes one, `estafette network join '<invitation>'` joins one\n"
     );
     assert!(!home.networks_directory().exists());
 }
@@ -1144,7 +1144,7 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
             .map(str::to_owned)
             .collect();
         assert!(
-            words.join(" ").contains("where ESTAFETTE_INVITATION holds an invitation, the network it invites to and no other, joined here first"),
+            words.join(" ").contains("Where ESTAFETTE_INVITATION holds an invitation: the network it invites to and no other, joined here first"),
             "{command}"
         );
         assert_eq!(

@@ -28,6 +28,9 @@ impl fmt::Display for InviteError {
                 "after the prefix come lowercase hexadecimal digits 0-9 and a-f only, in pairs"
             ),
             Self::NoHost => write!(formatter, "an invitation names at least one host"),
+            Self::Codec(CodecError::Malformed(_) | CodecError::TrailingBytes) => {
+                formatter.write_str("the text is cut short or damaged: copy the whole line again")
+            }
             Self::Codec(source) => write!(formatter, "{source}"),
             Self::Encode(source) => write!(formatter, "{source}"),
         }

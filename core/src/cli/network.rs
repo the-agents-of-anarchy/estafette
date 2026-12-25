@@ -17,13 +17,16 @@ use super::host_setup::{
 use super::infra::RelayDomain;
 use crate::cli::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::config::{
-    AcceptedValue, ConfigError, HOST_ID_FIELD, Host, NetworkConfig, OWNER_FIELD, RelayChange,
-    SECRET_FIELD,
+    AcceptedValue, ConfigError, HOST_ID_FIELD, Host, JOIN_NETWORK_COMMAND, NetworkConfig,
+    OWNER_FIELD, RelayChange, SECRET_FIELD, create_network_command,
 };
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
-use crate::dirs::{Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
+use crate::dirs::{
+    Directories, DirectoryFilesystem, FileTextReader, NETWORK_CONFIG_EXTENSION,
+    OWNER_KEY_EXTENSION, OperatingSystemFilesystem,
+};
 use crate::event::{Event, ExitStatus, ProcessEvent, write_run_record};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
@@ -51,6 +54,9 @@ const SHOW_OWNER_KEY_ABOUT: &str = "Print the owner key of a network created her
 const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const PREPARE_HOST_ABOUT: &str = "Make a new host and print the line it starts from";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
+/// Where the guide is read, before the name of one of its sections.
+const GUIDE_ADDRESS: &str = "https://github.com/the-agents-of-anarchy/estafette/tree/main/guide";
+
 /// What a refusal of the invitation typed names in place of a file, since none stands.
 const THE_INVITATION: &str = "the invitation";
 
@@ -91,7 +97,7 @@ fn join_long_about() -> String {
 /// The long help of the add-host command.
 fn add_host_long_about() -> String {
     format!(
-        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line, and then a line on stderr says that every running session of the network must end first; the first host of a network makes a line on stderr that says that every running session of the network must be started again to reach it.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
+        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line; on stderr, for such a host and for the network's first, what the running sessions of the network need.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
         AcceptedValue::RelayUrl
     )
 }
@@ -245,6 +251,7 @@ pub(super) enum Failure {
     Output(io::Error),
     NetworkAlreadyExists {
         network: Handle,
+        existing_file: PathBuf,
         left_behind: Option<LeftBehind>,
     },
     NetworkNotConfigured {
@@ -298,12 +305,15 @@ impl fmt::Display for Failure {
             Self::Output(source) => write!(formatter, "cannot write the result: {source}"),
             Self::NetworkAlreadyExists {
                 network,
+                existing_file,
                 left_behind,
             } => {
+                let networks_directory = existing_file.parent().unwrap_or(existing_file);
                 write!(
                     formatter,
-                    "network {} already has a configuration file or an owner key file here: choose another name, or remove both files if the network is abandoned",
-                    network.as_str()
+                    "network {network} already exists here and was left unchanged. Use it as it is. To put another in its place, end its sessions and move {network}.{NETWORK_CONFIG_EXTENSION} and {network}.{OWNER_KEY_EXTENSION}, whichever are there, out of the directory `{}`. Keep the owner key: only with it can a host be added to that network",
+                    networks_directory.display(),
+                    network = network.as_str()
                 )?;
                 left_behind.as_ref().map_or(Ok(()), |left| {
                     write!(
@@ -315,12 +325,13 @@ impl fmt::Display for Failure {
             }
             Self::NetworkNotConfigured { network } => write!(
                 formatter,
-                "network {} has no configuration file here: create it, or join it with an invitation",
-                network.as_str()
+                "network {} has no configuration file here: make it with {}, or join it with {JOIN_NETWORK_COMMAND}",
+                network.as_str(),
+                create_network_command(network.as_str())
             ),
             Self::NetworkHasNoHost { network } => write!(
                 formatter,
-                "network {} names no host yet, so it has no invitation: add a host first",
+                "network {} names no host yet, so it has no invitation: set up a host first, as {GUIDE_ADDRESS}#set-up-a-host shows",
                 network.as_str()
             ),
             Self::RelayAlreadyNamed { network, relay } => write!(
@@ -351,8 +362,8 @@ impl fmt::Display for Failure {
             ),
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {} has no owner key file here: the machine that created the network has it, and `estafette network prepare-host` also runs without it, with the owner key in {OWNER_KEY_VARIABLE} and, where the network's file is missing too, an invitation in {INVITATION_VARIABLE}",
-                network.as_str()
+                "network {network} has no owner key here: run this where the network was made, or where a backup of {network}.{OWNER_KEY_EXTENSION} stands beside the network's file. To make a new host without that file, `estafette network prepare-host {network} '<domain>'` also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}",
+                network = network.as_str()
             ),
             Self::Handed(refusal) => write!(formatter, "{refusal}"),
             Self::OwnerKeyOfAnotherNetwork { network, origin } => write!(
@@ -613,15 +624,24 @@ impl fmt::Display for NetworkToServeError {
             } => {
                 write!(
                     formatter,
-                    "this machine has several networks and none is named {LOCAL_NETWORK}: {}; name the one to serve: estafette {} {}",
+                    "there are several networks here and none is named {LOCAL_NETWORK}: {}; name one, as in `estafette {} {}`",
                     names_of(std::iter::once(first).chain(others)),
                     command.name(),
                     first.as_str()
-                )
+                )?;
+                match command.where_none_stands() {
+                    WhereNoneStands::MakeOne => write!(
+                        formatter,
+                        ". The Claude Code plugin gives no name: for it, make a network `{LOCAL_NETWORK}` with {}, or connect by hand as {GUIDE_ADDRESS}#connect-claude-code-by-hand shows",
+                        create_network_command(LOCAL_NETWORK)
+                    ),
+                    WhereNoneStands::SayNoneIsHere | WhereNoneStands::End => Ok(()),
+                }
             }
             Self::NoneStands => write!(
                 formatter,
-                "no network stands here: `estafette network create {LOCAL_NETWORK}` makes one, and `estafette network join '<invitation>'` joins one"
+                "there is no network here: {} makes one, {JOIN_NETWORK_COMMAND} joins one",
+                create_network_command(LOCAL_NETWORK)
             ),
             Self::Invitation(refusal) => refusal.fmt(formatter),
             Self::Failed(source) => source.fmt(formatter),
@@ -925,6 +945,7 @@ fn create_network(
         OwnerKeyWrite::AlreadyThere => {
             return Err(Failure::NetworkAlreadyExists {
                 network: network.clone(),
+                existing_file: owner_key_file,
                 left_behind: None,
             });
         }
@@ -1045,6 +1066,7 @@ fn refuse_existing_file(
     if exists {
         Err(Failure::NetworkAlreadyExists {
             network: network.clone(),
+            existing_file: path.to_owned(),
             left_behind: None,
         })
     } else {
@@ -1077,6 +1099,7 @@ pub(super) fn write_new_owner_only_file(
             if source.kind() == io::ErrorKind::AlreadyExists {
                 Failure::NetworkAlreadyExists {
                     network: network.clone(),
+                    existing_file: path.to_owned(),
                     left_behind: left_behind_of(source),
                 }
             } else {
@@ -1190,7 +1213,7 @@ fn write_relay_replaced_line(
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "network {}: the host now has relay {}; every running session of the network must end first, since one can write the old relay back",
+        "network {}: the host now has relay {}. End every running session of the network, run this command once more, and start them again, since a running session can write the old relay back; the second run prints nothing if the new relay stayed",
         network.as_str(),
         host_line.relay.as_str()
     )
