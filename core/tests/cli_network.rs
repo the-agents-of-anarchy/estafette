@@ -313,12 +313,12 @@ mod network_commands {
             assert_eq!(refused.status.code(), Some(2), "{arguments:?}");
             assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
             let standard_error = String::from_utf8(refused.stderr).unwrap();
-            for secret in [self.hexadecimal(), &self.invitation] {
+            let invited = self.invitation.strip_prefix("estafette-invite-1:").unwrap();
+            for secret in [self.hexadecimal(), invited] {
                 assert!(
                     secret
                         .as_bytes()
                         .windows(LINE_PART_SEARCHED_FOR)
-                        .skip(SETUP_LINE_PREFIX.len())
                         .all(|part| !standard_error.contains(std::str::from_utf8(part).unwrap())),
                     "{arguments:?}: {standard_error}"
                 );
