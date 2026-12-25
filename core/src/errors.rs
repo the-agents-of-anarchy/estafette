@@ -17,6 +17,8 @@ const STATUS_UNCLAIMED: &str = "unclaimed";
 const STATUS_CLAIMED: &str = "claimed";
 /// The sentence that opens the message of an ambiguous handle.
 const AMBIGUOUS_HANDLE_MESSAGE: &str = "More than one member matches that handle. Retry shortly.";
+/// What a sender without an answer knows of its message, and what to do.
+const MAY_HAVE_THE_MESSAGE: &str = "It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.";
 /// The label that precedes the candidate handles in the message of an ambiguous handle.
 const CANDIDATES_LABEL: &str = "Candidates:";
 /// The name the envelope serializes under.
@@ -68,7 +70,10 @@ pub enum ErrorCode {
     AmbiguousHandle {
         candidates: Vec<String>,
     },
+    /// No connection carried the message whole, so the member does not have it.
     Unreachable,
+    /// The connection ended after the message left, before its answer came.
+    AnswerLost,
     NetworkUnopened {
         network: Handle,
     },
@@ -145,9 +150,10 @@ impl ErrorCode {
             Self::SidecarInvalid { .. } => "sidecar_invalid",
             Self::UnknownHandle => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
-            Self::Unreachable | Self::NetworkUnopened { .. } | Self::OwnPortHeld { .. } => {
-                "unreachable"
-            }
+            Self::Unreachable
+            | Self::AnswerLost
+            | Self::NetworkUnopened { .. }
+            | Self::OwnPortHeld { .. } => "unreachable",
             Self::Timeout => "timeout",
             Self::Refused => "refused",
             Self::TooLarge => "too_large",
@@ -188,16 +194,19 @@ impl ErrorCode {
                 candidates.join(", ")
             )),
             Self::Unreachable => Cow::Borrowed(
-                "Could not reach that member. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, send again and say that it may be a repeat.",
+                "Could not reach that member, so it does not have the message, and nothing waits for it. Send again once `peers` shows it as `online`.",
             ),
+            Self::AnswerLost => Cow::Owned(format!(
+                "The connection to that member ended before it answered. {MAY_HAVE_THE_MESSAGE}"
+            )),
             Self::NetworkUnopened { network } => Cow::Owned(format!(
                 "This session could not join the network {}. {} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
                 network.as_str(),
                 doctor_command(network)
             )),
-            Self::Timeout => Cow::Borrowed(
-                "The member did not acknowledge in time. It may or may not have the message.",
-            ),
+            Self::Timeout => Cow::Owned(format!(
+                "The member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE}"
+            )),
             Self::Refused => Cow::Borrowed(
                 "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
             ),
@@ -458,7 +467,12 @@ mod tests {
             (
                 ErrorCode::Unreachable,
                 "unreachable",
-                "Could not reach that member. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, send again and say that it may be a repeat.",
+                "Could not reach that member, so it does not have the message, and nothing waits for it. Send again once `peers` shows it as `online`.",
+            ),
+            (
+                ErrorCode::AnswerLost,
+                "unreachable",
+                "The connection to that member ended before it answered. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.",
             ),
             (
                 ErrorCode::NetworkUnopened {
@@ -470,7 +484,7 @@ mod tests {
             (
                 ErrorCode::Timeout,
                 "timeout",
-                "The member did not acknowledge in time. It may or may not have the message.",
+                "The member did not acknowledge in time. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.",
             ),
             (
                 ErrorCode::Refused,

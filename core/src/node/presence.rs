@@ -5925,7 +5925,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_a_message_whose_connection_its_recipient_closes_after_queueing_it_fails_at_its_sender_as_unreachable_and_its_resend_is_queued_twice()
+    async fn spec_3_10_a_message_whose_connection_its_recipient_closes_after_queueing_it_fails_at_its_sender_as_an_answer_lost_and_its_resend_is_queued_twice()
      {
         let scratch = Scratch::new("cut").await;
         let register_clock = ShiftedClock::default();
@@ -5999,7 +5999,7 @@ pub(super) mod tests {
 
         assert_eq!(
             failed.map(|sent| sent.map_err(crate::errors::ErrorCode::from)),
-            Ok(Err(crate::errors::ErrorCode::Unreachable))
+            Ok(Err(crate::errors::ErrorCode::AnswerLost))
         );
         assert_eq!(status_after_the_failure, Some(Status::Unreachable));
         assert!(

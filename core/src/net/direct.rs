@@ -680,7 +680,10 @@ impl AckDue {
 /// Why a direct request did not return its valid acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirectError {
+    /// No connection to the peer was in hand, or the one in hand ended before the request had left whole.
     Unreachable,
+    /// The connection ended once the request had left whole, before the acknowledgement came.
+    AnswerLost,
     Timeout,
     Refused,
     UnsealableRequest(EncodeError),
@@ -694,7 +697,10 @@ pub enum DirectError {
 impl fmt::Display for DirectError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unreachable => formatter.write_str("the peer could not be connected to"),
+            Self::Unreachable => formatter.write_str("the peer could not be reached"),
+            Self::AnswerLost => {
+                formatter.write_str("the connection ended before the peer acknowledged")
+            }
             Self::Timeout => formatter.write_str("the peer did not acknowledge in time"),
             Self::Refused => formatter.write_str("the peer reset the stream"),
             Self::UnsealableRequest(source) => {
@@ -1359,7 +1365,7 @@ impl From<ReadToEndError> for DirectError {
             ReadToEndError::Read(ReadError::Reset(_code)) => Self::Refused,
             ReadToEndError::Read(
                 ReadError::ConnectionLost(_) | ReadError::ClosedStream | ReadError::ZeroRttRejected,
-            ) => Self::Unreachable,
+            ) => Self::AnswerLost,
         }
     }
 }
@@ -5484,6 +5490,25 @@ pub(crate) mod tests {
         assert_each_arm(&cases, RequestSummary::of, cases.len());
     }
 
+    /// A request whose stream did not open, take every byte and finish reached nobody whole, since the peer reads a request to its end.
+    #[test]
+    fn member_wishes_decision_2_a_request_that_did_not_leave_whole_is_unreachable() {
+        let not_written = [
+            WriteError::ConnectionLost(ConnectionError::Reset),
+            WriteError::Stopped(VarInt::from_u32(UNANSWERED_RESET_CODE)),
+            WriteError::ClosedStream,
+            WriteError::ZeroRttRejected,
+        ];
+
+        assert_eq!(
+            DirectError::from(ConnectionError::TimedOut),
+            DirectError::Unreachable
+        );
+        for failure in not_written {
+            assert_eq!(DirectError::from(failure), DirectError::Unreachable);
+        }
+    }
+
     #[test]
     fn observability_decision_9_each_way_reading_an_acknowledgement_fails_is_read_as_the_failure_it_is()
      {
@@ -5495,15 +5520,15 @@ pub(crate) mod tests {
             ),
             (
                 ReadToEndError::Read(ReadError::ConnectionLost(ConnectionError::Reset)),
-                DirectError::Unreachable,
+                DirectError::AnswerLost,
             ),
             (
                 ReadToEndError::Read(ReadError::ClosedStream),
-                DirectError::Unreachable,
+                DirectError::AnswerLost,
             ),
             (
                 ReadToEndError::Read(ReadError::ZeroRttRejected),
-                DirectError::Unreachable,
+                DirectError::AnswerLost,
             ),
         ];
 

@@ -191,7 +191,7 @@ fn served_outcome_fields(outcome: ServedOutcome) -> EventFields {
 /// Why a sent request failed, as the events file writes it.
 const fn failure_text(failure: &DirectError) -> &'static str {
     match failure {
-        DirectError::Unreachable => "unreachable",
+        DirectError::Unreachable | DirectError::AnswerLost => "unreachable",
         DirectError::Timeout => "timeout",
         DirectError::Refused => "refused",
         DirectError::UnsealableRequest(_) => "unsealable_request",
@@ -225,6 +225,8 @@ mod tests {
     use crate::payload::OpenError;
 
     const PEER_KEY_BYTE: u8 = 7;
+    /// How many words the ways a request fails are written as, `unreachable` standing for a request not sent and for an answer lost.
+    const FAILURE_WORDS: usize = 9;
 
     #[test]
     fn observability_decision_3_a_failed_contact_adds_no_line_to_standard_error() {
@@ -241,9 +243,10 @@ mod tests {
     }
 
     #[test]
-    fn observability_decision_9_each_way_a_sent_request_fails_is_written_as_a_word_of_its_own() {
+    fn observability_decision_9_each_way_a_sent_request_fails_is_written_as_its_word() {
         let cases = [
             (DirectError::Unreachable, "unreachable"),
+            (DirectError::AnswerLost, "unreachable"),
             (DirectError::Timeout, "timeout"),
             (DirectError::Refused, "refused"),
             (
@@ -260,16 +263,16 @@ mod tests {
             (DirectError::ProbeNonceMismatch, "probe_nonce_mismatch"),
         ];
 
-        assert_each_arm(&cases, |failure| failure_text(failure), cases.len());
+        assert_each_arm(&cases, |failure| failure_text(failure), FAILURE_WORDS);
     }
 
     #[test]
-    fn observability_decision_9_a_failed_contact_writes_its_peer_and_a_word_for_each_error_variant()
-    {
+    fn observability_decision_9_a_failed_contact_writes_its_peer_and_the_word_of_its_error() {
         let peer = SecretKey::from_bytes(&[PEER_KEY_BYTE; KEY_LEN]).public();
         let peer_field = ShortId::from(peer).field();
         let cases = [
             (DirectError::Unreachable, "unreachable"),
+            (DirectError::AnswerLost, "unreachable"),
             (DirectError::Timeout, "timeout"),
             (DirectError::Refused, "refused"),
             (
@@ -301,7 +304,7 @@ mod tests {
                 }
                 .fields()
             },
-            cases.len(),
+            FAILURE_WORDS,
         );
     }
 
