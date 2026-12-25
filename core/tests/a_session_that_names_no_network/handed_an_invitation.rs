@@ -24,7 +24,6 @@ const FIRST_RELAY: &str = "https://relay-one.invalid/";
 const SECOND_RELAY: &str = "https://relay-two.invalid/";
 const PERMISSION_BITS: u32 = 0o777;
 const OWNER_ONLY_FILE_MODE: u32 = 0o600;
-const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
 const LOOSE_DIRECTORY_MODE: u32 = 0o755;
 const FAILED_CHECK_CODE: i32 = 3;
 /// The commands that serve the network of the invitation, by the same rules.
@@ -85,18 +84,6 @@ impl Home {
     /// This home with the text in the variable for every command from here on.
     fn handed(mut self, text: &str) -> Self {
         self.variables = vec![(INVITATION_VARIABLE, text.to_owned())];
-        self
-    }
-
-    /// This home with the directory, made where it is missing, that its user may not write in.
-    fn with_unwritable(mut self, directory: PathBuf) -> Self {
-        fs::create_dir_all(&directory).unwrap();
-        fs::set_permissions(
-            &directory,
-            Permissions::from_mode(UNWRITABLE_DIRECTORY_MODE),
-        )
-        .unwrap();
-        self.unwritable.push(directory);
         self
     }
 

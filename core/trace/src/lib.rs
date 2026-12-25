@@ -245,6 +245,17 @@ impl TraceRefused {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// What the trace could not do, to which path and why, without what a person may do about it.
+    #[must_use]
+    pub fn cause(&self) -> String {
+        format!(
+            "cannot {} {}: {}",
+            self.action,
+            self.path.display(),
+            self.source
+        )
+    }
 }
 
 impl fmt::Display for TraceAction {
@@ -263,10 +274,8 @@ impl fmt::Display for TraceRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "cannot {} {}: {}; run with --no-debug to write no trace",
-            self.action,
-            self.path.display(),
-            self.source
+            "{}; run with --no-debug to write no trace",
+            self.cause()
         )
     }
 }

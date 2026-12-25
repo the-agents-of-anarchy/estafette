@@ -55,9 +55,11 @@ mod a_session_that_names_no_network {
     /// The mode of a directory its owner can write in but not list.
     const UNLISTABLE_MODE: u32 = 0o300;
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
+    const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
     const LOCAL_CREATED: &str = "created network local: it names no host yet, so it has no invitation until a host is added\n";
 
     mod handed_an_invitation;
+    mod on_a_disk_that_cannot_be_written;
 
     /// The relay of a host that no process runs.
     const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
@@ -123,6 +125,18 @@ mod a_session_that_names_no_network {
                 variables: Vec::new(),
                 unwritable: Vec::new(),
             }
+        }
+
+        /// This home with the directory, made where it is missing, that its user may not write in.
+        fn with_unwritable(mut self, directory: PathBuf) -> Self {
+            fs::create_dir_all(&directory).unwrap();
+            fs::set_permissions(
+                &directory,
+                Permissions::from_mode(UNWRITABLE_DIRECTORY_MODE),
+            )
+            .unwrap();
+            self.unwritable.push(directory);
+            self
         }
 
         /// The binary with this home and its variables as its whole environment.
