@@ -1290,3 +1290,22 @@ fn is_not_seen_in_a_path_that_holds_an_id_or_the_name_of_a_line_decision_6() {
         );
     }
 }
+
+#[test]
+fn whose_secret_is_given_as_a_domain_is_refused_and_not_repeated_decision_6() {
+    let secret = bytes_of(SECRET_SEED);
+    let [uppercase, _, lowercase] = text_forms_of(&secret);
+    let home = Home::empty("secret-as-domain");
+    for domain in [
+        lowercase.clone(),
+        uppercase,
+        format!("{lowercase}.example"),
+        format!("relay.{lowercase}"),
+    ] {
+        let refused = home.run(&["network", "prepare-host", LOCAL, &domain]);
+
+        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
+        assert!(told_by(&refused).contains("DOMAIN"), "{refused:?}");
+        home.assert_nothing_holds_the_secret(&secret, &refused, "a domain");
+    }
+}

@@ -30,6 +30,8 @@ const PASSWORD_END: char = '@';
 const EVERY_HOST: &str = "*";
 /// What stands between two names of a domain, and may stand around an exempt entry.
 const DOMAIN_SEPARATOR: char = '.';
+/// The most characters one label of a domain name has (RFC 1035, 2.3.4).
+pub(crate) const LONGEST_LABEL: usize = 63;
 /// What stands between an exempt network's address and the length of its prefix.
 const PREFIX_SEPARATOR: char = '/';
 /// What a URL, and an exempt entry that follows it, writes an IPv6 address between.
@@ -200,7 +202,10 @@ impl WebProxy {
                 format!("{WEB_PROXY_SCHEME}{SCHEME_SEPARATOR}{after_scheme}")
                     .parse::<Url>()
                     .ok()
-                    .filter(|_address| !holds_a_cut_password(after_scheme))
+                    .filter(|address| {
+                        !holds_a_cut_password(after_scheme)
+                            && address.host_str().is_some_and(has_labels_of_a_name)
+                    })
             })
             .map(|address| Self { address, variable })
             .ok_or(UnreadableWebProxy { variable })
@@ -220,6 +225,12 @@ pub(super) fn relay_client(
         Some(web_proxy) => client.proxy_url(web_proxy.address.clone()),
         None => client,
     }
+}
+
+/// Whether each label of the host name is short enough to stand in a name, which a secret's digits are not.
+pub(crate) fn has_labels_of_a_name(host: &str) -> bool {
+    host.split(DOMAIN_SEPARATOR)
+        .all(|label| label.len() <= LONGEST_LABEL)
 }
 
 /// Whether a character of the password ends the host's part of the address, so that a piece of the password would be read as the host's port.
@@ -371,6 +382,26 @@ mod tests {
                 !debugged.contains(PROXY_PASSWORD),
                 "case {case}: {debugged}"
             );
+        }
+    }
+
+    #[test]
+    fn session_from_what_it_is_handed_decision_6_an_address_whose_host_no_name_can_be_is_refused_naming_the_variable_alone()
+     {
+        let secret = "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1";
+        for variable in SPEC_PROXY_VARIABLES {
+            for address in [
+                secret.to_owned(),
+                format!("http://{secret}:3128"),
+                format!("http://proxy.{secret}.example:3128"),
+            ] {
+                let refused = way_named_by(&[(variable, address.into())]).unwrap_err();
+
+                assert_eq!(refused, UnreadableWebProxy { variable });
+                assert!(!refused.to_string().contains(secret));
+            }
+            let password = format!("http://ana:{secret}@proxy.example:3128");
+            way_named_by(&[(variable, password.into())]).unwrap();
         }
     }
 
