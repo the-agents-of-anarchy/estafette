@@ -131,7 +131,7 @@ fn run_help() -> String {
     let events = events_trace_file_name(&run_name_pattern(Program::Bridge));
     let bounds = BoundsInHelpUnits::SPEC;
     format!(
-        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
+        "usage: {BRIDGE_EXECUTABLE_NAME} {RUN_FORM}\n\nServes the Claude Code session whose process is <harness-pid> until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone: follows the inbox socket of every estafette mcp process under it and writes one notice per frame into the session's messaging socket. Reads {MESSAGING_SOCKET_VARIABLE} and {MESSAGING_TOKEN_VARIABLE} from the environment and refuses to start without them. When another bridge serves the session, exits 0 after {one_poll} or {two_polls} seconds; of bridges that start together, the one with the lowest process id stays.\n\n{DEBUG_FLAG}     {DEBUG_FLAG_SUMMARY}. Writes one file per run, readable by you alone, in {directory}: {events}, the run's typed events, which is safe to post: it holds no message body, token or socket path. The first line on standard error names the file. Bounds: the file rolls over once at {rollover_mib} MiB into a {ROLLED_OVER_TRACE_SUFFIX} file that replaces any earlier one, so a run keeps at most {run_file_mib} MiB; at each start the oldest runs of the bridge and of estafette are removed, every file of a run together, until the directory holds at most {directory_gib} GiB, keeping every run whose events file was written in the last {freshness_minutes} minutes. A trace that cannot start refuses the run.\n{NO_DEBUG_FLAG}  Write no debug trace for this run: create no trace file and start no trace writer.",
         one_poll = POLL_INTERVAL.as_secs(),
         two_polls = POLL_INTERVAL.saturating_mul(2).as_secs(),
         directory = TraceDirectory::described(),
@@ -665,21 +665,23 @@ impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
     }
 }
 
-/// A process table that answers only once it can be read, telling each cause of failure once and pausing between tries.
-struct AwaitedProcessTable<'a, P, T, W> {
+/// A process table that answers once it can be read or the session is gone, telling each cause of failure once and pausing between tries.
+struct AwaitedProcessTable<'a, P, T, G, W> {
     processes: &'a P,
     told_causes: RefCell<BTreeSet<String>>,
     tell: T,
+    session_is_gone: G,
     pause: W,
 }
 
-impl<P, T, W> AwaitedProcessTable<'_, P, T, W>
+impl<P, T, G, W> AwaitedProcessTable<'_, P, T, G, W>
 where
     P: ProcessTable,
     T: Fn(ProcessTableError),
+    G: Fn() -> bool,
     W: Fn(Duration),
 {
-    /// Lists every process, waiting until the table can be read.
+    /// Lists every process, waiting until the table can be read, and lists none once the session is gone while it cannot.
     fn entries(&self) -> Vec<ProcessEntry> {
         loop {
             match self.processes.list() {
@@ -687,6 +689,9 @@ where
                 Err(fault) => {
                     if self.told_causes.borrow_mut().insert(fault.to_string()) {
                         (self.tell)(fault);
+                    }
+                    if (self.session_is_gone)() {
+                        return Vec::new();
                     }
                     (self.pause)(POLL_INTERVAL);
                 }
@@ -698,6 +703,11 @@ where
 /// Gives the reading of the bridge's clock at which the alive line falls due: one period after the reading handed in.
 const fn alive_line_due_after(reading: Duration) -> Duration {
     reading.saturating_add(ALIVE_LINE_PERIOD)
+}
+
+/// Tells whether looking at an entry showed that nothing has its name, where any other failure leaves that open.
+fn is_missing(looked_at: io::Result<EntryFacts>) -> bool {
+    looked_at.is_err_and(|failure| failure.kind() == io::ErrorKind::NotFound)
 }
 
 /// How serving a session ended.
@@ -731,6 +741,7 @@ fn bridge_to_leave_the_session_to(
 struct BridgeEffects<S, C, F> {
     own_pid: Pid,
     runtime_inputs: RuntimeDirectoryInputs,
+    session_socket: PathBuf,
     session_connector: S,
     session_token: String,
     claude_config_directory: PathBuf,
@@ -772,7 +783,8 @@ fn bridge_effects<F: Files>(
     Ok(BridgeEffects {
         own_pid: environment.own_pid,
         runtime_inputs: environment.runtime_inputs(files.user_id()),
-        session_connector: PathSocketConnector::new(socket),
+        session_connector: PathSocketConnector::new(socket.clone()),
+        session_socket: socket,
         session_token,
         claude_config_directory,
         connect_binary_socket: PathSocketConnector::new,
@@ -800,7 +812,7 @@ where
     C: Fn(PathBuf) -> B,
     F: Files + Send + Sync + 'static,
 {
-    /// Serves the harness process by following every binary socket under it until the harness exits, unless another bridge already serves it.
+    /// Serves the harness process by following every binary socket under it until the harness exits, or until its messaging socket is gone while the process table cannot be read, unless another bridge keeps the session.
     fn serve(
         harness_pid: Pid,
         effects: BridgeEffects<S, C, F>,
@@ -808,6 +820,7 @@ where
     ) -> Result<BridgeOutcome, CommandError> {
         let alive_line_due = Cell::new(alive_line_due_after((effects.elapsed)()));
         let own_pid = effects.own_pid;
+        let session_socket = effects.session_socket.clone();
         let bridge = Self::assemble(harness_pid, effects);
         let pause_between_polls = |pause| {
             alive_line_due.set(
@@ -824,6 +837,7 @@ where
                     fault,
                 )));
             },
+            session_is_gone: || is_missing(bridge.session.files.entry_facts(&session_socket)),
             pause: &pause_between_polls,
         };
         if let Some(bridge_pid) = bridge_to_leave_the_session_to(
@@ -1352,6 +1366,19 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_plugin_8_the_help_of_run_says_what_ends_a_bridge_that_cannot_read_the_process_table()
+     {
+        let help = run_help();
+
+        assert!(
+            help.contains(
+                "until that process exits, or, while the process table cannot be read, until the session's messaging socket is gone:"
+            ),
+            "{help}"
+        );
+    }
+
+    #[test]
     fn spec_3_12_anything_else_is_refused_with_the_usage() {
         for refused in [
             &[][..],
@@ -1426,6 +1453,16 @@ mod tests {
     }
 
     const TEST_TEMPORARY_DIR: &str = "/var/tmp";
+    const SESSION_SOCKET: &str = "/tmp/session.sock";
+    const SESSION_SOCKET_MODE: u32 = 0o600;
+
+    fn session_socket_facts() -> EntryFacts {
+        EntryFacts {
+            kind: EntryKind::Other,
+            owner_user_id: USER_OF_WIRING,
+            permission_bits: SESSION_SOCKET_MODE,
+        }
+    }
 
     fn wiring() -> Wiring {
         let factory_paths = Arc::new(Mutex::new(Vec::new()));
@@ -1435,6 +1472,7 @@ mod tests {
         let recorded_tasks = Arc::clone(&spawned);
         let recorded_errors = Arc::clone(&errors);
         let files = StandInFiles::default();
+        lock(&files.entries).insert(PathBuf::from(SESSION_SOCKET), session_socket_facts());
         let writes = Arc::clone(&files.writes);
         Wiring {
             effects: BridgeEffects {
@@ -1444,6 +1482,7 @@ mod tests {
                     temporary_dir: PathBuf::from(TEST_TEMPORARY_DIR),
                     user_id: 1000,
                 },
+                session_socket: PathBuf::from(SESSION_SOCKET),
                 session_connector: DownConnector,
                 session_token: "token".to_owned(),
                 claude_config_directory: PathBuf::from(CLAUDE_CONFIG_DIRECTORY),
@@ -2341,6 +2380,7 @@ mod tests {
         let effects = BridgeEffects {
             own_pid: wiring.effects.own_pid,
             runtime_inputs: wiring.effects.runtime_inputs,
+            session_socket: wiring.effects.session_socket,
             session_connector: bridge.session_connector,
             session_token: wiring.effects.session_token,
             claude_config_directory: wiring.effects.claude_config_directory,
@@ -4049,6 +4089,109 @@ mod tests {
         );
     }
 
+    const SESSION_SOCKET_REMOVED_AT: Duration = Duration::from_secs(30);
+
+    /// A process table beside a session that removes its messaging socket once the clock reaches the reading.
+    struct BesideASessionThatEnds<T> {
+        table: T,
+        clock: Arc<Mutex<Duration>>,
+        entries: Arc<Mutex<BTreeMap<PathBuf, EntryFacts>>>,
+    }
+
+    impl<T: ProcessTable> ProcessTable for BesideASessionThatEnds<T> {
+        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+            if *lock(&self.clock) >= SESSION_SOCKET_REMOVED_AT {
+                lock(&self.entries).remove(Path::new(SESSION_SOCKET));
+            }
+            self.table.list()
+        }
+    }
+
+    fn harness_until_its_exit(clock: &Arc<Mutex<Duration>>) -> HarnessRunsUntil {
+        HarnessRunsUntil {
+            clock: Arc::clone(clock),
+            harness_exits_at: HARNESS_EXITS_AT,
+        }
+    }
+
+    /// The status a bridge ends with and what the clock reads then, over the table made for that clock, beside a session that removes its messaging socket.
+    fn end_beside_a_session_that_removes_its_socket<T: ProcessTable>(
+        label: &str,
+        table: impl FnOnce(&Arc<Mutex<Duration>>) -> T,
+    ) -> (ExitCode, Duration) {
+        let probe = TraceProbe::new(label);
+        let clock: Arc<Mutex<Duration>> = Arc::default();
+        let wiring = wiring();
+        let processes = BesideASessionThatEnds {
+            table: table(&clock),
+            clock: Arc::clone(&clock),
+            entries: Arc::clone(&wiring.effects.files.entries),
+        };
+        let (status, _) = run_over_a_clock_only_its_waits_move(
+            &probe,
+            Tracing::NoDebug,
+            &clock,
+            |elapsed, wait| BridgeEffects {
+                elapsed,
+                wait,
+                ..wiring.effects
+            },
+            &processes,
+        );
+        let ended_at = *lock(&clock);
+        (status, ended_at)
+    }
+
+    #[test]
+    fn claude_code_plugin_8_a_bridge_that_cannot_read_the_process_table_ends_once_the_sessions_messaging_socket_is_gone()
+     {
+        assert_eq!(
+            end_beside_a_session_that_removes_its_socket("socket-gone-no-table", |clock| {
+                TableUnreadableUntil(harness_until_its_exit(clock))
+            }),
+            (ExitCode::SUCCESS, SESSION_SOCKET_REMOVED_AT)
+        );
+    }
+
+    const FIRST_POLL_AFTER_THE_HARNESS_EXITS: Duration = Duration::from_secs(126);
+
+    #[test]
+    fn claude_code_plugin_8_a_bridge_that_reads_the_process_table_serves_until_the_harness_exits_whatever_became_of_the_socket()
+     {
+        assert_eq!(
+            end_beside_a_session_that_removes_its_socket(
+                "socket-gone-table",
+                harness_until_its_exit
+            ),
+            (ExitCode::SUCCESS, FIRST_POLL_AFTER_THE_HARNESS_EXITS)
+        );
+    }
+
+    #[test]
+    fn claude_code_plugin_8_a_messaging_socket_that_cannot_be_looked_at_is_not_taken_for_gone() {
+        let probe = TraceProbe::new("socket-withheld");
+        let clock: Arc<Mutex<Duration>> = Arc::default();
+        let wiring = wiring();
+        lock(&wiring.effects.files.entry_failures).insert(
+            PathBuf::from(SESSION_SOCKET),
+            io::ErrorKind::PermissionDenied,
+        );
+
+        run_over_a_clock_only_its_waits_move(
+            &probe,
+            Tracing::NoDebug,
+            &clock,
+            |elapsed, wait| BridgeEffects {
+                elapsed,
+                wait,
+                ..wiring.effects
+            },
+            &TableUnreadableUntil(harness_until_its_exit(&clock)),
+        );
+
+        assert_eq!(*lock(&clock), FIRST_POLL_AFTER_THE_HARNESS_EXITS);
+    }
+
     const SPEC_NOTICE_WRITTEN_EVENT: &str = "notice.written";
     const FRAME_DELIVERED_AT_MS: u64 = 90_000;
     const HARNESS_EXITS_AFTER_THE_FRAME_AT: Duration = Duration::from_secs(155);
@@ -4091,6 +4234,7 @@ mod tests {
             |elapsed, wait| BridgeEffects {
                 own_pid: wiring.effects.own_pid,
                 runtime_inputs: wiring.effects.runtime_inputs,
+                session_socket: wiring.effects.session_socket,
                 session_connector: WritableSessionSocket,
                 session_token: wiring.effects.session_token,
                 claude_config_directory: wiring.effects.claude_config_directory,
@@ -4202,6 +4346,7 @@ mod tests {
                         xdg_runtime_dir: Some(session.runtime_directory),
                         ..wiring.effects.runtime_inputs
                     },
+                    session_socket: wiring.effects.session_socket,
                     session_connector: session.session_connector,
                     session_token: session.session_token,
                     claude_config_directory: wiring.effects.claude_config_directory,

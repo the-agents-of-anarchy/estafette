@@ -662,7 +662,7 @@ fn output_of_a_bridge_that_must_end_by_itself(fixture: &Fixture) -> io::Result<O
     })
 }
 
-/// The exit status of a bridge serving a harness that has ended, which it must reach within the deadline or be killed by SIGKILL within a second deadline.
+/// The exit status of a bridge whose session has ended, which it must reach within the deadline or be killed by SIGKILL within a second deadline.
 fn exit_status_of_a_bridge_that_must_end_by_itself(mut bridge: Child) -> io::Result<ExitStatus> {
     let bridge_pid = bridge.id();
     let (exit_seen, bridge_exited) = mpsc::channel();
@@ -786,6 +786,40 @@ fn dropped_frame_line_and_the_exit_of_the_bridge_once_its_harness_ends(
     drop(harness);
     let status = exit_status_of_a_bridge_that_must_end_by_itself(bridge)?;
     Ok((line, status))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_code_plugin_8_the_bridge_ends_with_its_session_where_ps_cannot_be_found() {
+    let fixture = Fixture::new().unwrap();
+    let no_programs = directory_without_programs(&fixture).unwrap();
+    let messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+    let harness = LiveHarness::start().unwrap();
+    let mut bridge = fixture
+        .bridge()
+        .env("PATH", &no_programs)
+        .args(["run", &harness.0.id().to_string(), "--no-debug"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = lines_forwarded(bridge.stderr.take().unwrap());
+    let cause = first_line_starting_with(&lines, "cannot run ps")
+        .inspect_err(|_| end_and_reap(&mut bridge))
+        .unwrap();
+
+    drop(messaging_socket);
+    fs::remove_file(&fixture.messaging_socket).unwrap();
+    let status = exit_status_of_a_bridge_that_must_end_by_itself(bridge).unwrap();
+
+    assert_eq!(
+        cause,
+        format!(
+            "cannot run ps: {}",
+            io::Error::from_raw_os_error(NO_SUCH_FILE_ERROR_NUMBER)
+        )
+    );
+    assert_eq!(status.code(), Some(0));
 }
 
 fn lines_forwarded(source: impl io::Read + Send + 'static) -> mpsc::Receiver<String> {
