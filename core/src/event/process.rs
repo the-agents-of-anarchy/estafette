@@ -13,6 +13,7 @@ use super::{
     AnsweredFailure, AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD,
     answered,
 };
+use crate::config::HostAtTwoRelays;
 use crate::dirs::TraceFileKind;
 use crate::errors::ErrorCode;
 use crate::handle::Handle;
@@ -63,6 +64,7 @@ super::event_names! {
         NetworkCreated => "process.network_created",
         HostPrepared => "process.host_prepared",
         NetworkServedFromMemory => "process.network_served_from_memory",
+        InvitedHostsNotMoved => "process.invited_hosts_not_moved",
         ClockBeforeUnixEpoch => "process.clock_before_unix_epoch",
         ClaimLockTaskFailed => "process.claim_lock_task_failed",
         ClaimNetworkRefused => "process.claim_network_refused",
@@ -107,6 +109,13 @@ pub enum ProcessEvent {
         network: Handle,
         path: PathBuf,
         source: io::Error,
+    },
+    /// The invitation in the variable names hosts of the network's file at other relays, and the file's stand until the command moves them.
+    InvitedHostsNotMoved {
+        network: Handle,
+        hosts: Vec<HostAtTwoRelays>,
+        variable: &'static str,
+        moving_command: String,
     },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
@@ -255,6 +264,15 @@ const fn trace_file_word(file: TraceFileKind) -> &'static str {
     }
 }
 
+/// The relay each host stays at, beside the one it does not move to.
+fn relays_that_stay(hosts: &[HostAtTwoRelays]) -> String {
+    let relays: Vec<String> = hosts
+        .iter()
+        .map(|host| format!("{} stays, not {}", host.stays, host.other))
+        .collect();
+    relays.join(", and ")
+}
+
 impl AreaEvent for ProcessEvent {
     type Name = ProcessEventName;
 
@@ -264,6 +282,7 @@ impl AreaEvent for ProcessEvent {
             Self::NetworkCreated { .. } => ProcessEventName::NetworkCreated,
             Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
             Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
+            Self::InvitedHostsNotMoved { .. } => ProcessEventName::InvitedHostsNotMoved,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
             Self::ClaimFailed(ClaimFailure::LockTaskFailed(_)) => {
                 ProcessEventName::ClaimLockTaskFailed
@@ -343,6 +362,16 @@ impl AreaEvent for ProcessEvent {
                 network = network.as_str(),
                 path = path.display()
             )),
+            Self::InvitedHostsNotMoved {
+                network,
+                hosts,
+                variable,
+                moving_command,
+            } => Some(format!(
+                "the invitation in {variable} names a host of network {network} at another domain than its file, and the file's stands, since an invitation carries no time: {}. Where the host has moved, `{moving_command}` changes the file",
+                relays_that_stay(hosts),
+                network = network.as_str()
+            )),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
                 let code = failure.answered_code();
@@ -387,6 +416,7 @@ impl AreaEvent for ProcessEvent {
             | Self::NetworkCreated { .. }
             | Self::HostPrepared { .. }
             | Self::NetworkServedFromMemory { .. }
+            | Self::InvitedHostsNotMoved { .. }
             | Self::ClockBeforeUnixEpoch
             | Self::TraceNotStarted(_)
             | Self::TraceNotDrained { .. }

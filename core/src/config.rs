@@ -62,6 +62,13 @@ pub(crate) enum RelayChange {
     NotReplaced,
 }
 
+/// The relays of one host that two configurations name differently: the one it stays at and the other's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostAtTwoRelays {
+    pub stays: String,
+    pub other: String,
+}
+
 /// One host of a network: its node id, relay, newest accepted record `ts`, and its origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
@@ -505,9 +512,28 @@ impl NetworkConfig {
         change
     }
 
-    /// This configuration with one entry for each id among its hosts and the other's, sorted by id, each host's records combined as a rewrite combines them.
-    pub(crate) fn with_hosts_of(&self, other: &Self) -> Self {
-        other.merged_with(Some(self.clone()))
+    /// This configuration with one entry for each host, sorted by id, as a rewrite leaves it.
+    pub(crate) fn with_one_entry_for_each_host(&self) -> Self {
+        self.merged_with(None)
+    }
+
+    /// This configuration, of one entry for each host, with the other's hosts, a host that both name staying at its relay here, and each such host that the other names at another relay.
+    pub(crate) fn with_hosts_added_from(&self, other: &Self) -> (Self, Vec<HostAtTwoRelays>) {
+        let mut added = other.clone();
+        let mut at_two_relays = Vec::new();
+        for host in &mut added.hosts {
+            let Some(held) = self.hosts.iter().find(|held| held.id == host.id) else {
+                continue;
+            };
+            if host_relay_url(&held.relay) != host_relay_url(&host.relay) {
+                at_two_relays.push(HostAtTwoRelays {
+                    stays: held.relay.clone(),
+                    other: host.relay.clone(),
+                });
+            }
+            host.relay.clone_from(&held.relay);
+        }
+        (added.merged_with(Some(self.clone())), at_two_relays)
     }
 
     /// Merges the hosts of the configuration on disk with these hosts, combining each host's two records as `Host::merged_with` does and keeping these hosts' secret and owner.
