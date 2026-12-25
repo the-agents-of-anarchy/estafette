@@ -28,7 +28,9 @@ use crate::config::{ConfigError, NetworkConfig};
 use crate::crypto::{
     GateKey, HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, parse_host_certificate, verify_host_certificate,
 };
-use crate::dirs::{Directories, OperatingSystemFilesystem};
+use crate::dirs::{
+    Directories, NETWORK_CONFIG_EXTENSION, OWNER_KEY_EXTENSION, OperatingSystemFilesystem,
+};
 use crate::event::{RunRecord, TransportEvent};
 use crate::handle::Handle;
 use crate::invite::{InviteError, render_host_line};
@@ -275,6 +277,7 @@ impl InfrastructureFilesystem for OperatingSystemFilesystem {
 enum Failure {
     NetworkNotConfigured {
         network: String,
+        config_file: PathBuf,
     },
     Config(ConfigError),
     Node(NodeError),
@@ -329,9 +332,13 @@ impl fmt::Display for ServingFailure {
 impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NetworkNotConfigured { network } => write!(
+            Self::NetworkNotConfigured {
+                network,
+                config_file,
+            } => write!(
                 formatter,
-                "network {network} has no configuration file here: copy it from the owner's machine, never with the owner key file"
+                "network {network} has no configuration file here: copy {network}.{NETWORK_CONFIG_EXTENSION} from {CERTIFYING_PLACE} to `{}`, and leave {network}.{OWNER_KEY_EXTENSION} where it is",
+                config_file.display()
             ),
             Self::Config(source) => write!(formatter, "{source}"),
             Self::Node(source) => write!(formatter, "{source}"),
@@ -353,8 +360,9 @@ impl fmt::Display for Failure {
                 certify_command,
             } => {
                 let path = path.display();
-                let remedy =
-                    format!("run {certify_command} {CERTIFYING_PLACE} and write its output there");
+                let remedy = format!(
+                    "run {certify_command} {CERTIFYING_PLACE} and write its output to that file"
+                );
                 match fault {
                     CertificateFault::Missing => {
                         write!(formatter, "{path} holds no certificate: {remedy}")
@@ -611,6 +619,7 @@ fn load_configured_network(
         ConfigError::Read { source, .. } if source.kind() == io::ErrorKind::NotFound => {
             Failure::NetworkNotConfigured {
                 network: network.as_str().to_owned(),
+                config_file: config_file.to_owned(),
             }
         }
         refusal => Failure::Config(refusal),
@@ -1698,7 +1707,10 @@ mod tests {
         scratch.configure_network();
         let seen = Seen::default();
         let invalid_certificates = [
-            (None, "holds no certificate"),
+            (
+                None,
+                "where the network was made and write its output to that file",
+            ),
             (
                 Some(certificate_line(OWNER_SEED, HOST_SEED).to_uppercase()),
                 "lowercase hexadecimal",
@@ -3097,11 +3109,12 @@ mod tests {
         let (printed, outcome) = run_once(&scratch, HOST_SEED, &seen).await;
 
         assert_eq!(printed, "");
-        assert!(
-            outcome
-                .unwrap_err()
-                .to_string()
-                .contains(&format!("network {NETWORK} has no configuration file here"))
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            format!(
+                "network {NETWORK} has no configuration file here: copy {NETWORK}.toml from where the network was made to `{}`, and leave {NETWORK}.owner.key where it is",
+                scratch.config_file().display()
+            )
         );
         assert!(!scratch.key_file().exists());
     }
