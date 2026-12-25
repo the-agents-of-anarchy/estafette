@@ -959,7 +959,7 @@ pub(crate) mod tests {
     const SECOND_HOST_RELAY: &str = "https://relay-two.estafette.invalid/";
     const UNKNOWN_HOST_RELAY: &str = "https://relay-unknown.estafette.invalid/";
     const LOCAL_DIAL_WAIT: Duration = Duration::from_millis(2000);
-    const QUIC_IDLE_TIMEOUT: Duration =
+    pub const QUIC_IDLE_TIMEOUT: Duration =
         Duration::from_millis(QUIC_IDLE_TIMEOUT_MILLIS.into_inner());
     const UNANSWERED_DIAL_IDLE_TIMEOUTS: u32 = 2;
     /// Past the QUIC idle timeout, which ends a dial whose handshake no packet answers.
