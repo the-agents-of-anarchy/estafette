@@ -31,6 +31,10 @@ const FAILED_CHECK_CODE: i32 = 3;
 const SERVING_COMMANDS: [&str; 3] = ["mcp", "doctor", "show-peers"];
 /// The characters of a secret's text that no output may hold in a row.
 const LEAKED_PART_LENGTH: usize = 12;
+/// How many characters lie between two ends at which a test cuts an invitation, fewer than a leaked part has.
+const CUTS_APART: usize = 7;
+/// The widths a test wraps an invitation at, some narrower and some wider than a secret's text.
+const TERMINAL_WIDTHS: [usize; 5] = [20, 40, 60, 80, 120];
 
 /// 32 bytes that no other seed gives.
 fn bytes_of(seed: u8) -> [u8; 32] {
@@ -594,6 +598,43 @@ fn that_cannot_be_read_ends_the_start_naming_the_variable_and_nothing_of_its_con
         assert!(told_by(&refused).contains(INVITATION_VARIABLE), "{context}");
         assert!(!home.networks_directory().exists(), "{context}");
         assert_ne!(home.trace_texts().len(), 0, "{context}");
+        home.assert_nothing_holds_the_secret(&secret, &refused, &context);
+    }
+}
+
+/// The lines a terminal breaks the text into at the width, as a shell hands them over where no quotes hold them together.
+fn wrapped_at(width: usize, text: &str) -> Vec<&str> {
+    text.as_bytes()
+        .chunks(width)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn typed_after_network_join_unusable_cut_or_wrapped_is_refused_and_told_by_no_error_decision_6() {
+    let line = line_of(&invitation());
+    let secret = bytes_of(SECRET_SEED);
+    let unusable = unusable_texts_of(&invitation());
+    let cuts = (INVITATION_PREFIX.len()..line.len())
+        .step_by(CUTS_APART)
+        .map(|end| vec![line.split_at(end).0]);
+    let wrapped = TERMINAL_WIDTHS.map(|width| wrapped_at(width, &line));
+    let home = Home::empty("typed");
+
+    for typed in unusable
+        .iter()
+        .map(|text| vec![text.as_str()])
+        .chain(cuts)
+        .chain(wrapped)
+    {
+        let refused = home.run(&[&["network", "join"], typed.as_slice()].concat());
+
+        let context = format!(
+            "typed in {} parts, the first of {} characters",
+            typed.len(),
+            typed[0].len()
+        );
+        assert!(!refused.status.success(), "{context}");
         home.assert_nothing_holds_the_secret(&secret, &refused, &context);
     }
 }
