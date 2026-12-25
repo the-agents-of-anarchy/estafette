@@ -539,6 +539,31 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
+    fn completes_by_the_tool_a_card_that_a_kill_left_as_a_key_alone_and_claims_it_session_handed_decision_19()
+     {
+        let home = Home::empty("half-made-card");
+        home.create_network_told_by_its_card(LOCAL);
+        let cards = home.root.join(".local/share/estafette/cards").join(LOCAL);
+        let key = cards.join("mine.key");
+        fs::rename(cards.join("local.key"), &key).unwrap();
+        let left = fs::read(&key).unwrap();
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let sent_to_make_one = session.call("init", &json!({"card": "mine"}));
+        assert_eq!(sent_to_make_one["error"]["code"], json!("card_not_found"));
+
+        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+
+        assert_eq!(made["ok"], json!(true), "{made}");
+        let claimed = session.call("init", &json!({"card": "mine"}));
+        assert_eq!(
+            claimed["you"],
+            json!({"card": "mine", "handle": "ana", "status": "claimed"})
+        );
+        assert!(fs::read(&key).unwrap() == left, "the key was replaced");
+    }
+
+    #[test]
     fn given_a_port_and_an_address_to_announce_answers_and_binds_that_port_member_wishes_decisions_6_and_9()
      {
         let home = Home::empty("chosen-port");

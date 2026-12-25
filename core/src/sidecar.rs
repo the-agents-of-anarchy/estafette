@@ -1,8 +1,8 @@
 use std::fmt;
 use std::fs::{File, TryLockError, remove_file};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
@@ -10,10 +10,11 @@ use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
 use crate::handle::Handle;
 use crate::keys::{
-    SECRET_KEY_LINE_MAX_BYTES, parse_secret_key, render_public_key, render_secret_key,
+    HEX_CHARS_PER_KEY, SECRET_KEY_LINE_MAX_BYTES, parse_secret_key, render_public_key,
+    render_secret_key,
 };
 use estafette_private_entry::{
-    OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, create_new_owner_only_file, remove_file_if_present,
+    OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, remove_file_if_present, same_entry,
     with_cleanup_outcome, write_new_file_atomically,
 };
 use iroh::{PublicKey, SecretKey};
@@ -40,7 +41,8 @@ pub enum InvalidSidecar {
 pub enum SidecarError {
     Invalid(InvalidSidecar),
     CardHeld,
-    AlreadyExists,
+    AlreadyExists { path: PathBuf },
+    StandingKeyUnusable { path: PathBuf, refusal: Box<Self> },
     Io(io::Error),
 }
 
@@ -61,8 +63,16 @@ impl fmt::Display for SidecarError {
                 "the public key derived from the sidecar differs from the public_key of the card",
             ),
             Self::CardHeld => formatter.write_str("another process holds this card"),
-            Self::AlreadyExists => formatter
-                .write_str("the card or its sidecar already exists; create never overwrites"),
+            Self::AlreadyExists { path } => write!(
+                formatter,
+                "{} already exists; create never overwrites",
+                path.display()
+            ),
+            Self::StandingKeyUnusable { path, refusal } => write!(
+                formatter,
+                "cannot use the key file {}, which stands without its card: {refusal}",
+                path.display()
+            ),
             Self::Io(error) => error.fmt(formatter),
         }
     }
@@ -122,10 +132,10 @@ pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
     }
 }
 
-/// Derives the key pair from the given seed, writes the 0600 sidecar durably, then writes a card of handle and public key.
+/// Writes a card of the handle for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
 ///
 /// # Errors
-/// `AlreadyExists` when either file exists, and `Io` when a path names no directory; nothing is written then.
+/// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, has other bytes around it or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
 pub fn create_card(
     card_path: &Path,
     sidecar_path: &Path,
@@ -156,16 +166,84 @@ fn create_card_removing_files_with(
     require_directory_of(card_path)?;
     let sidecar_directory = require_directory_of(sidecar_path)?;
     refuse_existing_card(card_path)?;
-    let secret_key = SecretKey::from_bytes(&seed);
+    let standing_key =
+        key_to_keep_at(sidecar_path).map_err(|refusal| SidecarError::StandingKeyUnusable {
+            path: sidecar_path.to_path_buf(),
+            refusal: Box::new(refusal),
+        })?;
+    let (secret_key, origin) = match standing_key {
+        Some(standing_key) => (standing_key, KeyOrigin::StoodAlone),
+        None => (mint_key(sidecar_path, &seed)?, KeyOrigin::Minted),
+    };
     let public_key = secret_key.public();
-    write_sidecar_durably(sidecar_path, sidecar_directory, &secret_key, sync)?;
-    write_card(card_path, handle, &public_key, remove_temporary)
-        .map_err(|failure| failed_card_write(failure, card_path, sidecar_path, remove_sidecar))?;
+    sync_key(sidecar_path, sidecar_directory, sync)
+        .and_then(|()| write_card(card_path, handle, &public_key, remove_temporary))
+        .map_err(|failure| match origin {
+            KeyOrigin::StoodAlone => creation_failure(failure, card_path),
+            KeyOrigin::Minted => failed_creation(failure, card_path, sidecar_path, remove_sidecar),
+        })?;
     Ok(public_key)
 }
 
-/// The card write's failure, naming the sidecar left behind and why its removal failed when the card is absent and the removal failed too.
-fn failed_card_write(
+/// Where the key of a new card comes from, which decides whether a failed creation takes it away again.
+enum KeyOrigin {
+    StoodAlone,
+    Minted,
+}
+
+/// Writes the key of the seed whole at the path, never over an existing file.
+fn mint_key(sidecar_path: &Path, seed: &[u8; SEED_BYTES]) -> Result<SecretKey, SidecarError> {
+    let secret_key = SecretKey::from_bytes(seed);
+    write_new_file_atomically(
+        sidecar_path,
+        &render_secret_key(&secret_key),
+        OWNER_ONLY_FILE_MODE,
+        remove_file_if_present,
+    )
+    .map_err(|failure| creation_failure(failure, sidecar_path))?;
+    Ok(secret_key)
+}
+
+/// The key that stands at the path of a card that does not exist, none once the path holds no key, a file that is no key being removed, and refused when other bytes surround it or its mode is not 0600.
+fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError> {
+    let mut file = match open_regular_sidecar(sidecar_path) {
+        Err(SidecarError::Invalid(InvalidSidecar::Missing)) => return Ok(None),
+        opened => opened?,
+    };
+    let contents = read_sidecar(&mut file)?;
+    match secret_key_of(&contents) {
+        Ok(secret_key) => {
+            require_owner_read_write_only(&file)?;
+            Ok(Some(secret_key))
+        }
+        Err(refusal) if opens_with_a_whole_key(&contents) => Err(refusal),
+        Err(_no_key) => remove_broken_key(&file, sidecar_path).map(|()| None),
+    }
+}
+
+/// Whether a whole key stands at the start of the contents, blanks before it and anything after it aside.
+fn opens_with_a_whole_key(contents: &[u8]) -> bool {
+    contents
+        .trim_ascii_start()
+        .get(..HEX_CHARS_PER_KEY)
+        .is_some_and(|digits| secret_key_of(digits).is_ok())
+}
+
+/// Removes the broken key file under its lock, unless another creation has put a file of its own at the path since it was judged.
+fn remove_broken_key(broken: &File, sidecar_path: &Path) -> Result<(), SidecarError> {
+    lock_now(broken)?;
+    match std::fs::metadata(sidecar_path) {
+        Ok(named) if same_entry(&broken.metadata()?, &named) => {
+            Ok(remove_file_if_present(sidecar_path)?)
+        }
+        Ok(_) => Ok(()),
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(failure) => Err(SidecarError::Io(failure)),
+    }
+}
+
+/// The failure met once the sidecar was written, naming the sidecar left behind and why its removal failed when the card is absent and the removal failed too.
+fn failed_creation(
     failure: io::Error,
     card_path: &Path,
     sidecar_path: &Path,
@@ -179,7 +257,7 @@ fn failed_card_write(
         }
     });
     match cleanup {
-        Ok(()) => creation_failure(failure),
+        Ok(()) => creation_failure(failure, card_path),
         Err(_) => SidecarError::Io(with_cleanup_outcome(failure, sidecar_path, cleanup)),
     }
 }
@@ -187,7 +265,9 @@ fn failed_card_write(
 /// Refuses a card path that already holds an entry.
 fn refuse_existing_card(card_path: &Path) -> Result<(), SidecarError> {
     if card_path.try_exists()? {
-        Err(SidecarError::AlreadyExists)
+        Err(SidecarError::AlreadyExists {
+            path: card_path.to_path_buf(),
+        })
     } else {
         Ok(())
     }
@@ -205,18 +285,14 @@ fn require_directory_of(path: &Path) -> Result<&Path, SidecarError> {
         })
 }
 
-/// Creates the owner-only sidecar with the secret key and syncs the file and its directory.
-fn write_sidecar_durably(
+/// Forces the key file, then its name in its directory, to disk.
+fn sync_key(
     sidecar_path: &Path,
     sidecar_directory: &Path,
-    secret_key: &SecretKey,
     sync: impl Fn(&File) -> io::Result<()>,
-) -> Result<(), SidecarError> {
-    let mut file = create_new_owner_only_file(sidecar_path).map_err(creation_failure)?;
-    file.write_all(render_secret_key(secret_key).as_bytes())?;
-    sync(&file)?;
-    sync(&File::open(sidecar_directory)?)?;
-    Ok(())
+) -> io::Result<()> {
+    sync(&File::open(sidecar_path)?)?;
+    sync(&File::open(sidecar_directory)?)
 }
 
 /// Forces the file or directory to disk.
@@ -238,10 +314,12 @@ fn write_card(
     write_new_file_atomically(card_path, &contents, CARD_FILE_MODE, remove_temporary)
 }
 
-/// Reads an already-existing entry as `AlreadyExists` and any other failure as input-output.
-fn creation_failure(error: io::Error) -> SidecarError {
+/// Reads an entry already at the path as `AlreadyExists` and any other failure as input-output.
+fn creation_failure(error: io::Error, path: &Path) -> SidecarError {
     match error.kind() {
-        io::ErrorKind::AlreadyExists => SidecarError::AlreadyExists,
+        io::ErrorKind::AlreadyExists => SidecarError::AlreadyExists {
+            path: path.to_path_buf(),
+        },
         _ => SidecarError::Io(error),
     }
 }
@@ -280,12 +358,22 @@ fn require_owner_read_write_only(file: &File) -> Result<(), SidecarError> {
 
 /// Reads the secret key from at most the sidecar's read limit of its text.
 fn read_secret_key(source: impl Read) -> Result<SecretKey, SidecarError> {
+    secret_key_of(&read_sidecar(source)?)
+}
+
+/// Reads at most the sidecar's read limit.
+fn read_sidecar(source: impl Read) -> Result<Vec<u8>, SidecarError> {
     let mut contents = Vec::new();
     source
         .take(u64::try_from(SIDECAR_READ_LIMIT_BYTES).map_err(io::Error::other)?)
         .read_to_end(&mut contents)?;
+    Ok(contents)
+}
+
+/// The secret key a sidecar's contents are, refusing contents that are anything else.
+fn secret_key_of(contents: &[u8]) -> Result<SecretKey, SidecarError> {
     let not_a_seed = || SidecarError::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes);
-    let text = std::str::from_utf8(&contents).map_err(|_not_utf8| not_a_seed())?;
+    let text = std::str::from_utf8(contents).map_err(|_not_utf8| not_a_seed())?;
     parse_secret_key(text).map_err(|_refused| not_a_seed())
 }
 
@@ -303,6 +391,14 @@ fn require_public_key_matches(
     }
 }
 
+/// Locks the file by one try, refusing when another holder keeps it.
+fn lock_now(file: &File) -> Result<(), SidecarError> {
+    file.try_lock().map_err(|refusal| match refusal {
+        TryLockError::WouldBlock => SidecarError::CardHeld,
+        TryLockError::Error(error) => SidecarError::Io(error),
+    })
+}
+
 /// Locks the file, pausing between tries on the clock until the retry window ends.
 async fn acquire_exclusive_lock(
     file: &File,
@@ -310,14 +406,12 @@ async fn acquire_exclusive_lock(
 ) -> Result<(), SidecarError> {
     let mut waited = Duration::ZERO;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(TryLockError::WouldBlock) if waited < LOCK_RETRY_WINDOW => {
+        match lock_now(file) {
+            Err(SidecarError::CardHeld) if waited < LOCK_RETRY_WINDOW => {
                 paused_for(clock, LOCK_RETRY_INTERVAL).await;
                 waited = waited.saturating_add(LOCK_RETRY_INTERVAL);
             }
-            Err(TryLockError::WouldBlock) => return Err(SidecarError::CardHeld),
-            Err(TryLockError::Error(error)) => return Err(SidecarError::Io(error)),
+            settled => return settled,
         }
     }
 }
@@ -335,9 +429,9 @@ mod tests {
     };
     use data_encoding::HEXLOWER;
     use std::cell::RefCell;
+    use std::ffi::OsString;
     use std::future::Future;
     use std::num::NonZeroU64;
-    use std::path::PathBuf;
 
     const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
 
@@ -735,24 +829,68 @@ mod tests {
 
         let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(12));
 
-        assert!(matches!(outcome, Err(SidecarError::AlreadyExists)));
+        assert!(matches!(outcome, Err(SidecarError::AlreadyExists { .. })));
         assert_eq!(std::fs::read_to_string(&card).unwrap(), "handle: old\n");
         assert!(!sidecar.exists());
     }
 
-    #[test]
-    fn create_refuses_an_existing_sidecar_and_leaves_it_and_writes_no_card_spec_3_5() {
+    #[tokio::test]
+    async fn create_leaves_an_existing_sidecar_and_writes_its_card_spec_3_5_as_session_handed_decision_19_changes_it()
+     {
         let directory = fresh_directory("create_sidecar_exists");
         let card = directory.join("m.yaml");
-        let sidecar = directory.join("m.key");
-        let old_contents = format!("{}\n", HEXLOWER.encode(&seed_of(13)));
-        write_sidecar(&sidecar, &old_contents, OWNER_ONLY_FILE_MODE);
+        let sidecar = sidecar_of(&directory, "m.key", &seed_of(13));
 
-        let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(14));
+        let returned_key = create_card(&card, &sidecar, &scout_handle(), seed_of(14)).unwrap();
 
-        assert!(matches!(outcome, Err(SidecarError::AlreadyExists)));
-        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), old_contents);
-        assert!(!card.exists());
+        let held = claim(&sidecar, returned_key.as_bytes(), &unmoved_clock())
+            .await
+            .unwrap();
+        assert_eq!(held.secret_key().to_bytes(), seed_of(13));
+        assert_eq!(names_in(&directory), ["m.key", "m.yaml"]);
+    }
+
+    #[test]
+    fn create_leaves_a_broken_key_file_that_another_creation_holds_session_handed_decision_19() {
+        let directory = fresh_directory("broken_key_held");
+        let card = directory.join("x.yaml");
+        let sidecar = directory.join("x.key");
+        write_sidecar(&sidecar, "", OWNER_ONLY_FILE_MODE);
+        let _apart_from_child_spawns = kept_apart_from_child_spawns();
+        let held_by_another_creation = File::open(&sidecar).unwrap();
+        held_by_another_creation.try_lock().unwrap();
+
+        let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(20));
+
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            format!(
+                "cannot use the key file {}, which stands without its card: another process holds this card",
+                sidecar.display()
+            )
+        );
+        assert_eq!(names_in(&directory), ["x.key"]);
+        assert_eq!(std::fs::read(&sidecar).unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_whole_key_that_took_the_place_of_a_broken_one_since_it_was_judged_stays_session_handed_decision_19()
+     {
+        let directory = fresh_directory("broken_key_replaced");
+        let sidecar = directory.join("y.key");
+        write_sidecar(&sidecar, "", OWNER_ONLY_FILE_MODE);
+        let judged_broken = File::open(&sidecar).unwrap();
+        let of_another_creation = sidecar_of(&directory, "z.key", &seed_of(21));
+        std::fs::rename(&of_another_creation, &sidecar).unwrap();
+
+        remove_broken_key(&judged_broken, &sidecar).unwrap();
+
+        assert_eq!(
+            read_secret_key(File::open(&sidecar).unwrap())
+                .unwrap()
+                .to_bytes(),
+            seed_of(21)
+        );
     }
 
     #[test]
@@ -832,6 +970,122 @@ mod tests {
 
         let sidecar_bytes = u64::try_from(SECRET_KEY_LINE_MAX_BYTES).unwrap();
         assert_eq!(*synced.borrow(), [Some(sidecar_bytes), None]);
+    }
+
+    #[test]
+    fn a_key_whose_writing_fails_leaves_no_file_session_handed_decision_19() {
+        let directory = fresh_directory("create_sync_fails");
+        let sync_that_fails = |_file: &File| Err(io::Error::from(io::ErrorKind::StorageFull));
+
+        let outcome = create_card_removing_files_with(
+            remove_file_if_present,
+            |path: &Path| remove_file(path),
+            sync_that_fails,
+            &directory.join("a.yaml"),
+            &directory.join("a.key"),
+            "scout",
+            seed_of(22),
+        );
+
+        assert!(
+            matches!(&outcome, Err(SidecarError::Io(failure)) if failure.kind() == io::ErrorKind::StorageFull),
+            "{outcome:?}"
+        );
+        assert_eq!(names_in(&directory), Vec::<OsString>::new());
+    }
+
+    #[test]
+    fn a_key_that_stood_alone_stays_when_its_card_cannot_be_written_session_handed_decision_19() {
+        let directory = fresh_directory("standing_key_card_fails");
+        let sidecar = sidecar_of(&directory, "c.key", &seed_of(25));
+        let left = std::fs::read(&sidecar).unwrap();
+
+        let outcome = create_card(
+            &directory.join("absent-directory").join("c.yaml"),
+            &sidecar,
+            &scout_handle(),
+            seed_of(26),
+        );
+
+        assert!(matches!(outcome, Err(SidecarError::Io(_))), "{outcome:?}");
+        assert!(
+            std::fs::read(&sidecar).unwrap() == left,
+            "the key was replaced"
+        );
+    }
+
+    #[test]
+    fn a_key_that_stood_alone_is_synced_with_its_directory_before_its_card_is_written_session_handed_decision_19()
+     {
+        let directory = fresh_directory("standing_key_synced");
+        let card = directory.join("d.yaml");
+        let sidecar = sidecar_of(&directory, "d.key", &seed_of(27));
+        let card_stood_at_each_sync = RefCell::new(Vec::new());
+        let record_sync = |_synced: &File| {
+            card_stood_at_each_sync.borrow_mut().push(card.exists());
+            Ok(())
+        };
+
+        create_card_removing_files_with(
+            remove_file_if_present,
+            |path: &Path| remove_file(path),
+            record_sync,
+            &card,
+            &sidecar,
+            "scout",
+            seed_of(28),
+        )
+        .unwrap();
+
+        assert_eq!(card_stood_at_each_sync.take(), [false, false]);
+    }
+
+    #[test]
+    fn two_creations_of_one_card_at_once_leave_one_card_that_matches_its_key_session_handed_decision_19()
+     {
+        let directory = fresh_directory("create_twice_at_once");
+        let card = directory.join("b.yaml");
+        let sidecar = directory.join("b.key");
+        let completed_by_the_other = RefCell::new(None);
+        let other_creation_comes_once_the_key_stands = |synced: &File| {
+            completed_by_the_other.borrow_mut().get_or_insert_with(|| {
+                create_card(&card, &sidecar, &scout_handle(), seed_of(24)).unwrap()
+            });
+            sync_to_disk(synced)
+        };
+
+        let outcome = create_card_removing_files_with(
+            remove_file_if_present,
+            |path: &Path| remove_file(path),
+            other_creation_comes_once_the_key_stands,
+            &card,
+            &sidecar,
+            "first",
+            seed_of(23),
+        );
+
+        assert!(
+            matches!(outcome, Err(SidecarError::AlreadyExists { .. })),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            completed_by_the_other.take().unwrap().as_bytes(),
+            &public_key_of(&seed_of(23))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&card).unwrap(),
+            format!(
+                "handle: scout\npublic_key: {}\n",
+                HEXLOWER.encode(&public_key_of(&seed_of(23)))
+            )
+        );
+        assert_eq!(names_in(&directory), ["b.key", "b.yaml"]);
+        assert_eq!(
+            read_secret_key(File::open(&sidecar).unwrap())
+                .unwrap()
+                .to_bytes(),
+            seed_of(23)
+        );
     }
 
     struct ZeroDigits<'served> {
@@ -1107,12 +1361,12 @@ mod tests {
 
         let failure = outcome.unwrap_err();
         assert!(
-            matches!(failure, SidecarError::AlreadyExists),
+            matches!(failure, SidecarError::AlreadyExists { .. }),
             "{failure:?}"
         );
         assert_eq!(
             failure.to_string(),
-            "the card or its sidecar already exists; create never overwrites"
+            format!("{} already exists; create never overwrites", card.display())
         );
         assert_eq!(
             std::fs::read_to_string(&card).unwrap(),
