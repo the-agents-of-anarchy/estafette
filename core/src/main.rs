@@ -2880,31 +2880,17 @@ mod tests {
         looked_up.into_inner().unwrap()
     }
 
-    /// Spec 3.3: `show-peers` and `tail` read no cards directory, so a process running either never looks up the cards directory variable.
+    /// Spec 3.3, spec:534: every command that reads cards looks up the cards directory variable, `show-peers` and `tail` among them by decision 12 of spec/network-on-one-machine.md.
     #[test]
-    fn spec_3_3_show_peers_and_tail_never_look_up_the_cards_directory_variable() {
-        for arguments in [
-            ["estafette", "show-peers", "lab"],
-            ["estafette", "tail", "lab"],
-        ] {
-            let looked_up = variables_looked_up_by(&arguments);
+    fn spec_3_3_every_command_that_reads_cards_looks_up_the_cards_directory_variable() {
+        for command in ["show-peers", "tail", "list-cards"] {
+            let looked_up = variables_looked_up_by(&["estafette", command, "lab"]);
 
             assert!(
-                !looked_up.contains(&CARDS_DIRECTORY_VARIABLE_NAME.to_owned()),
-                "{arguments:?} looked up {looked_up:?}"
+                looked_up.contains(&CARDS_DIRECTORY_VARIABLE_NAME.to_owned()),
+                "{command} looked up {looked_up:?}"
             );
         }
-    }
-
-    /// Spec 3.3, spec:534: a command that takes `--cards-dir` still looks up the cards directory variable.
-    #[test]
-    fn spec_3_3_a_command_that_takes_the_cards_dir_flag_still_looks_up_the_variable() {
-        let looked_up = variables_looked_up_by(&["estafette", "list-cards", "lab"]);
-
-        assert!(
-            looked_up.contains(&CARDS_DIRECTORY_VARIABLE_NAME.to_owned()),
-            "looked up {looked_up:?}"
-        );
     }
 
     const JOINED_NETWORK_NAME: &str = "lab";
