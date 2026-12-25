@@ -4269,6 +4269,38 @@ mod tests {
         );
     }
 
+    const TABLE_FAILS_FROM: Duration = Duration::from_secs(10);
+
+    /// A process table that can be read at first, fails from the reading on, and shows nothing once the harness exits.
+    struct TableThatFailsLater(HarnessRunsUntil);
+
+    impl ProcessTable for TableThatFailsLater {
+        fn list(&self) -> Result<Vec<ProcessEntry>, ProcessTableError> {
+            let entries = self.0.list()?;
+            if entries.is_empty() || *lock(&self.0.clock) < TABLE_FAILS_FROM {
+                Ok(entries)
+            } else {
+                Err(ProcessTableError::MalformedListingLine)
+            }
+        }
+    }
+
+    #[test]
+    fn claude_code_plugin_8_a_bridge_that_serves_ends_with_its_session_though_the_process_table_failed_meanwhile()
+     {
+        let (status, ended_at) =
+            end_beside_a_session_that_removes_its_socket("socket-gone-table-lost", |clock| {
+                TableThatFailsLater(harness_until_its_exit(clock))
+            });
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert!(
+            (SESSION_SOCKET_REMOVED_AT..SESSION_SOCKET_REMOVED_AT.saturating_add(POLL_INTERVAL))
+                .contains(&ended_at),
+            "{ended_at:?}"
+        );
+    }
+
     /// A process table that can be read as often as it has listings left, beside a session that removes its messaging socket right after the last of them.
     struct ReadableUntilTheSessionEnds {
         listings: RefCell<VecDeque<Vec<ProcessEntry>>>,
