@@ -206,9 +206,9 @@ mod tests {
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
-        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_SEED, MARKER_SEED,
-        MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, PEER, Scratch, WITNESS_SEED, Witness,
-        idle_presence_loop, keys, spawn_member, unreachable_about,
+        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, MARKER_SEED, MemberPlan,
+        NEIGHBOR_DOWN, NEIGHBOR_UP, PEER, Scratch, WITNESS_SEED, Witness, idle_presence_loop, keys,
+        spawn_member, unreachable_about,
     };
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
@@ -637,32 +637,6 @@ mod tests {
         moved_through_two_snapshots(&clock, &mut events).await;
 
         assert_eq!(*registry.readings.borrow(), read_before_the_stop);
-        drop(scratch);
-    }
-
-    #[tokio::test]
-    async fn network_on_one_machine_decision_7_a_member_that_knows_a_host_never_reads_the_registry_to_dial()
-     {
-        let scratch = Scratch::new("hosted").await;
-        let clock = StandingClock::standing_an_hour_ahead();
-        let registry = ScriptedRegistry::of(vec![card(104)]);
-        let (record, mut events) = recorded_events();
-        let (_endpoint, starting) = spawn_member(
-            &scratch,
-            member_beside(&registry, &clock)
-                .placed(EndpointPlacement::default())
-                .with_hosts(&[HOST_SEED])
-                .with_report(record),
-        )
-        .await;
-        clock
-            .moved_by_the_span_a_waiter_waits("the join timeout", SPEC_JOIN_TIMEOUT)
-            .await;
-        let _member = starting.await.unwrap();
-
-        moved_through_two_snapshots(&clock, &mut events).await;
-
-        assert_eq!(*registry.readings.borrow(), 0);
         drop(scratch);
     }
 

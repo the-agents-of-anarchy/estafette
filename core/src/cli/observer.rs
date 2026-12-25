@@ -400,7 +400,7 @@ async fn send_as_operator(
             report: Arc::clone(&report),
             inbox,
             probe_relay,
-            read_registry_keys: Arc::new(|| Ok(Vec::new())),
+            read_registry_keys: None,
         },
     )
     .await
@@ -1398,7 +1398,7 @@ pub(crate) mod tests {
                 report: record_dropping_every_event(),
                 inbox: Arc::clone(&inbox),
                 probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
-                read_registry_keys: Arc::new(|| Ok(Vec::new())),
+                read_registry_keys: None,
             },
         )
         .await

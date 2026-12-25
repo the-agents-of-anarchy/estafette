@@ -863,10 +863,15 @@ fn serve_mcp(
         )
         .map_err(CommandLineFailure::InboxSocket)?;
         let signals = forward_shutdown_signals()?;
-        let read_registry_keys: ReadRegistryKeys = {
-            let directories = directories.clone();
-            let network = network.clone();
-            Arc::new(move || mcp::registry_keys(&directories, &network, &filesystem))
+        let read_registry_keys: Option<ReadRegistryKeys> = match &placement {
+            EndpointPlacement::OnEveryAddress(_) => None,
+            EndpointPlacement::OnLoopbackAlone => {
+                let directories = directories.clone();
+                let network = network.clone();
+                Some(Arc::new(move || {
+                    mcp::registry_keys(&directories, &network, &filesystem)
+                }))
+            }
         };
         let served = ServedNetwork {
             directories,
@@ -946,7 +951,7 @@ fn server_effects(
     process: ProcessRecord,
     placement: EndpointPlacement,
     filesystem: OperatingSystemFilesystem,
-    read_registry_keys: ReadRegistryKeys,
+    read_registry_keys: Option<ReadRegistryKeys>,
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {

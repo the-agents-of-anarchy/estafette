@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -146,6 +147,24 @@ fn network_on_one_machine_decision_7_a_session_of_a_network_with_a_host_listens_
             .any(|own| *socket == format!("UDP {own}"))),
         "{sockets:?}"
     );
+}
+
+#[test]
+fn network_on_one_machine_decision_7_a_session_of_a_network_with_a_host_dials_no_card_of_its_registry()
+ {
+    let network = LocalNetwork::create("n7r", &KeptFilesPolicy::from_environment());
+    network.add_host_that_never_answers();
+    let (_bob_card, in_place_of_bob) =
+        card_with_held_ports(&network, BOB_CARD, BOB_HANDLE, silently_held);
+    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+
+    let _amy = started_on(&network, &amy_card);
+
+    for held in in_place_of_bob {
+        held.set_nonblocking(true).unwrap();
+        let reached = held.recv_from(&mut [0]).map_err(|refusal| refusal.kind());
+        assert_eq!(reached, Err(ErrorKind::WouldBlock), "{held:?}");
+    }
 }
 
 #[test]
