@@ -521,6 +521,42 @@ fn network_on_one_machine_decision_12_a_command_that_looks_at_a_network_without_
     assert!(socket.starts_with("UDP 127.0.0.1:"), "{socket}");
 }
 
+/// How long an absent card's port hears nothing once nobody dials it, longer than two rounds of dials last.
+const QUIET_ONCE_NOBODY_DIALS: Duration = Duration::from_secs(7);
+/// How long the dials begun before a node met a session may go on at an absent card's port.
+const QUIET_REACHED_WITHIN: Duration = Duration::from_secs(60);
+
+/// Requires a node other than the session on the card to have dialed the silent socket, and every node to leave it quiet within the bound.
+#[track_caller]
+fn require_dialed_then_left_quiet(silent: &UdpSocket, session_on: &Card) {
+    let sockets_of_the_session = sockets_of(session_on);
+    silent
+        .set_read_timeout(Some(QUIET_ONCE_NOBODY_DIALS))
+        .unwrap();
+    let asked = Instant::now();
+    let mut dialed_by_another = false;
+    while let Ok((_length, dialer)) = silent.recv_from(&mut [0; LARGEST_DATAGRAM_BYTES]) {
+        dialed_by_another |= !sockets_of_the_session.contains(&dialer);
+        assert!(
+            asked.elapsed() < QUIET_REACHED_WITHIN,
+            "the absent card is still dialed after {QUIET_REACHED_WITHIN:?}, last by {dialer}"
+        );
+    }
+    assert!(dialed_by_another, "nobody but the session dialed the card");
+}
+
+#[test]
+fn network_on_one_machine_decision_12_tail_dials_no_card_once_it_has_met_a_session() {
+    let network = LocalNetwork::create("n12q", &KeptFilesPolicy::from_environment());
+    let (_absent, silent) = card_with_held_ports(&network, CAROL_CARD, CAROL_HANDLE, silently_held);
+    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let _amy = started_on(&network, &amy_card);
+
+    let (_tail, _printed) = tail_that_met_amy_on(&network);
+
+    require_dialed_then_left_quiet(&silent[0], &amy_card);
+}
+
 #[test]
 fn network_on_one_machine_decision_12_tail_finds_a_session_on_a_card_made_after_the_only_one_it_had_met_was_gone()
  {
