@@ -12,6 +12,28 @@ use crate::handle::Handle;
 use crate::net::placement::{
     AnnouncedAddress, AnnouncedAddresses, ChosenPlacement, EndpointPlacement,
 };
+use crate::node::ReadRegistryKeys;
+
+/// Where a node of the network is bound: on loopback alone when the network names no host, else as chosen.
+pub(super) fn placement_of(config: &NetworkConfig, chosen: ChosenPlacement) -> EndpointPlacement {
+    if config.hosts.is_empty() {
+        EndpointPlacement::OnLoopbackAlone
+    } else {
+        EndpointPlacement::OnEveryAddress(chosen)
+    }
+}
+
+/// What a node bound there reads the registry's keys with: the reader on loopback alone, where it dials the cards, and none on every address.
+#[must_use]
+pub fn registry_reader_at(
+    placement: &EndpointPlacement,
+    read_registry_keys: ReadRegistryKeys,
+) -> Option<ReadRegistryKeys> {
+    match placement {
+        EndpointPlacement::OnEveryAddress(_) => None,
+        EndpointPlacement::OnLoopbackAlone => Some(read_registry_keys),
+    }
+}
 
 /// The flags that say where a command's endpoint is bound and what it announces.
 #[derive(Debug, Clone, Args)]
@@ -33,14 +55,14 @@ impl PlacementArgs {
         network: &Handle,
         config: &NetworkConfig,
     ) -> Result<EndpointPlacement, FlagsWithoutAHost> {
-        if config.hosts.is_empty() {
-            self.refused_when_given(|| FlagsWithoutAHost::NoHostIn(network.clone()))
-                .map(|()| EndpointPlacement::OnLoopbackAlone)
-        } else {
-            Ok(EndpointPlacement::OnEveryAddress(ChosenPlacement {
-                udp_port: self.udp_port,
-                announced: self.announced,
-            }))
+        let refused = self.refused_when_given(|| FlagsWithoutAHost::NoHostIn(network.clone()));
+        let chosen = ChosenPlacement {
+            udp_port: self.udp_port,
+            announced: self.announced,
+        };
+        match placement_of(config, chosen) {
+            on_every_address @ EndpointPlacement::OnEveryAddress(_) => Ok(on_every_address),
+            on_loopback @ EndpointPlacement::OnLoopbackAlone => refused.map(|()| on_loopback),
         }
     }
 

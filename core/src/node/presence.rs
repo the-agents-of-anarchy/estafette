@@ -55,10 +55,9 @@ use crate::wire::{
     self, Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
     PresenceRequest, Unreachable, Version,
 };
-use gossip_neighbors::GossipNeighbors;
+pub use gossip_neighbors::GossipNeighbors;
 use rebind::{EndedLook, Rebinding};
-pub use registry_meeting::ReadRegistryKeys;
-use registry_meeting::{RegistryMeeting, card_answered};
+pub use registry_meeting::{ReadRegistryKeys, RegistryMeeting, card_answered};
 
 /// The longest a node goes without a snapshot of its counters, so a live process writes its events file at least this often (`spec/observability.md` decisions 9 and 13).
 const STATE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
@@ -630,6 +629,14 @@ impl PresenceLoop {
         let (assigned, own_handle) = oneshot::channel();
         let own_addresses = own_address_changes(endpoint.endpoint());
         let relay_statuses = home_relay_changes(endpoint.endpoint());
+        let registry_meeting = effects.read_registry_keys.map(|read_registry_keys| {
+            RegistryMeeting::starting_at(
+                subscribed,
+                read_registry_keys,
+                network.keys.clone(),
+                network.owner,
+            )
+        });
         let presence_loop = Self {
             state,
             card_key: identity.card_key,
@@ -654,9 +661,7 @@ impl PresenceLoop {
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
             neighbors: GossipNeighbors::default(),
             rebinding: Rebinding::new(subscribed, effects.probe_relay),
-            registry_meeting: effects
-                .read_registry_keys
-                .map(|read| RegistryMeeting::starting_at(subscribed, read)),
+            registry_meeting,
             departure_hold: DepartureHold::Released,
             fill_probe_nonce: effects.fill_probe_nonce,
             monotonic: effects.monotonic,
@@ -690,7 +695,10 @@ impl PresenceLoop {
         let relay_loss_due = self.relay_loss.next_deadline();
         let next_rebind = self.next_rebind();
         let member_join_due = self.rebinding.next_ask();
-        let registry_round_due = self.registry_round_due();
+        let registry_round_due = self
+            .registry_meeting
+            .as_ref()
+            .and_then(|meeting| meeting.round_due(&self.neighbors));
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -754,8 +762,18 @@ impl PresenceLoop {
             Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
-            Wake::RegistryRoundDue => self.dial_registry_cards(),
-            Wake::CardAnswered(connection) => self.join_through(connection).await,
+            Wake::RegistryRoundDue => {
+                if let Some(meeting) = &mut self.registry_meeting {
+                    meeting.dial_cards(self.endpoint.endpoint(), &self.monotonic, &*self.report);
+                }
+            }
+            Wake::CardAnswered(connection) => {
+                if let Some(meeting) = &self.registry_meeting {
+                    meeting
+                        .join_through(connection, &self.gossip, &self.monotonic, &*self.report)
+                        .await;
+                }
+            }
         }
         ControlFlow::Continue(self)
     }

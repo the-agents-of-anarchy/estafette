@@ -465,7 +465,7 @@ impl fmt::Display for KnownRelaysUnreadable {
 /// The doctor's verdict on its started observation: failed when it saw no peer or its topic failed.
 async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
     let counted = match started {
-        Ok(observation) => observer::count_peers_seen(observation).await,
+        Ok(observation) => Box::pin(observer::count_peers_seen(observation)).await,
         Err(refusal) => Err(refusal),
     };
     match counted {
@@ -763,7 +763,8 @@ mod tests {
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),
-                bind_endpoint: Box::new(move |key, gate_key, relays, monotonic| {
+                read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
+                bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, _placement| {
                     Box::pin(async move {
                         let endpoint = NodeEndpoint::bind(
                             key,
@@ -1099,9 +1100,9 @@ mod tests {
         let observer_started = Arc::new(AtomicBool::new(false));
         let observer_start_noted = Arc::clone(&observer_started);
         let bind_endpoint = effects.bind_endpoint;
-        effects.bind_endpoint = Box::new(move |key, gate_key, relays, monotonic| {
+        effects.bind_endpoint = Box::new(move |key, gate_key, relays, monotonic, placement| {
             observer_start_noted.store(true, Ordering::SeqCst);
-            bind_endpoint(key, gate_key, relays, monotonic)
+            bind_endpoint(key, gate_key, relays, monotonic, placement)
         });
         let silent_check: RelayCheck = Arc::new(|relay, _web_proxy| {
             Box::pin(async move {
