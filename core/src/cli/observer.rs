@@ -4354,6 +4354,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn network_on_one_machine_decision_12_an_observer_tells_of_an_unreadable_registry_once_a_run_and_of_all_else_each_time()
+     {
+        let lab = Lab::new("unreadable-once").await;
+        let network: Handle = NETWORK_NAME.parse().unwrap();
+        let cards = lab.directories.cards_directory(&network);
+        fs::create_dir_all(cards.parent().unwrap()).unwrap();
+        fs::write(&cards, []).unwrap();
+        let (record, events) = crate::test_waits::events_kept();
+
+        let told_once = telling_an_unreadable_registry_once(record);
+        for _ in 0..2 {
+            let unreadable = crate::mcp::registry_keys(
+                &lab.directories,
+                &network,
+                operating_system_filesystem(),
+            )
+            .unwrap_err();
+            told_once(crate::event::GossipEvent::RegistryUnreadable(unreadable).into());
+            told_once(crate::event::GossipEvent::TopicClosed.into());
+        }
+
+        let names: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, _fields, _line)| *name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "gossip.registry_unreadable",
+                "gossip.topic_closed",
+                "gossip.topic_closed"
+            ]
+        );
+        drop(lab);
+    }
+
+    #[tokio::test]
     async fn spec_3_13_a_network_without_a_configuration_file_is_refused_naming_the_file() {
         let lab = Lab::new("no-network").await;
         let mut output = Vec::new();
