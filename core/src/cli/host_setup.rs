@@ -66,7 +66,7 @@ fn run_prepared_host_long_about() -> String {
 /// The long help of the prepare-host command.
 pub(super) fn prepare_host_long_about() -> String {
     format!(
-        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file.\nProduces: the configuration file rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, as {HOST_SETUP_VARIABLE}, and {KEEPING_A_SETUP_LINE}.\nRefuses: a network with no configuration file here; a network with no owner key file on this machine; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}."
+        "Make a new host and add it to a network.\n\nReads: the network configuration file and the owner key file.\nProduces: the configuration file rewritten with the host, whose relay is https://<domain>/, and one line on stdout, the setup line; the run record on stderr. When the line cannot be written, the host is taken out of the file again. The host's key is written nowhere on this machine.\nWhoever reads the line is the host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`, as {HOST_SETUP_VARIABLE}, and {KEEPING_A_SETUP_LINE}.\nRefuses: a network with no configuration file here; a network with no owner key file on this machine; an owner key file that is not the network's; a domain whose relay the network's file already names; a domain that ends in a dot. A domain {RelayDomainRefused}."
     )
 }
 
@@ -192,6 +192,12 @@ pub(super) fn add_prepared_host(
     refuse_named_relay(network, &config, domain)?;
     let owner = owner_key(network, directories, filesystem)?;
     let mut others = invitation_naming_every_host(network, &config, &config_file)?;
+    if WirePublicKey::from(owner.public()) != others.owner {
+        return Err(Failure::OwnerKeyOfAnotherNetwork {
+            network: network.clone(),
+            path: directories.owner_key_file(network),
+        });
+    }
     let key = generate_secret_key(fill_from_secure_source);
     let id = WirePublicKey::from(key.public());
     config.hosts.push(configured_host(&HostAddr {
