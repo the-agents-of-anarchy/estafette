@@ -42,7 +42,7 @@ use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
     ShutdownSignal, forward_standard_input, snapshot_due_after,
 };
-use crate::peers::Peer;
+use crate::peers::{GONE_ENTRY_RETENTION_MS, Peer};
 use crate::sidecar::{self, HeldSidecar, SidecarError};
 use crate::wire::{WirePublicKey, message_id_text};
 
@@ -592,6 +592,13 @@ impl ServerHandler for Server {
         tool_result(&envelope).map(CallToolResponse::from)
     }
 }
+
+/// The span the description of the peers tool calls an hour.
+const HOUR_MS: u64 = 3_600_000;
+const _: () = assert!(
+    GONE_ENTRY_RETENTION_MS == HOUR_MS,
+    "the description of the peers tool says that a member that left is listed for an hour"
+);
 
 /// What `initialize` tells an agent, as decision 1 of spec/member-wishes.md words it, its first paragraph as decision 11 of spec/network-on-one-machine.md does.
 fn instructions() -> String {

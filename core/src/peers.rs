@@ -8,7 +8,8 @@ use crate::wire::{
 };
 
 const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
-const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
+/// How long a member that left stays listed.
+pub const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
 const ONLINE_STATUS_WORD: &str = "online";
 const UNREACHABLE_STATUS_WORD: &str = "unreachable";
 const GONE_STATUS_WORD: &str = "gone";
