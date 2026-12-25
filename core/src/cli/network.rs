@@ -439,7 +439,7 @@ fn create_network_unless_another_session_does(
     ) {
         Ok(()) => {
             record(network_created(network));
-            keep_owner_key(network, owner.secret(), directories, filesystem)
+            write_owner_key(network, owner.secret(), directories, filesystem).map(drop)
         }
         Err(
             lost @ Failure::NetworkAlreadyExists {
@@ -482,17 +482,11 @@ fn new_or_left_owner_key(
     fill_from_secure_source: impl FnMut(&mut [u8; KEY_LEN]),
 ) -> Result<SessionOwnerKey, Failure> {
     let owner = generate_secret_key(fill_from_secure_source);
-    match write_new_owner_only_file(
-        filesystem,
-        network,
-        &directories.owner_key_file(network),
-        &render_secret_key(&owner),
-    ) {
-        Ok(()) => Ok(SessionOwnerKey::Written(owner)),
-        Err(Failure::NetworkAlreadyExists {
-            left_behind: None, ..
-        }) => read_owner_key(network, directories, filesystem).map(SessionOwnerKey::Found),
-        Err(failure) => Err(failure),
+    match write_owner_key(network, &owner, directories, filesystem)? {
+        OwnerKeyWrite::Written => Ok(SessionOwnerKey::Written(owner)),
+        OwnerKeyWrite::AlreadyThere => {
+            read_owner_key(network, directories, filesystem).map(SessionOwnerKey::Found)
+        }
     }
 }
 
@@ -574,12 +568,15 @@ fn create_network(
     refuse_existing_file(filesystem, network, &config_file)?;
     create_parent_directory(filesystem, &config_file)?;
     let owner = generate_secret_key(&mut fill_from_secure_source);
-    write_new_owner_only_file(
-        filesystem,
-        network,
-        &owner_key_file,
-        &render_secret_key(&owner),
-    )?;
+    match write_owner_key(network, &owner, directories, filesystem)? {
+        OwnerKeyWrite::Written => {}
+        OwnerKeyWrite::AlreadyThere => {
+            return Err(Failure::NetworkAlreadyExists {
+                network: network.clone(),
+                left_behind: None,
+            });
+        }
+    }
     write_new_network_config(
         network,
         &owner,
@@ -593,7 +590,7 @@ fn create_network(
         }
         let failure = remove_owner_key_after(filesystem, &owner_key_file, failure);
         if names_owner(&config_file, &owner, filesystem) == Some(true) {
-            keep_owner_key(network, &owner, directories, filesystem)
+            write_owner_key(network, &owner, directories, filesystem)
                 .err()
                 .unwrap_or(failure)
         } else {
@@ -602,23 +599,31 @@ fn create_network(
     })
 }
 
+/// What a write of the owner key met at the owner key file.
+enum OwnerKeyWrite {
+    /// No file stood there, and the key was written.
+    Written,
+    /// A file stood there, and it was left as it was.
+    AlreadyThere,
+}
+
 /// Writes the owner key to the network's owner key file where none stands.
-fn keep_owner_key(
+fn write_owner_key(
     network: &Handle,
     owner: &SecretKey,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-) -> Result<(), Failure> {
+) -> Result<OwnerKeyWrite, Failure> {
     match write_new_owner_only_file(
         filesystem,
         network,
         &directories.owner_key_file(network),
         &render_secret_key(owner),
     ) {
-        Ok(())
-        | Err(Failure::NetworkAlreadyExists {
+        Ok(()) => Ok(OwnerKeyWrite::Written),
+        Err(Failure::NetworkAlreadyExists {
             left_behind: None, ..
-        }) => Ok(()),
+        }) => Ok(OwnerKeyWrite::AlreadyThere),
         Err(failure) => Err(failure),
     }
 }
