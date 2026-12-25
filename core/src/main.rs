@@ -304,6 +304,18 @@ fn start_again_in_place(second_start: &SecondStart, arguments: &[OsString]) {
     }
     second_start.prepare(&mut start);
     drop(start.exec());
+    let_a_write_to_a_closed_pipe_fail();
+}
+
+/// Has a write to a closed pipe fail again, where a start that failed left it to end the process.
+fn let_a_write_to_a_closed_pipe_fail() {
+    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        let _inside_runtime = runtime.enter();
+        drop(signal(SignalKind::pipe()));
+    }
 }
 
 /// The refusal of a command line with every argument that may hold a secret left out of it, none when no argument may hold one.
