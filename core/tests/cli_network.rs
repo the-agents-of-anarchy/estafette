@@ -657,6 +657,36 @@ mod network_commands {
     }
 
     #[test]
+    fn host_from_one_line_decision_14_blanks_around_the_owner_key_count_for_nothing() {
+        let owner = Owner::with_one_host("handed-key-blanks");
+        let elsewhere = Machine::fresh("handed-key-blanks-elsewhere");
+        let between_blanks = format!(" \t{}\r\n", owner.key_line);
+
+        let prepared = prepared_on(
+            &elsewhere,
+            &[
+                (OWNER_KEY_VARIABLE, &between_blanks),
+                (INVITATION_VARIABLE, &owner.invitation),
+            ],
+            HANDED_DOMAIN,
+        );
+        let handed_blanks_alone = prepared_on(
+            &elsewhere,
+            &[
+                (OWNER_KEY_VARIABLE, " \n"),
+                (INVITATION_VARIABLE, &owner.invitation),
+            ],
+            HANDED_DOMAIN,
+        );
+
+        assert!(stdout_of(&prepared).starts_with(SETUP_LINE_PREFIX));
+        require_refused(
+            &handed_blanks_alone,
+            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line `estafette network show-owner-key home-lab` prints on a machine that holds the file, as the one that created the network does",
+        );
+    }
+
+    #[test]
     fn host_from_one_line_decision_14_variables_that_say_what_the_files_say_change_nothing() {
         let owner = Owner::with_one_host("handed-beside-files");
 

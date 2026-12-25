@@ -159,6 +159,21 @@ fn require_clean_end_on_sigterm(mut running: RunningHost) {
 }
 
 #[test]
+fn host_from_one_line_decision_5_blanks_around_the_line_count_for_nothing() {
+    let prepared = PreparedHost::of_a_fresh_network("oe");
+    let between_blanks = PreparedHost {
+        setup_line: format!(" \t{}\r\n", prepared.setup_line),
+        ..prepared
+    };
+    let port = free_tcp_port();
+
+    let running = between_blanks.started(port);
+
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    require_clean_end_on_sigterm(running);
+}
+
+#[test]
 fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_keeps_the_hosts_the_file_has_learned()
  {
     let prepared = PreparedHost::of_a_fresh_network("o2");
@@ -315,6 +330,7 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
     let line = &prepared.setup_line;
     let cases = [
         (None, "ESTAFETTE_HOST_SETUP is not set"),
+        (Some(" \r\n".to_owned()), "ESTAFETTE_HOST_SETUP is not set"),
         (
             Some("not a setup line".to_owned()),
             "ESTAFETTE_HOST_SETUP holds no setup line: the text must start with `estafette-host-setup-1:`",

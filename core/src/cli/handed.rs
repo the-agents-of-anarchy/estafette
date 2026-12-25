@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -20,10 +20,20 @@ pub(super) const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 /// The text an owner key's line starts with.
 pub(super) const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
 
+/// The text the environment hands over in the variable, without the blanks at its ends, none where that leaves nothing.
+pub fn handed_text(
+    environment: impl Fn(&str) -> Option<OsString>,
+    variable: &str,
+) -> Option<String> {
+    environment(variable)
+        .map(|text| text.to_string_lossy().trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
 /// What the environment hands a machine that may hold neither the owner key's file nor the network's.
 #[derive(Default)]
 pub struct HandedValues {
-    pub owner_key: Option<OsString>,
+    pub owner_key: Option<String>,
     pub invitation: Option<HandedInvitation>,
 }
 
@@ -89,8 +99,8 @@ pub(super) fn owner_line_of(key: &SecretKey) -> String {
 }
 
 /// Reads the owner key from its line, none when the value is no such line.
-fn owner_key_in_line(value: &OsStr) -> Option<SecretKey> {
-    let digits = value.to_str()?.strip_prefix(OWNER_LINE_PREFIX)?;
+fn owner_key_in_line(value: &str) -> Option<SecretKey> {
+    let digits = value.strip_prefix(OWNER_LINE_PREFIX)?;
     let key = parse_secret_key(digits).ok()?;
     (render_key_bytes(&key.to_bytes()) == digits).then_some(key)
 }
@@ -100,9 +110,9 @@ pub(super) fn handed_owner_key(
     network: &Handle,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-    variable: Option<&OsStr>,
+    handed: Option<&str>,
 ) -> Result<(SecretKey, String), Failure> {
-    let handed = variable
+    let handed = handed
         .map(|value| {
             owner_key_in_line(value).ok_or_else(|| HandedRefused::NotAnOwnerLine {
                 network: network.clone(),

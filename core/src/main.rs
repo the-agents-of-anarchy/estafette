@@ -17,7 +17,7 @@ use clap::{Parser, Subcommand};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
-use estafette::cli::handed::{self, HandedValues, NetworkSources};
+use estafette::cli::handed::{self, HandedValues, NetworkSources, handed_text};
 #[cfg(feature = "relay")]
 use estafette::cli::host_setup::{self, PreparedHostCommand};
 #[cfg(feature = "relay")]
@@ -1143,7 +1143,7 @@ fn run_network_command(
     record: &mut impl Write,
 ) -> Result<(), CommandLineFailure> {
     let handed = HandedValues {
-        owner_key: environment(handed::OWNER_KEY_VARIABLE),
+        owner_key: handed_text(&environment, handed::OWNER_KEY_VARIABLE),
         invitation: HandedInvitation::in_environment(&environment),
     };
     let directories =
@@ -1365,8 +1365,8 @@ fn run_prepared_host_command(
         behind_proxy,
         debug,
     } = command;
-    let prepared = match host_setup::prepared_host_in(environment(host_setup::HOST_SETUP_VARIABLE))
-    {
+    let handed = handed_text(&environment, host_setup::HOST_SETUP_VARIABLE);
+    let prepared = match host_setup::prepared_host_in(handed.as_deref()) {
         Ok(prepared) => prepared,
         Err(refusal) => {
             run_record_on(&Arc::new(Mutex::new(stderr)), None)(

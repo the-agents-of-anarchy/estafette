@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
 use std::net::IpAddr;
@@ -360,16 +359,13 @@ impl fmt::Display for SetupLineRefused {
 
 impl std::error::Error for SetupLineRefused {}
 
-/// The host the setup line in the variable's value makes of this machine.
+/// The host that the setup line handed over makes of this machine.
 ///
 /// # Errors
 ///
 /// Returns [`SetupLineRefused`] for no value, a value that is no setup line of this version, and a certificate the line's owner did not sign for its key.
-pub fn prepared_host_in(value: Option<OsString>) -> Result<PreparedHost, SetupLineRefused> {
-    let value = value.ok_or(SetupLineRefused::NotSet)?;
-    let line = value
-        .to_str()
-        .ok_or(SetupLineRefused::NotDecoded(InviteError::NotHexadecimal))?;
+pub fn prepared_host_in(handed: Option<&str>) -> Result<PreparedHost, SetupLineRefused> {
+    let line = handed.ok_or(SetupLineRefused::NotSet)?;
     let setup: HostSetup =
         parse_with_prefix(SETUP_LINE_PREFIX, line).map_err(SetupLineRefused::NotDecoded)?;
     let network = setup
@@ -528,7 +524,7 @@ mod tests {
 
     fn refusal_of(setup: &HostSetup) -> Option<SetupLineRefused> {
         let line = render_with_prefix(SETUP_LINE_PREFIX, setup).unwrap();
-        prepared_host_in(Some(line.into())).err()
+        prepared_host_in(Some(&line)).err()
     }
 
     #[test]
