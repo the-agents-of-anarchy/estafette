@@ -57,7 +57,7 @@ pub struct NodeEndpoint {
     binding: Binding,
 }
 
-/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one, the address lookup the node feeds, the relay map it edits, the way to the relays, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
+/// What every endpoint of the node is bound with, kept across rebinds: the card key, where it is placed, the ports the last one had unless its user chose one or it is on loopback alone, the address lookup the node feeds, the relay map it edits, the way to the relays, and the gate's key, nonce source, closing sink and connection register, the source and the sink shared with each gate a rebind builds.
 #[derive(Clone)]
 pub(crate) struct Binding {
     secret_key: SecretKey,
@@ -343,7 +343,7 @@ async fn queued_socket_closes_started() {
 }
 
 impl Binding {
-    /// Binds an endpoint where the placement says, keeping the ports the last one had and going out to its relays the way of a node that knows the relays given, since the relay map may have lost one.
+    /// Binds an endpoint where the placement says, on every address keeping the ports the last one had, and going out to its relays the way of a node that knows the relays given, since the relay map may have lost one.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
@@ -357,7 +357,7 @@ impl Binding {
                     self.bind_on_every_address(chosen, known_relays).await
                 }
                 EndpointPlacement::OnLoopbackAlone => {
-                    bind_on_loopback(&self.secret_key.public(), self.ports_had, || {
+                    bind_on_loopback(&self.secret_key.public(), || {
                         self.unplaced_builder(known_relays)
                     })
                     .await
