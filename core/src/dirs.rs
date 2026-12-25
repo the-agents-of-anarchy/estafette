@@ -172,6 +172,7 @@ pub struct Directories {
     data: PathBuf,
     runtime: PathBuf,
     cards: PathBuf,
+    cards_may_stand: bool,
 }
 
 impl Directories {
@@ -212,22 +213,22 @@ impl Directories {
                 .join(PRODUCT_NAME);
         let data = estafette_trace::data_base_directory(&environment)?;
         create_base_directory_where_writable(filesystem, &config, unwritable.config)?;
-        create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
+        let data_stands = create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
         let runtime =
             runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
         create_runtime_directory(filesystem, &runtime)?;
-        let cards = match cards_directory_override {
+        let named_cards = match cards_directory_override {
             CardsDirectoryOverride::Offered(flag) => {
                 flag.or_else(|| non_empty_variable(&environment, CARDS_DIRECTORY_VARIABLE))
             }
             CardsDirectoryOverride::NotOffered => None,
-        }
-        .unwrap_or_else(|| data.join(CARDS_SUBDIRECTORY));
+        };
         Ok(Self {
+            cards_may_stand: data_stands || named_cards.is_some(),
+            cards: named_cards.unwrap_or_else(|| data.join(CARDS_SUBDIRECTORY)),
             config,
             data,
             runtime,
-            cards,
         })
     }
 
@@ -249,6 +250,12 @@ impl Directories {
     pub fn owner_key_file(&self, network: &Handle) -> PathBuf {
         self.networks_directory()
             .join(format!("{}.{OWNER_KEY_EXTENSION}", network.as_str()))
+    }
+
+    /// Whether cards can stand in their directory, which they cannot beneath a data directory that the command does without.
+    #[must_use]
+    pub(crate) const fn cards_may_stand(&self) -> bool {
+        self.cards_may_stand
     }
 
     /// The directory holding the cards of a network.
@@ -327,19 +334,20 @@ fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
 }
 
-/// Creates the base directory, or does without it where the disk cannot take it and the command needs none; a directory that stands and is not private is refused either way.
+/// Creates the base directory and says whether it stands, false where the disk cannot take it and the command does without it; a directory that stands and is not private is refused either way.
 fn create_base_directory_where_writable(
     filesystem: &impl DirectoryFilesystem,
     path: &Path,
     unwritable: UnwritableBase,
-) -> Result<(), DirectoriesError> {
+) -> Result<bool, DirectoriesError> {
     match create_base_directory(filesystem, path) {
+        Ok(()) => Ok(true),
         Err(DirectoriesError::CreationFailed { source, .. })
             if unwritable == UnwritableBase::IsDoneWithout && !is_unsafe_directory(&source) =>
         {
-            Ok(())
+            Ok(false)
         }
-        created => created,
+        Err(refused) => Err(refused),
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -254,18 +255,24 @@ fn joined_configuration(
     }
 }
 
-/// The configuration the network's file holds, none where no file stands.
+/// The configuration the network's file holds, none where no file stands or the user may not enter its directory.
 fn standing_configuration(
     config_file: &Path,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Option<NetworkConfig>, Failure> {
     match super::read_network_config(filesystem, config_file) {
         Ok(standing) => Ok(Some(standing)),
-        Err(ConfigError::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+        Err(ConfigError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
             Ok(None)
         }
+        Err(ConfigError::Read { .. }) if is_out_of_reach(config_file, filesystem) => Ok(None),
         Err(refusal) => Err(refusal.into()),
     }
+}
+
+/// Whether the user may not enter a directory on the way to the path, and so cannot learn what stands there.
+fn is_out_of_reach(path: &Path, filesystem: &impl NetworkFilesystem) -> bool {
+    matches!(filesystem.path_exists(path), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// Adds the invited hosts to the standing configuration, a host that both name staying where the file has it, writing its file only when that changes it, and refuses a file of another secret or owner.
@@ -297,7 +304,6 @@ fn with_invited_hosts(
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::path::PathBuf;
     use std::sync::Mutex;
 

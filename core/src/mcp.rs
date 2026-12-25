@@ -20,11 +20,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::card::{Card, UsableCard};
-use crate::cli::cards::{CardRegistryReader, NewCard, SeedSource, create_card_in_registry};
+use crate::cli::cards::{
+    CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
+};
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{CARD_EXTENSION, Directories, DirectoryFilesystem};
+use crate::dirs::{Directories, DirectoryFilesystem};
 use crate::errors::{Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -573,18 +575,12 @@ fn registry_cards(
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<(Handle, UsableCard)>, RegistryFailure> {
-    let cards_directory = directories.cards_directory(network);
-    let entries = match registry.read_directory(&cards_directory) {
-        Ok(entries) => entries,
-        Err(failure) if failure.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(source) => {
-            return Err(RegistryFailure {
-                path: cards_directory,
-                source,
-            });
-        }
-    };
-    Ok(entries
+    let card_files =
+        card_files_of(registry, directories, network).map_err(|source| RegistryFailure {
+            path: directories.cards_directory(network),
+            source,
+        })?;
+    Ok(card_files
         .iter()
         .filter_map(|path| registry_card_at(registry, path, network.as_str()))
         .collect())
@@ -605,15 +601,12 @@ pub fn registry_keys(
         .collect())
 }
 
-/// What the card at the path holds, with the card's name, when the path is a card file whose stem is a card name and whose text is a card usable on the network.
+/// What the card in the file holds, with the card's name, when the file's stem is a card name and its text is a card usable on the network.
 fn registry_card_at(
     registry: &(dyn CardRegistryReader + Send + Sync),
     path: &Path,
     network: &str,
 ) -> Option<(Handle, UsableCard)> {
-    if path.extension()? != CARD_EXTENSION {
-        return None;
-    }
     let name = path.file_stem()?.to_str()?.parse().ok()?;
     let card: Card = registry.read_text(path).ok()?.parse().ok()?;
     let usable = card.check_usable_on(network).ok()?;

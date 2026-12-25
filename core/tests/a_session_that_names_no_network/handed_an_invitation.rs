@@ -452,6 +452,60 @@ fn serves_from_memory_where_only_the_runtime_directory_can_be_written_decision_3
 }
 
 #[test]
+fn serves_from_memory_where_its_user_may_not_enter_the_config_directory_decision_3() {
+    for closed in [".config", ".config/estafette", ".config/estafette/networks"] {
+        let home = Home::empty("closed-config");
+        home.make_card_told_by_its_network(INVITED);
+        let directory = home.root.join(closed);
+        let home = home.with_closed(directory);
+        let home = home.handed(&line_of(&invitation()));
+        let mut session = home.start_session("session", &[]);
+
+        session.shake_hands();
+
+        assert_eq!(session.listed_cards(), [INVITED], "{closed}");
+        let told = session.standard_error();
+        assert!(
+            told.starts_with(
+                "network handed is held in memory alone, since its file cannot be written: "
+            ),
+            "{closed}: {told}"
+        );
+        assert_eq!(told.lines().count(), 1, "{closed}: {told}");
+    }
+}
+
+#[test]
+fn starts_in_the_home_of_another_user_which_its_own_may_not_enter_decision_3() {
+    let home = Home::empty("closed-home");
+    let closed = home.root.join("home");
+    let home = home.with_closed(closed.clone());
+    let mut home = home.handed(&line_of(&invitation()));
+    home.variables
+        .push(("HOME", closed.to_str().unwrap().to_owned()));
+    let mut session = home.start_session("session", &[DEBUG]);
+
+    session.shake_hands();
+    let refused = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
+
+    assert_eq!(session.listed_cards(), Vec::<String>::new());
+    assert_eq!(refused["error"]["code"], json!("card_not_created"));
+    let told = session.standard_error();
+    let lines: Vec<&str> = told.lines().collect();
+    let [trace, network] = lines.as_slice() else {
+        panic!("two lines: {told}");
+    };
+    assert!(
+        trace.starts_with("this session writes no debug trace: "),
+        "{told}"
+    );
+    assert!(
+        network.starts_with("network handed is held in memory alone"),
+        "{told}"
+    );
+}
+
+#[test]
 fn spares_the_config_directory_to_the_commands_that_read_it_and_to_no_other_decision_3() {
     let home = Home::empty("no-config-commands");
     let config = home.root.join(".config");
