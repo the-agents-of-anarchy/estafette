@@ -30,8 +30,8 @@ use crate::crypto::{
     GateKey, HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, parse_host_certificate, verify_host_certificate,
 };
 use crate::dirs::{
-    Directories, KEY_EXTENSION, NETWORK_CONFIG_EXTENSION, OWNER_KEY_EXTENSION,
-    OperatingSystemFilesystem, shell_word,
+    Directories, OperatingSystemFilesystem, network_config_file_name, owner_key_file_name,
+    shell_word,
 };
 use crate::event::{RunRecord, TransportEvent};
 use crate::handle::Handle;
@@ -286,7 +286,7 @@ impl InfrastructureFilesystem for OperatingSystemFilesystem {
 #[derive(Debug)]
 enum Failure {
     NetworkNotConfigured {
-        network: String,
+        network: Handle,
         config_file: PathBuf,
     },
     Config(ConfigError),
@@ -303,6 +303,7 @@ enum Failure {
     HostLine(InviteError),
     CertificateRefused {
         path: PathBuf,
+        key_file: PathBuf,
         fault: CertificateFault,
         certify_command: String,
     },
@@ -347,8 +348,11 @@ impl fmt::Display for Failure {
                 config_file,
             } => write!(
                 formatter,
-                "network {network} has no configuration file here: run `mkdir -p -m 700 {}` and copy {network}.{NETWORK_CONFIG_EXTENSION} there from where the network was made, leaving {network}.{OWNER_KEY_EXTENSION} where it is",
-                shell_word(config_file.parent().unwrap_or(config_file))
+                "network {} has no configuration file here: run `mkdir -p -m 700 {}` and copy {} there from where the network was made, leaving {} where it is",
+                network.as_str(),
+                shell_word(config_file.parent().unwrap_or(config_file)),
+                network_config_file_name(network),
+                owner_key_file_name(network)
             ),
             Self::Config(source) => write!(formatter, "{source}"),
             Self::Node(source) => write!(formatter, "{source}"),
@@ -366,11 +370,10 @@ impl fmt::Display for Failure {
             }
             Self::CertificateRefused {
                 path,
+                key_file,
                 fault,
                 certify_command,
             } => {
-                let key_file = path.with_extension(KEY_EXTENSION);
-                let key_name = key_file.file_name().unwrap_or_default().display();
                 let path = path.display();
                 let remedy = format!(
                     "run {certify_command} {CERTIFYING_PLACE} and write its output to that file"
@@ -385,7 +388,8 @@ impl fmt::Display for Failure {
                     ),
                     CertificateFault::NotForThisHost => write!(
                         formatter,
-                        "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {key_name} back beside this file from your backup, or move both files away and start the host from its setup line with `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, {remedy}"
+                        "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {} back from your backup, or move both files away and start the host from its setup line with `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, {remedy}",
+                        key_file.display()
                     ),
                 }
             }
@@ -603,6 +607,7 @@ fn read_host_files(
     )?
     .map_err(|fault| Failure::CertificateRefused {
         path: certificate_file,
+        key_file,
         fault,
         certify_command: certify_command(network.as_str(), &host_line),
     })?;
@@ -630,7 +635,7 @@ fn load_configured_network(
     read_network_config(filesystem, config_file).map_err(|refusal| match refusal {
         ConfigError::Read { source, .. } if source.kind() == io::ErrorKind::NotFound => {
             Failure::NetworkNotConfigured {
-                network: network.as_str().to_owned(),
+                network: network.clone(),
                 config_file: config_file.to_owned(),
             }
         }
@@ -1718,6 +1723,10 @@ mod tests {
         let scratch = Scratch::new("invalid-certificate");
         scratch.configure_network();
         let seen = Seen::default();
+        let refusal_of_another_hosts_certificate = format!(
+            "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {} back from your backup, or move both files away and start the host from its setup line with `estafette run-prepared-host <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, run `",
+            scratch.key_file().display()
+        );
         let invalid_certificates = [
             (
                 None,
@@ -1733,11 +1742,11 @@ mod tests {
             ),
             (
                 Some(certificate_line(IMPOSTOR_OWNER_SEED, HOST_SEED)),
-                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup, or move both files away and start the host from its setup line with `estafette run-prepared-host <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, run `",
+                &refusal_of_another_hosts_certificate,
             ),
             (
                 Some(certificate_line(OWNER_SEED, OTHER_HOST_SEED)),
-                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup, or move both files away and start the host from its setup line with `estafette run-prepared-host <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, run `",
+                &refusal_of_another_hosts_certificate,
             ),
         ];
 

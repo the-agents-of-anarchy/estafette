@@ -29,11 +29,11 @@ const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 pub(crate) const CARDS_SUBDIRECTORY: &str = "cards";
 const NETWORKS_SUBDIRECTORY: &str = "networks";
 const INFRASTRUCTURE_SUBDIRECTORY: &str = "infra";
-pub(crate) const NETWORK_CONFIG_EXTENSION: &str = "toml";
-pub(crate) const OWNER_KEY_EXTENSION: &str = "owner.key";
+const NETWORK_CONFIG_EXTENSION: &str = "toml";
+const OWNER_KEY_EXTENSION: &str = "owner.key";
 pub const CARD_EXTENSION: &str = "yaml";
 pub(crate) const KEY_EXTENSION: &str = "key";
-pub(crate) const CERTIFICATE_EXTENSION: &str = "cert";
+const CERTIFICATE_EXTENSION: &str = "cert";
 const LAST_RECORD_TIMESTAMP_EXTENSION: &str = "ts";
 const CERTIFICATE_CACHE_EXTENSION: &str = "certs";
 const INBOX_SOCKET_EXTENSION: &str = "sock";
@@ -191,6 +191,26 @@ pub struct Directories {
     cards: PathBuf,
 }
 
+/// The name of a network's configuration file.
+pub(crate) fn network_config_file_name(network: &Handle) -> String {
+    format!("{}.{NETWORK_CONFIG_EXTENSION}", network.as_str())
+}
+
+/// The name of the file holding the owner secret key of a network.
+pub(crate) fn owner_key_file_name(network: &Handle) -> String {
+    format!("{}.{OWNER_KEY_EXTENSION}", network.as_str())
+}
+
+/// The name of the file holding the key of this host for a network.
+pub(crate) fn host_key_file_name(network: &Handle) -> String {
+    format!("{}.{KEY_EXTENSION}", network.as_str())
+}
+
+/// The name of the file holding the certificate of this host for a network.
+pub(crate) fn host_certificate_file_name(network: &Handle) -> String {
+    format!("{}.{CERTIFICATE_EXTENSION}", network.as_str())
+}
+
 impl Directories {
     /// Resolves the base directories, creates them with mode 0700, and applies the cards directory override of a command that offers one.
     ///
@@ -257,14 +277,13 @@ impl Directories {
     #[must_use]
     pub fn network_config_file(&self, network: &Handle) -> PathBuf {
         self.networks_directory()
-            .join(format!("{}.{NETWORK_CONFIG_EXTENSION}", network.as_str()))
+            .join(network_config_file_name(network))
     }
 
     /// The file holding the owner secret key of a network.
     #[must_use]
     pub fn owner_key_file(&self, network: &Handle) -> PathBuf {
-        self.networks_directory()
-            .join(format!("{}.{OWNER_KEY_EXTENSION}", network.as_str()))
+        self.networks_directory().join(owner_key_file_name(network))
     }
 
     /// The data directory where the cards stand beneath it, none where they are kept in a directory of their own.
@@ -304,25 +323,31 @@ impl Directories {
     /// The bootstrap node key file of this host for a network.
     #[must_use]
     pub fn infrastructure_key_file(&self, network: &Handle) -> PathBuf {
-        self.infrastructure_path(network, KEY_EXTENSION)
+        self.infrastructure_path(&host_key_file_name(network))
     }
 
     /// The host certificate file of this host for a network.
     #[must_use]
     pub fn infrastructure_certificate_file(&self, network: &Handle) -> PathBuf {
-        self.infrastructure_path(network, CERTIFICATE_EXTENSION)
+        self.infrastructure_path(&host_certificate_file_name(network))
     }
 
     /// The file holding the last record timestamp this host sent on a network.
     #[must_use]
     pub fn infrastructure_last_record_timestamp_file(&self, network: &Handle) -> PathBuf {
-        self.infrastructure_path(network, LAST_RECORD_TIMESTAMP_EXTENSION)
+        self.infrastructure_path(&format!(
+            "{}.{LAST_RECORD_TIMESTAMP_EXTENSION}",
+            network.as_str()
+        ))
     }
 
     /// The relay certificate cache directory of this host for a network.
     #[must_use]
     pub fn infrastructure_certificate_cache_directory(&self, network: &Handle) -> PathBuf {
-        self.infrastructure_path(network, CERTIFICATE_CACHE_EXTENSION)
+        self.infrastructure_path(&format!(
+            "{}.{CERTIFICATE_CACHE_EXTENSION}",
+            network.as_str()
+        ))
     }
 
     /// The directory holding the inbox sockets of this user's processes.
@@ -344,11 +369,9 @@ impl Directories {
             .join(format!("{}.{extension}", card.as_str()))
     }
 
-    /// The path of the network's infrastructure file of the extension in the data directory.
-    fn infrastructure_path(&self, network: &Handle, extension: &str) -> PathBuf {
-        self.data
-            .join(INFRASTRUCTURE_SUBDIRECTORY)
-            .join(format!("{}.{extension}", network.as_str()))
+    /// The path of the infrastructure file of the name in the data directory.
+    fn infrastructure_path(&self, file_name: &str) -> PathBuf {
+        self.data.join(INFRASTRUCTURE_SUBDIRECTORY).join(file_name)
     }
 }
 

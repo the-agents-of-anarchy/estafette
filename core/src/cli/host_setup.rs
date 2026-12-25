@@ -27,7 +27,7 @@ use crate::crypto::{
     HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
     verify_host_certificate,
 };
-use crate::dirs::{CERTIFICATE_EXTENSION, Directories, KEY_EXTENSION};
+use crate::dirs::{Directories, host_certificate_file_name, host_key_file_name};
 use crate::event::{HOW_A_LOST_SETUP_LINE_IS_REPLACED, ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
@@ -602,10 +602,7 @@ impl fmt::Display for StandsBesideSetupLine {
                 "network {} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Start this line {WHERE_NOTHING_STANDS}. Or, to give that network up here, {}",
                 network.as_str(),
                 config_file.display(),
-                giving_a_network_up(
-                    network.as_str(),
-                    config_file.parent().unwrap_or(config_file)
-                )
+                giving_a_network_up(network, config_file.parent().unwrap_or(config_file))
             ),
             Self::AnotherHost {
                 network,
@@ -613,11 +610,12 @@ impl fmt::Display for StandsBesideSetupLine {
                 path,
             } => write!(
                 formatter,
-                "a host of network {} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or this line {WHERE_NOTHING_STANDS}. Or, to give that host up, end it and move {network}.{KEY_EXTENSION} and {network}.{CERTIFICATE_EXTENSION} out of `{}`. Keep the key: without it that host never comes back",
+                "a host of network {} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or this line {WHERE_NOTHING_STANDS}. Or, to give that host up, end it and move {} and {} out of `{}`. Keep the key: without it that host never comes back",
                 network.as_str(),
                 path.display(),
-                path.parent().unwrap_or(path).display(),
-                network = network.as_str()
+                host_key_file_name(network),
+                host_certificate_file_name(network),
+                path.parent().unwrap_or(path).display()
             ),
         }
     }

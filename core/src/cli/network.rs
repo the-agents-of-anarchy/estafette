@@ -24,8 +24,8 @@ use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
 use crate::dirs::{
-    Directories, DirectoryFilesystem, FileTextReader, NETWORK_CONFIG_EXTENSION,
-    OWNER_KEY_EXTENSION, OperatingSystemFilesystem,
+    Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem,
+    network_config_file_name, owner_key_file_name,
 };
 use crate::event::{Event, ExitStatus, ProcessEvent, write_run_record};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
@@ -300,9 +300,11 @@ pub(super) enum Failure {
 }
 
 /// How the files of a network in the directory are moved away, which ends the network there.
-pub(super) fn giving_a_network_up(network: &str, directory: &Path) -> String {
+pub(super) fn giving_a_network_up(network: &Handle, directory: &Path) -> String {
     format!(
-        "end its sessions, and its host if one runs here, and move {network}.{NETWORK_CONFIG_EXTENSION}, and {network}.{OWNER_KEY_EXTENSION} if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+        "end its sessions, and its host if one runs here, and move {}, and {} if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+        network_config_file_name(network),
+        owner_key_file_name(network),
         directory.display()
     )
 }
@@ -310,22 +312,23 @@ pub(super) fn giving_a_network_up(network: &str, directory: &Path) -> String {
 /// Writes which file of the network stands in the way, the network's own or its owner key alone, and what to do with it.
 fn write_what_stands_here(
     formatter: &mut fmt::Formatter<'_>,
-    network: &str,
+    network: &Handle,
     existing_file: &Path,
 ) -> fmt::Result {
-    let config_name = format!("{network}.{NETWORK_CONFIG_EXTENSION}");
-    let owner_key_name = format!("{network}.{OWNER_KEY_EXTENSION}");
+    let config_name = network_config_file_name(network);
+    let owner_key_name = owner_key_file_name(network);
+    let network_name = network.as_str();
     let directory = existing_file.parent().unwrap_or(existing_file);
     if existing_file.ends_with(&owner_key_name) {
         write!(
             formatter,
-            "network {network} has no file here, only its owner key, which was left unchanged. Put {config_name} back beside it in `{}`, or move {owner_key_name} out of there and run this again. Keep the key: without it that network never gets another host",
+            "network {network_name} has no file here, only its owner key, which was left unchanged. Put {config_name} back beside it in `{}`, or move {owner_key_name} out of there and run this again. Keep the key: without it that network never gets another host",
             directory.display()
         )
     } else {
         write!(
             formatter,
-            "network {network} is here already and was left unchanged. Use it, or {}",
+            "network {network_name} is here already and was left unchanged. Use it, or {}",
             giving_a_network_up(network, directory)
         )
     }
@@ -342,7 +345,7 @@ impl fmt::Display for Failure {
                 existing_file,
                 left_behind,
             } => {
-                write_what_stands_here(formatter, network.as_str(), existing_file)?;
+                write_what_stands_here(formatter, network, existing_file)?;
                 left_behind.as_ref().map_or(Ok(()), |left| {
                     write!(
                         formatter,
@@ -389,8 +392,9 @@ impl fmt::Display for Failure {
             ),
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {network} has no owner key here: run this where the network was made, or where a backup of {network}.{OWNER_KEY_EXTENSION} stands beside the network's file. To make a new host without that file, `estafette network prepare-host {network} '<domain>'` also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}",
-                network = network.as_str()
+                "network {network} has no owner key here: run this where the network was made, or where a backup of {owner_key_file} stands beside the network's file. To make a new host without that file, `estafette network prepare-host {network} '<domain>'` also takes the owner key from {OWNER_KEY_VARIABLE}, and the network from its invitation in {INVITATION_VARIABLE}",
+                network = network.as_str(),
+                owner_key_file = owner_key_file_name(network)
             ),
             Self::Handed(refusal) => write!(formatter, "{refusal}"),
             Self::OwnerKeyOfAnotherNetwork { network, origin } => write!(
