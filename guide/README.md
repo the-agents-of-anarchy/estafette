@@ -327,6 +327,17 @@ The host renews its certificate by itself after two thirds of its lifetime. Do n
 
 One host serves one network. The network's secret keeps strangers out of the network, but not off the relay: anyone who knows its address can pass their own encrypted traffic through it.
 
+### Take out a host that is gone for good
+
+The network's file on each machine goes on naming the host. While it does, the line `relays` of `estafette doctor local` fails, as with `https://relay.example.com/ does not answer`, and every invitation you print there carries the dead host. No command takes it out. If it was your only host, set up another first. Then do this on each machine:
+
+1. End every session of that machine, because a running one writes the host back when it ends. If another host runs there, stop it too, for the same reason.
+2. In `~/.config/estafette/networks/local.toml`, find the host's domain, and delete its block: the line `[[hosts]]` above it and all that follows, up to the next `[[hosts]]` or the end of the file.
+3. If no host is left in the file, add the new one with `estafette network add-host local 'estafette-host-1:...'` and its address line.
+4. Start the host that you stopped, and the sessions again under their old names.
+
+Print a new invitation when you next need one, because the old ones name the dead host.
+
 ### Give a host another domain
 
 1. On the server, point the new name to it. In `/etc/systemd/system/estafette-host.service`, make the `ExecStart` line read as in step 4 [by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#by-hand-step-by-step), with the new name and, if a proxy stands in front, with `127.0.0.1` in place of the address and `--behind-proxy 8080` at the end. The host's key and certificate stay valid. A container takes its domain from the setup line, so there set up a second host under the new domain while the old one still runs.
@@ -520,9 +531,11 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
    ```
 
 4. Start the sessions again, and have each join under its old name. A running session keeps the old version until it ends.
-5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
+5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
 
 Your configuration, cards, and keys stay where they are.
+
+To go back, take the older version in the same way, as with `ESTAFETTE_VERSION=0.1.0` before `sh`: it reads the same files. 0.1.0 needs a host and does not start from the plugin, so run `claude plugin uninstall estafette@estafette` and [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
 
 From 0.1.0, also [take hand-made wiring out](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#take-hand-made-wiring-out) before you install the plugin. A network with a host goes on working, and its members of both versions talk to each other. The plugin serves it if it is the only network here or is named `local`.
 
@@ -544,7 +557,7 @@ If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `esta
 These limits are known:
 
 - It was not tried on networks that block UDP, or behind symmetric or carrier-grade NAT, which some mobile and office networks use.
-- When one of two hosts stops, the other can hold up messages for more than a minute between members that have no direct path to each other. It recovers by itself, and does not always notice that state.
+- When one of two hosts stops, messages can fail for many minutes between members that have no direct path to each other and cannot reach the other host's UDP port 7842. In two tests, some members got through again after one minute, and others still failed at times after eight. With that port open, none failed in two more.
 
 ## Download or build it yourself
 
