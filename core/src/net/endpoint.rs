@@ -2087,8 +2087,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn observability_decision_8_a_gate_closing_renders_the_line_of_each_reason_but_the_timeout() {
-        const LINE_OPENING: &str = "a gossip connection was closed at the network secret gate: ";
+    fn observability_decision_8_a_gate_closing_says_that_it_is_usual_after_a_restart_and_what_would_be_unusual()
+     {
+        const LINE_OPENING: &str = "a connection with a host or another member ended before it was ready. This is usual for some seconds after one of them starts again. It is unusual when it goes on while none does: then the other side may hold another secret than this network's (";
         let cases = [
             (
                 GateFailureReason::Transport(Close::PeerReset),
@@ -2106,10 +2107,6 @@ pub(crate) mod tests {
                 GateFailureReason::StreamRead(ReadExactError::FinishedEarly(0)),
                 "the gate stream failed to read: ",
             ),
-            (
-                GateFailureReason::WrongProof,
-                "the peer's proof is not the gate proof\n",
-            ),
         ];
 
         for (reason, reason_text) in cases {
@@ -2125,8 +2122,25 @@ pub(crate) mod tests {
                 line.starts_with(&format!("{LINE_OPENING}{reason_text}")),
                 "{line}"
             );
-            assert!(line.ends_with('\n'), "{line}");
+            assert!(line.ends_with(")\n"), "{line}");
         }
+    }
+
+    #[test]
+    fn observability_decision_8_a_gate_closing_for_a_wrong_proof_says_that_a_stranger_was_kept_out()
+    {
+        let mut record = Vec::new();
+
+        crate::event::write_run_record(
+            &mut record,
+            &TransportEvent::GateClosed(tested_gate_failure(GateFailureReason::WrongProof)).into(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            String::from_utf8(record).unwrap(),
+            "a connection was refused, since the other side does not hold this network's secret. This is unusual: it is no member of this network, or has the file of another network of the same name. It gets no messages\n"
+        );
     }
 
     #[test]
@@ -2144,7 +2158,7 @@ pub(crate) mod tests {
 
             let mut expected = held;
             expected.extend(
-                b"a gossip connection was closed at the network secret gate: the gate timeout passed before both proofs\n",
+                b"a connection with a host or another member ended before it was ready. This is usual for some seconds after one of them starts again. It is unusual when it goes on while none does: then the other side may hold another secret than this network's (the gate timeout passed before both proofs)\n",
             );
             assert_eq!(record, expected, "case {case}");
         }

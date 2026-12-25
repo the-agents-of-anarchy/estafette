@@ -181,8 +181,9 @@ impl AreaEvent for TransportEvent {
                 "the router did not finish shutting down within {} ms",
                 bound.as_millis()
             ),
+            Self::GateClosed(GateFailure { reason: GateFailureReason::WrongProof, .. }) => "a connection was refused, since the other side does not hold this network's secret. This is unusual: it is no member of this network, or has the file of another network of the same name. It gets no messages".to_owned(),
             Self::GateClosed(failure) => format!(
-                "a gossip connection was closed at the network secret gate: {}",
+                "a connection with a host or another member ended before it was ready. This is usual for some seconds after one of them starts again. It is unusual when it goes on while none does: then the other side may hold another secret than this network's ({})",
                 failure.reason
             ),
         })
