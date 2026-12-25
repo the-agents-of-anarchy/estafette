@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use iroh::{PublicKey, RelayUrl, SecretKey};
+use iroh::{PublicKey, SecretKey};
 
 use super::handed::{
     HandedRefused, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX,
@@ -14,7 +14,7 @@ use super::host_setup::{
     KeptHost, StandsBesideSetupLine, add_prepared_host, parse_new_host_domain,
     prepare_host_long_about, record_prepared_host, write_setup_line,
 };
-use super::infra::RelayDomain;
+use super::infra::{RelayDomain, start_from_the_hosts_files};
 use crate::cli::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::config::{
     AcceptedValue, ConfigError, HOST_ID_FIELD, Host, JOIN_NETWORK_COMMAND, NetworkConfig,
@@ -27,7 +27,7 @@ use crate::dirs::{
     Directories, DirectoryFilesystem, FileTextReader, NETWORK_CONFIG_EXTENSION,
     OWNER_KEY_EXTENSION, OperatingSystemFilesystem,
 };
-use crate::event::{Event, ExitStatus, ProcessEvent, start_from_the_hosts_files, write_run_record};
+use crate::event::{Event, ExitStatus, ProcessEvent, write_run_record};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
@@ -55,7 +55,8 @@ const CERTIFY_ABOUT: &str = "Sign a host's node id with the owner key";
 const PREPARE_HOST_ABOUT: &str = "Make a new host and print the line it starts from";
 const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 /// Where the guide is read, before the name of one of its sections.
-const GUIDE_ADDRESS: &str = "https://github.com/the-agents-of-anarchy/estafette/tree/main/guide";
+pub(super) const GUIDE_ADDRESS: &str =
+    "https://github.com/the-agents-of-anarchy/estafette/tree/main/guide";
 
 /// What a refusal of the invitation typed names in place of a file, since none stands.
 const THE_INVITATION: &str = "the invitation";
@@ -263,7 +264,7 @@ pub(super) enum Failure {
     },
     RelayAlreadyNamed {
         network: Handle,
-        relay: RelayUrl,
+        domain: RelayDomain,
     },
     StandingNetworkFileUnreadable(ConfigError),
     BesideSetupLine(StandsBesideSetupLine),
@@ -358,14 +359,15 @@ impl fmt::Display for Failure {
             ),
             Self::NetworkHasNoHost { network } => write!(
                 formatter,
-                "network {network} names no host here, so it has no invitation. If its host runs already, add it with `estafette network add-host {network} '{HOST_LINE_PREFIX}...'`, the line that host printed at its start. Else set one up: it begins with `estafette network prepare-host {network} '<domain>'`, as {GUIDE_ADDRESS}#set-up-a-host shows",
+                "network {network} names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette network add-host {network} '{HOST_LINE_PREFIX}...'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with {JOIN_NETWORK_COMMAND}. Else set one up: it begins with `estafette network prepare-host {network} '<domain>'`, as {GUIDE_ADDRESS}#set-up-a-host shows",
                 network = network.as_str()
             ),
-            Self::RelayAlreadyNamed { network, relay } => write!(
+            Self::RelayAlreadyNamed { network, domain } => write!(
                 formatter,
                 "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: {}. With neither line nor files, prepare a host of another domain",
-                start_from_the_hosts_files(network.as_str()),
-                network = network.as_str()
+                start_from_the_hosts_files(network.as_str(), domain.name()),
+                network = network.as_str(),
+                relay = domain.url()
             ),
             Self::StandingNetworkFileUnreadable(source) => write!(
                 formatter,

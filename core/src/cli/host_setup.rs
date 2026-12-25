@@ -13,13 +13,14 @@ use super::handed::{
     handed_owner_key,
 };
 use super::infra::{
-    BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, InfrastructureCommand, NETWORK_PLACEHOLDER,
-    RelayDomain, RelayDomainRefused, behind_proxy_long_help, parse_relay_domain, proxy_port_parser,
+    BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, DOMAIN_PLACEHOLDER, InfrastructureCommand,
+    NETWORK_PLACEHOLDER, RelayDomain, RelayDomainRefused, behind_proxy_long_help,
+    parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
 };
 use super::network::{
-    Failure, NetworkCommandError, NetworkFilesystem, configured_host, create_parent_directory,
-    giving_a_network_up, invitation_naming_every_host, io_failure, read_network_config,
-    rewrite_network_config, write_new_owner_only_file,
+    Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, configured_host,
+    create_parent_directory, giving_a_network_up, invitation_naming_every_host, io_failure,
+    read_network_config, rewrite_network_config, write_new_owner_only_file,
 };
 use crate::config::{ConfigError, Host, NetworkConfig, host_relay_url};
 use crate::crypto::{
@@ -27,9 +28,7 @@ use crate::crypto::{
     verify_host_certificate,
 };
 use crate::dirs::{CERTIFICATE_EXTENSION, Directories, KEY_EXTENSION};
-use crate::event::{
-    HOW_A_LOST_SETUP_LINE_IS_REPLACED, ProcessEvent, start_from_the_hosts_files, write_run_record,
-};
+use crate::event::{HOW_A_LOST_SETUP_LINE_IS_REPLACED, ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
@@ -156,6 +155,7 @@ pub(super) fn record_prepared_host(
             relay: domain.url().clone(),
             variable: HOST_SETUP_VARIABLE,
             command: RUN_PREPARED_HOST_COMMAND,
+            guide: GUIDE_ADDRESS,
             is_named_in_a_file_here,
         }
         .into(),
@@ -266,7 +266,7 @@ fn refuse_named_relay(
     if is_named {
         Err(Failure::RelayAlreadyNamed {
             network: network.clone(),
-            relay: domain.url().clone(),
+            domain: domain.clone(),
         })
     } else {
         Ok(())
@@ -424,9 +424,9 @@ impl fmt::Display for SetupLineRefused {
         }
         write!(
             formatter,
-            "{}. If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host {NETWORK_PLACEHOLDER} <domain>`, {CERTIFYING_PLACE}",
+            "{}. If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host {NETWORK_PLACEHOLDER} {DOMAIN_PLACEHOLDER}`, {CERTIFYING_PLACE}",
             self.act(),
-            start_from_the_hosts_files(NETWORK_PLACEHOLDER)
+            start_from_the_hosts_files(NETWORK_PLACEHOLDER, DOMAIN_PLACEHOLDER)
         )
     }
 }

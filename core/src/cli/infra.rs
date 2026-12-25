@@ -21,6 +21,7 @@ use iroh_relay::server::{
 use tokio::time::Instant;
 
 use super::debug::DebugArgs;
+use super::host_setup::RUN_PREPARED_HOST_COMMAND;
 use super::network::{NetworkFilesystem, read_network_config};
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, deadline_reached, later_by};
@@ -70,9 +71,17 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 pub(super) const NETWORK_PLACEHOLDER: &str = "<network>";
+pub(super) const DOMAIN_PLACEHOLDER: &str = "<domain>";
 pub(super) const CERTIFYING_PLACE: &str = "where the network's owner key is kept";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
+
+/// The command that starts a host of the network at the domain again from the files it wrote when it ran.
+pub(super) fn start_from_the_hosts_files(network: &str, domain: &str) -> String {
+    format!(
+        "`estafette run-infrastructure {network} <bind IP> {domain}`, with `--behind-proxy <port>` if it had that"
+    )
+}
 
 /// The long help of `--behind-proxy`: what the host then does, and what the proxy must do.
 pub(super) fn behind_proxy_long_help() -> String {
@@ -376,7 +385,7 @@ impl fmt::Display for Failure {
                     ),
                     CertificateFault::NotForThisHost => write!(
                         formatter,
-                        "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {key_name} back beside this file from your backup. Else, or without a backup, {remedy}"
+                        "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {key_name} back beside this file from your backup, or move both files away and start the host from its setup line with `estafette {RUN_PREPARED_HOST_COMMAND} <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, {remedy}"
                     ),
                 }
             }
@@ -1724,11 +1733,11 @@ mod tests {
             ),
             (
                 Some(certificate_line(IMPOSTOR_OWNER_SEED, HOST_SEED)),
-                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup. Else, or without a backup, run `",
+                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup, or move both files away and start the host from its setup line with `estafette run-prepared-host <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, run `",
             ),
             (
                 Some(certificate_line(OWNER_SEED, OTHER_HOST_SEED)),
-                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup. Else, or without a backup, run `",
+                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup, or move both files away and start the host from its setup line with `estafette run-prepared-host <bind IP>`: with the key it has now it is a new host to the members. To go on with this key, run `",
             ),
         ];
 
