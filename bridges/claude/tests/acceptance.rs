@@ -43,7 +43,7 @@ const INBOX_CONNECTED_EVENT: &str = "inbox.connected";
 const BINARY_PID_FIELD: &str = "binary_pid";
 /// A proxy the binary passes over, for which it starts twice.
 const SOCKS_PROXY: &str = "socks5://127.0.0.1:1080";
-/// Taken by each test that serves this test process's pid, since a second bridge for one harness ends at once.
+/// Taken by each test that serves this test process's pid, since of two bridges for one harness one ends.
 static BRIDGE_TURN: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "macos")]
 const NO_SUCH_FILE_ERROR_NUMBER: i32 = 2;
