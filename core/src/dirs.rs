@@ -52,7 +52,7 @@ pub trait DirectoryFilesystem {
     fn user_id(&self) -> u32;
 }
 
-/// The read of a file as text, supplied by the composition root.
+/// The reads of a path, supplied by the composition root.
 pub trait FileTextReader {
     /// Returns the text of a file.
     ///
@@ -60,12 +60,29 @@ pub trait FileTextReader {
     ///
     /// Fails when the file cannot be read as UTF-8 text.
     fn read_text(&self, path: &Path) -> io::Result<String>;
+
+    /// Tells whether a file or directory exists at the path.
+    ///
+    /// # Errors
+    ///
+    /// Fails when existence cannot be determined.
+    fn path_exists(&self, path: &Path) -> io::Result<bool>;
+}
+
+/// Whether the user may not enter a directory on the way to the path, and so cannot learn what stands there.
+pub(crate) fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?Sized)) -> bool {
+    matches!(filesystem.path_exists(path), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
 }
 
 impl FileTextReader for OperatingSystemFilesystem {
     /// Reads the file with `fs::read_to_string`.
     fn read_text(&self, path: &Path) -> io::Result<String> {
         fs::read_to_string(path)
+    }
+
+    /// Asks the operating system whether the path exists.
+    fn path_exists(&self, path: &Path) -> io::Result<bool> {
+        path.try_exists()
     }
 }
 
@@ -173,7 +190,6 @@ pub struct Directories {
     data: PathBuf,
     runtime: PathBuf,
     cards: PathBuf,
-    cards_may_stand: bool,
 }
 
 impl Directories {
@@ -214,7 +230,7 @@ impl Directories {
                 .join(PRODUCT_NAME);
         let data = estafette_trace::data_base_directory(&environment)?;
         create_base_directory_where_writable(filesystem, &config, unwritable.config)?;
-        let data_stands = create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
+        create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
         let runtime =
             runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
         create_runtime_directory(filesystem, &runtime)?;
@@ -225,7 +241,6 @@ impl Directories {
             CardsDirectoryOverride::NotOffered => None,
         };
         Ok(Self {
-            cards_may_stand: data_stands || named_cards.is_some(),
             cards: named_cards.unwrap_or_else(|| data.join(CARDS_SUBDIRECTORY)),
             config,
             data,
@@ -251,12 +266,6 @@ impl Directories {
     pub fn owner_key_file(&self, network: &Handle) -> PathBuf {
         self.networks_directory()
             .join(format!("{}.{OWNER_KEY_EXTENSION}", network.as_str()))
-    }
-
-    /// Whether cards could stand in their directory at the start, which they could not beneath a data directory that the command does without.
-    #[must_use]
-    pub(crate) const fn cards_may_stand(&self) -> bool {
-        self.cards_may_stand
     }
 
     /// The data directory where the cards stand beneath it, none where they are kept in a directory of their own.
@@ -356,20 +365,19 @@ fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
 }
 
-/// Creates the base directory and says whether it stands, false where the disk cannot take it and the command does without it; a directory that stands and is not private is refused either way.
+/// Creates the base directory, or does without it where the disk cannot take it and the command needs none; a directory that stands and is not private is refused either way.
 fn create_base_directory_where_writable(
     filesystem: &impl DirectoryFilesystem,
     path: &Path,
     unwritable: UnwritableBase,
-) -> Result<bool, DirectoriesError> {
+) -> Result<(), DirectoriesError> {
     match create_base_directory(filesystem, path) {
-        Ok(()) => Ok(true),
         Err(DirectoriesError::CreationFailed { source, .. })
             if unwritable == UnwritableBase::IsDoneWithout && !is_unsafe_directory(&source) =>
         {
-            Ok(false)
+            Ok(())
         }
-        Err(refused) => Err(refused),
+        created => created,
     }
 }
 
@@ -640,7 +648,7 @@ mod tests {
             established_at(CLOSED_DIRECTORY_MODE, UnwritableBase::EndsTheCommand);
         let open = established_at(SPEC_PRIVATE_DIRECTORY_MODE, UnwritableBase::IsDoneWithout);
 
-        assert!(matches!(closed, Ok(false)), "{closed:?}");
+        assert!(closed.is_ok(), "{closed:?}");
         let refusal = open.unwrap_err().to_string();
         assert!(refusal.contains("owned by user"), "{refusal}");
         assert_eq!(closed_and_needed.unwrap_err().to_string(), refusal);

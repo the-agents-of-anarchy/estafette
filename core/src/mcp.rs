@@ -26,7 +26,7 @@ use crate::cli::cards::{
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{Directories, DirectoryFilesystem};
+use crate::dirs::{Directories, DirectoryFilesystem, is_out_of_reach};
 use crate::errors::{Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -119,6 +119,29 @@ pub struct ServerEffects {
 pub struct RegistryFailure {
     path: PathBuf,
     source: io::Error,
+    is_out_of_reach: bool,
+}
+
+impl RegistryFailure {
+    /// The failed read of the network's cards directory or of a file in it.
+    fn of(
+        directories: &Directories,
+        network: &Handle,
+        registry: &(dyn CardRegistryReader + Send + Sync),
+        source: io::Error,
+    ) -> Self {
+        let path = directories.cards_directory(network);
+        Self {
+            is_out_of_reach: is_out_of_reach(&path, registry),
+            path,
+            source,
+        }
+    }
+
+    /// Whether the user may not enter a directory on the way to the cards, where a session has none.
+    pub(crate) const fn is_out_of_reach(&self) -> bool {
+        self.is_out_of_reach
+    }
 }
 
 impl fmt::Display for RegistryFailure {
@@ -351,7 +374,7 @@ impl Server {
         )
     }
 
-    /// The registry's card of that name, `card_not_found` when it has none and `card_invalid` when its file is unreadable or no card.
+    /// The registry's card of that name, `card_not_found` when it has none or none can be reached and `card_invalid` when its file is unreadable or no card.
     fn registry_card(&self, name: &Handle) -> Result<Card, ErrorCode> {
         let card_path = self
             .served
@@ -361,9 +384,20 @@ impl Server {
             .effects
             .registry
             .read_text(&card_path)
-            .map_err(|failure| {
-                if failure.kind() == io::ErrorKind::NotFound {
-                    ErrorCode::CardNotFound
+            .map_err(|source| {
+                if source.kind() == io::ErrorKind::NotFound {
+                    return ErrorCode::CardNotFound;
+                }
+                let failure = RegistryFailure::of(
+                    &self.served.directories,
+                    &self.served.network,
+                    self.effects.registry.as_ref(),
+                    source,
+                );
+                if failure.is_out_of_reach() {
+                    ErrorCode::CardsOutOfReach {
+                        reason: failure.to_string(),
+                    }
                 } else {
                     ErrorCode::CardInvalid
                 }
@@ -459,6 +493,10 @@ impl Server {
         .await;
         match listing {
             Ok(Ok(cards)) => Ok(ToolResult::Cards { cards }),
+            Ok(Err(unreadable)) if unreadable.is_out_of_reach() => {
+                (self.effects.node.report)(ListCardsFailure::RegistryUnreadable(unreadable).into());
+                Ok(ToolResult::Cards { cards: Vec::new() })
+            }
             Ok(Err(unreadable)) => {
                 Err(self.recorded(ListCardsFailure::RegistryUnreadable(unreadable)))
             }
@@ -579,18 +617,15 @@ fn registry_cards(
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<(Handle, UsableCard)>, RegistryFailure> {
-    let card_files =
-        card_files_of(registry, directories, network).map_err(|source| RegistryFailure {
-            path: directories.cards_directory(network),
-            source,
-        })?;
+    let card_files = card_files_of(registry, directories, network)
+        .map_err(|source| RegistryFailure::of(directories, network, registry, source))?;
     Ok(card_files
         .iter()
         .filter_map(|path| registry_card_at(registry, path, network.as_str()))
         .collect())
 }
 
-/// The key of every card of the network's registry whose name and text are valid.
+/// The key of every card of the network's registry whose name and text are valid, none where the user may not enter a directory on the way to them.
 ///
 /// # Errors
 /// `RegistryFailure` when the registry's directory exists and cannot be read.
@@ -599,7 +634,11 @@ pub fn registry_keys(
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<PublicKey>, RegistryFailure> {
-    Ok(registry_cards(directories, network, registry)?
+    let cards = match registry_cards(directories, network, registry) {
+        Err(failure) if failure.is_out_of_reach() => Vec::new(),
+        read => read?,
+    };
+    Ok(cards
         .into_iter()
         .map(|(_name, usable)| usable.public_key)
         .collect())

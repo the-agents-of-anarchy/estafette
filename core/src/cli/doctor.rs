@@ -21,7 +21,10 @@ use crate::cli::network::{
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
-use crate::dirs::{Directories, FileTextReader, OperatingSystemFilesystem};
+use crate::dirs::{
+    CARDS_DIRECTORY_VARIABLE, Directories, DirectoryFilesystem, FileTextReader,
+    OperatingSystemFilesystem,
+};
 use crate::event::{Event, ExitStatus};
 use crate::handle::{Handle, HandleError};
 use crate::net::relay_check::{RelayAnswer, RelayCheck};
@@ -52,7 +55,7 @@ pub struct DoctorArgs {
 }
 
 /// The reads the doctor performs beyond the card registry, supplied by the composition root.
-pub trait DoctorFilesystem: CardRegistryReader {
+pub trait DoctorFilesystem: CardRegistryReader + DirectoryFilesystem {
     /// Returns the permission bits of the file, such as 0o600.
     ///
     /// # Errors
@@ -190,8 +193,16 @@ pub async fn run(
         Check::ConfigurationFile,
         &configuration_file_verdict(directories, filesystem, &config_path, served),
     )?;
-    let registry = read_registry(filesystem, directories, network);
-    report.record(Check::Cards, &cards_verdict(&registry))?;
+    let unmakeable = unmakeable_cards_verdict(directories, filesystem);
+    let registry = if unmakeable.is_some() {
+        Ok(Vec::new())
+    } else {
+        read_registry(filesystem, directories, network)
+    };
+    report.record(
+        Check::Cards,
+        &unmakeable.unwrap_or_else(|| cards_verdict(&registry)),
+    )?;
     report.record(
         Check::Sidecars,
         &sidecars_verdict(directories, network, &*effects.monotonic, &registry).await,
@@ -384,6 +395,19 @@ fn validate_card_file(
         name,
         public_key: usable.public_key,
     })
+}
+
+/// Fails where the cards stand beneath a data directory that cannot stand, so that none can be made, none where they can.
+fn unmakeable_cards_verdict(
+    directories: &Directories,
+    filesystem: &impl DirectoryFilesystem,
+) -> Option<Verdict> {
+    let data = directories.data_directory_of_cards()?;
+    let source = filesystem.create_private_directory(data).err()?;
+    Some(Verdict::Failed(format!(
+        "no card can be made here, since the data directory cannot stand: cannot create {}: {source}; {CARDS_DIRECTORY_VARIABLE} gives the cards another directory",
+        data.display()
+    )))
 }
 
 /// Fails naming each invalid card file, or the unreadable registry.

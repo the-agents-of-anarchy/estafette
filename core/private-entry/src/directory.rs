@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::entry::{EntryFacts, EntryKind, UntrustedEntry, same_entry};
 use crate::modes::{GROUP_AND_OTHER_PERMISSION_BITS, OWNER_ONLY_DIRECTORY_MODE};
 
+/// The name by which a directory reaches itself, which the system looks up only for a user who may enter it.
+const ITSELF_FROM_INSIDE: &str = ".";
+
 /// What stops an existing entry from being used as a private directory of the user.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DirectoryFinding {
@@ -133,7 +136,7 @@ pub fn create_private_directory(user_id: u32, path: &Path) -> io::Result<()> {
     }
 }
 
-/// Refuses the entry that stands at the path unless it is a private directory of the user, telling another user's directory that the user may not enter from one that is open to it.
+/// Refuses the entry that stands at the path unless it is a private directory that the user may enter, telling another user's directory that the user may not enter from one that is open to it.
 fn require_standing_private_directory(user_id: u32, path: &Path) -> io::Result<()> {
     let found = match directory_finding(EntryFacts::at(path)?, user_id) {
         Some(DirectoryFinding::Untrusted(UntrustedEntry::OwnedByAnotherUser { owner, user }))
@@ -142,14 +145,14 @@ fn require_standing_private_directory(user_id: u32, path: &Path) -> io::Result<(
             DirectoryFinding::ClosedByItsOwner { owner, user }
         }
         Some(found) => found,
-        None => return Ok(()),
+        None => return fs::symlink_metadata(path.join(ITSELF_FROM_INSIDE)).map(drop),
     };
     Err(ExistingDirectoryRefused::of(path, found).into())
 }
 
 /// Whether the system refuses the user every path through the directory.
 fn may_not_be_entered(directory: &Path) -> bool {
-    matches!(fs::symlink_metadata(directory.join(".")), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
+    matches!(fs::symlink_metadata(directory.join(ITSELF_FROM_INSIDE)), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// Reads the entry at the path without following a link and refuses it unless it is a private directory of the user, returning what was read.

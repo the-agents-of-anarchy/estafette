@@ -12,7 +12,7 @@ use super::{
 use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
-use crate::dirs::{Directories, is_unsafe_directory};
+use crate::dirs::{Directories, is_out_of_reach, is_unsafe_directory};
 use crate::event::{Event, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
@@ -281,11 +281,6 @@ fn standing_configuration(
     }
 }
 
-/// Whether the user may not enter a directory on the way to the path, and so cannot learn what stands there.
-fn is_out_of_reach(path: &Path, filesystem: &impl NetworkFilesystem) -> bool {
-    matches!(filesystem.path_exists(path), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
-}
-
 /// Adds the invited hosts that the standing configuration lacks to its file, leaving a file that lacks none as it stands, and refuses a file of another secret or owner.
 fn with_invited_hosts(
     standing: &NetworkConfig,
@@ -363,6 +358,10 @@ mod tests {
         fn read_text(&self, _path: &Path) -> io::Result<String> {
             Err(io::ErrorKind::NotFound.into())
         }
+
+        fn path_exists(&self, _path: &Path) -> io::Result<bool> {
+            Ok(false)
+        }
     }
 
     impl CardRegistryReader for MountedReadOnly {
@@ -372,10 +371,6 @@ mod tests {
     }
 
     impl NetworkFilesystem for MountedReadOnly {
-        fn path_exists(&self, _path: &Path) -> io::Result<bool> {
-            Ok(false)
-        }
-
         fn create_new_owner_only_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
             Self::refused()
         }

@@ -563,9 +563,13 @@ fn starts_in_the_home_of_another_user_which_its_own_may_not_enter_decision_3() {
     assert_eq!(refused["error"]["code"], json!("card_not_created"));
     let told = session.standard_error();
     let lines: Vec<&str> = told.lines().collect();
-    let [trace, network] = lines.as_slice() else {
-        panic!("two lines: {told}");
+    let [trace, network, listed] = lines.as_slice() else {
+        panic!("three lines: {told}");
     };
+    assert!(
+        listed.starts_with("list_cards answered no card: "),
+        "{told}"
+    );
     assert!(trace.starts_with("no debug trace is written: "), "{told}");
     assert!(
         network.starts_with("network handed is held in memory alone"),

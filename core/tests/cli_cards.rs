@@ -148,6 +148,10 @@ impl FileTextReader for CannedRegistry {
             Err(io::ErrorKind::NotFound.into())
         }
     }
+
+    fn path_exists(&self, path: &Path) -> io::Result<bool> {
+        Ok(path == self.card_file)
+    }
 }
 
 impl CardRegistryReader for CannedRegistry {

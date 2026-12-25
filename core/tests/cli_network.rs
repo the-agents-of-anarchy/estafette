@@ -1073,13 +1073,13 @@ mod network_commands {
         fn read_text(&self, path: &Path) -> io::Result<String> {
             self.filesystem.read_text(path)
         }
-    }
 
-    impl NetworkFilesystem for ReplacesOnce {
         fn path_exists(&self, path: &Path) -> io::Result<bool> {
             self.filesystem.path_exists(path)
         }
+    }
 
+    impl NetworkFilesystem for ReplacesOnce {
         fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
             self.filesystem.create_new_owner_only_file(path, contents)
         }
@@ -1245,13 +1245,13 @@ mod network_commands {
         fn read_text(&self, path: &Path) -> io::Result<String> {
             self.filesystem.read_text(path)
         }
-    }
 
-    impl NetworkFilesystem for OwnerKeyNameTakenAndTemporaryUnremovable {
         fn path_exists(&self, path: &Path) -> io::Result<bool> {
             self.filesystem.path_exists(path)
         }
+    }
 
+    impl NetworkFilesystem for OwnerKeyNameTakenAndTemporaryUnremovable {
         fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
             fs::write(path, "")?;
             write_new_file_atomically(path, contents, OWNER_ONLY_FILE_MODE, |_temporary| {
@@ -1326,13 +1326,13 @@ mod network_commands {
         fn read_text(&self, path: &Path) -> io::Result<String> {
             self.filesystem.read_text(path)
         }
-    }
 
-    impl NetworkFilesystem for ConfigWriteBlockedAfterOwnerKey {
         fn path_exists(&self, path: &Path) -> io::Result<bool> {
             self.filesystem.path_exists(path)
         }
+    }
 
+    impl NetworkFilesystem for ConfigWriteBlockedAfterOwnerKey {
         fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
             self.filesystem.create_new_owner_only_file(path, contents)?;
             fs::create_dir(&self.config_file)
@@ -1398,13 +1398,13 @@ mod network_commands {
         fn read_text(&self, path: &Path) -> io::Result<String> {
             self.filesystem.read_text(path)
         }
-    }
 
-    impl NetworkFilesystem for ExistenceTestMissesTheFile {
         fn path_exists(&self, _path: &Path) -> io::Result<bool> {
             Ok(false)
         }
+    }
 
+    impl NetworkFilesystem for ExistenceTestMissesTheFile {
         fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
             self.filesystem.create_new_owner_only_file(path, contents)
         }
@@ -2241,13 +2241,13 @@ mod network_commands {
         fn read_text(&self, path: &Path) -> io::Result<String> {
             self.filesystem.read_text(path)
         }
-    }
 
-    impl NetworkFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
         fn path_exists(&self, path: &Path) -> io::Result<bool> {
             self.filesystem.path_exists(path)
         }
+    }
 
+    impl NetworkFilesystem for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
         fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
             self.filesystem.create_new_owner_only_file(path, contents)?;
             if path == self.machine.owner_key_file(LOCAL) {
@@ -2409,6 +2409,11 @@ mod network_commands {
                 .text(path)
                 .ok_or_else(|| io::ErrorKind::NotFound.into())
         }
+
+        fn path_exists(&self, path: &Path) -> io::Result<bool> {
+            self.wait_for_the_turn();
+            Ok(self.files.text(path).is_some())
+        }
     }
 
     impl CardRegistryReader for TurnTaking<'_> {
@@ -2424,11 +2429,6 @@ mod network_commands {
     }
 
     impl NetworkFilesystem for TurnTaking<'_> {
-        fn path_exists(&self, path: &Path) -> io::Result<bool> {
-            self.wait_for_the_turn();
-            Ok(self.files.text(path).is_some())
-        }
-
         fn create_new_owner_only_file(&self, path: &Path, contents: &str) -> io::Result<()> {
             self.wait_for_the_turn();
             if self.unwritable.as_deref() == Some(path) {
