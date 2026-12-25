@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::MILLIS_PER_SECOND;
 use crate::crypto::KEY_LEN;
-use crate::handle::LOCAL_NETWORK;
 use crate::keys::{HEX_CHARS_PER_KEY, render_key_bytes};
 use crate::wire::{self, MAX_RELAY_URL_BYTES};
 
@@ -24,6 +23,8 @@ const LEARNED_HOST_EXPIRY_MILLIS: u64 = LEARNED_HOST_EXPIRY_DAYS * MILLIS_PER_DA
 const RELAY_URL_SCHEME: &str = "https";
 const HOST_RELAY_FIELD: &str = "host relay";
 pub(crate) const HOST_ID_FIELD: &str = "host id";
+/// The field of a network's file that lists its hosts.
+const HOSTS_FIELD: &str = "hosts";
 const SERDE_MISSING_FIELD_PREFIX: &str = "missing field `";
 const SERDE_UNKNOWN_FIELD_PREFIX: &str = "unknown field `";
 const SERDE_WRONG_VALUE_PREFIXES: [&str; 3] =
@@ -211,6 +212,10 @@ pub enum MalformedProblem {
 impl fmt::Display for MalformedProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingField { field } if field == HOSTS_FIELD => write!(
+                formatter,
+                "the field `{field}` is missing: for a network without a host, add the line `{field} = []`"
+            ),
             Self::MissingField { field } => write!(formatter, "the field `{field}` is missing"),
             Self::UnknownKey { accepted } => {
                 write!(formatter, "a key it does not know; it accepts {accepted}")
@@ -268,13 +273,9 @@ pub(crate) fn create_network_command(network: &str) -> String {
 /// Writes that no network stands at the path of a configuration file, and every way to get one there.
 fn write_no_network_here(formatter: &mut fmt::Formatter<'_>, path: &Path) -> fmt::Result {
     let network = path.file_stem().unwrap_or_default().to_string_lossy();
-    write!(formatter, "there is no network {network} here: ")?;
-    if network == LOCAL_NETWORK {
-        formatter.write_str("a session makes it if it names no network and finds none here, ")?;
-    }
     write!(
         formatter,
-        "{} makes it now, and {JOIN_NETWORK_COMMAND} joins one",
+        "there is no network {network} here: {} makes it, {JOIN_NETWORK_COMMAND} joins one",
         create_network_command(&network)
     )
 }
@@ -1075,6 +1076,21 @@ mod tests {
             NetworkConfig::load(&in_host),
             Err(ConfigError::Malformed { .. })
         ));
+    }
+
+    #[test]
+    fn a_file_whose_last_host_was_deleted_by_hand_is_refused_with_the_line_to_write() {
+        let directory = scratch_directory("no-hosts-field");
+        let file = directory.join("lab.toml");
+        fs::write(&file, "secret = \"s\"\nowner = \"o\"\n").unwrap();
+
+        assert_eq!(
+            NetworkConfig::load(&file).unwrap_err().to_string(),
+            format!(
+                "{}: not a valid network configuration at line 1, column 1: the field `hosts` is missing: for a network without a host, add the line `hosts = []`",
+                file.display()
+            )
+        );
     }
 
     const CHOSEN_SECRET: &str = "c0ffee5ec2e7c0ffee5ec2e7c0ffee5ec2e7c0ffee5ec2e7c0ffee5ec2e7c0ff";
