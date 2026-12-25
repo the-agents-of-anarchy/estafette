@@ -1194,6 +1194,7 @@ pub(super) mod tests {
     use crate::net::endpoint::NodeEndpoint;
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::EndpointPlacement;
+    use crate::net::way_to_relays::WayOut;
     use crate::node::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
@@ -1469,20 +1470,22 @@ pub(super) mod tests {
             seed,
             crate::net::direct::tests::unrecorded_register(),
             EndpointPlacement::default(),
+            WayOut::default(),
         )
         .await
     }
 
-    /// Binds the endpoint of the seed where the placement says, holding every connection its gate lets through in the register.
+    /// Binds the endpoint of the seed where the placement says, with the way out, holding every connection its gate lets through in the register.
     pub(in crate::node) async fn bind_holding(
         seed: u8,
         connections: crate::net::direct::HeldConnections,
         placement: EndpointPlacement,
+        way_out: WayOut,
     ) -> NodeEndpoint {
         NodeEndpoint::bind(
             secret_key(seed),
             *keys().gate_key(),
-            crate::net::way_to_relays::WayOut::default(),
+            way_out,
             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
             |_ignored| {},
             connections,
@@ -1524,6 +1527,7 @@ pub(super) mod tests {
         read_registry_keys: Option<ReadRegistryKeys>,
         register: HeldConnections,
         placement: EndpointPlacement,
+        way_out: WayOut,
     }
 
     impl MemberPlan {
@@ -1546,6 +1550,7 @@ pub(super) mod tests {
                     crate::net::direct::tests::dropping_transport(),
                 ),
                 placement: EndpointPlacement::default(),
+                way_out: WayOut::default(),
             }
         }
 
@@ -1555,6 +1560,10 @@ pub(super) mod tests {
 
         pub(in crate::node) fn placed(self, placement: EndpointPlacement) -> Self {
             Self { placement, ..self }
+        }
+
+        pub(in crate::node) fn going_out(self, way_out: WayOut) -> Self {
+            Self { way_out, ..self }
         }
 
         pub(in crate::node) fn with_host_relays(self, hosts: &[(u8, &str)]) -> Self {
@@ -1630,8 +1639,15 @@ pub(super) mod tests {
     ) -> Vec<Member> {
         let mut endpoints = Vec::new();
         for plan in &plans {
-            endpoints
-                .push(bind_holding(plan.seed, plan.register.clone(), plan.placement.clone()).await);
+            endpoints.push(
+                bind_holding(
+                    plan.seed,
+                    plan.register.clone(),
+                    plan.placement.clone(),
+                    plan.way_out.clone(),
+                )
+                .await,
+            );
         }
         let addresses: Vec<(u8, iroh::EndpointAddr)> = plans
             .iter()
@@ -1737,8 +1753,13 @@ pub(super) mod tests {
         scratch: &Scratch,
         plan: MemberPlan,
     ) -> Box<PresenceLoop> {
-        let node_endpoint =
-            bind_holding(plan.seed, plan.register.clone(), plan.placement.clone()).await;
+        let node_endpoint = bind_holding(
+            plan.seed,
+            plan.register.clone(),
+            plan.placement.clone(),
+            plan.way_out.clone(),
+        )
+        .await;
         idle_presence_loop_on(scratch, plan, node_endpoint).await
     }
 
@@ -2521,8 +2542,13 @@ pub(super) mod tests {
         scratch: &Scratch,
         plan: MemberPlan,
     ) -> (BoundEndpoint, JoinHandle<Member>) {
-        let node_endpoint =
-            bind_holding(plan.seed, plan.register.clone(), plan.placement.clone()).await;
+        let node_endpoint = bind_holding(
+            plan.seed,
+            plan.register.clone(),
+            plan.placement.clone(),
+            plan.way_out.clone(),
+        )
+        .await;
         let endpoint = node_endpoint.endpoint().clone();
         let inbox = plan
             .inbox
@@ -5811,6 +5837,7 @@ pub(super) mod tests {
                 crate::net::direct::tests::dropping_transport(),
             ),
             EndpointPlacement::default(),
+            WayOut::default(),
         )
         .await;
         let first = start_members_reaching(
