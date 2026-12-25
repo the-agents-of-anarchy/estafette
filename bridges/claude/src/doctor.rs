@@ -123,7 +123,7 @@ impl fmt::Display for Check {
             Self::HookInstalled => "hook installed",
             Self::BridgeRunning => "bridge process runs for this session",
             Self::SocketPathExists => "socket path exists",
-            Self::NoRefuseApplies => "no refuse applies",
+            Self::NoRefuseApplies => "settings let messages in",
             Self::BinaryProcessFound => "binary process found",
         })
     }
@@ -298,7 +298,7 @@ fn judge_no_refuse_applies<'a>(
             Some(document) => {
                 if let Some(effect) = delivery_stopping_effect(document.cross_session_inbound) {
                     return Verdict::Failed(format!(
-                        "{} sets {CROSS_SESSION_INBOUND_KEY} to {effect}",
+                        "{} sets {CROSS_SESSION_INBOUND_KEY} to {effect}; remove that setting",
                         file.path.display()
                     ));
                 }
@@ -318,12 +318,12 @@ fn delivery_stopping_effect(value: Option<serde_json::Value>) -> Option<String> 
     let value = value?;
     match value.as_str() {
         Some(ACCEPT_VALUE) => None,
-        Some(REFUSE_VALUE) => Some(format!("{REFUSE_VALUE}, which drops the bridge's frames")),
+        Some(REFUSE_VALUE) => Some(format!("{REFUSE_VALUE}, which drops the messages")),
         Some(HOLD_VALUE) => Some(format!(
-            "{HOLD_VALUE}, which parks the bridge's frames until the user approves each"
+            "{HOLD_VALUE}, which shows a notice for each message and delivers none"
         )),
         _ => Some(format!(
-            "{value}, which is none of {ACCEPT_VALUE}, {HOLD_VALUE} or {REFUSE_VALUE} and stops the bridge's frames"
+            "{value}, which is none of {ACCEPT_VALUE}, {HOLD_VALUE} or {REFUSE_VALUE} and stops the messages"
         )),
     }
 }
@@ -459,9 +459,9 @@ fn judge_binary_process_found(
     };
     let sockets = binary_sockets_under(harness_pid, runtime_inputs, entries);
     if sockets.is_empty() {
-        return Verdict::Failed(format!(
-            "no estafette process in mcp mode runs under process {harness_pid}"
-        ));
+        return Verdict::Failed(
+            "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped".to_owned(),
+        );
     }
     check_runtime_directory(
         runtime_inputs.user_id,
@@ -500,9 +500,10 @@ fn judge_inbox_listeners(
 fn judge_bridge_running(harness_pid: Option<Pid>) -> Verdict {
     match harness_pid {
         Some(_) => Verdict::Passed,
-        None => Verdict::Failed(format!(
-            "no {BRIDGE_EXECUTABLE_NAME} process runs for a parent process of this command"
-        )),
+        None => Verdict::Failed(
+            "no bridge runs for this session: a bridge starts only with a session, so open a new one"
+                .to_owned(),
+        ),
     }
 }
 
@@ -1432,7 +1433,7 @@ mod tests {
         assert_eq!(
             report.verdict(Check::NoRefuseApplies),
             &Verdict::Failed(
-                "/work/.claude/settings.local.json sets crossSessionInbound to refuse, which drops the bridge's frames"
+                "/work/.claude/settings.local.json sets crossSessionInbound to refuse, which drops the messages; remove that setting"
                     .to_owned()
             )
         );
@@ -1444,15 +1445,15 @@ mod tests {
         for (value, effect) in [
             (
                 "\"hold\"",
-                "hold, which parks the bridge's frames until the user approves each",
+                "hold, which shows a notice for each message and delivers none",
             ),
             (
                 "\"allow\"",
-                "\"allow\", which is none of accept, hold or refuse and stops the bridge's frames",
+                "\"allow\", which is none of accept, hold or refuse and stops the messages",
             ),
             (
                 "7",
-                "7, which is none of accept, hold or refuse and stops the bridge's frames",
+                "7, which is none of accept, hold or refuse and stops the messages",
             ),
         ] {
             let report = report_of_healthy_session_after(|inputs, _| {
@@ -1464,7 +1465,7 @@ mod tests {
             assert_eq!(
                 report.verdict(Check::NoRefuseApplies),
                 &Verdict::Failed(format!(
-                    "/work/.claude/settings.local.json sets crossSessionInbound to {effect}"
+                    "/work/.claude/settings.local.json sets crossSessionInbound to {effect}; remove that setting"
                 )),
                 "{value}"
             );
@@ -1483,7 +1484,21 @@ mod tests {
         assert_eq!(
             doctor_report(&inputs, &processes).verdict(Check::NoRefuseApplies),
             &Verdict::Failed(
-                "--settings on the harness command line sets crossSessionInbound to hold, which parks the bridge's frames until the user approves each"
+                "--settings on the harness command line sets crossSessionInbound to hold, which shows a notice for each message and delivers none; remove that setting"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn spec_3_12_doctor_tells_a_session_without_a_bridge_to_open_a_new_one() {
+        let report = report_of_healthy_session_after(|_, processes| {
+            processes.0.retain(|entry| !super::is_bridge_process(entry));
+        });
+        assert_eq!(
+            report.verdict(Check::BridgeRunning),
+            &Verdict::Failed(
+                "no bridge runs for this session: a bridge starts only with a session, so open a new one"
                     .to_owned()
             )
         );
@@ -1508,7 +1523,10 @@ mod tests {
         });
         assert_eq!(
             report.verdict(Check::BinaryProcessFound),
-            &Verdict::Failed("no estafette process in mcp mode runs under process 100".to_owned())
+            &Verdict::Failed(
+                "estafette does not run in this session: open a new session, or look at `/mcp` for why it stopped"
+                    .to_owned()
+            )
         );
         assert_eq!(report.verdict(Check::BridgeRunning), &Verdict::Passed);
     }
@@ -1523,7 +1541,7 @@ mod tests {
             "ok    hook installed\n\
              ok    bridge process runs for this session\n\
              FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set; run the doctor inside the session\n\
-             ok    no refuse applies\n\
+             ok    settings let messages in\n\
              ok    binary process found\n\
              attested permission class: bypass\n\
              dropped frames: 6 (rate limit 3, sender name refused 1, notice not written 2)"
@@ -1699,7 +1717,7 @@ mod tests {
     fn spec_3_12_doctor_fails_the_refuse_check_for_a_refuse_passed_inline_on_the_harness_command_line()
      {
         let refusing = Verdict::Failed(
-            "--settings on the harness command line sets crossSessionInbound to refuse, which drops the bridge's frames"
+            "--settings on the harness command line sets crossSessionInbound to refuse, which drops the messages; remove that setting"
                 .to_owned(),
         );
         for arguments in [
@@ -1738,7 +1756,7 @@ mod tests {
                 &read_refusing_file
             ),
             Verdict::Failed(
-                "./s.json sets crossSessionInbound to refuse, which drops the bridge's frames"
+                "./s.json sets crossSessionInbound to refuse, which drops the messages; remove that setting"
                     .to_owned()
             )
         );
@@ -1754,7 +1772,7 @@ mod tests {
     #[test]
     fn spec_3_12_doctor_reads_inline_settings_json_that_holds_a_dash_word() {
         let refusing = Verdict::Failed(
-            "--settings on the harness command line sets crossSessionInbound to refuse, which drops the bridge's frames"
+            "--settings on the harness command line sets crossSessionInbound to refuse, which drops the messages; remove that setting"
                 .to_owned(),
         );
         assert_eq!(
@@ -1820,7 +1838,7 @@ mod tests {
                 &read_refusing_file
             ),
             Verdict::Failed(
-                "/work/session.json sets crossSessionInbound to refuse, which drops the bridge's frames"
+                "/work/session.json sets crossSessionInbound to refuse, which drops the messages; remove that setting"
                     .to_owned()
             )
         );
@@ -1885,9 +1903,9 @@ mod tests {
             )
         );
         assert!(
-            report
-                .to_string()
-                .contains("UNVERIFIED no refuse applies: the harness command line is unknown")
+            report.to_string().contains(
+                "UNVERIFIED settings let messages in: the harness command line is unknown"
+            )
         );
     }
 

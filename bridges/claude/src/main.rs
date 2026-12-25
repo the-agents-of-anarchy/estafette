@@ -3375,7 +3375,7 @@ mod tests {
         );
         let (outcome, report) = doctor_output_with(&files);
         assert!(!outcome.expect("doctor ran"));
-        for check in ["hook installed", "no refuse applies"] {
+        for check in ["hook installed", "settings let messages in"] {
             let line = report
                 .lines()
                 .find(|line| line.starts_with(&format!("UNVERIFIED {check}: ")))
@@ -3398,7 +3398,7 @@ mod tests {
         assert!(!outcome.expect("doctor ran"));
         assert!(
             report.contains(
-                "FAIL  no refuse applies: /work/.claude/settings.json sets crossSessionInbound to refuse"
+                "FAIL  settings let messages in: /work/.claude/settings.json sets crossSessionInbound to refuse, which drops the messages; remove that setting\n"
             ),
             "{report}"
         );
@@ -3415,7 +3415,7 @@ mod tests {
         let (_, report) = doctor_output_with(&files);
         let refuse_line = report
             .lines()
-            .find(|line| line.starts_with("UNVERIFIED no refuse applies:"))
+            .find(|line| line.starts_with("UNVERIFIED settings let messages in:"))
             .expect("refuse check is unverified");
         assert!(
             refuse_line.ends_with(&format!(
@@ -3475,7 +3475,7 @@ mod tests {
             let (_, report) = doctor_output_with(&files);
             for line in [
                 "ok    hook installed\n",
-                "UNVERIFIED no refuse applies: the harness command line is unknown without a running bridge\n",
+                "UNVERIFIED settings let messages in: the harness command line is unknown without a running bridge\n",
             ] {
                 assert!(
                     report.contains(line),
