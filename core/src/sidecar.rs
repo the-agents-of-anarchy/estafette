@@ -50,7 +50,7 @@ impl fmt::Display for SidecarError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(InvalidSidecar::Missing) => formatter.write_str(
-                "the sidecar of the card does not exist; only `create card` mints one",
+                "the card's key file is missing: put it back from your backup, or make a card under another name with `estafette create-card`",
             ),
             Self::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { mode }) => write!(
                 formatter,

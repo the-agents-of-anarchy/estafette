@@ -593,7 +593,7 @@ mod network_commands {
         for refused in [shown, certified] {
             require_refused(
                 &refused,
-                "network home-lab has no owner key file here: the machine that created the network has it, and `estafette network prepare-host` also runs without it, with the owner key in ESTAFETTE_OWNER_KEY and, where the network's file is missing too, an invitation in ESTAFETTE_INVITATION",
+                "network home-lab has no owner key here: run this where the network was made, or where a backup of home-lab.owner.key stands beside the network's file. To make a new host without that file, `estafette network prepare-host home-lab '<domain>'` also takes the owner key from ESTAFETTE_OWNER_KEY, and the network from its invitation in ESTAFETTE_INVITATION",
             );
         }
     }
@@ -1250,12 +1250,10 @@ mod network_commands {
 
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(output.stdout.len(), 0);
-        let message = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            message.starts_with("network home-lab already has"),
-            "{message}"
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("{}\n", existing_network_refusal(&machine, NETWORK))
         );
-        assert_eq!(message.lines().count(), 1);
         assert_eq!(
             fs::read_to_string(machine.owner_key_file(NETWORK)).unwrap(),
             owner_key_before
@@ -1307,6 +1305,14 @@ mod network_commands {
 
     const FIRST_TEMPORARY_FILE_EXTENSION: &str = "0.tmp";
 
+    /// What a command that would make or join a network says when one of that name is on the machine.
+    fn existing_network_refusal(machine: &Machine, network: &str) -> String {
+        format!(
+            "network {network} already exists here and was left unchanged. Use it as it is. To put another in its place, end its sessions and move {network}.toml and {network}.owner.key, whichever are there, out of the directory `{}`. Keep the owner key: only with it can a host be added to that network",
+            machine.networks_directory().display()
+        )
+    }
+
     /// Spec 3.13: a create whose owner key name is taken and whose temporary file cannot be removed refuses as an existing network and names the temporary file left behind.
     #[test]
     fn spec_3_13_create_network_names_the_temporary_file_it_left_behind_when_the_owner_key_name_is_taken()
@@ -1338,7 +1344,8 @@ mod network_commands {
         assert_eq!(
             refusal.to_string(),
             format!(
-                "network {NETWORK} already has a configuration file or an owner key file here: choose another name, or remove both files if the network is abandoned; {} was left behind: {TEMPORARY_REMOVAL_REFUSAL}",
+                "{}; {} was left behind: {TEMPORARY_REMOVAL_REFUSAL}",
+                existing_network_refusal(&machine, NETWORK),
                 temporary.display()
             )
         );
@@ -1499,7 +1506,7 @@ mod network_commands {
     const HEARD_TS_SECONDS: u64 = 1_700_000_000;
     const HEARD_AT_MILLIS: u64 = 1_700_000_000_000;
     const ADDED_AT_SECONDS: u64 = 1_700_000_100;
-    const RELAY_MOVED_LINE: &str = "network home-lab: the host now has relay https://new-relay.example/; every running session of the network must end first, since one can write the old relay back\n";
+    const RELAY_MOVED_LINE: &str = "network home-lab: the host now has relay https://new-relay.example/. End every running session of the network, run this command once more, and start them again, since a running session can write the old relay back; the second run prints nothing if the new relay stayed\n";
 
     /// The old relay as a person may write it by hand, without the closing slash.
     const OLD_RELAY_WITHOUT_ITS_SLASH: &str = "https://old-relay.example";
@@ -1826,11 +1833,10 @@ mod network_commands {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(output.stdout.len(), 0);
         let message = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            message.starts_with("network home-lab has no owner key file here"),
-            "{message}"
+        assert_eq!(
+            message,
+            "network home-lab has no owner key here: run this where the network was made, or where a backup of home-lab.owner.key stands beside the network's file. To make a new host without that file, `estafette network prepare-host home-lab '<domain>'` also takes the owner key from ESTAFETTE_OWNER_KEY, and the network from its invitation in ESTAFETTE_INVITATION\n"
         );
-        assert_eq!(message.lines().count(), 1);
     }
 
     #[test]
@@ -1899,15 +1905,43 @@ mod network_commands {
 
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(output.stdout.len(), 0);
-        assert!(
-            String::from_utf8(output.stderr)
-                .unwrap()
-                .starts_with("network home-lab already has")
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("{}\n", existing_network_refusal(&machine, NETWORK))
         );
         assert_eq!(
             fs::read_to_string(machine.config_file(NETWORK)).unwrap(),
             config_before
         );
+    }
+
+    #[test]
+    fn an_invitation_pasted_with_its_end_missing_or_doubled_says_to_copy_the_whole_line_again() {
+        const HEX_OF_ONE_BYTE: usize = 2;
+        let machine = Machine::fresh("join-damaged");
+        machine.run(&["network", "create", NETWORK]);
+        let host = host_address(7, "https://relay-one.example/");
+        machine.run(&["network", "add-host", NETWORK, &host_line(&host)]);
+        let invitation = stdout_of(&machine.run(&["network", "show-invitation", NETWORK]));
+        let whole = invitation.trim_end();
+        let (cut_short, last_byte) = whole.split_at(whole.len() - HEX_OF_ONE_BYTE);
+        let end_doubled = format!("{whole}{last_byte}");
+
+        for damaged in [cut_short, &end_doubled] {
+            let refused = machine.run(&["network", "join", damaged]);
+
+            assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+            let message = String::from_utf8(refused.stderr).unwrap();
+            assert_eq!(
+                message.lines().next(),
+                Some(
+                    format!(
+                        "error: invalid value '{damaged}' for '<INVITATION>': the text is cut short or damaged: copy the whole line again"
+                    )
+                    .as_str()
+                )
+            );
+        }
     }
 
     #[test]
@@ -1920,9 +1954,9 @@ mod network_commands {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(output.stdout.len(), 0);
         let message = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            message.starts_with("network home-lab names no host yet"),
-            "{message}"
+        assert_eq!(
+            message,
+            "network home-lab names no host yet, so it has no invitation: set up a host first, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows\n"
         );
     }
 
@@ -1937,25 +1971,24 @@ mod network_commands {
         for output in [invitation, add_host] {
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             assert_eq!(output.stdout.len(), 0);
-            assert!(
-                String::from_utf8(output.stderr)
-                    .unwrap()
-                    .starts_with("network home-lab has no configuration file here")
+            assert_eq!(
+                String::from_utf8(output.stderr).unwrap(),
+                "network home-lab has no configuration file here: make it with `estafette network create home-lab`, or join it with `estafette network join '<invitation>'`\n"
             );
         }
     }
 
     #[test]
-    fn spec_3_13_create_network_records_on_stderr_that_no_invitation_exists_yet() {
+    fn spec_3_13_create_network_records_on_stderr_who_can_join_it_now_and_what_others_need() {
         let machine = Machine::fresh("create-record");
 
         let output = machine.run(&["network", "create", NETWORK]);
 
         assert_eq!(stdout_of(&output).len(), 0);
         let record = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            record.starts_with("created network home-lab: it names no host yet"),
-            "{record}"
+        assert_eq!(
+            record,
+            "created network home-lab: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation\n"
         );
     }
 
@@ -1989,7 +2022,7 @@ mod network_commands {
         let help = stdout_of(&machine.run(&["network", "add-host", "--help"]));
 
         assert!(
-            help.contains("the first host of a network makes a line on stderr that says that every running session of the network must be started again to reach it"),
+            help.contains("on stderr, for such a host and for the network's first, what the running sessions of the network need"),
             "{help}"
         );
     }
@@ -2342,11 +2375,9 @@ mod network_commands {
         )
         .unwrap_err();
 
-        assert!(
-            refusal
-                .to_string()
-                .starts_with("network local already has a configuration file"),
-            "{refusal}"
+        assert_eq!(
+            refusal.to_string(),
+            existing_network_refusal(&machine, LOCAL)
         );
         let config = NetworkConfig::load(&machine.config_file(LOCAL)).unwrap();
         assert!(

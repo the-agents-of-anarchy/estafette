@@ -67,7 +67,7 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const NETWORK_PLACEHOLDER: &str = "<network>";
-const CERTIFYING_MACHINE: &str = "on the machine that made the network";
+const CERTIFYING_PLACE: &str = "where the network was made";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
@@ -353,16 +353,15 @@ impl fmt::Display for Failure {
                 certify_command,
             } => {
                 let path = path.display();
-                let remedy = format!(
-                    "run {certify_command} {CERTIFYING_MACHINE} and write its output there"
-                );
+                let remedy =
+                    format!("run {certify_command} {CERTIFYING_PLACE} and write its output there");
                 match fault {
                     CertificateFault::Missing => {
                         write!(formatter, "{path} holds no certificate: {remedy}")
                     }
                     CertificateFault::Malformed => write!(
                         formatter,
-                        "{path}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as {certify_command} prints it {CERTIFYING_MACHINE}"
+                        "{path}: the certificate must be {HOST_CERTIFICATE_HEX_CHARS} lowercase hexadecimal characters and one newline, as {certify_command} prints it {CERTIFYING_PLACE}"
                     ),
                     CertificateFault::NotForThisHost => write!(
                         formatter,
@@ -1736,6 +1735,7 @@ mod tests {
             let refusal = outcome.unwrap_err().to_string();
             assert!(refusal.contains(refusal_names), "{refusal}");
             assert!(refusal.contains(&filled_certify_command), "{refusal}");
+            assert!(refusal.contains("where the network was made"), "{refusal}");
         }
         assert!(seen.relay_sites.lock().unwrap().is_empty());
         assert!(seen.bound.borrow().is_empty());

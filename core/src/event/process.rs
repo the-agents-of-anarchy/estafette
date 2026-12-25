@@ -365,7 +365,7 @@ impl AreaEvent for ProcessEvent {
             | Self::DepartureWaitOver { .. } => None,
             Self::CommandFailed(failure) => Some(failure.to_string()),
             Self::NetworkCreated { network } => Some(format!(
-                "created network {network}: it names no host yet, so it has no invitation until a host is added",
+                "created network {network}: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation",
                 network = network.as_str()
             )),
             Self::HostPrepared {

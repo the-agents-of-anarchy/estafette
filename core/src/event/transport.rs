@@ -163,7 +163,7 @@ impl AreaEvent for TransportEvent {
             | Self::RelayProbed { .. }
             | Self::RelayMapEdited { .. }
             | Self::KnownHostSkipped(_) => return None,
-            Self::Rebinding(_) => "rebinding the endpoint: no gossip payload was heard for the deaf timeout, or the join gained no neighbor".to_owned(),
+            Self::Rebinding(_) => "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor <network>` tells whether the host answers".to_owned(),
             Self::RouterShutdownFailed(source) => format!(
                 "the old endpoint's listeners did not shut down cleanly before the rebind: {source}"
             ),
@@ -427,7 +427,7 @@ mod tests {
     const RELAY_HOST_BYTE: u8 = 9;
     const SKIPPED_HOST_INDEX: usize = 7;
 
-    const REBINDING_RUN_RECORD_LINE: &str = "rebinding the endpoint: no gossip payload was heard for the deaf timeout, or the join gained no neighbor\n";
+    const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor <network>` tells whether the host answers\n";
     const ROUTER_SHUTDOWN_FAILED_PREFIX: &str =
         "the old endpoint's listeners did not shut down cleanly before the rebind: ";
     const REBIND_FAILED_PREFIX: &str =

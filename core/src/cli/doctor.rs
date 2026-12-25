@@ -293,12 +293,18 @@ fn configuration_file_verdict(
             "{} cannot be written: the network is held in memory alone",
             path.display()
         )),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Verdict::Failed(format!(
-            "{}: {source}{}",
-            path.display(),
-            networks_here(directories, filesystem)
-        )),
-        Err(source) => Verdict::Failed(format!("{}: {source}", path.display())),
+        Err(source) => {
+            let missing = source.kind() == io::ErrorKind::NotFound;
+            let refusal = ConfigError::Read {
+                path: path.to_owned(),
+                source,
+            };
+            Verdict::Failed(if missing {
+                format!("{refusal}{}", networks_here(directories, filesystem))
+            } else {
+                refusal.to_string()
+            })
+        }
     }
 }
 
@@ -1095,6 +1101,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn spec_3_13_doctor_says_how_to_go_on_without_the_key_file_of_a_card() {
+        let lab = Lab::healthy("missing-key-file").await;
+        let key_file = lab.directories.card_sidecar_file(
+            &NETWORK_NAME.parse().unwrap(),
+            &OTHER_CARD_NAME.parse().unwrap(),
+        );
+        fs::remove_file(&key_file).unwrap();
+
+        let (status, lines) = lab.diagnose().await;
+        drop(lab);
+
+        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+        assert_eq!(
+            line_of_check(&lines, "sidecars"),
+            format!(
+                "sidecars\tfail\t{}: the card's key file is missing: put it back from your backup, or make a card under another name with `estafette create-card`",
+                key_file.display()
+            )
+        );
+    }
+
     #[test]
     fn spec_864_doctor_fails_the_sidecars_check_for_a_sidecar_that_is_a_fifo_and_exits_3() {
         let fifo = crate::test_waits::FifoWithNoWriter::made("doctor");
@@ -1464,9 +1492,14 @@ mod tests {
         drop(lab);
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
-        assert_eq!(verdict_word_of_check(&lines, "config"), "fail");
-        assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
-        assert_eq!(verdict_word_of_check(&lines, "peers"), "fail");
+        for check in ["config", "relays", "peers"] {
+            assert_eq!(
+                line_of_check(&lines, check),
+                format!(
+                    "{check}\tfail\tthere is no network lab here: `estafette network create lab` makes it now, and `estafette network join '<invitation>'` joins one"
+                )
+            );
+        }
     }
 
     #[tokio::test]

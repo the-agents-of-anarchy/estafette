@@ -92,7 +92,7 @@ fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_famil
 }
 
 #[test]
-fn member_wishes_decision_6_port_0_is_a_usage_error_naming_the_flag() {
+fn member_wishes_decision_6_port_0_is_a_usage_error_naming_the_flag_and_how_to_get_any_free_port() {
     let network = LocalNetwork::create("p0", &KeptFilesPolicy::from_environment());
 
     let refused = network
@@ -104,9 +104,11 @@ fn member_wishes_decision_6_port_0_is_a_usage_error_naming_the_flag() {
 
     let printed = String::from_utf8(refused.stderr).unwrap();
     assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{printed}");
-    assert!(
-        printed.starts_with("error: invalid value '0' for '--udp-port <PORT>'"),
-        "{printed}"
+    assert_eq!(
+        printed.lines().next(),
+        Some(
+            "error: invalid value '0' for '--udp-port <PORT>': a port is a number from 1 to 65535; leave the option out for any free port"
+        )
     );
 }
 

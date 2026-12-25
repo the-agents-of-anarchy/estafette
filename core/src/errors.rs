@@ -492,7 +492,7 @@ mod tests {
                     value: "Ana".to_owned(),
                     rule: HandleError::NotAHandle,
                 },
-                "invalid value 'Ana' for 'card': handle must match ^[a-z][a-z0-9-]*$, at most 32 characters",
+                "invalid value 'Ana' for 'card': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
             ),
         ];
         for (error, message) in expected {

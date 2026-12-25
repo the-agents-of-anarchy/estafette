@@ -35,11 +35,33 @@ pub fn registry_reader_at(
     }
 }
 
+/// A text that is no UDP port a person can choose.
+#[derive(Debug)]
+struct NotAChosenPort;
+
+impl fmt::Display for NotAChosenPort {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "a port is a number from {} to {}; leave the option out for any free port",
+            NonZeroU16::MIN,
+            NonZeroU16::MAX
+        )
+    }
+}
+
+impl std::error::Error for NotAChosenPort {}
+
+/// The UDP port the text names.
+fn chosen_port(text: &str) -> Result<NonZeroU16, NotAChosenPort> {
+    text.parse().map_err(|_unparsed| NotAChosenPort)
+}
+
 /// The flags that say where a command's endpoint is bound and what it announces.
 #[derive(Debug, Clone, Args)]
 pub struct PlacementArgs {
     /// The UDP port this member's endpoint binds, 1 to 65535, on IPv4 and, where this machine has it, on IPv6, kept for the life of the process; init fails while another process holds it; any free port when left out; refused in a network that names no host
-    #[arg(long, value_name = "PORT")]
+    #[arg(long, value_name = "PORT", value_parser = chosen_port)]
     udp_port: Option<NonZeroU16>,
     #[command(flatten)]
     announced: AnnouncedAddresses,

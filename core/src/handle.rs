@@ -30,7 +30,7 @@ impl fmt::Display for HandleError {
         match self {
             Self::NotAHandle => write!(
                 formatter,
-                "handle must match ^[a-z][a-z0-9{HANDLE_HYPHEN}]*$, at most {MAX_HANDLE_LENGTH} characters"
+                "a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most {MAX_HANDLE_LENGTH} characters"
             ),
             Self::NotAnAnnouncedHandle => write!(
                 formatter,
@@ -257,10 +257,9 @@ mod tests {
                 "{error}"
             );
         }
-        assert!(
-            HandleError::NotAHandle
-                .to_string()
-                .contains("^[a-z][a-z0-9-]*$")
+        assert_eq!(
+            HandleError::NotAHandle.to_string(),
+            "a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"
         );
         assert!(
             HandleError::NotAnAnnouncedHandle
