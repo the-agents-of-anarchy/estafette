@@ -101,6 +101,8 @@ impl NodeEndpoint {
     pub(crate) async fn released(self) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
         within_the_bound(self.endpoint.iroh.close()).await;
+        drop(self.endpoint);
+        queued_socket_closes_started().await;
         Binding {
             ports_had: self
                 .binding
@@ -326,6 +328,11 @@ pub(crate) async fn within_the_bound<Output>(
     future: impl Future<Output = Output>,
 ) -> Option<Output> {
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
+}
+
+/// Waits, no longer than the shutdown bound, for a blocking thread to come free after every socket close queued on them, where a dropped endpoint's sockets are closed.
+async fn queued_socket_closes_started() {
+    drop(within_the_bound(tokio::task::spawn_blocking(|| ())).await);
 }
 
 impl Binding {
