@@ -377,29 +377,22 @@ pub enum SetupLineRefused {
 
 impl SetupLineRefused {
     /// What to do with the line that was refused, none where the reason says it.
-    const fn act(&self) -> &'static str {
+    const fn act(&self) -> Option<&'static str> {
         match self {
-            Self::NotDecoded(
-                InviteError::NotHexadecimal
-                | InviteError::Codec(CodecError::Malformed(_) | CodecError::TrailingBytes),
-            ) => "",
+            Self::NotDecoded(InviteError::CutOrDamaged) => None,
             Self::NotDecoded(InviteError::Codec(CodecError::UnsupportedVersion { .. })) => {
-                ". Run the version of estafette that made it"
+                Some("Run the version of estafette that made it")
             }
             Self::NotSet
             | Self::NotDecoded(
                 InviteError::WrongPrefix { .. }
                 | InviteError::NoHost
                 | InviteError::Encode(_)
-                | InviteError::Codec(
-                    CodecError::PastWireLimit { .. }
-                    | CodecError::RelayUrlTooLong { .. }
-                    | CodecError::AddrOverCap,
-                ),
+                | InviteError::Codec(_),
             )
             | Self::UnusableField(_)
             | Self::CertificateNotVerified => {
-                ". Put the whole setup line in it, from where you keep it"
+                Some("Put the whole setup line in it, from where you keep it")
             }
         }
     }
@@ -422,10 +415,12 @@ impl fmt::Display for SetupLineRefused {
                 "{HOST_SETUP_VARIABLE} holds a setup line whose certificate does not verify"
             )?,
         }
+        if let Some(act) = self.act() {
+            write!(formatter, ". {act}")?;
+        }
         write!(
             formatter,
-            "{}. If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host {NETWORK_PLACEHOLDER} {DOMAIN_PLACEHOLDER}`, {CERTIFYING_PLACE}",
-            self.act(),
+            ". If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host {NETWORK_PLACEHOLDER} {DOMAIN_PLACEHOLDER}`, {CERTIFYING_PLACE}",
             start_from_the_hosts_files(NETWORK_PLACEHOLDER, DOMAIN_PLACEHOLDER)
         )
     }

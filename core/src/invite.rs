@@ -10,8 +10,11 @@ pub const HOST_LINE_PREFIX: &str = "estafette-host-1:";
 /// Why an invitation or a host address line was refused, naming the only form accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InviteError {
-    WrongPrefix { expected: &'static str },
-    NotHexadecimal,
+    WrongPrefix {
+        expected: &'static str,
+    },
+    /// The text is no whole wire structure in lowercase hexadecimal, as one cut short or damaged is not.
+    CutOrDamaged,
     NoHost,
     Codec(CodecError),
     Encode(EncodeError),
@@ -24,8 +27,7 @@ impl fmt::Display for InviteError {
                 write!(formatter, "the text must start with `{expected}`")
             }
             Self::NoHost => write!(formatter, "an invitation names at least one host"),
-            Self::NotHexadecimal
-            | Self::Codec(CodecError::Malformed(_) | CodecError::TrailingBytes) => {
+            Self::CutOrDamaged => {
                 formatter.write_str("the text is cut short or damaged: copy the whole line again")
             }
             Self::Codec(source) => write!(formatter, "{source}"),
@@ -102,8 +104,14 @@ pub(crate) fn parse_with_prefix<T: Wire>(
         .ok_or(InviteError::WrongPrefix { expected: prefix })?;
     let bytes = HEXLOWER
         .decode(hex.as_bytes())
-        .map_err(|_decoding| InviteError::NotHexadecimal)?;
-    wire::decode(&bytes).map_err(InviteError::Codec)
+        .map_err(|_decoding| InviteError::CutOrDamaged)?;
+    wire::decode(&bytes).map_err(|undecoded| match undecoded {
+        CodecError::Malformed(_) | CodecError::TrailingBytes => InviteError::CutOrDamaged,
+        CodecError::PastWireLimit { .. }
+        | CodecError::UnsupportedVersion { .. }
+        | CodecError::RelayUrlTooLong { .. }
+        | CodecError::AddrOverCap => InviteError::Codec(undecoded),
+    })
 }
 
 #[cfg(test)]
@@ -225,12 +233,12 @@ mod tests {
 
         assert_eq!(
             parse_host_line(&cut_in_a_byte),
-            Err(InviteError::NotHexadecimal)
+            Err(InviteError::CutOrDamaged)
         );
-        assert!(matches!(
+        assert_eq!(
             parse_host_line(&cut_between_bytes),
-            Err(InviteError::Codec(CodecError::Malformed(_)))
-        ));
+            Err(InviteError::CutOrDamaged)
+        );
     }
 
     #[test]
@@ -252,13 +260,10 @@ mod tests {
         let uppercase = host_line_of_hex(&hex.to_uppercase());
         let with_a_stray_letter = host_line_of_hex(&hex.replacen("01", "0g", 1));
 
-        assert_eq!(
-            parse_host_line(&uppercase),
-            Err(InviteError::NotHexadecimal)
-        );
+        assert_eq!(parse_host_line(&uppercase), Err(InviteError::CutOrDamaged));
         assert_eq!(
             parse_host_line(&with_a_stray_letter),
-            Err(InviteError::NotHexadecimal)
+            Err(InviteError::CutOrDamaged)
         );
     }
 
@@ -268,7 +273,7 @@ mod tests {
 
         assert_eq!(
             parse_host_line(&with_a_trailing_byte),
-            Err(InviteError::Codec(CodecError::TrailingBytes))
+            Err(InviteError::CutOrDamaged)
         );
     }
 
