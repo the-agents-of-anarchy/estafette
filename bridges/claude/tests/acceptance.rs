@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 use common::{
     BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
     watch_each_file_in,
@@ -1313,12 +1313,12 @@ fn spec_3_3_the_bridge_keeps_its_state_files_in_the_system_temporary_directory_w
     assert_eq!(count.unwrap(), "0 0 0", "{errors}");
 }
 
-const PLUGIN_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin/estafette.sh");
+const PLUGIN_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin");
+const SHIPPED_PLUGIN_HOOKS: &str = include_str!("../plugin/hooks/hooks.json");
 const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
 const INSTALLED_PROGRAMS_UNDER_HOME: &str = ".local/bin";
 const ESTAFETTE_PROGRAM: &str = "estafette";
 const BRIDGE_PROGRAM: &str = "estafette-bridge-claude";
-const HARNESS_PID_OF_THE_HOOK: &str = "4242";
 const EXECUTABLE_FILE_MODE: u32 = 0o700;
 const BRIDGE_ARGUMENTS_FILE: &str = "bridge-arguments";
 const BRIDGE_ARGUMENTS_DEADLINE: Duration = Duration::from_secs(30);
@@ -1349,18 +1349,55 @@ fn installed_programs_of(fixture: &Fixture) -> io::Result<PathBuf> {
     Ok(directory)
 }
 
-/// What the plugin's session-start hook gives Claude to read, with the programs the fixture's home holds.
+/// One command the plugin has Claude Code run at session start, and the seconds after which Claude Code ends it, with every process it started, where the plugin says so.
+struct SessionStartHook {
+    command: Command,
+    seconds_waited_for: Option<u64>,
+}
+
+/// The commands of the shipped hooks file, each as Claude Code runs it from this process, with the programs the fixture's home holds.
+fn session_start_hooks(fixture: &Fixture) -> io::Result<Vec<SessionStartHook>> {
+    let hooks: serde_json::Value = serde_json::from_str(SHIPPED_PLUGIN_HOOKS)?;
+    hooks
+        .pointer("/hooks/SessionStart/0/hooks")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|hook| {
+            let line = hook
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| io::Error::other(format!("a hook with no command: {hook}")))?;
+            let mut command = Command::new(SHELL);
+            command
+                .args(["-c", line])
+                .env_clear()
+                .env("CLAUDE_PLUGIN_ROOT", PLUGIN_DIRECTORY)
+                .env("HOME", fixture.root.join(common::HOME_DIRECTORY))
+                .env("PATH", SYSTEM_PROGRAMS_PATH);
+            Ok(SessionStartHook {
+                command,
+                seconds_waited_for: hook.get("timeout").and_then(serde_json::Value::as_u64),
+            })
+        })
+        .collect()
+}
+
+/// What the plugin's session-start hooks together give Claude to read.
 fn told_by_the_plugin_at_session_start(fixture: &Fixture) -> io::Result<String> {
-    let hook = Command::new(SHELL)
-        .args([PLUGIN_SCRIPT, "bridge", HARNESS_PID_OF_THE_HOOK])
-        .env_clear()
-        .env("HOME", fixture.root.join(common::HOME_DIRECTORY))
-        .env("PATH", SYSTEM_PROGRAMS_PATH)
-        .output_within(COMMAND_ENDS_WITHIN)?;
-    if !hook.status.success() || !hook.stderr.is_empty() {
-        return Err(io::Error::other(format!("the hook failed: {hook:?}")));
+    let mut told = String::new();
+    for mut hook in session_start_hooks(fixture)? {
+        let ended = hook.command.output_within(COMMAND_ENDS_WITHIN)?;
+        if !ended.status.success() || !ended.stderr.is_empty() {
+            return Err(io::Error::other(format!("a hook failed: {ended:?}")));
+        }
+        told.push_str(&String::from_utf8_lossy(&ended.stdout));
     }
-    String::from_utf8(hook.stdout).map_err(io::Error::other)
+    Ok(told)
+}
+
+fn arguments_of_a_bridge_for_this_process() -> String {
+    format!("run {}", std::process::id())
 }
 
 /// The arguments the plugin started the bridge with, waited for until the bridge has told them.
@@ -1395,7 +1432,7 @@ fn claude_code_plugin_5_a_program_of_0_1_is_told_of_with_the_line_that_installs_
     );
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
-        format!("run {HARNESS_PID_OF_THE_HOOK}")
+        arguments_of_a_bridge_for_this_process()
     );
 }
 
@@ -1414,7 +1451,7 @@ fn claude_code_plugin_5_the_program_built_beside_this_plugin_starts_the_bridge_w
     assert_eq!(told_by_the_plugin_at_session_start(&fixture).unwrap(), "");
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
-        format!("run {HARNESS_PID_OF_THE_HOOK}")
+        arguments_of_a_bridge_for_this_process()
     );
 }
 
@@ -1426,5 +1463,43 @@ fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
         "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n"
+    );
+}
+
+/// Answers nothing for as long as the standard input it was given stays open.
+const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
+const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;
+
+#[test]
+fn claude_code_plugin_5_a_hook_without_a_time_limit_starts_the_bridge_and_ends_though_the_program_never_answers()
+ {
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_NEVER_ANSWERS).unwrap();
+    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+
+    for mut hook in session_start_hooks(&fixture).unwrap() {
+        if let Some(seconds) = hook.seconds_waited_for {
+            assert!(
+                seconds <= LONGEST_WAIT_OF_A_SESSION_START_SECONDS,
+                "{seconds}"
+            );
+            continue;
+        }
+        let mut running = hook
+            .command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let held_open = running.stdin.take();
+        let ended = wait_with_output_within(running, COMMAND_ENDS_WITHIN);
+        drop(held_open);
+        assert!(ended.unwrap().status.success());
+    }
+
+    assert_eq!(
+        arguments_of_the_started_bridge(&fixture).unwrap(),
+        arguments_of_a_bridge_for_this_process()
     );
 }
