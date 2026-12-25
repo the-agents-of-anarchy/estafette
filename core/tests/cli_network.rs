@@ -572,29 +572,45 @@ mod network_commands {
         let stranger = Owner::with_one_host("handed-differs-stranger");
         let config_file = owner.machine.config_file(NETWORK);
         let before = fs::read(&config_file).unwrap();
+        let invited = parse_invitation(&owner.invitation).unwrap();
+        let other = parse_invitation(&stranger.invitation).unwrap();
+        let mut of_another_name = invited.clone();
+        "other".clone_into(&mut of_another_name.network);
+        let mut of_another_secret = invited.clone();
+        of_another_secret.secret = other.secret.clone();
+        let mut of_another_owner = invited;
+        of_another_owner.owner = other.owner;
+        let differing_invitation = format!(
+            "ESTAFETTE_INVITATION holds another network, secret or owner than {}: unset the variable, since the file wins; nothing was written",
+            config_file.display()
+        );
+        let differing_owner_key = format!(
+            "ESTAFETTE_OWNER_KEY holds another key than {}: unset the variable, since the file wins; nothing was written",
+            owner.machine.owner_key_file(NETWORK).display()
+        );
         let cases = [
+            (OWNER_KEY_VARIABLE, stranger.key_line, &differing_owner_key),
             (
-                OWNER_KEY_VARIABLE,
-                &stranger.key_line,
-                format!(
-                    "ESTAFETTE_OWNER_KEY holds another key than {}: unset the variable, since the file wins; nothing was written",
-                    owner.machine.owner_key_file(NETWORK).display()
-                ),
+                INVITATION_VARIABLE,
+                render_invitation(&of_another_name).unwrap(),
+                &differing_invitation,
             ),
             (
                 INVITATION_VARIABLE,
-                &stranger.invitation,
-                format!(
-                    "ESTAFETTE_INVITATION holds another network, secret or owner than {}: unset the variable, since the file wins; nothing was written",
-                    config_file.display()
-                ),
+                render_invitation(&of_another_secret).unwrap(),
+                &differing_invitation,
+            ),
+            (
+                INVITATION_VARIABLE,
+                render_invitation(&of_another_owner).unwrap(),
+                &differing_invitation,
             ),
         ];
 
         for (variable, value, message) in cases {
-            let refused = prepared_on(&owner.machine, &[(variable, value)], HANDED_DOMAIN);
+            let refused = prepared_on(&owner.machine, &[(variable, &value)], HANDED_DOMAIN);
 
-            require_refused(&refused, &message);
+            require_refused(&refused, message);
             assert_eq!(fs::read(&config_file).unwrap(), before);
         }
     }
