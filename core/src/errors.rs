@@ -212,7 +212,7 @@ impl ErrorCode {
                 "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
             )),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
-                "This session did not join the network {}: {held}. If your own session on that port just ended, call `init` again in {} seconds; otherwise end that process, or start the server with another `--udp-port`.",
+                "This session did not join the network {}: {held}. If your own session on it just ended, call `init` again in {} seconds; else end that process or start the server with another `--udp-port`.",
                 network.as_str(),
                 DEPARTURE_WAIT.as_secs()
             )),
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(held.code(), failed_init.code());
         assert_eq!(
             held.to_string(),
-            "This session did not join the network acme: another process holds UDP port 4242. If your own session on that port just ended, call `init` again in 5 seconds; otherwise end that process, or start the server with another `--udp-port`."
+            "This session did not join the network acme: another process holds UDP port 4242. If your own session on it just ended, call `init` again in 5 seconds; else end that process or start the server with another `--udp-port`."
         );
     }
 

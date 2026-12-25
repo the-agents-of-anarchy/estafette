@@ -946,7 +946,7 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused["error"]["message"],
             json!(format!(
-                "This session did not join the network {LOCAL}: another process holds UDP port {port}. If your own session on that port just ended, call `init` again in 5 seconds; otherwise end that process, or start the server with another `--udp-port`."
+                "This session did not join the network {LOCAL}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 5 seconds; else end that process or start the server with another `--udp-port`."
             ))
         );
     }
