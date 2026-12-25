@@ -507,9 +507,12 @@ fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_
     let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
     assert!(report.contains(FIRST_RELAY), "{report}");
     assert!(report.contains(SECOND_RELAY), "{report}");
-    assert!(
-        told_by(&diagnosed).starts_with("network handed is held in memory alone"),
-        "{diagnosed:?}"
+    assert_eq!(
+        told_by(&diagnosed),
+        format!(
+            "the hosts that the invitation adds to network handed are held in memory alone, since its file cannot be written: {}: Permission denied (os error 13); each start reads the invitation again, and a disk that can be written there keeps them\n",
+            home.network_file(INVITED).display()
+        )
     );
     assert_eq!(home.network_text(INVITED), text_before);
 }
