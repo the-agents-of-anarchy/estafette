@@ -4,7 +4,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
@@ -596,21 +595,6 @@ fn write_line(stdout: &mut impl Write, line: &str) -> Result<(), Failure> {
         .write_all(line.as_bytes())
         .and_then(|()| stdout.flush())
         .map_err(Failure::Output)
-}
-
-/// The record without the repeats of an unreadable registry, which each round of dials reports anew, so a run says it once.
-#[must_use]
-pub fn telling_an_unreadable_registry_once(record: RunRecord) -> RunRecord {
-    let told = AtomicBool::new(false);
-    Arc::new(move |event| {
-        let is_repeat = matches!(
-            event,
-            Event::Gossip(crate::event::GossipEvent::RegistryUnreadable(_))
-        ) && told.swap(true, Ordering::Relaxed);
-        if !is_repeat {
-            record(event);
-        }
-    })
 }
 
 /// What a network command needs from its configuration file: the keys, the owner and the hosts, with the name it is configured under.
@@ -4349,45 +4333,6 @@ pub(crate) mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .iter()
                 .all(|(name, _fields, _line)| *name != ROUTER_SHUTDOWN_LEFT_AT_ITS_BOUND)
-        );
-        drop(lab);
-    }
-
-    #[tokio::test]
-    async fn network_on_one_machine_decision_12_an_observer_tells_of_an_unreadable_registry_once_a_run_and_of_all_else_each_time()
-     {
-        let lab = Lab::new("unreadable-once").await;
-        let network: Handle = NETWORK_NAME.parse().unwrap();
-        let cards = lab.directories.cards_directory(&network);
-        fs::create_dir_all(cards.parent().unwrap()).unwrap();
-        fs::write(&cards, []).unwrap();
-        let (record, events) = crate::test_waits::events_kept();
-
-        let told_once = telling_an_unreadable_registry_once(record);
-        for _ in 0..2 {
-            let unreadable = crate::mcp::registry_keys(
-                &lab.directories,
-                &network,
-                operating_system_filesystem(),
-            )
-            .unwrap_err();
-            told_once(crate::event::GossipEvent::RegistryUnreadable(unreadable).into());
-            told_once(crate::event::GossipEvent::TopicClosed.into());
-        }
-
-        let names: Vec<_> = events
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(name, _fields, _line)| *name)
-            .collect();
-        assert_eq!(
-            names,
-            [
-                "gossip.registry_unreadable",
-                "gossip.topic_closed",
-                "gossip.topic_closed"
-            ]
         );
         drop(lab);
     }
