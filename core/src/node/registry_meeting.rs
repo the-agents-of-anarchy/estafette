@@ -178,7 +178,8 @@ mod tests {
     use crate::handle::Handle;
     use crate::mcp::registry_keys;
     use crate::net::direct::tests::{
-        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, unrecorded_register, was_taken_at,
+        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, closed_within_the_documented_latency,
+        unrecorded_register, was_taken_at,
     };
     use crate::net::endpoint::{NodeEndpoint, StartedRouter};
     use crate::net::gossip::NetworkTopic;
@@ -208,6 +209,7 @@ mod tests {
     }
 
     impl ScriptedRegistry {
+        /// A registry holding the cards of the keys, read by nobody yet.
         fn of(keys: Vec<EndpointId>) -> Self {
             Self {
                 keys: Arc::new(Mutex::new(keys)),
@@ -215,6 +217,7 @@ mod tests {
             }
         }
 
+        /// Adds the card of the key, which the next reading finds.
         fn add(&self, key: EndpointId) {
             self.keys.lock().unwrap().push(key);
         }
@@ -237,6 +240,7 @@ mod tests {
     }
 
     impl SilentStranger {
+        /// The stranger on every port of the card, no dial of which it has seen yet.
         fn holding_the_ports_of(card: EndpointId) -> Self {
             let sockets = loopback_address_of(card)
                 .ip_addrs()
@@ -334,6 +338,9 @@ mod tests {
     /// The longest a dialed session takes to become a neighbor, or a neighbor whose endpoint closed to be told gone.
     const NEIGHBOR_WAIT: Duration = Duration::from_secs(15);
 
+    /// The longest a session takes to bind its endpoint and join the topic.
+    const SESSION_WAIT: Duration = Duration::from_secs(10);
+
     /// A session holding a card on the network's topic, answering gossip alone and dialing nobody.
     struct GossipingSession {
         endpoint: NodeEndpoint,
@@ -342,7 +349,19 @@ mod tests {
     }
 
     impl GossipingSession {
+        /// The session bound at the placement under the card and on the topic, failing the test by name when it is not there within the wait.
         async fn holding(card: SecretKey, placement: EndpointPlacement) -> Self {
+            answered_within(
+                SESSION_WAIT,
+                "session on the topic",
+                Box::pin(Self::on_the_topic(card, placement)),
+            )
+            .await
+            .or_fail_the_test()
+        }
+
+        /// Binds the session's endpoint, serves gossip on it and joins the topic.
+        async fn on_the_topic(card: SecretKey, placement: EndpointPlacement) -> Self {
             let endpoint = NodeEndpoint::bind(
                 card,
                 *keys().gate_key(),
@@ -424,7 +443,7 @@ mod tests {
         let scratch = Scratch::new("last-neighbor").await;
         let mut met = member_with_a_neighbor(&scratch, card_with_ports_of_its_own(108)).await;
 
-        met.other.endpoint.endpoint().close().await;
+        closed_within_the_documented_latency(met.other.endpoint.endpoint().close()).await;
         next_recorded_within(&mut met.events, NEIGHBOR_DOWN, NEIGHBOR_WAIT)
             .await
             .or_fail_the_test();
@@ -521,6 +540,9 @@ mod tests {
     /// How many dials in a row a stranger answers before the card's own session begins.
     const DIALS_THE_STRANGER_ANSWERS: usize = 3;
 
+    /// The longest another estafette takes to listen, its own bound on its session and what its thread and runtime take to start.
+    const STRANGER_WAIT: Duration = Duration::from_secs(15);
+
     /// Starts another estafette at the port on a thread and a runtime of its own, as in a process of its own, so it and the dialed card answer in no fixed order; it ends when what is returned is dropped.
     async fn stranger_at(port: u16) -> oneshot::Sender<()> {
         let (listening, listens) = oneshot::channel();
@@ -543,7 +565,10 @@ mod tests {
                     drop(ended.await);
                 });
         });
-        listens.await.unwrap();
+        answered_within(STRANGER_WAIT, "stranger listening at the port", listens)
+            .await
+            .or_fail_the_test()
+            .unwrap();
         end
     }
 
