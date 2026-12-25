@@ -23,7 +23,7 @@ main() {
     older=$scratch/older
     write_program "$older/estafette"
     hidden="Your shell finds $older/estafette first, which hides what was just installed"
-    expect "$hidden; remove that, or add this line to ~/.zshrc: $path_line" SHELL=/bin/zsh "PATH=$older:$directory:$system_path"
+    expect "$hidden; add this line to ~/.zshrc: $path_line" SHELL=/bin/zsh "PATH=$older:$directory:$system_path"
 
     [ "$failures" -eq 0 ] || exit 1
     printf 'install.sh names the file for the PATH line\n'
