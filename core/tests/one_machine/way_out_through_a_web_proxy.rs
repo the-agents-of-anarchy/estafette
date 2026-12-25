@@ -30,11 +30,11 @@ use crate::web_proxy::{PROXY_PASSWORD, ProxyAuthority, TlsFront, WebProxy, passw
 /// The name of the stand-in host's relay, which no resolver answers, so that a member reaches it through the web proxy alone.
 const RELAY_NAME: &str = "relay.estafette.invalid";
 /// The variable that names the web proxy for HTTPS.
-pub const HTTPS_PROXY: &str = "HTTPS_PROXY";
+const HTTPS_PROXY: &str = "HTTPS_PROXY";
 /// The variable that names the proxy for every scheme.
-pub const ALL_PROXY: &str = "ALL_PROXY";
+const ALL_PROXY: &str = "ALL_PROXY";
 /// The name of this machine that a relay on it is reached at with no proxy between.
-pub const THIS_MACHINE: &str = "localhost";
+const THIS_MACHINE: &str = "localhost";
 /// The address of this machine that a second relay on it is reached at with no proxy between.
 const THIS_MACHINES_ADDRESS: &str = "127.0.0.1";
 /// The address of a web proxy that nothing answers at: port 9 of this machine, which no test listens on.
@@ -42,8 +42,8 @@ const DEAD_WEB_PROXY: &str = "http://127.0.0.1:9";
 /// A list of exempt hosts that does not name the relay.
 const ANOTHER_HOST: &str = "other.example";
 /// The two variables that name the hosts reached without the web proxy.
-pub const NO_PROXY: &str = "NO_PROXY";
-pub const NO_PROXY_IN_LOWER_CASE: &str = "no_proxy";
+const NO_PROXY: &str = "NO_PROXY";
+const NO_PROXY_IN_LOWER_CASE: &str = "no_proxy";
 /// The URL of the stand-in host's relay as the network's configuration names it.
 const RELAY_URL: &str = "https://relay.estafette.invalid/";
 /// The host and port a tunnel to the relay is asked to.
@@ -124,12 +124,12 @@ impl RunningRelay {
 }
 
 /// The address of a proxy that speaks SOCKS and not HTTP, as programs for private networks set it, with a password.
-pub fn socks_proxy_address() -> OsString {
+fn socks_proxy_address() -> OsString {
     format!("socks5://session:{PROXY_PASSWORD}@127.0.0.1:1080").into()
 }
 
 /// What standard error says of a variable that names a proxy that speaks no HTTP.
-pub fn passed_over_line(variable: &str) -> String {
+fn passed_over_line(variable: &str) -> String {
     format!(
         "the environment variable {variable} is passed over: the proxy it names is not of the kind http://"
     )
@@ -148,9 +148,9 @@ fn url_past_every_proxy(name_of_this_machine: &str, front: &TlsFront) -> String 
 }
 
 /// A network whose one host is reached at its relay alone, and that relay through a web proxy by its name, or past every proxy.
-pub struct NetworkBehindAWebProxy {
+struct NetworkBehindAWebProxy {
     host: ScriptedNode,
-    pub network: LocalNetwork,
+    network: LocalNetwork,
     proxy: WebProxy,
     front: TlsFront,
     relay: RunningRelay,
@@ -163,7 +163,7 @@ impl NetworkBehindAWebProxy {
     }
 
     /// Starts the same network with its relay reached at a port of this machine, past every proxy.
-    pub fn start_reached_directly(test_tag: &str) -> Self {
+    fn start_reached_directly(test_tag: &str) -> Self {
         Self::with_its_relay_named(test_tag, THIS_MACHINE, |front| {
             url_past_every_proxy(THIS_MACHINE, front)
         })
@@ -235,7 +235,7 @@ impl NetworkBehindAWebProxy {
 
     /// Requires no file under the machine's scratch root to hold the proxy's password, as it is or as it is sent.
     #[track_caller]
-    pub fn assert_no_file_holds_the_password(&self) {
+    fn assert_no_file_holds_the_password(&self) {
         let root = fs::read_dir(&self.network.machine().root).unwrap();
         let run_records = root
             .map(|entry| entry.unwrap().path())
@@ -253,7 +253,7 @@ impl NetworkBehindAWebProxy {
 
     /// Starts a member that claims the card, the host taking it in at its relay.
     #[track_caller]
-    pub fn member_claiming(&self, card: &Card) -> Member {
+    fn member_claiming(&self, card: &Card) -> Member {
         let mut member = self.network.start_member();
         let init = member
             .server_mut()
@@ -539,7 +539,7 @@ fn is_home_relay_connected(line: &TraceLine) -> bool {
 
 /// Requires the member to find its home relay and to connect to it.
 #[track_caller]
-pub fn assert_finds_its_home_relay(member: &Member) {
+fn assert_finds_its_home_relay(member: &Member) {
     member.wait_until("a home relay", HOME_RELAY_CONNECTED_WITHIN, |lines| {
         lines.iter().any(is_home_relay_connected).then_some(())
     });

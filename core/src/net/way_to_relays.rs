@@ -17,10 +17,9 @@ use rustls_native_certs::CertificateResult;
 type Url = <RelayUrl as Deref>::Target;
 
 /// The variables that name the web proxy, the first that names one of the web proxy scheme deciding.
-pub(super) const WEB_PROXY_VARIABLES: [&str; 4] =
-    ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+const WEB_PROXY_VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
 /// The variables that name the hosts reached without the web proxy, those of both counting.
-pub(super) const EXEMPT_HOSTS_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
+const EXEMPT_HOSTS_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 /// The one scheme a web proxy's address may have.
 const WEB_PROXY_SCHEME: &str = "http";
 /// What stands between a proxy's scheme and the rest of its address.
@@ -42,6 +41,7 @@ const IPV6_BRACKETS: [char; 2] = ['[', ']'];
 #[derive(Debug, Clone, Default)]
 pub struct WayToRelays {
     web_proxy: Option<WebProxy>,
+    passed_over: Vec<&'static str>,
     exempt_hosts: Vec<String>,
     authorities: CaTlsConfig,
     authorities_unread: Vec<String>,
@@ -105,16 +105,29 @@ impl WayToRelays {
         environment: impl Fn(&str) -> Option<OsString>,
         system_authorities: CertificateResult,
     ) -> Result<Self, UnreadableWebProxy> {
-        let web_proxy = proxies_named_in(&environment)
-            .find(|(_variable, value)| names_the_web_proxy_scheme(value))
+        let mut named = WEB_PROXY_VARIABLES
+            .into_iter()
+            .filter_map(|variable| Some((variable, environment(variable)?)))
+            .filter(|(_variable, value)| !value.is_empty());
+        let mut passed_over = Vec::new();
+        let web_proxy = named
+            .find(|(variable, value)| {
+                let is_web_proxy = names_the_web_proxy_scheme(value);
+                if !is_web_proxy {
+                    passed_over.push(*variable);
+                }
+                is_web_proxy
+            })
             .map(|(variable, value)| WebProxy::at(value, variable))
             .transpose()?;
-        let exempt_hosts = exempt_lists_in(&environment)
-            .iter()
-            .flat_map(|list| exempt_entries(list))
+        let exempt_hosts = EXEMPT_HOSTS_VARIABLES
+            .into_iter()
+            .filter_map(&environment)
+            .flat_map(|value| exempt_entries(&value.to_string_lossy()))
             .collect();
         Ok(Self {
             web_proxy,
+            passed_over,
             exempt_hosts,
             authorities: CaTlsConfig::embedded().with_extra_roots(system_authorities.certs),
             authorities_unread: system_authorities
@@ -123,6 +136,12 @@ impl WayToRelays {
                 .map(ToString::to_string)
                 .collect(),
         })
+    }
+
+    /// The variables passed over because the proxy each names is of another scheme.
+    #[must_use]
+    pub fn passed_over(&self) -> &[&'static str] {
+        &self.passed_over
     }
 
     /// The certificate authorities a relay is trusted by.
@@ -206,26 +225,6 @@ pub fn relay_client(
     }
 }
 
-/// Each variable of the environment that names a proxy of any scheme, with the address it holds, in the order they are judged.
-fn proxies_named_in(
-    environment: impl Fn(&str) -> Option<OsString>,
-) -> impl Iterator<Item = (&'static str, OsString)> {
-    WEB_PROXY_VARIABLES
-        .into_iter()
-        .filter_map(move |variable| Some((variable, environment(variable)?)))
-        .filter(|(_variable, value)| !value.is_empty())
-}
-
-/// The variables of the environment passed over because the proxy each names is of another scheme.
-pub(super) fn variables_passed_over_in(
-    environment: impl Fn(&str) -> Option<OsString>,
-) -> Vec<&'static str> {
-    proxies_named_in(environment)
-        .take_while(|(_variable, value)| !names_the_web_proxy_scheme(value))
-        .map(|(variable, _value)| variable)
-        .collect()
-}
-
 /// Whether a character of the password ends the host's part of the address, so that a piece of the password would be read as the host's port.
 fn holds_a_cut_password(address: &str) -> bool {
     address
@@ -241,17 +240,8 @@ fn names_the_web_proxy_scheme(address: &OsStr) -> bool {
         .is_none_or(|(scheme, _rest)| scheme.eq_ignore_ascii_case(WEB_PROXY_SCHEME))
 }
 
-/// Each list of exempt hosts the environment holds.
-pub(super) fn exempt_lists_in(environment: impl Fn(&str) -> Option<OsString>) -> Vec<String> {
-    EXEMPT_HOSTS_VARIABLES
-        .into_iter()
-        .filter_map(environment)
-        .map(|list| list.to_string_lossy().into_owned())
-        .collect()
-}
-
 /// Every entry of a list of exempt hosts, which commas or blanks separate, in lower case.
-pub(super) fn exempt_entries(list: &str) -> Vec<String> {
+fn exempt_entries(list: &str) -> Vec<String> {
     list.split(|separator: char| separator == ',' || separator.is_whitespace())
         .filter(|entry| !entry.is_empty())
         .map(str::to_lowercase)
@@ -377,11 +367,7 @@ mod tests {
                 .web_proxy_to(&[relay_at("relay.example")])
                 .map(ToString::to_string);
             assert_eq!(named, wanted, "case {case}");
-            assert_eq!(
-                variables_passed_over_in(environment(&variables)),
-                wanted_passed_over,
-                "case {case}"
-            );
+            assert_eq!(way.passed_over(), wanted_passed_over, "case {case}");
             let debugged = format!("{way:?}");
             assert!(!debugged.contains(PROXY_USER), "case {case}: {debugged}");
             assert!(
