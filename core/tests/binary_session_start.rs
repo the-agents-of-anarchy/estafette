@@ -60,11 +60,32 @@ mod a_session_that_names_no_network {
     /// The relay of a host that no process runs.
     const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
 
-    /// What a session that gives a flag of its placement is told of the network it would serve, which names no host.
+    /// How every refusal of a port or an address to announce begins.
+    const SERVES_OTHER_MACHINES: &str = "--udp-port and --announce serve members of other machines";
+    const HOST_LINE_PLACEHOLDER: &str = "'<host address line>'";
+
+    /// What a session says when it is given a port or an address to announce on a machine that has no network yet.
+    fn flags_refused_without_a_network() -> String {
+        format!(
+            "{SERVES_OTHER_MACHINES}, and no network `{LOCAL}` is here yet: leave them out, or make it with a host first: `estafette network create {LOCAL}`, then `estafette network add-host {LOCAL} {HOST_LINE_PLACEHOLDER}`\n"
+        )
+    }
+
+    /// What a session says when it is given a port or an address to announce in a network that names no host.
     fn flags_refused_without_a_host(network: &str) -> String {
         format!(
-            "--udp-port and --announce serve members of other machines, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} '<host address line>'`\n"
+            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`\n"
         )
+    }
+
+    /// The address line of a host that no process runs.
+    fn line_of_a_host_nobody_runs() -> String {
+        render_host_line(&HostAddr {
+            v: Version::CURRENT,
+            id: WirePublicKey::from(SecretKey::generate().public()),
+            relay: WireRelayUrl::try_from(SILENT_RELAY.to_owned()).unwrap(),
+        })
+        .unwrap()
     }
 
     /// The home of a person who may never have run estafette, removed when dropped.
@@ -121,13 +142,12 @@ mod a_session_that_names_no_network {
 
         /// Adds to the network a host that no process runs.
         fn add_host_nobody_runs(&self, network: &str) {
-            let host_line = render_host_line(&HostAddr {
-                v: Version::CURRENT,
-                id: WirePublicKey::from(SecretKey::generate().public()),
-                relay: WireRelayUrl::try_from(SILENT_RELAY.to_owned()).unwrap(),
-            })
-            .unwrap();
-            let added = self.run(&["network", "add-host", network, &host_line]);
+            let added = self.run(&[
+                "network",
+                "add-host",
+                network,
+                &line_of_a_host_nobody_runs(),
+            ]);
             assert!(added.status.success(), "{added:?}");
         }
 
@@ -716,10 +736,18 @@ mod a_session_that_names_no_network {
     #[test]
     fn given_a_port_or_an_address_to_announce_without_a_host_ends_as_a_usage_error_before_it_makes_anything_decision_6()
      {
-        for (tag, networks, served) in [
-            ("flags-none", &[][..], LOCAL),
-            ("flags-only", &["garden"], "garden"),
-            ("flags-local", &["garden", LOCAL], LOCAL),
+        for (tag, networks, refusal) in [
+            ("flags-none", &[][..], flags_refused_without_a_network()),
+            (
+                "flags-only",
+                &["garden"],
+                flags_refused_without_a_host("garden"),
+            ),
+            (
+                "flags-local",
+                &["garden", LOCAL],
+                flags_refused_without_a_host(LOCAL),
+            ),
         ] {
             let home = Home::empty(tag);
             for network in networks {
@@ -739,12 +767,42 @@ mod a_session_that_names_no_network {
                         refused.status.code(),
                         String::from_utf8(refused.stderr).unwrap()
                     ),
-                    (Some(USAGE_ERROR_CODE), flags_refused_without_a_host(served)),
+                    (Some(USAGE_ERROR_CODE), refusal.clone()),
                     "{tag} {flags:?}"
                 );
                 assert_eq!(home.paths(), paths_before, "{tag} {flags:?}");
             }
         }
+    }
+
+    #[test]
+    fn refused_a_port_on_an_empty_home_starts_with_it_once_the_commands_of_the_refusal_are_typed_decision_6()
+     {
+        let home = Home::empty("flags-advice");
+        let port = udp_port_for_one_test().to_string();
+        let refused = home.run(&["mcp", NO_DEBUG, "--udp-port", &port]);
+        let refusal = String::from_utf8(refused.stderr).unwrap();
+        let commands: Vec<&str> = refusal
+            .split('`')
+            .filter_map(|quoted| quoted.strip_prefix("estafette "))
+            .collect();
+        let host_line = line_of_a_host_nobody_runs();
+
+        for command in &commands {
+            let (words, is_given_a_host) = command
+                .strip_suffix(HOST_LINE_PLACEHOLDER)
+                .map_or((*command, false), |words| (words, true));
+            let typed: Vec<&str> = words
+                .split_whitespace()
+                .chain(is_given_a_host.then_some(host_line.as_str()))
+                .collect();
+            let ran = home.run(&typed);
+            assert!(ran.status.success(), "{command}: {ran:?}");
+        }
+
+        assert_eq!(commands.len(), 2, "{refusal}");
+        let mut session = home.start_session("session", &["--udp-port", &port]);
+        session.shake_hands();
     }
 
     #[test]
