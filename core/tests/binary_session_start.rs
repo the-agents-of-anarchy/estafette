@@ -63,7 +63,7 @@ mod a_session_that_names_no_network {
     /// What a session that gives a flag of its placement is told of the network it would serve, which names no host.
     fn flags_refused_without_a_host(network: &str) -> String {
         format!(
-            "--udp-port and --announce serve members of other machines, and the network {network} names no host, so its members meet on this machine alone: leave them out, or add a host with estafette network add-host {network} '<host address line>'\n"
+            "--udp-port and --announce serve members of other machines, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} '<host address line>'`\n"
         )
     }
 

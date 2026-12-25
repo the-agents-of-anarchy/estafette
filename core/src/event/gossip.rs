@@ -195,7 +195,7 @@ impl AreaEvent for GossipEvent {
                 Some(format!("the known hosts were not saved: {source}"))
             }
             Self::RegistryUnreadable(source) => Some(format!(
-                "the other members of this machine were not dialed: {source}"
+                "the cards kept here could not be read, so this session looks for no other now: {source}"
             )),
             Self::TopicFailed(source) => Some(format!("the gossip topic failed: {source}")),
             Self::TopicClosed => {

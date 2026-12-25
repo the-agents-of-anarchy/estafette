@@ -6,6 +6,7 @@ use std::num::NonZeroU16;
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Args, Command, FromArgMatches};
 
+use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::config::NetworkConfig;
 use crate::handle::Handle;
 use crate::net::placement::{
@@ -68,7 +69,7 @@ impl fmt::Display for FlagsWithoutAHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "--udp-port and --announce serve members of other machines, and the network {network} names no host, so its members meet on this machine alone: leave them out, or add a host with estafette network add-host {network} '<host address line>'",
+            "--udp-port and --announce serve members of other machines, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first with `estafette network add-host {network} '{HOST_LINE_PLACEHOLDER}'`",
             network = self.network.as_str()
         )
     }
