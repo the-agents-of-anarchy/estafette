@@ -72,7 +72,8 @@ const MILLISECONDS_PER_SECOND: u64 = 1000;
 const RANDOM_BYTES_PER_SECRET_KEY: usize = 32;
 
 /// The sentence the command line gives as the program's purpose.
-const PROGRAM_PURPOSE: &str = "Messaging between agents across machines and harnesses";
+const PROGRAM_PURPOSE: &str =
+    "estafette lets AI agents send each other text messages, from one session to another";
 /// The name of the interrupt signal, which a failure to listen for it names.
 const INTERRUPT_SIGNAL: &str = "SIGINT";
 /// The name of the terminate signal, which a failure to listen for it names.
@@ -122,7 +123,7 @@ enum Command {
     },
     #[command(flatten)]
     Observer(ObserverCommand),
-    /// Serve the seven MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
+    /// Serve one network to an agent over MCP, on standard input and output
     #[command(name = ServingCommand::Mcp.name())]
     Mcp {
         #[arg(help = network::network_to_serve_help(ServingCommand::Mcp))]
@@ -1479,7 +1480,8 @@ mod tests {
 
     const SECONDS_AFTER_EPOCH: u64 = 1_700_000_000;
     const MILLISECONDS_AFTER_EPOCH: u64 = 1_700_000_000_123;
-    const SPEC_PROGRAM_PURPOSE: &str = "Messaging between agents across machines and harnesses";
+    const SPEC_PROGRAM_PURPOSE: &str =
+        "estafette lets AI agents send each other text messages, from one session to another";
     /// Sends no iroh line anywhere: one test process runs many traced commands, and a process holds one global subscriber.
     const IROH_LINES_LEFT_OUT: InstallIrohLines = |_trace| Ok(());
     /// Sets no panic hook: one test process runs many traced commands, and a process holds one panic hook.

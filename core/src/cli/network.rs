@@ -15,7 +15,7 @@ use super::host_setup::{
     prepare_host_long_about, record_prepared_host, write_setup_line,
 };
 use super::infra::RelayDomain;
-use crate::cli::cards::CardRegistryReader;
+use crate::cli::cards::{CardRegistryReader, NETWORK_HELP};
 use crate::config::{
     AcceptedValue, ConfigError, HOST_ID_FIELD, Host, NetworkConfig, OWNER_FIELD, RelayChange,
     SECRET_FIELD,
@@ -59,17 +59,17 @@ const THE_INVITATION: &str = "the invitation";
 pub fn network_to_serve_help(command: ServingCommand) -> String {
     let without_a_name = match command.where_none_stands() {
         WhereNoneStands::MakeOne => format!(
-            "The network to serve, which must exist; without a name, the network `{LOCAL_NETWORK}` where this machine has it, else its only network, else a new network `{LOCAL_NETWORK}`, and a machine with several others needs the name"
+            "The network to serve, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here, else a new network `{LOCAL_NETWORK}`. With several and none named `{LOCAL_NETWORK}`, name one"
         ),
         WhereNoneStands::SayNoneIsHere => format!(
             "The network to check, which must exist; without a name, the network `{LOCAL_NETWORK}` where it stands here, else the only one here, and among several others the name is needed; where no network is here yet, `{LOCAL_NETWORK}` or no name passes and says so"
         ),
         WhereNoneStands::End => format!(
-            "The network to look into, which must exist; without a name, the network `{LOCAL_NETWORK}` where it stands here, else the only one here, and among several others the name is needed"
+            "The network to look into, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here. With several and none named `{LOCAL_NETWORK}`, name one"
         ),
     };
     format!(
-        "{without_a_name}; where {INVITATION_VARIABLE} holds an invitation, the network it invites to and no other, joined here first"
+        "{without_a_name}. Where {INVITATION_VARIABLE} holds an invitation: the network it invites to and no other, joined here first"
     )
 }
 
@@ -112,36 +112,54 @@ fn certify_long_about() -> String {
     )
 }
 
+/// What the help says of the host address line a command takes.
+fn host_line_help() -> String {
+    format!("The line starting with `{HOST_LINE_PREFIX}` that the host prints")
+}
+
 /// The network commands of the operator command line.
 #[derive(Debug, Clone, Subcommand)]
 pub enum NetworkCommand {
     #[command(about = CREATE_ABOUT, long_about = create_long_about())]
-    Create { network: Handle },
+    Create {
+        /// The name of the network to make, such as `local`
+        network: Handle,
+    },
     #[command(about = JOIN_ABOUT, long_about = join_long_about())]
     Join {
+        /// The line that `estafette network show-invitation` prints
         #[arg(value_parser = parse_invitation)]
         invitation: Invitation,
     },
     #[command(about = ADD_HOST_ABOUT, long_about = add_host_long_about())]
     AddHost {
+        #[arg(help = NETWORK_HELP)]
         network: Handle,
-        #[arg(value_parser = parse_host_line)]
+        #[arg(help = host_line_help(), value_parser = parse_host_line)]
         host_line: HostAddr,
     },
     #[command(about = SHOW_INVITATION_ABOUT, long_about = SHOW_INVITATION_LONG_ABOUT)]
-    ShowInvitation { network: Handle },
+    ShowInvitation {
+        #[arg(help = NETWORK_HELP)]
+        network: Handle,
+    },
     #[command(about = SHOW_OWNER_KEY_ABOUT, long_about = show_owner_key_long_about())]
-    ShowOwnerKey { network: Handle },
+    ShowOwnerKey {
+        #[arg(help = NETWORK_HELP)]
+        network: Handle,
+    },
     #[command(about = PREPARE_HOST_ABOUT, long_about = prepare_host_long_about())]
     PrepareHost {
+        #[arg(help = NETWORK_HELP)]
         network: Handle,
         #[arg(value_parser = parse_new_host_domain)]
         domain: RelayDomain,
     },
     #[command(about = CERTIFY_ABOUT, long_about = certify_long_about())]
     Certify {
+        #[arg(help = NETWORK_HELP)]
         network: Handle,
-        #[arg(value_parser = parse_host_line)]
+        #[arg(help = host_line_help(), value_parser = parse_host_line)]
         host_line: HostAddr,
     },
 }

@@ -29,6 +29,9 @@ use crate::sidecar::{
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
 const CARDS_DIRECTORY_FLAG: &str = "--cards-dir";
 const LIST_CARDS_ABOUT: &str = "List the cards of a network";
+/// What the help says of the name of a network that is here.
+pub(super) const NETWORK_HELP: &str =
+    "The network's name, `local` unless you made or joined another";
 
 /// Names where the cards directory of a network comes from, for the help texts.
 fn cards_directory_description() -> String {
@@ -74,6 +77,7 @@ pub struct CardsDirectoryArg {
 /// The network a command works on and the optional cards directory that replaces the default one.
 #[derive(Debug, Clone, Args)]
 pub struct RegistryArgs {
+    #[arg(help = NETWORK_HELP)]
     pub network: Handle,
     #[command(flatten)]
     pub cards_directory: CardsDirectoryArg,
@@ -86,7 +90,9 @@ pub enum CardCommand {
     CreateCard {
         #[command(flatten)]
         registry: RegistryArgs,
+        /// The name this card is stored under, which `init` takes
         card: Handle,
+        /// The name others send to
         handle: Handle,
     },
     #[command(about = LIST_CARDS_ABOUT, long_about = list_cards_long_about())]
