@@ -27,7 +27,7 @@ use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
 use estafette::cli::placement::PlacementArgs;
-use estafette::cli::relay_check::relay_check_as_a_member;
+use estafette::cli::relay_check::{RelayAnswer, RelayCheck, relay_check_as_a_member};
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::config::{ConfigError, NetworkConfig};
 use estafette::crypto::GateKey;
@@ -47,7 +47,8 @@ use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{
-    Exit, Network, NodeEffects, NodeError, RuntimeShutdown, ShutdownSignal, relay_answers,
+    Exit, Network, NodeEffects, NodeError, RelayProbe, RuntimeShutdown, ShutdownSignal,
+    relay_answers,
 };
 use estafette::sidecar;
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
@@ -786,12 +787,13 @@ fn serve_mcp(
             config,
             config_path,
         };
+        let effects = server_effects(Arc::new(inbox), process, placement, filesystem)?;
         Ok(mcp::serve(
             tokio::io::stdin(),
             tokio::io::stdout(),
             signals,
             served,
-            server_effects(Arc::new(inbox), process, placement, filesystem),
+            effects,
         )
         .await)
     })?;
@@ -822,21 +824,44 @@ fn forward_shutdown_signals() -> Result<mpsc::UnboundedReceiver<ShutdownSignal>,
     Ok(received)
 }
 
+/// The check of a relay as this process's member reaches it, under a fresh key and with a fresh name resolver each time.
+fn relay_check_of(process: &ProcessRecord) -> Result<RelayCheck, CommandLineFailure> {
+    relay_check_as_a_member(
+        process.way_to_relays.authorities(),
+        DnsResolver::new,
+        SecretKey::generate,
+    )
+    .map_err(CommandLineFailure::RelayTrust)
+}
+
+/// The relay probe this process hands its node: a TCP connect to a relay reached past every web proxy, the doctor's check of a relay reached through one.
+fn relay_probe_of(process: &ProcessRecord) -> Result<RelayProbe, CommandLineFailure> {
+    let check_relay = relay_check_of(process)?;
+    Ok(Arc::new(move |relay, web_proxy| {
+        if web_proxy.is_none() {
+            Box::pin(relay_answers(relay))
+        } else {
+            let answer = check_relay(relay, web_proxy);
+            Box::pin(async move { matches!(answer.await, RelayAnswer::Relay) })
+        }
+    }))
+}
+
 /// The side effects of the MCP server and its node: the clocks, a secure random source, the endpoint binding where the placement says and recording its transport to the process, the run record, and the filesystem.
 fn server_effects(
     inbox: Arc<InboxSocket>,
     process: ProcessRecord,
     placement: EndpointPlacement,
     filesystem: OperatingSystemFilesystem,
-) -> ServerEffects {
-    ServerEffects {
+) -> Result<ServerEffects, CommandLineFailure> {
+    Ok(ServerEffects {
         node: NodeEffects {
             clock: Arc::new(recording_wall_clock(Arc::clone(&process.record))),
             monotonic: Arc::new(RuntimeClock),
             fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
             report: Arc::clone(&process.record),
             inbox,
-            probe_relay: Arc::new(|relay| Box::pin(relay_answers(relay))),
+            probe_relay: relay_probe_of(&process)?,
         },
         bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
             recorded_endpoint(
@@ -856,7 +881,7 @@ fn server_effects(
         fill_card_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
             fill_with_secure_random_bytes(seed);
         }),
-    }
+    })
 }
 
 /// The wall clock handed to a node: milliseconds since the Unix epoch, holding its last reading when the machine's clock is set back before the epoch.
@@ -991,7 +1016,7 @@ fn observer_runtime(
         interrupt_for(interruption)?
     };
     let (effects, operator_effects) =
-        observer_effects(Arc::clone(&directories), clock, interrupted, process);
+        observer_effects(Arc::clone(&directories), clock, interrupted, process)?;
     Ok(ObserverRuntime {
         directories,
         runtime,
@@ -1040,12 +1065,7 @@ fn run_doctor_command(
         effects,
         operator_effects: _,
     } = observer_runtime(directories, process, doctor::INTERRUPTION)?;
-    let check_relay = relay_check_as_a_member(
-        process.way_to_relays.authorities(),
-        DnsResolver::new(),
-        SecretKey::generate,
-    )
-    .map_err(CommandLineFailure::RelayTrust)?;
+    let check_relay = relay_check_of(process)?;
     runtime
         .block_on(doctor::run(
             arguments,
@@ -1065,7 +1085,8 @@ fn observer_effects(
     clock: impl Fn() -> u64 + Send + Sync + 'static,
     interrupted: Pin<Box<dyn Future<Output = ()> + Send>>,
     process: &ProcessRecord,
-) -> (ObserverEffects, OperatorEffects) {
+) -> Result<(ObserverEffects, OperatorEffects), CommandLineFailure> {
+    let probe_relay = relay_probe_of(process)?;
     let record = Arc::clone(&process.record);
     let accept_record = Arc::clone(&record);
     let process = process.clone();
@@ -1090,7 +1111,7 @@ fn observer_effects(
     };
     let operator_effects = OperatorEffects {
         fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
-        probe_relay: Arc::new(|relay| Box::pin(relay_answers(relay))),
+        probe_relay,
         start_inbox: Box::new(move || {
             InboxSocket::start(
                 &directories,
@@ -1102,7 +1123,7 @@ fn observer_effects(
             .map(Arc::new)
         }),
     };
-    (effects, operator_effects)
+    Ok((effects, operator_effects))
 }
 
 /// Whole milliseconds of the duration, holding at `u64::MAX` for one longer than a `u64` of milliseconds holds.

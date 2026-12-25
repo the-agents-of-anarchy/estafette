@@ -1249,7 +1249,7 @@ mod tests {
         release: Arc<Notify>,
         asked: mpsc::UnboundedSender<()>,
     ) -> RelayProbe {
-        Arc::new(move |_relay| {
+        Arc::new(move |_relay, _web_proxy| {
             match asked.send(()) {
                 Ok(()) | Err(_) => {}
             }

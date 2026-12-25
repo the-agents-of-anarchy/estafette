@@ -727,7 +727,7 @@ mod tests {
                     fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                     report: record_dropping_every_event(),
                     inbox,
-                    probe_relay: Arc::new(|_relay| Box::pin(async { true })),
+                    probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
                 },
             )
             .await
@@ -1236,7 +1236,7 @@ mod tests {
         let (effects, _) = lab.effects();
         let check = relay_check_as_a_member(
             &CaTlsConfig::custom_roots([trusted]),
-            DnsResolver::new(),
+            DnsResolver::new,
             || secret_key(OBSERVER_SEED),
         )
         .unwrap();

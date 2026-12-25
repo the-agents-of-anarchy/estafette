@@ -1,4 +1,4 @@
-//! The doctor's check of a relay: a connection made as a member makes it, over HTTPS with the roots members trust.
+//! The check of a relay the doctor and a member behind a web proxy make: a connection made as a member makes it, over HTTPS with the roots members trust.
 
 use std::future::Future;
 use std::io;
@@ -22,21 +22,21 @@ pub enum RelayAnswer {
     NotARelay(String),
 }
 
-/// Says what answers at a relay URL, reached through the web proxy when one is given, the doctor's side effect of reaching a relay.
+/// Says what answers at a relay URL, reached through the web proxy when one is given, the side effect of reaching a relay.
 pub type RelayCheck = Arc<
     dyn Fn(RelayUrl, Option<&WebProxy>) -> Pin<Box<dyn Future<Output = RelayAnswer> + Send>>
         + Send
         + Sync,
 >;
 
-/// The check that connects to a relay as a member does, trusting the roots, under a key of its own for each connection.
+/// The check that connects to a relay as a member does, trusting the roots, under a key and with a name resolver of its own for each connection.
 ///
 /// # Errors
 ///
 /// Fails when TLS cannot be set up with the roots.
 pub fn relay_check_as_a_member(
     roots: &CaTlsConfig,
-    resolver: DnsResolver,
+    fresh_resolver: impl Fn() -> DnsResolver + Send + Sync + 'static,
     fresh_key: impl Fn() -> SecretKey + Send + Sync + 'static,
 ) -> io::Result<RelayCheck> {
     let trust = roots.client_config(default_provider())?;
@@ -44,7 +44,7 @@ pub fn relay_check_as_a_member(
         let connection = relay_client(
             relay,
             fresh_key(),
-            resolver.clone(),
+            fresh_resolver(),
             trust.clone(),
             web_proxy,
         );

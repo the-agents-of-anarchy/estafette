@@ -139,7 +139,7 @@ pub struct NodeEffects {
     pub report: RunRecord,
     /// The inbox socket that started with the process.
     pub inbox: Arc<InboxSocket>,
-    /// Whether a TCP connect to a relay's host and port succeeds, `relay_answers` in production, asked of the relays the node reaches past every web proxy; the node gives it the relay probe timeout.
+    /// Whether a relay answers the way the node goes to it: in production `relay_answers` past every web proxy, and the doctor's check through one; the node gives it the relay probe timeout.
     pub probe_relay: RelayProbe,
 }
 
@@ -1509,7 +1509,7 @@ pub(super) mod tests {
                 monotonic: Arc::new(RuntimeClock),
                 report: record_dropping_every_event(),
                 inbox: None,
-                probe_relay: Arc::new(|_relay| Box::pin(async { true })),
+                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
                 register: HeldConnections::new(
                     Arc::new(RuntimeClock),
                     crate::net::direct::tests::dropping_transport(),

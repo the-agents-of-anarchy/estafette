@@ -48,9 +48,10 @@ const MEMBER_JOIN_TRIES: u32 = 10;
 /// How long a rebind waits before it tries again to bind the port chosen for the member, still held (`spec/member-wishes.md` decision 8).
 const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
 
-/// Whether a relay answers the probe of spec 3.8, as the composition root hands it to the node.
-pub type RelayProbe =
-    Arc<dyn Fn(RelayUrl) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+/// Whether a relay answers the probe of spec 3.8, reached through the web proxy when one is given, as the composition root hands it to the node.
+pub type RelayProbe = Arc<
+    dyn Fn(RelayUrl, Option<&WebProxy>) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync,
+>;
 
 /// Whether a TCP connect to the relay's host and port succeeds, the relay probe the composition root hands the node for the relays it reaches past every web proxy.
 pub async fn relay_answers(relay: RelayUrl) -> bool {
@@ -269,9 +270,13 @@ impl Rebinding {
         self.member_joins.asked(now);
     }
 
-    /// Probes whether the relay answers.
-    pub(super) fn probe(&self, relay: RelayUrl) -> impl Future<Output = bool> + Send {
-        (self.probe_relay)(relay)
+    /// Probes whether the relay answers, through the web proxy when one is given.
+    fn probe(
+        &self,
+        relay: RelayUrl,
+        web_proxy: Option<&WebProxy>,
+    ) -> impl Future<Output = bool> + Send {
+        (self.probe_relay)(relay, web_proxy)
     }
 }
 
@@ -458,7 +463,7 @@ impl PresenceLoop {
             before_deadline(
                 &*self.monotonic,
                 Some(deadline),
-                self.relay_answers(relay.clone(), web_proxy.as_ref()),
+                self.rebinding.probe(relay.clone(), web_proxy.as_ref()),
             )
         }))
         .await;
@@ -467,14 +472,6 @@ impl PresenceLoop {
             .zip(answers)
             .map(|(relay, answer)| (relay, matches!(answer, Some(true))))
             .collect()
-    }
-
-    /// Whether the relay answers the way the member goes: a relay client through the web proxy when there is one, else the relay probe.
-    async fn relay_answers(&self, relay: RelayUrl, web_proxy: Option<&WebProxy>) -> bool {
-        match web_proxy {
-            Some(web_proxy) => self.endpoint.relay_answers_through(web_proxy, relay).await,
-            None => self.rebinding.probe(relay).await,
-        }
     }
 
     /// Records whether the relay answered the probe.
@@ -1125,7 +1122,7 @@ mod tests {
     }
 
     fn answering_only(live: &'static str) -> RelayProbe {
-        Arc::new(move |relay: RelayUrl| {
+        Arc::new(move |relay, _web_proxy| {
             let answers = relay.to_string() == live;
             Box::pin(async move {
                 if !answers {
@@ -1158,7 +1155,7 @@ mod tests {
         /// The relay probe a member takes, answered by these relays.
         fn probe(&self) -> RelayProbe {
             let relays = self.clone();
-            Arc::new(move |relay: RelayUrl| Box::pin(relays.clone().answer(relay.to_string())))
+            Arc::new(move |relay, _web_proxy| Box::pin(relays.clone().answer(relay.to_string())))
         }
 
         /// Notes the relay asked, then answers yes once the clock reads its delay past now, noting the answer, or no at once for a relay without a delay.
@@ -2078,8 +2075,10 @@ mod tests {
 
     #[test]
     fn spec_3_8_a_rebind_ends_the_lag_noted_on_the_topic_it_replaces() {
-        let mut rebinding =
-            Rebinding::new(Instant::now(), Arc::new(|_relay| Box::pin(async { true })));
+        let mut rebinding = Rebinding::new(
+            Instant::now(),
+            Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+        );
         rebinding.topic_lagged();
         assert!(
             rebinding.may_hold_a_neighbor(),
@@ -2869,7 +2868,7 @@ mod tests {
 
     /// The probe of a relay that is down: it answers no at once.
     fn no_relay_answers() -> RelayProbe {
-        Arc::new(|_relay| Box::pin(async { false }))
+        Arc::new(|_relay, _web_proxy| Box::pin(async { false }))
     }
 
     #[tokio::test]
@@ -2967,7 +2966,7 @@ mod tests {
     fn relay_down_until_switched_on() -> (RelayProbe, Arc<std::sync::atomic::AtomicBool>) {
         let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let switch = Arc::clone(&up);
-        let probe: RelayProbe = Arc::new(move |_relay| {
+        let probe: RelayProbe = Arc::new(move |_relay, _web_proxy| {
             let answers = up.load(std::sync::atomic::Ordering::SeqCst);
             Box::pin(async move { answers })
         });
@@ -3168,7 +3167,7 @@ mod tests {
         let mut presence_loop = idle_presence_loop(
             &scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(Arc::new(
-                |relay: RelayUrl| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
+                |relay, _web_proxy| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
             )),
         )
         .await;
@@ -3267,7 +3266,7 @@ mod tests {
         let mut presence_loop = idle_presence_loop(
             scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_relay_probe(Arc::new(
-                |relay: RelayUrl| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
+                |relay, _web_proxy| Box::pin(async move { relay.to_string() == LIVE_RELAY }),
             )),
         )
         .await;

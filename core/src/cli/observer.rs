@@ -1316,7 +1316,7 @@ pub(crate) mod tests {
             };
             let operator_effects = OperatorEffects {
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
-                probe_relay: Arc::new(|_relay| Box::pin(async { true })),
+                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
                 start_inbox: Box::new(move || {
                     InboxSocket::start(
                         &directories,
@@ -1397,7 +1397,7 @@ pub(crate) mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                 report: record_dropping_every_event(),
                 inbox: Arc::clone(&inbox),
-                probe_relay: Arc::new(|_relay| Box::pin(async { true })),
+                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
             },
         )
         .await

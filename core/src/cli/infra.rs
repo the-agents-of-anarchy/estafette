@@ -2608,7 +2608,7 @@ mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut wire::Nonce| *nonce = PROBE_NONCE),
                 report: Arc::new(|_record| {}),
                 inbox: Arc::new(inbox),
-                probe_relay: Arc::new(|_relay| Box::pin(async { true })),
+                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
             },
         )
         .await
