@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
@@ -595,6 +596,21 @@ fn write_line(stdout: &mut impl Write, line: &str) -> Result<(), Failure> {
         .write_all(line.as_bytes())
         .and_then(|()| stdout.flush())
         .map_err(Failure::Output)
+}
+
+/// The record without the repeats of an unreadable registry, which each round of dials reports anew, so a run says it once.
+#[must_use]
+pub fn telling_an_unreadable_registry_once(record: RunRecord) -> RunRecord {
+    let told = AtomicBool::new(false);
+    Arc::new(move |event| {
+        let is_repeat = matches!(
+            event,
+            Event::Gossip(crate::event::GossipEvent::RegistryUnreadable(_))
+        ) && told.swap(true, Ordering::Relaxed);
+        if !is_repeat {
+            record(event);
+        }
+    })
 }
 
 /// What a network command needs from its configuration file: the keys, the owner and the hosts, with the name it is configured under.
