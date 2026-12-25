@@ -143,7 +143,7 @@ pub(super) fn record_prepared_host(
         record,
         &ProcessEvent::HostPrepared {
             network: network.clone(),
-            relay: domain.url.clone(),
+            relay: domain.url().clone(),
             variable: HOST_SETUP_VARIABLE,
             command: RUN_PREPARED_HOST_COMMAND,
         }
@@ -203,7 +203,7 @@ pub(super) fn add_prepared_host(
     config.hosts.push(configured_host(&HostAddr {
         v: Version::CURRENT,
         id,
-        relay: domain.wire_url.clone(),
+        relay: domain.wire_url().clone(),
     })?);
     let saved = rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
     others
@@ -215,14 +215,14 @@ pub(super) fn add_prepared_host(
         secret: others.secret,
         owner: others.owner,
         hosts: others.hosts,
-        domain: domain.name.clone(),
+        domain: domain.name().to_owned(),
         key: HostKeySeed::from_bytes(key.to_bytes()),
         certificate: SignatureBytes(sign_host_certificate(&owner, &key.public()).to_bytes()),
     };
     let added = AddedHost {
         config_file,
         id,
-        relay: domain.url.clone(),
+        relay: domain.url().clone(),
     };
     Ok((setup, added))
 }
@@ -236,11 +236,11 @@ fn refuse_named_relay(
     let is_named = config
         .hosts
         .iter()
-        .any(|host| host_relay_url(&host.relay).as_ref() == Some(&domain.url));
+        .any(|host| host_relay_url(&host.relay).as_ref() == Some(domain.url()));
     if is_named {
         Err(Failure::RelayAlreadyNamed {
             network: network.clone(),
-            relay: domain.url.clone(),
+            relay: domain.url().clone(),
         })
     } else {
         Ok(())

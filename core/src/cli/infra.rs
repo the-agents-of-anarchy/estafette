@@ -156,9 +156,26 @@ impl InfrastructureCommand {
 /// The domain name of this host's relay and the relay URL `https://<domain>/` it gives, within the wire's relay URL limit.
 #[derive(Debug, Clone)]
 pub struct RelayDomain {
-    pub(super) name: String,
-    pub(super) url: RelayUrl,
-    pub(super) wire_url: wire::WireRelayUrl,
+    name: String,
+    url: RelayUrl,
+    wire_url: wire::WireRelayUrl,
+}
+
+impl RelayDomain {
+    /// The domain name as it was read.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The relay URL the domain gives.
+    pub(super) const fn url(&self) -> &RelayUrl {
+        &self.url
+    }
+
+    /// The relay URL the domain gives, as the wire carries it.
+    pub(super) const fn wire_url(&self) -> &wire::WireRelayUrl {
+        &self.wire_url
+    }
 }
 
 /// A domain name refused because it is not the whole host of its relay URL or that URL is over the wire's limit.
