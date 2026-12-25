@@ -566,6 +566,31 @@ mod network_commands {
     }
 
     #[test]
+    fn host_from_one_line_decision_14_a_member_handed_the_owner_key_adds_a_host_to_its_file() {
+        let owner = Owner::with_one_host("handed-member");
+        let member = Machine::fresh("handed-member-joined");
+        stdout_of(&member.run(&["network", "join", &owner.invitation]));
+
+        let prepared = prepared_on(
+            &member,
+            &[(OWNER_KEY_VARIABLE, &owner.key_line)],
+            HANDED_DOMAIN,
+        );
+
+        assert!(stdout_of(&prepared).starts_with(SETUP_LINE_PREFIX));
+        let network = NetworkConfig::load(&member.config_file(NETWORK)).unwrap();
+        assert!(
+            network
+                .hosts
+                .iter()
+                .any(|host| host.relay == format!("https://{HANDED_DOMAIN}/")),
+            "{:?}",
+            network.hosts
+        );
+        assert!(!member.owner_key_file(NETWORK).exists());
+    }
+
+    #[test]
     fn host_from_one_line_decision_14_a_variable_that_differs_from_the_file_is_refused_naming_both()
     {
         let owner = Owner::with_one_host("handed-differs");
