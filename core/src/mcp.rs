@@ -1353,7 +1353,7 @@ mod tests {
             Box::pin(NodeEndpoint::bind(
                 card_key,
                 gate_key,
-                Vec::new(),
+                crate::net::way_to_relays::WayOut::default(),
                 |nonce: &mut [u8; KEY_BYTES]| *nonce = [GATE_NONCE_BYTE; KEY_BYTES],
                 |_closing| {},
                 crate::net::direct::HeldConnections::new(
@@ -1452,7 +1452,7 @@ mod tests {
                 let endpoint = NodeEndpoint::bind(
                     card_key,
                     gate_key,
-                    Vec::new(),
+                    crate::net::way_to_relays::WayOut::default(),
                     |nonce: &mut [u8; KEY_BYTES]| *nonce = [GATE_NONCE_BYTE; KEY_BYTES],
                     |_closing| {},
                     crate::net::direct::HeldConnections::new(
@@ -2893,7 +2893,10 @@ mod tests {
                 let endpoint = NodeEndpoint::bind(
                     card_key,
                     gate_key,
-                    relays.clone(),
+                    crate::net::way_to_relays::WayOut {
+                        relays: relays.clone(),
+                        way_to_relays: Arc::default(),
+                    },
                     |nonce: &mut [u8; KEY_BYTES]| *nonce = [GATE_NONCE_BYTE; KEY_BYTES],
                     |_closing| {},
                     crate::net::direct::HeldConnections::new(

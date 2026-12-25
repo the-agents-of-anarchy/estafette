@@ -1,26 +1,23 @@
-//! Where a node's endpoint is bound, what it announces and how it goes out: the UDP port and the addresses its user chose for it, if any, its way to its relays, and why an endpoint was not bound there.
+//! Where a node's endpoint is bound and what it announces: the UDP port and the addresses its user chose for it, if any, and why an endpoint was not bound there.
 
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU16;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use iroh::endpoint::{BindError, Builder, InvalidSocketAddr};
 
-use super::way_to_relays::WayToRelays;
 use crate::wire::{MAX_DIRECT_ADDRS_PER_ADDR, is_link_local_v6};
 
 /// The number of the operating system's error for an address family it does not have, `EAFNOSUPPORT`.
 const ADDRESS_FAMILY_NOT_SUPPORTED: i32 = if cfg!(target_os = "linux") { 97 } else { 47 };
 
-/// Where a node's endpoint is bound, what it announces and how it goes out to its relays, as its user chose it; the default leaves every port to the operating system, announces what the endpoint finds by itself and goes past every web proxy.
+/// Where a node's endpoint is bound and what it announces, as its user chose it; the default leaves every port to the operating system and announces what the endpoint finds by itself.
 #[derive(Debug, Clone, Default)]
 pub struct EndpointPlacement {
     pub udp_port: Option<NonZeroU16>,
     pub announced: AnnouncedAddresses,
-    pub way_to_relays: Arc<WayToRelays>,
 }
 
 /// An address a node announces as given: an IP address and a port a peer can dial, whether or not anything answers there.
