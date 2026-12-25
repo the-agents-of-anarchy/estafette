@@ -1224,7 +1224,7 @@ fn observer_effects(
             let directories = Arc::clone(&directories);
             Arc::new(move |network| mcp::registry_keys(&directories, network, &filesystem))
         },
-        report: record,
+        report: observer::telling_an_unreadable_registry_once(record),
         interrupted,
     };
     let operator_effects = OperatorEffects {

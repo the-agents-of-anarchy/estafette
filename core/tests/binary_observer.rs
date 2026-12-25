@@ -65,6 +65,10 @@ const PS_THAT_ENDS_BADLY: &str = "#!/bin/sh\nexit 2\n";
 const EXECUTABLE_MODE: u32 = 0o755;
 const NOT_EXECUTABLE_MODE: u32 = 0o644;
 const UNSEARCHABLE_MODE: u32 = 0o000;
+/// A directory whose files can be opened by name and not listed.
+const UNLISTABLE_DIRECTORY_MODE: u32 = 0o300;
+/// The number the operating system gives for a refused permission, `EACCES` of errno(2).
+const PERMISSION_DENIED: i32 = 13;
 /// A shell that waits for one line of its input, then becomes the program its arguments name, under the same process id.
 const RUN_AFTER_ONE_LINE: &str = "read -r go; exec \"$0\" \"$@\"";
 const FAILURE_CODE: i32 = 1;
@@ -362,6 +366,42 @@ fn binary_test_send_names_the_listing_command_with_its_own_cards_directory_of_sp
             root.display()
         )
     );
+    remove_scratch::remove_scratch(&root).unwrap();
+}
+
+#[test]
+fn binary_every_command_that_looks_for_sessions_says_once_that_the_cards_could_not_be_read() {
+    let root = short_scratch_root("unlistable").unwrap();
+    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    run_binary(&root, &["test-send", NETWORK, HANDLE, BODY]).unwrap();
+    let cards = root.join(DATA_HOME).join("estafette/cards").join(NETWORK);
+    std::fs::set_permissions(&cards, Permissions::from_mode(UNLISTABLE_DIRECTORY_MODE)).unwrap();
+
+    let said: Vec<String> = [
+        &["show-peers", NETWORK, NO_DEBUG][..],
+        &["doctor", NETWORK, NO_DEBUG],
+        &["test-send", NETWORK, HANDLE, BODY, NO_DEBUG],
+    ]
+    .iter()
+    .map(|command| String::from_utf8(run_binary(&root, command).unwrap().stderr).unwrap())
+    .collect();
+
+    let unread = format!(
+        "the cards kept here could not be read, so their sessions are not looked for now: the card registry at {} could not be read: {}\n",
+        cards.display(),
+        io::Error::from_raw_os_error(PERMISSION_DENIED)
+    );
+    assert_eq!(
+        said,
+        [
+            unread.clone(),
+            unread.clone(),
+            format!(
+                "{unread}the message was not delivered: No present member has that handle, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n"
+            )
+        ]
+    );
+    std::fs::set_permissions(&cards, Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE)).unwrap();
     remove_scratch::remove_scratch(&root).unwrap();
 }
 
