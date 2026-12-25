@@ -537,17 +537,7 @@ fn session_from_what_it_is_handed_decision_8_a_member_behind_a_proxy_rebinds_on_
         shares_a_port(&ports_before, &ports_after),
         "{ports_before:?} before the rebind, {ports_after:?} after"
     );
-    amy.wait_until(
-        "home relay connected after the rebind",
-        HOME_RELAY_CONNECTED_WITHIN,
-        |lines| {
-            lines
-                .iter()
-                .skip_while(|line| !is_counters_snapshot_of_moment(line, REBOUND_MOMENT))
-                .any(is_home_relay_connected)
-                .then_some(())
-        },
-    );
+    assert_finds_its_home_relay_again_once_rebound(&amy);
 }
 
 /// Whether the line says that a home relay is connected.
@@ -561,6 +551,22 @@ fn assert_finds_its_home_relay(member: &Member) {
     member.wait_until("a home relay", HOME_RELAY_CONNECTED_WITHIN, |lines| {
         lines.iter().any(is_home_relay_connected).then_some(())
     });
+}
+
+/// Requires the member, once it has rebound, to find its home relay and to connect to it.
+#[track_caller]
+fn assert_finds_its_home_relay_again_once_rebound(member: &Member) {
+    member.wait_until(
+        "home relay connected after the rebind",
+        HOME_RELAY_CONNECTED_WITHIN,
+        |lines| {
+            lines
+                .iter()
+                .skip_while(|line| !is_counters_snapshot_of_moment(line, REBOUND_MOMENT))
+                .any(is_home_relay_connected)
+                .then_some(())
+        },
+    );
 }
 
 /// A member on a network whose relay it reaches with no proxy, in an environment that holds the variables, once it found its home relay and told the others that it is reached there.
@@ -775,6 +781,23 @@ fn session_from_what_it_is_handed_decision_8_the_endpoint_of_a_rebind_reaches_th
         HOME_RELAY_CONNECTED_WITHIN,
         |_lines| (held.relay.times_taken(held.amy_id) > taken_before_the_rebind).then_some(()),
     );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_deaf_member_beside_a_socks_proxy_looks_at_its_relay_and_rebinds_to_it_with_no_proxy_between()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp26");
+    network
+        .network
+        .set_variable(HTTPS_PROXY, socks_proxy_address());
+    let (amy, _bob) = network.amy_and_bob_met();
+
+    assert_rebinds_at_its_first_look(&amy);
+
+    let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
+    assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
+    amy.counters_snapshot_of_moment(REBOUND_MOMENT, PROBED_WITHIN);
+    assert_finds_its_home_relay_again_once_rebound(&amy);
 }
 
 /// Three looks at a rebind held back, 5000 ms apart, and longer than the 20 s between two rebinds (decision 2 of spec/members-without-a-host.md, spec 3.14).
