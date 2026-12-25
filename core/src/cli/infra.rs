@@ -29,8 +29,8 @@ use crate::crypto::{
     GateKey, HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, parse_host_certificate, verify_host_certificate,
 };
 use crate::dirs::{
-    Directories, NETWORK_CONFIG_EXTENSION, OWNER_KEY_EXTENSION, OperatingSystemFilesystem,
-    shell_word,
+    Directories, KEY_EXTENSION, NETWORK_CONFIG_EXTENSION, OWNER_KEY_EXTENSION,
+    OperatingSystemFilesystem, shell_word,
 };
 use crate::event::{RunRecord, TransportEvent};
 use crate::handle::Handle;
@@ -69,15 +69,15 @@ const LINE_END: char = '\n';
 const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
-const NETWORK_PLACEHOLDER: &str = "<network>";
-const CERTIFYING_PLACE: &str = "where the network's owner key is kept";
+pub(super) const NETWORK_PLACEHOLDER: &str = "<network>";
+pub(super) const CERTIFYING_PLACE: &str = "where the network's owner key is kept";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
 /// The long help of `--behind-proxy`: what the host then does, and what the proxy must do.
 pub(super) fn behind_proxy_long_help() -> String {
     format!(
-        "{BEHIND_PROXY_SUMMARY}.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nSuch a host cannot tell members their public addresses, so two members that both sit behind routers talk through it for good, where a host without a proxy could have let them meet directly; that costs time, not messages.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay."
+        "{BEHIND_PROXY_SUMMARY}.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nSuch a host cannot tell members their public addresses, so two members behind different routers mostly talk through it for good, where a host without a proxy could have let them meet directly. That costs time, not messages. Two members in one home network still reach each other directly.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay."
     )
 }
 
@@ -360,6 +360,8 @@ impl fmt::Display for Failure {
                 fault,
                 certify_command,
             } => {
+                let key_file = path.with_extension(KEY_EXTENSION);
+                let key_name = key_file.file_name().unwrap_or_default().display();
                 let path = path.display();
                 let remedy = format!(
                     "run {certify_command} {CERTIFYING_PLACE} and write its output to that file"
@@ -374,7 +376,7 @@ impl fmt::Display for Failure {
                     ),
                     CertificateFault::NotForThisHost => write!(
                         formatter,
-                        "{path}: the certificate is not the network owner's signature of this host's node id: {remedy}"
+                        "{path}: the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put {key_name} back beside this file from your backup. Else, or without a backup, {remedy}"
                     ),
                 }
             }
@@ -1722,11 +1724,11 @@ mod tests {
             ),
             (
                 Some(certificate_line(IMPOSTOR_OWNER_SEED, HOST_SEED)),
-                "not the network owner's signature",
+                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup. Else, or without a backup, run `",
             ),
             (
                 Some(certificate_line(OWNER_SEED, OTHER_HOST_SEED)),
-                "not the network owner's signature",
+                "the certificate is not the network owner's signature of this host's node id. If the host ran with another key before, put lab.key back beside this file from your backup. Else, or without a backup, run `",
             ),
         ];
 

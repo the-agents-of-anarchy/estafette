@@ -60,8 +60,10 @@ const HOST_SETUP_VARIABLE: &str = "ESTAFETTE_HOST_SETUP";
 const ROUNDS_OF_TWO_STARTS_AT_ONCE: usize = 30;
 /// How the system words a write that finds a file in its place.
 const FILE_EXISTS: &str = "File exists";
+/// What a refusal of a setup line that is not whole here says to do.
+const PUT_THE_WHOLE_LINE_IN: &str = ". Put the whole setup line in it, from where you keep it";
 /// What every refusal of a setup line ends with.
-const HOW_TO_MAKE_A_LINE: &str = ". Put the whole setup line in it, from where you keep it. If you have none, or lost it, make one for a domain that has had no host, with `estafette network prepare-host <network> <domain>` where the network's owner key is kept\n";
+const WHAT_A_LOST_LINE_LEAVES: &str = ". If it is lost, a host that has run starts from its own files, where it ran: `estafette run-infrastructure <network> <bind IP> <domain>`, with `--behind-proxy <port>` if it had that. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host <network> <domain>`, where the network's owner key is kept\n";
 
 /// A network on its owner's machine with one host prepared for it, and the fresh machine that host is to run on.
 struct PreparedHost {
@@ -494,20 +496,52 @@ fn host_from_one_line_decision_6_a_start_again_with_the_same_line_serves_and_kee
 /// How the refusal names the network that stands where the line's network would.
 fn another_network_stands_in(config_file: &Path) -> String {
     format!(
-        "network {NETWORK} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Run this host with a data and a configuration directory of its own, or hand it a line that was made for the network that stands",
-        config_file.display()
+        "network {NETWORK} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Start this line on another server or with an empty volume. Or, to give that network up here, end its sessions, and its host if one runs here, and move {NETWORK}.toml, and {NETWORK}.owner.key if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+        config_file.display(),
+        config_file.parent().unwrap().display()
     )
 }
 
 /// How the refusal names the host that stands where the line's host would, by the file that differs.
 fn another_host_stands_by_its(differing: &str, path: &Path) -> String {
     format!(
-        "a host of network {NETWORK} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or run this one with a data and a configuration directory of its own",
-        path.display()
+        "a host of network {NETWORK} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or this line on another server or with an empty volume. Or, to give that host up, end it and move {NETWORK}.key and {NETWORK}.cert out of `{}`. Keep the key: without it that host never comes back",
+        path.display(),
+        path.parent().unwrap().display()
     )
 }
 
-/// Runs the machine's host from the line to its refusal and requires that it ends with status 1 and the words expected.
+/// Proves what the program says of a lost line: a host that has served starts from its own files, under the id it had.
+#[test]
+fn host_from_one_line_decision_5_a_host_that_has_served_starts_again_from_its_own_files_without_its_line()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("oe");
+    let first = prepared.started(free_tcp_port());
+    let address_line = first.printed.recv().unwrap().1;
+    require_clean_end_on_sigterm(first);
+    let port = free_tcp_port();
+    let mut without_the_line = prepared.machine.command();
+    without_the_line
+        .args(["run-infrastructure", NETWORK, &LOOPBACK.to_string()])
+        .args([
+            DOMAIN_LEADING_NOWHERE,
+            BEHIND_PROXY_OPTION,
+            &port.to_string(),
+        ])
+        .env_remove(HOST_SETUP_VARIABLE);
+
+    let (process, printed) = prepared.machine.start_printing_lines(
+        &mut without_the_line,
+        HOST_LABEL,
+        ADDRESS_LINE_WITHIN,
+    );
+
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    assert_eq!(printed.recv().unwrap().1, address_line);
+    require_clean_end_on_sigterm(RunningHost { process, printed });
+}
+
+/// Runs the machine's host from the line to its refusal and requires that it ends with status 1 and this last line.
 #[track_caller]
 fn require_refused_saying(mut command: Command, expected: &str) {
     let refused = command.output_within(COMMAND_ENDS_WITHIN).unwrap();
@@ -633,23 +667,35 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
     let prepared = PreparedHost::of_a_fresh_network("o7");
     let line = &prepared.setup_line;
     let cases = [
-        (None, "ESTAFETTE_HOST_SETUP is not set"),
-        (Some(" \r\n".to_owned()), "ESTAFETTE_HOST_SETUP is not set"),
+        (
+            None,
+            "ESTAFETTE_HOST_SETUP is not set",
+            PUT_THE_WHOLE_LINE_IN,
+        ),
+        (
+            Some(" \r\n".to_owned()),
+            "ESTAFETTE_HOST_SETUP is not set",
+            PUT_THE_WHOLE_LINE_IN,
+        ),
         (
             Some("not a setup line".to_owned()),
             "ESTAFETTE_HOST_SETUP holds no setup line: the text must start with `estafette-host-setup-1:`",
+            PUT_THE_WHOLE_LINE_IN,
         ),
         (
             Some(format!("{line}0")),
             "ESTAFETTE_HOST_SETUP holds no setup line: the text is cut short or damaged: copy the whole line again",
+            "",
         ),
         (
             Some(of_another_version(line)),
-            "ESTAFETTE_HOST_SETUP holds no setup line: ",
+            "ESTAFETTE_HOST_SETUP holds no setup line: wire version 2 is not the supported version 1",
+            ". Run the version of estafette that made it",
         ),
         (
             Some(with_text_replaced(line, NETWORK, "9cme")),
             "ESTAFETTE_HOST_SETUP holds a setup line whose network name is not usable",
+            PUT_THE_WHOLE_LINE_IN,
         ),
         (
             Some(with_text_replaced(
@@ -658,14 +704,16 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
                 "relay/estafette.invalid",
             )),
             "ESTAFETTE_HOST_SETUP holds a setup line whose domain is not usable",
+            PUT_THE_WHOLE_LINE_IN,
         ),
         (
             Some(with_another_certificate(line)),
             "ESTAFETTE_HOST_SETUP holds a setup line whose certificate does not verify",
+            PUT_THE_WHOLE_LINE_IN,
         ),
     ];
 
-    for (value, reason) in cases {
+    for (value, reason, act) in cases {
         let mut command = prepared.command(free_tcp_port());
         match &value {
             Some(value) => command.env(HOST_SETUP_VARIABLE, value),
@@ -681,15 +729,10 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
         );
         assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
         let standard_error = String::from_utf8(refused.stderr).unwrap();
-        assert!(
-            standard_error.starts_with(reason),
-            "{reason}: {standard_error}"
+        assert_eq!(
+            standard_error,
+            format!("{reason}{act}{WHAT_A_LOST_LINE_LEAVES}")
         );
-        assert!(
-            standard_error.ends_with(HOW_TO_MAKE_A_LINE),
-            "{reason}: {standard_error}"
-        );
-        assert_eq!(standard_error.lines().count(), 1, "{reason}");
         let past_the_prefix = line.strip_prefix(SETUP_LINE_PREFIX).unwrap().as_bytes();
         assert!(
             past_the_prefix
@@ -840,8 +883,8 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
     for statement in [
         "Whoever reads the line is the host and holds the network's secret",
         "It was shown once",
-        "keep a copy where you keep passwords. Where the network's file names the host, a lost line cannot be made again, and the host then needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
-        "Such a host cannot tell members their public addresses, so two members that both sit behind routers talk through it for good, where a host without a proxy could have let them meet directly; that costs time, not messages.",
+        "keep a copy where you keep passwords. Once the host has run, it also starts from its own files, with run-infrastructure. Where the network's file names the host, a lost line cannot be made again, and without those files the host needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
+        "Such a host cannot tell members their public addresses, so two members behind different routers mostly talk through it for good, where a host without a proxy could have let them meet directly. That costs time, not messages. Two members in one home network still reach each other directly.",
         HOST_SETUP_VARIABLE,
         BEHIND_PROXY_OPTION,
         "a standing network configuration file names this host at the line's domain from then on",

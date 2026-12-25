@@ -27,7 +27,7 @@ use crate::dirs::{
     Directories, DirectoryFilesystem, FileTextReader, NETWORK_CONFIG_EXTENSION,
     OWNER_KEY_EXTENSION, OperatingSystemFilesystem,
 };
-use crate::event::{Event, ExitStatus, ProcessEvent, write_run_record};
+use crate::event::{Event, ExitStatus, ProcessEvent, start_from_the_hosts_files, write_run_record};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
@@ -82,7 +82,7 @@ pub fn network_to_serve_help(command: ServingCommand) -> String {
 /// The long help of the create command.
 fn create_long_about() -> String {
     format!(
-        "Create a network on this machine.\n\nReads: whether a configuration file of that name exists.\nProduces: the network configuration file and the owner key file, both readable by you alone; the run record on stderr. The configuration names no host yet, so no invitation exists until a host is added with add-host.\nRefuses: a network name that breaks this rule: {}; a network that already has a configuration file or an owner key file here.",
+        "Create a network on this machine.\n\nReads: whether a configuration file of that name exists.\nProduces: the network configuration file and the owner key file, both readable by you alone; the run record on stderr. The configuration names no host yet, so there is no invitation until it has a host.\nRefuses: a network name that breaks this rule: {}; a network that already has a configuration file or an owner key file here.",
         HandleError::NotAHandle
     )
 }
@@ -298,6 +298,14 @@ pub(super) enum Failure {
     },
 }
 
+/// How the files of a network in the directory are moved away, which ends the network there.
+pub(super) fn giving_a_network_up(network: &str, directory: &Path) -> String {
+    format!(
+        "end its sessions, and its host if one runs here, and move {network}.{NETWORK_CONFIG_EXTENSION}, and {network}.{OWNER_KEY_EXTENSION} if it is there, out of `{}`. Keep the owner key: without it that network never gets another host",
+        directory.display()
+    )
+}
+
 /// Writes which file of the network stands in the way, the network's own or its owner key alone, and what to do with it.
 fn write_what_stands_here(
     formatter: &mut fmt::Formatter<'_>,
@@ -306,16 +314,18 @@ fn write_what_stands_here(
 ) -> fmt::Result {
     let config_name = format!("{network}.{NETWORK_CONFIG_EXTENSION}");
     let owner_key_name = format!("{network}.{OWNER_KEY_EXTENSION}");
-    let directory = existing_file.parent().unwrap_or(existing_file).display();
+    let directory = existing_file.parent().unwrap_or(existing_file);
     if existing_file.ends_with(&owner_key_name) {
         write!(
             formatter,
-            "network {network} has no file here, only its owner key, which was left unchanged. Put {config_name} back beside it in `{directory}`, or move {owner_key_name} out of there and run this again. Keep the key: without it that network never gets another host"
+            "network {network} has no file here, only its owner key, which was left unchanged. Put {config_name} back beside it in `{}`, or move {owner_key_name} out of there and run this again. Keep the key: without it that network never gets another host",
+            directory.display()
         )
     } else {
         write!(
             formatter,
-            "network {network} is here already and was left unchanged. Use it, or end its sessions and move {config_name}, and {owner_key_name} if it is there, out of `{directory}`. Keep the owner key: without it that network never gets another host"
+            "network {network} is here already and was left unchanged. Use it, or {}",
+            giving_a_network_up(network, directory)
         )
     }
 }
@@ -348,13 +358,14 @@ impl fmt::Display for Failure {
             ),
             Self::NetworkHasNoHost { network } => write!(
                 formatter,
-                "network {network} names no host yet, so it has no invitation: set up a host first. It begins with `estafette network prepare-host {network} '<domain>'`, as {GUIDE_ADDRESS}#set-up-a-host shows",
+                "network {network} names no host here, so it has no invitation. If its host runs already, add it with `estafette network add-host {network} '{HOST_LINE_PREFIX}...'`, the line that host printed at its start. Else set one up: it begins with `estafette network prepare-host {network} '<domain>'`, as {GUIDE_ADDRESS}#set-up-a-host shows",
                 network = network.as_str()
             ),
             Self::RelayAlreadyNamed { network, relay } => write!(
                 formatter,
-                "network {} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. If that host was made with a setup line, the line still starts it; if the line is lost, prepare a host of another domain",
-                network.as_str()
+                "network {network} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. That host starts from its setup line or, where it has run, from its own files: {}. With neither line nor files, prepare a host of another domain",
+                start_from_the_hosts_files(network.as_str()),
+                network = network.as_str()
             ),
             Self::StandingNetworkFileUnreadable(source) => write!(
                 formatter,
@@ -1230,7 +1241,7 @@ fn write_relay_replaced_line(
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "network {}: the host now has relay {}. End the network's running sessions, run this again until it prints nothing, then start them: a running session can write the old relay back",
+        "network {}: the host now has relay {}. End the network's running sessions, and any other host of it that runs here, run this again until it prints nothing, then start them: one that runs can write the old relay back",
         network.as_str(),
         host_line.relay.as_str()
     )
