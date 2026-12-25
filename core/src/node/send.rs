@@ -224,10 +224,10 @@ mod tests {
         DUPLICATE_KEY_PUBLIC, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, INTEGER_PAST_64_BITS_PUBLIC,
         INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, Member, MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER,
         SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
-        THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, direct_answer_after,
-        inbox_frames, keys, listed_within, lookup_entry, message_to, settled_direct_answers,
-        short_peer_id, start_members, start_members_reaching, start_pair,
-        start_third_through_second, status_within,
+        THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, attached_client, bind, card,
+        client_asking_for_every_frame, direct_answer_after, inbox_frames, keys, listed_within,
+        lookup_entry, message_to, settled_direct_answers, short_peer_id, start_members,
+        start_members_reaching, start_pair, start_third_through_second, status_within,
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
@@ -557,9 +557,7 @@ mod tests {
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
             .or_fail_the_test();
-        let inbox_client = tokio::net::UnixStream::connect(&second.inbox_path)
-            .await
-            .unwrap();
+        let inbox_client = attached_client(&second).await;
 
         let delivery = first.node.send(SECOND_HANDLE, BODY).await.unwrap();
 
@@ -647,11 +645,8 @@ mod tests {
             .await
             .or_fail_the_test();
         let mut connected = detaching.connected.subscribe();
-        *detaching.client.lock().unwrap() = Some(
-            tokio::net::UnixStream::connect(&second.inbox_path)
-                .await
-                .unwrap(),
-        );
+        let client = client_asking_for_every_frame(&second.inbox_path).await;
+        *detaching.client.lock().unwrap() = Some(client);
         tokio::time::timeout(
             CLIENT_GONE_WITHIN,
             connected.wait_for(|connected| *connected),

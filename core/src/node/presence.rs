@@ -1140,7 +1140,7 @@ pub(super) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsString;
     use std::num::NonZeroU64;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -1800,16 +1800,34 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// A client of the inbox socket that has sent its `since` line, as a bridge does.
+    pub(in crate::node) async fn client_asking_for_every_frame(
+        inbox_path: &Path,
+    ) -> tokio::net::UnixStream {
+        let mut client = tokio::net::UnixStream::connect(inbox_path).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut client, b"{\"since\": 0}\n")
+            .await
+            .unwrap();
+        client
+    }
+
+    /// A client of the member's inbox socket that the member counts as attached.
+    pub(in crate::node) async fn attached_client(member: &Member) -> tokio::net::UnixStream {
+        let client = client_asking_for_every_frame(&member.inbox_path).await;
+        found_within(INBOX_FRAME_WAIT, "the attached inbox client", async || {
+            member.node.state.is_attached().then_some(())
+        })
+        .await
+        .or_fail_the_test();
+        client
+    }
+
     pub(in crate::node) async fn inbox_frames(
         member: &Member,
         count: usize,
     ) -> Vec<serde_json::Value> {
-        let socket_path = &member.inbox_path;
-        let mut stream = tokio::net::UnixStream::connect(socket_path).await.unwrap();
-        tokio::io::AsyncWriteExt::write_all(&mut stream, b"{\"since\": 0}\n")
-            .await
-            .unwrap();
-        let mut reader = tokio::io::BufReader::new(stream);
+        let client = client_asking_for_every_frame(&member.inbox_path).await;
+        let mut reader = tokio::io::BufReader::new(client);
         let mut frames = Vec::new();
         for _ in 0..count {
             let mut line = String::new();
@@ -3294,9 +3312,39 @@ pub(super) mod tests {
             .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
             .await;
 
-        let client = tokio::net::UnixStream::connect(&member.inbox_path)
+        let client = client_asking_for_every_frame(&member.inbox_path).await;
+        let on_attach = witness
+            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .await;
+        drop(client);
+        let on_detach = witness
+            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .await;
+
+        assert_eq!(presence_fields(first), (FROZEN_CLOCK_MS, false));
+        assert_eq!(presence_fields(on_attach), (FROZEN_CLOCK_MS + 1, true));
+        assert_eq!(presence_fields(on_detach), (FROZEN_CLOCK_MS + 2, false));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn session_handed_decision_18_a_look_at_the_inbox_socket_tells_the_network_nothing() {
+        let scratch = Scratch::new("look").await;
+        let (member, mut witness) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_clock(frozen_clock(FROZEN_CLOCK_MS)),
+            None,
+        )
+        .await;
+        let first = witness
+            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .await;
+
+        let _look_held_open = tokio::net::UnixStream::connect(&member.inbox_path)
             .await
             .unwrap();
+        let client = client_asking_for_every_frame(&member.inbox_path).await;
         let on_attach = witness
             .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
             .await;
@@ -5255,9 +5303,7 @@ pub(super) mod tests {
                 .or_fail_the_test();
             }
         );
-        let client = tokio::net::UnixStream::connect(&member.inbox_path)
-            .await
-            .unwrap();
+        let client = client_asking_for_every_frame(&member.inbox_path).await;
         next_recorded_meeting(
             &mut events,
             PAYLOAD_BROADCAST,
