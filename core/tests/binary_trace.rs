@@ -532,7 +532,10 @@ mod observability {
         fs::write(&traces, "a file where the trace directory belongs").unwrap();
         fs::remove_dir_all(root.join(RUNTIME_DIRECTORY)).unwrap();
 
-        let output = run_with_input(&root, &["mcp", NETWORK], NOT_JSON);
+        let output = binary(&root)
+            .args(["show-peers", NETWORK])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
 
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, Vec::<u8>::new());
@@ -540,7 +543,6 @@ mod observability {
         assert_eq!(message.lines().count(), 1, "{message}");
         assert!(message.contains(traces.to_str().unwrap()), "{message}");
         assert!(message.contains(NO_DEBUG), "{message}");
-        assert!(!message.contains("handshake"), "{message}");
         assert!(
             !root.join(RUNTIME_DIRECTORY).exists(),
             "the runtime base directory exists after the refusal"
@@ -565,7 +567,10 @@ mod observability {
         .unwrap();
         fs::write(&traces, "a file where the trace directory belongs").unwrap();
 
-        let output = run_with_input(&root, &["mcp", NETWORK], NOT_JSON);
+        let output = binary(&root)
+            .args(["show-peers", NETWORK])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
 
         assert_eq!(output.status.code(), Some(1));
         let message = String::from_utf8(output.stderr).unwrap();

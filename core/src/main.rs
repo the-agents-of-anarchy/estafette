@@ -531,6 +531,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
         setup.filesystem,
         setup.effects,
         setup.bounds,
+        unwritable_data_of(command_name),
         &stderr,
     ) {
         Ok(trace) => trace,
@@ -565,17 +566,44 @@ fn run_traced<StandardError: Write + Send + 'static>(
     status
 }
 
-/// Starts the trace the tracing choice calls for, or, when it cannot start, records the refusal on standard error and gives the status the process ends with.
+/// What a data directory that cannot be written does to a command.
+#[derive(Clone, Copy)]
+enum UnwritableData {
+    EndsTheCommand,
+    IsDoneWithout,
+}
+
+/// What a data directory that cannot be written does to the command of that name: a session, which its harness starts and nobody types, does without it.
+fn unwritable_data_of(command_name: &str) -> UnwritableData {
+    if command_name == MCP_COMMAND {
+        UnwritableData::IsDoneWithout
+    } else {
+        UnwritableData::EndsTheCommand
+    }
+}
+
+/// Starts the trace the tracing choice calls for, or, when it cannot start, says so on standard error and gives no trace to a command that does without it and to any other the status the process ends with.
 fn started_trace<StandardError: Write + Send + 'static>(
     tracing: Tracing,
     environment: &impl Fn(&str) -> Option<OsString>,
     filesystem: OperatingSystemFilesystem,
     effects: &TraceEffects,
     bounds: TraceBounds,
+    unwritable_data: UnwritableData,
     stderr: &Arc<Mutex<StandardError>>,
 ) -> Result<Option<Arc<Trace>>, ExitStatus> {
-    start_trace(tracing, environment, filesystem, effects, bounds)
-        .map_err(|failure| exit_status_after(Err(failure), run_record_on(stderr, None).as_ref()))
+    let standard_error = run_record_on(stderr, None);
+    start_trace(tracing, environment, filesystem, effects, bounds).or_else(|failure| {
+        match (unwritable_data, failure) {
+            (UnwritableData::IsDoneWithout, CommandLineFailure::Trace(refused)) => {
+                standard_error(ProcessEvent::TraceNotStarted(refused).into());
+                Ok(None)
+            }
+            (UnwritableData::IsDoneWithout | UnwritableData::EndsTheCommand, failure) => {
+                Err(exit_status_after(Err(failure), standard_error.as_ref()))
+            }
+        }
+    })
 }
 
 /// The run record of a process writing to the standard error and the trace, with a salt drawn now, going that way out to its relays.

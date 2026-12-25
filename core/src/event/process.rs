@@ -4,7 +4,7 @@ use std::panic::Location;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use estafette_trace::VERSION_FIELD;
+use estafette_trace::{TraceRefused, VERSION_FIELD};
 use iroh::RelayUrl;
 use serde_json::Value;
 use tokio::task::JoinError;
@@ -68,6 +68,7 @@ super::event_names! {
         ClaimNetworkRefused => "process.claim_network_refused",
         ClaimEndpointUnbound => "process.claim_endpoint_unbound",
         ClaimNodeNotStarted => "process.claim_node_not_started",
+        TraceNotStarted => "process.trace_not_started",
         TraceNotDrained => "process.trace_not_drained",
         TraceNotCut => "process.trace_not_cut",
         TraceLossUnreported => "process.trace_loss_unreported",
@@ -111,6 +112,8 @@ pub enum ProcessEvent {
     ClockBeforeUnixEpoch,
     /// Init answered with the failure's own code.
     ClaimFailed(ClaimFailure),
+    /// The debug trace could not start, and the session goes on without it.
+    TraceNotStarted(TraceRefused),
     /// The writer of the debug trace's file named did not report within the drain bound at the stop that it took every queued line.
     TraceNotDrained {
         file: TraceFileKind,
@@ -274,6 +277,7 @@ impl AreaEvent for ProcessEvent {
             Self::ClaimFailed(ClaimFailure::NodeNotStarted(..)) => {
                 ProcessEventName::ClaimNodeNotStarted
             }
+            Self::TraceNotStarted(_) => ProcessEventName::TraceNotStarted,
             Self::TraceNotDrained { .. } => ProcessEventName::TraceNotDrained,
             Self::TraceNotCut { .. } => ProcessEventName::TraceNotCut,
             Self::TraceLossUnreported { .. } => ProcessEventName::TraceLossUnreported,
@@ -357,6 +361,10 @@ impl AreaEvent for ProcessEvent {
                     ),
                 })
             }
+            Self::TraceNotStarted(refused) => Some(format!(
+                "this session writes no debug trace: {}; once that is put right, the next session writes one",
+                refused.cause()
+            )),
             Self::TraceNotDrained { file, drain } => Some(format!(
                 "the debug trace did not finish writing its {} file within {} ms of the stop: the file's last lines may be missing",
                 trace_file_word(*file),
@@ -380,6 +388,7 @@ impl AreaEvent for ProcessEvent {
             | Self::HostPrepared { .. }
             | Self::NetworkServedFromMemory { .. }
             | Self::ClockBeforeUnixEpoch
+            | Self::TraceNotStarted(_)
             | Self::TraceNotDrained { .. }
             | Self::TraceNotCut { .. }
             | Self::TraceLossUnreported { .. }
