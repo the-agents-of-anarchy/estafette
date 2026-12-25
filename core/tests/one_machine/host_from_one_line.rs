@@ -588,6 +588,38 @@ fn require_a_changed_configuration_refused(
 }
 
 #[test]
+fn host_from_one_line_decision_6_a_standing_network_file_that_cannot_be_read_is_its_own_failure() {
+    let prepared = PreparedHost::of_a_fresh_network("of");
+    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
+    let network = NETWORK.parse().unwrap();
+    let config_file = prepared.machine.directories().network_config_file(&network);
+    let with_an_unknown_key = format!("extra = 1\n{}", fs::read_to_string(&config_file).unwrap());
+    fs::write(&config_file, &with_an_unknown_key).unwrap();
+
+    let refused = prepared
+        .command(free_tcp_port())
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(
+        refused.status.code(),
+        Some(FAILURE_EXIT_CODE),
+        "{refused:?}"
+    );
+    assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+    let standard_error = String::from_utf8(refused.stderr).unwrap();
+    let expected = format!(
+        "the network's file cannot be read, so nothing was written: {}: not a valid network configuration at line 1, column 1: a key it does not know; it accepts one of `secret`, `owner`, `hosts`",
+        config_file.display()
+    );
+    assert_eq!(standard_error.lines().last(), Some(expected.as_str()));
+    assert_eq!(
+        fs::read_to_string(&config_file).unwrap(),
+        with_an_unknown_key
+    );
+}
+
+#[test]
 fn host_from_one_line_decision_6_a_start_that_finds_another_secret_alone_is_refused() {
     require_a_changed_configuration_refused("od", |config| {
         ANOTHER_SECRET.clone_into(&mut config.secret);
