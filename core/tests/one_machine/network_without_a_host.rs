@@ -1,5 +1,7 @@
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
+use std::process::Command;
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,8 +13,9 @@ use crate::local_network::{
 use crate::mcp_server::{
     INIT_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, init_arguments, online,
 };
-use crate::member::Member;
+use crate::member::{Member, internet_sockets_of};
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scratch_machine::{Card, KeptFilesPolicy};
 
 /// The exit code of a usage error.
@@ -349,4 +352,165 @@ fn network_on_one_machine_decision_4_two_sessions_meet_though_another_estafette_
             });
         }
     });
+}
+
+/// What the operator's test message says.
+const OPERATOR_BODY: &str = "from the operator";
+
+/// Two sessions of real processes that hold a card each on a network without a host and have met.
+fn amy_and_bob_met_on(network: &LocalNetwork) -> (Member, Member) {
+    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let mut amy = started_on(network, &amy_card);
+    let bob = started_on(network, &bob_card);
+    amy.server_mut()
+        .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
+    (amy, bob)
+}
+
+/// The handle and the status each line of `show-peers` names, in handle order.
+fn members_listed(printed: &str) -> Vec<(&str, &str)> {
+    let mut members: Vec<(&str, &str)> = printed
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            (fields.next().unwrap(), fields.next().unwrap())
+        })
+        .collect();
+    members.sort_unstable();
+    members
+}
+
+#[test]
+fn network_on_one_machine_decision_12_show_peers_lists_every_session_of_a_network_without_a_host() {
+    let network = LocalNetwork::create("n12s", &KeptFilesPolicy::from_environment());
+    let (_amy, _bob) = amy_and_bob_met_on(&network);
+
+    let printed = network
+        .machine()
+        .run(&["show-peers", NETWORK, "--no-debug"]);
+
+    assert_eq!(
+        members_listed(&printed),
+        [(AMY_HANDLE, "online"), (BOB_HANDLE, "online")]
+    );
+}
+
+#[test]
+fn network_on_one_machine_decision_12_test_send_delivers_to_a_session_of_a_network_without_a_host()
+{
+    let network = LocalNetwork::create("n12t", &KeptFilesPolicy::from_environment());
+    let (_amy, mut bob) = amy_and_bob_met_on(&network);
+
+    let printed = network.machine().run(&[
+        "test-send",
+        NETWORK,
+        BOB_HANDLE,
+        OPERATOR_BODY,
+        "--no-debug",
+    ]);
+
+    assert!(printed.starts_with("delivered\t"), "{printed}");
+    bob.wait_for_inbox_body(OPERATOR_BODY, INBOX_WAIT);
+}
+
+#[test]
+fn network_on_one_machine_decision_12_show_peers_finds_sessions_whose_cards_another_directory_holds()
+ {
+    let network = LocalNetwork::create("n12c", &KeptFilesPolicy::from_environment());
+    let (_amy, _bob) = amy_and_bob_met_on(&network);
+    let cards = network
+        .machine()
+        .directories()
+        .cards_directory(&NETWORK.parse().unwrap());
+    let elsewhere = network.machine().root.join("elsewhere");
+    let show_peers = |place: &dyn Fn(&mut Command)| {
+        let mut command = network.machine().command();
+        command
+            .args(["show-peers", NETWORK, "--no-debug"])
+            .env("XDG_DATA_HOME", &elsewhere);
+        place(&mut command);
+        let shown = command.output_within(COMMAND_ENDS_WITHIN).unwrap();
+        String::from_utf8(shown.stdout).unwrap()
+    };
+
+    let by_the_variable = show_peers(&|command| {
+        command.env("ESTAFETTE_CARDS_DIR", cards.parent().unwrap());
+    });
+    let by_the_flag = show_peers(&|command| {
+        command.arg("--cards-dir").arg(cards.parent().unwrap());
+    });
+
+    let both = [(AMY_HANDLE, "online"), (BOB_HANDLE, "online")];
+    assert_eq!(
+        (
+            members_listed(&by_the_variable),
+            members_listed(&by_the_flag)
+        ),
+        (both.to_vec(), both.to_vec())
+    );
+}
+
+/// How long a running `tail` may take to print a session's presence, from the end of the only session it had met.
+const PRESENCE_PRINTED_WITHIN: Duration = Duration::from_secs(60);
+
+/// Requires the running `tail` to print a presence that announces the handle.
+#[track_caller]
+fn require_presence_printed(printed: &Receiver<(Instant, String)>, handle: &str) {
+    let asked = Instant::now();
+    let announced = std::iter::from_fn(|| {
+        printed
+            .recv_timeout(PRESENCE_PRINTED_WITHIN.saturating_sub(asked.elapsed()))
+            .ok()
+    })
+    .any(|(_at, line)| line.starts_with("presence\t") && line.contains(&format!("\t{handle}\t")));
+    assert!(
+        announced,
+        "no presence of {handle} within {PRESENCE_PRINTED_WITHIN:?}"
+    );
+}
+
+/// A running `tail` of the network that has printed the presence of amy, whose session runs, with what it prints next.
+#[track_caller]
+fn tail_that_met_amy_on(network: &LocalNetwork) -> (OwnedProcess, Receiver<(Instant, String)>) {
+    let (tail, printed) = network.machine().start_printing_lines(
+        network
+            .machine()
+            .command()
+            .args(["tail", NETWORK, "--no-debug"]),
+        "tail",
+        PRESENCE_PRINTED_WITHIN,
+    );
+    require_presence_printed(&printed, AMY_HANDLE);
+    (tail, printed)
+}
+
+#[test]
+fn network_on_one_machine_decision_12_a_command_that_looks_at_a_network_without_a_host_listens_on_127_0_0_1_alone()
+ {
+    let network = LocalNetwork::create("n12o", &KeptFilesPolicy::from_environment());
+    let _amy = started_on(&network, &network.create_card(AMY_CARD, AMY_HANDLE));
+
+    let (tail, _printed) = tail_that_met_amy_on(&network);
+
+    let sockets = internet_sockets_of(tail.child().id());
+    let [socket] = sockets.as_slice() else {
+        panic!("not one socket: {sockets:?}");
+    };
+    assert!(socket.starts_with("UDP 127.0.0.1:"), "{socket}");
+}
+
+#[test]
+fn network_on_one_machine_decision_12_tail_finds_a_session_on_a_card_made_after_the_only_one_it_had_met_was_gone()
+ {
+    let network = LocalNetwork::create("n12l", &KeptFilesPolicy::from_environment());
+    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let mut amy = started_on(&network, &amy_card);
+    let (_tail, printed) = tail_that_met_amy_on(&network);
+
+    amy.server_mut().kill();
+    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let _bob = started_on(&network, &bob_card);
+
+    require_presence_printed(&printed, BOB_HANDLE);
 }

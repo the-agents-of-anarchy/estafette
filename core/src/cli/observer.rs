@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use data_encoding::HEXLOWER;
-use iroh::SecretKey;
+use iroh::endpoint::Connection;
+use iroh::{EndpointId, SecretKey};
 use iroh_gossip::Gossip;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinError;
@@ -24,6 +25,7 @@ use crate::cli::network::{
     HandedInvitation, NetworkAsked, NetworkFilesystem, NetworkToServe, NetworkToServeError,
     ServingCommand, network_to_serve, network_to_serve_help,
 };
+use crate::cli::placement::{placement_of, registry_reader_at};
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
 use crate::config::ConfigError;
 use crate::crypto::GateKey;
@@ -32,20 +34,22 @@ use crate::errors::ErrorCode;
 use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
+use crate::mcp::RegistryFailure;
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost};
 use crate::net::endpoint::{
     BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
     StartedRouter,
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
-use crate::net::placement::EndpointNotBound;
+use crate::net::placement::{ChosenPlacement, EndpointNotBound, EndpointPlacement};
 use crate::net::relay_check::RelayCheck;
 use crate::node::{
-    Clock, DEPARTURE_WAIT, Delivery, DirectAnswer, DirectRequest, DirectRequester, Identity,
-    KnownHostAddress, Network, Node, NodeEffects, NodeError, PeerRows, ProbeNonceSource, Session,
-    broadcast_recorded, known_host_addresses, next_recorded_gossip_event, observer_wait_over_at,
-    presence_request, record_counters, replace_lookup_entry, seed_lookup_with_known_hosts,
-    send_in_background, serve, snapshot_due_after, taken_without_a_row_record,
+    Clock, DEPARTURE_WAIT, Delivery, DirectAnswer, DirectRequest, DirectRequester, GossipNeighbors,
+    Identity, KnownHostAddress, Network, Node, NodeEffects, NodeError, PeerRows, ProbeNonceSource,
+    ReadRegistryKeys, RegistryMeeting, Session, broadcast_recorded, card_answered,
+    known_host_addresses, next_recorded_gossip_event, observer_wait_over_at, presence_request,
+    record_counters, replace_lookup_entry, seed_lookup_with_known_hosts, send_in_background, serve,
+    snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer};
@@ -67,8 +71,17 @@ const INFRASTRUCTURE_KIND: &str = "infrastructure";
 const PRESENCE_REQUEST_KIND: &str = "presence-request";
 
 type BindEndpoint = Box<
-    dyn FnOnce(SecretKey, GateKey, Vec<iroh::RelayUrl>, MonotonicClock) -> EndpointBinding + Send,
+    dyn FnOnce(
+            SecretKey,
+            GateKey,
+            Vec<iroh::RelayUrl>,
+            MonotonicClock,
+            EndpointPlacement,
+        ) -> EndpointBinding
+        + Send,
 >;
+type ReadKeysOfNetwork =
+    Arc<dyn Fn(&Handle) -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
 type StartInbox = Box<dyn FnOnce() -> Result<Arc<InboxSocket>, InboxSocketError> + Send>;
 type Interrupted = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -90,6 +103,8 @@ pub enum ObserverCommand {
         #[arg(help = network_to_serve_help(ServingCommand::ShowPeers))]
         network: Option<Handle>,
         #[command(flatten)]
+        cards_directory: CardsDirectoryArg,
+        #[command(flatten)]
         debug: DebugArgs,
     },
     /// Join the network without a card and print each gossip payload as it arrives until interrupted, refusing a network without a configuration file
@@ -97,6 +112,8 @@ pub enum ObserverCommand {
     Tail {
         /// The network whose gossip to print
         network: Handle,
+        #[command(flatten)]
+        cards_directory: CardsDirectoryArg,
         #[command(flatten)]
         debug: DebugArgs,
     },
@@ -136,12 +153,17 @@ impl ObserverCommand {
         }
     }
 
-    /// The cards directory override of the command: not offered by the commands that read no card, the flag when `test-send` was given one.
+    /// The cards directory override of the command, since each reads the cards of a network without a host.
     #[must_use]
     pub fn cards_directory_override(&self) -> CardsDirectoryOverride {
         match self {
-            Self::ShowPeers { .. } | Self::Tail { .. } => CardsDirectoryOverride::NotOffered,
-            Self::TestSend {
+            Self::ShowPeers {
+                cards_directory, ..
+            }
+            | Self::Tail {
+                cards_directory, ..
+            }
+            | Self::TestSend {
                 cards_directory, ..
             } => CardsDirectoryOverride::Offered(cards_directory.cards_dir.clone()),
         }
@@ -164,6 +186,8 @@ pub struct ObserverEffects {
     pub monotonic: MonotonicClock,
     pub fill_seed: SeedSource,
     pub bind_endpoint: BindEndpoint,
+    /// Reads the keys of this machine's cards of a network, which a node of a network without a host dials.
+    pub read_registry_keys: ReadKeysOfNetwork,
     pub report: RunRecord,
     pub interrupted: Interrupted,
 }
@@ -421,6 +445,7 @@ async fn send_as_operator(
         clock,
         monotonic,
         bind_endpoint,
+        read_registry_keys,
         report,
         ..
     } = effects;
@@ -447,7 +472,10 @@ async fn send_as_operator(
             report: Arc::clone(&report),
             inbox,
             probe_relay,
-            read_registry_keys: None,
+            read_registry_keys: registry_reader_at(
+                &setup.placement,
+                registry_keys_of(setup.name, read_registry_keys),
+            ),
         },
     )
     .await
@@ -539,10 +567,12 @@ fn write_line(stdout: &mut impl Write, line: &str) -> Result<(), Failure> {
         .map_err(Failure::Output)
 }
 
-/// What a network command needs from its configuration file: the keys, the owner and the hosts.
+/// What a network command needs from its configuration file: the keys, the owner and the hosts, with the name it is configured under.
 struct NetworkSetup {
+    name: Handle,
     network: Network,
     hosts: Vec<KnownHostAddress>,
+    placement: EndpointPlacement,
 }
 
 /// Reads and validates the configuration file of the network.
@@ -568,8 +598,18 @@ fn served_network_setup(
         .configuration(directories, filesystem)
         .map_err(Failure::Config)?;
     let hosts = known_host_addresses(&config).map_err(Failure::Node)?;
-    let network = Network::new(config, served.config_file(directories)).map_err(Failure::Node)?;
-    Ok(NetworkSetup { network, hosts })
+    let placement = placement_of(&config, ChosenPlacement::default());
+    Ok(NetworkSetup {
+        name: served.network().clone(),
+        network: Network::new(config, served.config_file(directories)).map_err(Failure::Node)?,
+        hosts,
+        placement,
+    })
+}
+
+/// What reads the keys of the network's cards alone.
+fn registry_keys_of(network: Handle, read_registry_keys: ReadKeysOfNetwork) -> ReadRegistryKeys {
+    Arc::new(move || read_registry_keys(&network))
 }
 
 /// Binds an endpoint under the key for the network's gate and the relays of its hosts, then seeds its lookup with those hosts.
@@ -584,6 +624,7 @@ async fn bind_for_network(
         *setup.network.keys().gate_key(),
         setup.hosts.iter().map(|host| host.relay.clone()).collect(),
         Arc::clone(monotonic),
+        setup.placement.clone(),
     )
     .await
     .map_err(Failure::Bind)?;
@@ -630,7 +671,8 @@ async fn join_as_observer(
     .await;
     match topic {
         Ok(topic) => {
-            let snapshot_due = snapshot_due_after(effects.monotonic.now());
+            let joined_at = effects.monotonic.now();
+            let snapshot_due = snapshot_due_after(joined_at);
             record_counters(
                 SnapshotMoment::Start,
                 endpoint.endpoint(),
@@ -649,6 +691,19 @@ async fn join_as_observer(
                 router,
                 gossip,
                 topic,
+                neighbors: GossipNeighbors::default(),
+                registry_meeting: registry_reader_at(
+                    &setup.placement,
+                    registry_keys_of(setup.name.clone(), effects.read_registry_keys),
+                )
+                .map(|read_registry_keys| {
+                    Box::new(RegistryMeeting::starting_at(
+                        joined_at,
+                        read_registry_keys,
+                        keys.clone(),
+                        setup.network.owner(),
+                    ))
+                }),
                 from_loop,
                 monotonic: effects.monotonic,
                 report: effects.report,
@@ -748,6 +803,8 @@ pub(crate) struct Observation {
     topic: NetworkTopic,
     router: StartedRouter,
     gossip: Gossip,
+    neighbors: GossipNeighbors,
+    registry_meeting: Option<Box<RegistryMeeting>>,
     from_loop: mpsc::UnboundedReceiver<ObserverEvent>,
     monotonic: MonotonicClock,
     report: RunRecord,
@@ -778,6 +835,8 @@ enum Step {
     Loop(ObserverEvent),
     WaitOver,
     SnapshotDue,
+    RegistryRoundDue,
+    CardAnswered(Connection),
     Interrupted,
 }
 
@@ -805,6 +864,14 @@ impl Observation {
                 Step::Topic(Some(Ok(event))) => self.take_gossip_event(event),
                 Step::Loop(event) => self.take_loop_event(event),
                 Step::SnapshotDue => self.record_counters(),
+                Step::RegistryRoundDue => self.dial_registry_cards(),
+                Step::CardAnswered(connection) => {
+                    if let Some(meeting) = &self.registry_meeting {
+                        meeting
+                            .join_through(connection, &self.gossip, &self.monotonic, &*self.report)
+                            .await;
+                    }
+                }
             }
         }
         let now_ms = self.host.now_ms();
@@ -841,6 +908,14 @@ impl Observation {
                 }
                 Step::Loop(event) => self.take_loop_event(event),
                 Step::SnapshotDue => self.record_counters(),
+                Step::RegistryRoundDue => self.dial_registry_cards(),
+                Step::CardAnswered(connection) => {
+                    if let Some(meeting) = &self.registry_meeting {
+                        meeting
+                            .join_through(connection, &self.gossip, &self.monotonic, &*self.report)
+                            .await;
+                    }
+                }
             }
         }
     }
@@ -868,8 +943,19 @@ impl Observation {
         );
     }
 
-    /// Waits for the next topic event, loop event, observer wait deadline, counters snapshot or interrupt.
+    /// Starts a round of dials to the registry's cards, in a network without a host alone.
+    fn dial_registry_cards(&mut self) {
+        if let Some(meeting) = &mut self.registry_meeting {
+            meeting.dial_cards(self.endpoint.endpoint(), &self.monotonic, &*self.report);
+        }
+    }
+
+    /// Waits for the next topic event, loop event, observer wait deadline, counters snapshot, round of dials, answered card or interrupt.
     async fn next_step(&mut self) -> Step {
+        let registry_round_due = self
+            .registry_meeting
+            .as_deref()
+            .and_then(|meeting| meeting.round_due(&self.neighbors));
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -879,20 +965,27 @@ impl Observation {
             Some(event) = self.from_loop.recv() => Step::Loop(event),
             () = deadline_reached(&*self.monotonic, self.wait_over) => Step::WaitOver,
             () = self.monotonic.reached(self.snapshot_due) => Step::SnapshotDue,
+            () = deadline_reached(&*self.monotonic, registry_round_due) => Step::RegistryRoundDue,
+            answered = card_answered(self.registry_meeting.as_deref_mut()) => Step::CardAnswered(answered),
             () = &mut self.interrupted => Step::Interrupted,
         }
     }
 
     /// Applies the rows of spec 3.8 a topic event after the join triggers.
-    fn take_gossip_event(&self, event: GossipEvent) {
+    fn take_gossip_event(&mut self, event: GossipEvent) {
         let now_ms = self.host.now_ms();
         match event {
             GossipEvent::Joined | GossipEvent::JoinTimedOut => {}
             GossipEvent::NeighborUp(node) => {
+                self.neighbors.up(node);
                 let effects = self.host.rows.take_neighbor_up(node, now_ms);
                 self.perform(effects);
             }
             GossipEvent::NeighborDown(node) => {
+                self.neighbors.down(node);
+                if let Some(meeting) = &mut self.registry_meeting {
+                    meeting.bring_the_round_forward(self.monotonic.now());
+                }
                 let effects = self.host.rows.take_neighbor_down(node, now_ms);
                 self.perform(effects);
             }
@@ -1351,7 +1444,8 @@ pub(crate) mod tests {
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),
-                bind_endpoint: Box::new(move |key, gate_key, relays, monotonic| {
+                read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
+                bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, _placement| {
                     Box::pin(async move {
                         let endpoint = NodeEndpoint::bind(
                             key,
@@ -1539,6 +1633,7 @@ pub(crate) mod tests {
 
         run(
             &ObserverCommand::ShowPeers {
+                cards_directory: CardsDirectoryArg::default(),
                 network: Some(NETWORK_NAME.parse().unwrap()),
                 debug: DebugArgs::default(),
             },
@@ -1642,6 +1737,7 @@ pub(crate) mod tests {
             String::from_utf8_lossy(FIRST_PUBLIC)
         );
         let tail = ObserverCommand::Tail {
+            cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
         };
@@ -1713,6 +1809,7 @@ pub(crate) mod tests {
         let mut tail_output = output.clone();
         let (interrupt, interrupted) = tokio::sync::oneshot::channel::<()>();
         let tail = ObserverCommand::Tail {
+            cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
         };
@@ -2194,6 +2291,7 @@ pub(crate) mod tests {
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let mut output = Vec::new();
         let show_peers = ObserverCommand::ShowPeers {
+            cards_directory: CardsDirectoryArg::default(),
             network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
@@ -2233,6 +2331,7 @@ pub(crate) mod tests {
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let (record, mut recorded) = recorded_events();
         let show_peers = ObserverCommand::ShowPeers {
+            cards_directory: CardsDirectoryArg::default(),
             network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
@@ -2318,6 +2417,7 @@ pub(crate) mod tests {
         let mut neighbor = start_silent_neighbor().await;
         lab.write_network_config(&[NEIGHBOR_SEED]);
         let show_peers = ObserverCommand::ShowPeers {
+            cards_directory: CardsDirectoryArg::default(),
             network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
@@ -2526,6 +2626,7 @@ pub(crate) mod tests {
         let (interrupt, interrupted) = tokio::sync::oneshot::channel::<()>();
         let wanted_lines = whole_payload_lines();
         let tail = ObserverCommand::Tail {
+            cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
         };
@@ -2634,6 +2735,7 @@ pub(crate) mod tests {
         effects.clock = Arc::new(|| OBSERVER_CLOCK_MS);
         effects.report = record;
         let tail = ObserverCommand::Tail {
+            cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
         };
@@ -2724,6 +2826,7 @@ pub(crate) mod tests {
             lab.effects(Vec::new(), Box::pin(async move { drop(interrupted.await) }));
         effects.report = record;
         let tail = ObserverCommand::Tail {
+            cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
         };
@@ -2781,6 +2884,7 @@ pub(crate) mod tests {
         effects.report = record;
         effects.monotonic = clock.monotonic();
         let tail = ObserverCommand::Tail {
+            cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
         };
@@ -2860,6 +2964,7 @@ pub(crate) mod tests {
         effects.report = record;
         effects.monotonic = clock.monotonic();
         let show_peers = ObserverCommand::ShowPeers {
+            cards_directory: CardsDirectoryArg::default(),
             network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };
@@ -3060,6 +3165,7 @@ pub(crate) mod tests {
         let clock = ClockLeapingOnceReleased::standing();
         effects.monotonic = clock.monotonic();
         let tail = ObserverCommand::Tail {
+            cards_directory: CardsDirectoryArg::default(),
             network: NETWORK_NAME.parse().unwrap(),
             debug: DebugArgs::default(),
         };
@@ -4168,6 +4274,7 @@ pub(crate) mod tests {
         let lab = Lab::new("no-network").await;
         let mut output = Vec::new();
         let show_peers = ObserverCommand::ShowPeers {
+            cards_directory: CardsDirectoryArg::default(),
             network: Some(NETWORK_NAME.parse().unwrap()),
             debug: DebugArgs::default(),
         };

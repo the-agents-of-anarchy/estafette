@@ -30,7 +30,8 @@ pub(crate) use payload_records::{
 };
 pub(crate) use peer_rows::PeerRows;
 pub(crate) use presence::{
-    Clock, ProbeNonceSource, presence_request, record_counters, serve, snapshot_due_after,
+    Clock, GossipNeighbors, ProbeNonceSource, RegistryMeeting, card_answered, presence_request,
+    record_counters, serve, snapshot_due_after,
 };
 pub use presence::{Identity, Network, Node, NodeEffects, ReadRegistryKeys};
 pub use send::{BroadcastResult, Delivery, Undelivered};

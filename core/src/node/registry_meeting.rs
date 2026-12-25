@@ -1,17 +1,19 @@
-//! How a member of a network without a host finds the others of its machine: while no member is its gossip neighbor it dials every other card of the registry where that card's session listens, round after round, and hands gossip each connection a card answers (`spec/network-on-one-machine.md` decisions 3 and 4).
+//! How a member or an observer of a network without a host finds the members of its machine: while no member is its gossip neighbor it dials every other card of the registry where that card's session listens, round after round, and hands gossip each connection a card answers (`spec/network-on-one-machine.md` decisions 3 and 4).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::EndpointId;
 use iroh::endpoint::{ConnectError, ConnectingError, Connection};
-use iroh_gossip::ALPN as GOSSIP_ALPN;
+use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::PresenceLoop;
+use super::gossip_neighbors::GossipNeighbors;
 use crate::clock::{MonotonicClock, later_by, paused_for};
-use crate::event::GossipEvent;
+use crate::crypto::NetworkKeys;
+use crate::event::{Event, GossipEvent};
 use crate::mcp::RegistryFailure;
 use crate::net::endpoint::{BoundEndpoint, Close};
 use crate::net::gossip::NetworkTopic;
@@ -27,20 +29,76 @@ const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
 pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
 
-/// The rounds of dials to the registry's cards: when the next is due while no member is known to be a neighbor, and the dials of the last one, which end with it at the next round or when this is dropped.
-pub(super) struct RegistryMeeting {
+/// The rounds of dials to the registry's cards of one network: when the next is due while no member is known to be a neighbor, and the dials of the last one, which end with it at the next round or when this is dropped.
+pub struct RegistryMeeting {
     read_registry_keys: ReadRegistryKeys,
+    keys: NetworkKeys,
+    owner: iroh::PublicKey,
     next_round: Instant,
     dials: JoinSet<Option<Connection>>,
 }
 
 impl RegistryMeeting {
-    /// The rounds of a member that has dialed no card yet, the first due at the instant.
-    pub(super) fn starting_at(first_round: Instant, read_registry_keys: ReadRegistryKeys) -> Self {
+    /// The rounds of a node that has dialed no card yet, the first due at the instant.
+    pub fn starting_at(
+        first_round: Instant,
+        read_registry_keys: ReadRegistryKeys,
+        keys: NetworkKeys,
+        owner: iroh::PublicKey,
+    ) -> Self {
         Self {
             read_registry_keys,
+            keys,
+            owner,
             next_round: first_round,
             dials: JoinSet::new(),
+        }
+    }
+
+    /// When the next round of dials is due, none while a member is known to be a neighbor, which one told of before the topic last lagged is not.
+    pub fn round_due(&self, neighbors: &GossipNeighbors) -> Option<Instant> {
+        (!neighbors.hold_one_told_since_the_last_lag()).then_some(self.next_round)
+    }
+
+    /// Takes the next round to now, for a neighbor that went or may have gone, so a node that has none dials at once.
+    pub const fn bring_the_round_forward(&mut self, now: Instant) {
+        self.next_round = now;
+    }
+
+    /// Starts a round of dials, recording a registry that could not be read.
+    pub fn dial_cards(
+        &mut self,
+        endpoint: &BoundEndpoint,
+        clock: &MonotonicClock,
+        report: &(dyn Fn(Event) + Send + Sync),
+    ) {
+        if let Err(failure) = self.start_round(endpoint, clock) {
+            report(GossipEvent::RegistryUnreadable(failure).into());
+        }
+    }
+
+    /// Hands gossip the connection a card answered and has it join through that card, so gossip never dials a card by itself that nobody has seen answer, recording a join that failed.
+    pub async fn join_through(
+        &self,
+        answered: Connection,
+        gossip: &Gossip,
+        clock: &MonotonicClock,
+        report: &(dyn Fn(Event) + Send + Sync),
+    ) {
+        let card = answered.remote_id();
+        if gossip.handle_connection(answered).await.is_err() {
+            return;
+        }
+        if let Err(failure) = NetworkTopic::join(
+            gossip,
+            self.keys.clone(),
+            self.owner,
+            vec![card],
+            Arc::clone(clock),
+        )
+        .await
+        {
+            report(GossipEvent::TopicFailed(failure).into());
         }
     }
 
@@ -72,8 +130,8 @@ impl RegistryMeeting {
     }
 }
 
-/// The next connection a card of the registry answers, awaited forever by a member that dials none.
-pub(super) async fn card_answered(meeting: Option<&mut RegistryMeeting>) -> Connection {
+/// The next connection a card of the registry answers, awaited forever by a node that dials none.
+pub async fn card_answered(meeting: Option<&mut RegistryMeeting>) -> Connection {
     match meeting {
         Some(meeting) => meeting.next_answer().await,
         None => std::future::pending().await,
@@ -114,46 +172,10 @@ fn is_answer_under_another_key(failure: &ConnectError) -> bool {
 }
 
 impl PresenceLoop {
-    /// When the next round of dials to the registry's cards is due, none in a network with a host and none while a member is known to be a neighbor, which one told of before the topic last lagged is not.
-    pub(super) fn registry_round_due(&self) -> Option<Instant> {
-        self.registry_meeting
-            .as_ref()
-            .filter(|_meeting| !self.neighbors.hold_one_told_since_the_last_lag())
-            .map(|meeting| meeting.next_round)
-    }
-
-    /// Takes the next round of dials to the registry's cards to now, for a neighbor that went or may have gone, so a member that has none dials at once.
+    /// Takes the next round of dials to the registry's cards to now, for a neighbor that went or may have gone.
     pub(super) fn bring_the_registry_round_forward(&mut self) {
         if let Some(meeting) = &mut self.registry_meeting {
-            meeting.next_round = self.monotonic.now();
-        }
-    }
-
-    /// Starts a round of dials to the registry's cards, recording a registry that could not be read.
-    pub(super) fn dial_registry_cards(&mut self) {
-        if let Some(meeting) = &mut self.registry_meeting
-            && let Err(failure) = meeting.start_round(self.endpoint.endpoint(), &self.monotonic)
-        {
-            (self.report)(GossipEvent::RegistryUnreadable(failure).into());
-        }
-    }
-
-    /// Hands gossip the connection a card answered and has it join through that card, so gossip never dials a card by itself that nobody has seen answer.
-    pub(super) async fn join_through(&self, answered: Connection) {
-        let card = answered.remote_id();
-        if self.gossip.handle_connection(answered).await.is_err() {
-            return;
-        }
-        if let Err(failure) = NetworkTopic::join(
-            &self.gossip,
-            self.keys.clone(),
-            self.owner,
-            vec![card],
-            Arc::clone(&self.monotonic),
-        )
-        .await
-        {
-            (self.report)(GossipEvent::TopicFailed(failure).into());
+            meeting.bring_the_round_forward(self.monotonic.now());
         }
     }
 }

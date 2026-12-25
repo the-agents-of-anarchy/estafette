@@ -1,4 +1,4 @@
-//! Who a member's gossip neighbors are, as its topic tells of them, across a lag that may have swallowed the end of some.
+//! Who the gossip neighbors of a member or an observer are, as its topic tells of them, across a lag that may have swallowed the end of some.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -14,19 +14,19 @@ enum Told {
 
 /// The gossip neighbors the topic told of and did not tell gone, on the topic joined last.
 #[derive(Default)]
-pub(super) struct GossipNeighbors {
+pub struct GossipNeighbors {
     told: BTreeMap<EndpointId, Told>,
     topic_lagged: bool,
 }
 
 impl GossipNeighbors {
     /// Notes a neighbor that came up.
-    pub(super) fn up(&mut self, node: EndpointId) {
+    pub fn up(&mut self, node: EndpointId) {
         self.told.insert(node, Told::SinceTheLastLag);
     }
 
     /// Notes a neighbor that went down.
-    pub(super) fn down(&mut self, node: EndpointId) {
+    pub fn down(&mut self, node: EndpointId) {
         self.told.remove(&node);
     }
 

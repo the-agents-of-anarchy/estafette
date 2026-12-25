@@ -32,7 +32,7 @@ use estafette::cli::network::{
 use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
-use estafette::cli::placement::{FlagsWithoutAHost, PlacementArgs};
+use estafette::cli::placement::{FlagsWithoutAHost, PlacementArgs, registry_reader_at};
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::config::ConfigError;
 use estafette::crypto::GateKey;
@@ -901,15 +901,13 @@ fn serve_mcp(
         )
         .map_err(CommandLineFailure::InboxSocket)?;
         let signals = forward_shutdown_signals()?;
-        let read_registry_keys: Option<ReadRegistryKeys> = match &placement {
-            EndpointPlacement::OnEveryAddress(_) => None,
-            EndpointPlacement::OnLoopbackAlone => {
-                let directories = directories.clone();
-                let network = network.clone();
-                Some(Arc::new(move || {
-                    mcp::registry_keys(&directories, &network, &filesystem)
-                }))
-            }
+        let read_registry_keys = {
+            let directories = directories.clone();
+            let network = network.clone();
+            registry_reader_at(
+                &placement,
+                Arc::new(move || mcp::registry_keys(&directories, &network, &filesystem)),
+            )
         };
         let served = ServedNetwork {
             directories,
@@ -1109,6 +1107,7 @@ struct ObserverRuntime {
 fn observer_runtime(
     directories: Directories,
     process: &ProcessRecord,
+    filesystem: OperatingSystemFilesystem,
     interruption: Interruption,
 ) -> Result<ObserverRuntime, CommandLineFailure> {
     let directories = Arc::new(directories);
@@ -1126,8 +1125,13 @@ fn observer_runtime(
         let _inside_runtime = runtime.enter();
         interrupt_for(interruption)?
     };
-    let (effects, operator_effects) =
-        observer_effects(Arc::clone(&directories), clock, interrupted, process)?;
+    let (effects, operator_effects) = observer_effects(
+        Arc::clone(&directories),
+        clock,
+        interrupted,
+        process,
+        filesystem,
+    )?;
     Ok(ObserverRuntime {
         directories,
         runtime,
@@ -1150,7 +1154,7 @@ fn run_observer_command(
         runtime,
         effects,
         operator_effects,
-    } = observer_runtime(directories, process, command.interruption())?;
+    } = observer_runtime(directories, process, filesystem, command.interruption())?;
     runtime
         .block_on(observer::run(
             command,
@@ -1179,7 +1183,7 @@ fn run_doctor_command(
         runtime,
         effects,
         operator_effects: _,
-    } = observer_runtime(directories, process, doctor::INTERRUPTION)?;
+    } = observer_runtime(directories, process, filesystem, doctor::INTERRUPTION)?;
     let check_relay = relay_check_of(process)?;
     runtime
         .block_on(doctor::run(
@@ -1200,6 +1204,7 @@ fn observer_effects(
     clock: impl Fn() -> u64 + Send + Sync + 'static,
     interrupted: Pin<Box<dyn Future<Output = ()> + Send>>,
     process: &ProcessRecord,
+    filesystem: OperatingSystemFilesystem,
 ) -> Result<(ObserverEffects, OperatorEffects), CommandLineFailure> {
     let probe_relay = relay_check_of(process)?;
     let record = Arc::clone(&process.record);
@@ -1211,16 +1216,13 @@ fn observer_effects(
         fill_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
             fill_with_secure_random_bytes(seed);
         }),
-        bind_endpoint: Box::new(move |key, gate_key, relays, monotonic| {
-            recorded_endpoint(
-                key,
-                gate_key,
-                relays,
-                monotonic,
-                EndpointPlacement::default(),
-                &process,
-            )
+        bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, placement| {
+            recorded_endpoint(key, gate_key, relays, monotonic, placement, &process)
         }),
+        read_registry_keys: {
+            let directories = Arc::clone(&directories);
+            Arc::new(move |network| mcp::registry_keys(&directories, network, &filesystem))
+        },
         report: record,
         interrupted,
     };

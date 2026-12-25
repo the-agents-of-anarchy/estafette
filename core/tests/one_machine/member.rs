@@ -259,7 +259,7 @@ pub fn ipv4_udp_ports_of(process_id: u32) -> Vec<u16> {
 }
 
 /// Every internet socket the process holds, as its protocol, a blank and the name the open files command lists it by.
-fn internet_sockets_of(process_id: u32) -> Vec<String> {
+pub fn internet_sockets_of(process_id: u32) -> Vec<String> {
     let listing = Command::new(OPEN_FILES_COMMAND)
         .args(["-nP", "-a", "-p", &process_id.to_string(), "-i", "-FPn"])
         .output_within(COMMAND_ENDS_WITHIN)
