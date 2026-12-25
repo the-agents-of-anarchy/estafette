@@ -964,7 +964,12 @@ impl Observation {
     /// Starts a round of dials to the registry's cards, in a network without a host alone.
     fn dial_registry_cards(&mut self) {
         if let Some(meeting) = &mut self.registry_meeting {
-            meeting.dial_cards(self.endpoint.endpoint(), &self.monotonic, &*self.report);
+            meeting.dial_cards(
+                self.endpoint.endpoint(),
+                &self.monotonic,
+                &*self.report,
+                &[],
+            );
         }
     }
 

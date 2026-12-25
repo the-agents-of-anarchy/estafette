@@ -427,7 +427,7 @@ impl PresenceLoop {
     }
 
     /// The node ids of the peers whose status is `wanted`.
-    fn peers_with_status(&self, wanted: Status) -> Vec<EndpointId> {
+    pub(super) fn peers_with_status(&self, wanted: Status) -> Vec<EndpointId> {
         let now_ms = self.state.now_ms();
         self.state.rows.read(|table| {
             table

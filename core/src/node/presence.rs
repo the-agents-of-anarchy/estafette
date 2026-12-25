@@ -695,10 +695,7 @@ impl PresenceLoop {
         let relay_loss_due = self.relay_loss.next_deadline();
         let next_rebind = self.next_rebind();
         let member_join_due = self.rebinding.next_ask();
-        let registry_round_due = self
-            .registry_meeting
-            .as_ref()
-            .and_then(|meeting| meeting.round_due(&self.neighbors));
+        let registry_round_due = self.registry_round_due();
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -762,11 +759,7 @@ impl PresenceLoop {
             Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
-            Wake::RegistryRoundDue => {
-                if let Some(meeting) = &mut self.registry_meeting {
-                    meeting.dial_cards(self.endpoint.endpoint(), &self.monotonic, &*self.report);
-                }
-            }
+            Wake::RegistryRoundDue => self.dial_registry_cards(),
             Wake::CardAnswered(connection) => {
                 if let Some(meeting) = &self.registry_meeting {
                     meeting
@@ -2224,10 +2217,17 @@ pub(super) mod tests {
         }
 
         pub(in crate::node) async fn broadcast_as(&self, signer_seed: u8, payload: Payload) {
-            self.topic
-                .broadcast(&secret_key(signer_seed), payload)
-                .await
-                .unwrap();
+            self.broadcast_signed_by(&secret_key(signer_seed), payload)
+                .await;
+        }
+
+        /// Broadcasts the payload signed by the card.
+        pub(in crate::node) async fn broadcast_signed_by(
+            &self,
+            signer: &SecretKey,
+            payload: Payload,
+        ) {
+            self.topic.broadcast(signer, payload).await.unwrap();
         }
 
         /// Broadcasts the witness's own Presence with the address it is reached at, so a member hearing it holds the witness Online with that address.
