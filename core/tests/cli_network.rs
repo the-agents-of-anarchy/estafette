@@ -254,6 +254,33 @@ mod network_commands {
         assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
     }
 
+    #[test]
+    fn host_from_one_line_decision_1_an_owner_key_of_another_network_is_refused_with_nothing_written()
+     {
+        let machine = Machine::fresh("prepare-host-other-owner");
+        stdout_of(&machine.run(&["network", "create", NETWORK]));
+        stdout_of(&machine.run(&["network", "create", "other"]));
+        fs::copy(
+            machine.owner_key_file("other"),
+            machine.owner_key_file(NETWORK),
+        )
+        .unwrap();
+        let before = fs::read(machine.config_file(NETWORK)).unwrap();
+
+        let refused = machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]);
+
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            format!(
+                "{}: this owner key is not the one network home-lab names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written\n",
+                machine.owner_key_file(NETWORK).display()
+            )
+        );
+        assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
+    }
+
     const ARGUMENT_NOT_SHOWN: &str = "<an argument which may hold a secret, not shown>";
     const LINE_PART_SEARCHED_FOR: usize = 16;
 

@@ -225,6 +225,10 @@ pub(super) enum Failure {
     NoOwnerKey {
         network: Handle,
     },
+    OwnerKeyOfAnotherNetwork {
+        network: Handle,
+        path: PathBuf,
+    },
     OwnerKeyUnreadable {
         path: PathBuf,
         source: KeyError,
@@ -284,23 +288,9 @@ impl fmt::Display for Failure {
                 "{} holds another value than the setup line, so this machine was set up from another line: give it that line again, or a data and configuration directory that holds no host; nothing was written",
                 path.display()
             ),
-            Self::SetupLineNotWritten { source, kept: None } => write!(
-                formatter,
-                "cannot write the setup line: {source}; the host was not kept in the network's file"
-            ),
-            Self::SetupLineNotWritten {
-                source,
-                kept:
-                    Some(KeptHost {
-                        relay,
-                        config_file,
-                        refusal,
-                    }),
-            } => write!(
-                formatter,
-                "cannot write the setup line: {source}; the host with the relay {relay} still stands in {}, its key lost, because the file could not be rewritten: {refusal}; remove its entry from the file",
-                config_file.display()
-            ),
+            Self::SetupLineNotWritten { source, kept } => {
+                write_setup_line_not_written(formatter, source, kept.as_ref())
+            }
             Self::InvitationNetworkName(source) => {
                 write!(
                     formatter,
@@ -317,6 +307,12 @@ impl fmt::Display for Failure {
             Self::NoOwnerKey { network } => write!(
                 formatter,
                 "network {} has no owner key file here: only the machine that created the network can certify a host",
+                network.as_str()
+            ),
+            Self::OwnerKeyOfAnotherNetwork { network, path } => write!(
+                formatter,
+                "{}: this owner key is not the one network {} names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written",
+                path.display(),
                 network.as_str()
             ),
             Self::OwnerKeyUnreadable { path, source } => {
@@ -343,6 +339,29 @@ impl fmt::Display for Failure {
                 path.display()
             ),
         }
+    }
+}
+
+/// Says why the setup line was not written and whether the network's file still holds the host.
+fn write_setup_line_not_written(
+    formatter: &mut fmt::Formatter<'_>,
+    source: &io::Error,
+    kept: Option<&KeptHost>,
+) -> fmt::Result {
+    match kept {
+        None => write!(
+            formatter,
+            "cannot write the setup line: {source}; the host was not kept in the network's file"
+        ),
+        Some(KeptHost {
+            relay,
+            config_file,
+            refusal,
+        }) => write!(
+            formatter,
+            "cannot write the setup line: {source}; the host with the relay {relay} still stands in {}, its key lost, because the file could not be rewritten: {refusal}; remove its entry from the file",
+            config_file.display()
+        ),
     }
 }
 
