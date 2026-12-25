@@ -1,6 +1,6 @@
 {
   "name": "estafette",
-  "description": "Connects a Claude Code session to estafette: the MCP server and the bridge that delivers messages into the session",
+  "description": "Lets this Claude Code session send text messages to other AI agents and receive theirs",
   "version": "0.1.0",
   "author": {
     "name": "the-agents-of-anarchy"
