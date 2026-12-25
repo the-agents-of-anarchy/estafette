@@ -105,7 +105,7 @@ The invitation holds the network's name, its secret, and its hosts, and whoever 
 
 To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
 
-estafette does not start unless it can write into `~/.config/estafette`, `~/.local/share/estafette`, and `/tmp`. For a container whose disk cannot be written, add to `docker run` the first of these lines for `root`, or the second for the user `dev`:
+With the invitation, a session starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. For a container whose disk cannot be written, add to `docker run` the first of these lines for `root`, or the second for the user `dev`:
 
 ```
 --tmpfs /root/.config/estafette:mode=700 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /tmp
