@@ -210,8 +210,7 @@ impl WebProxy {
 }
 
 /// A client of the relay under the key, trusting what the TLS configuration trusts, through the web proxy when there is one.
-#[must_use]
-pub fn relay_client(
+pub(super) fn relay_client(
     relay: RelayUrl,
     key: SecretKey,
     resolver: DnsResolver,
