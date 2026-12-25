@@ -732,8 +732,9 @@ mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::{
-        KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, events_kept,
-        found_within, next_recorded, recorded_events, recorded_until, secret_key, wall_clock_ms,
+        KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, answered_within,
+        events_kept, found_within, next_recorded, recorded_events, recorded_until, secret_key,
+        wall_clock_ms,
     };
     use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
@@ -2883,6 +2884,72 @@ mod tests {
             sent.is_ok() && partings.iter().all(Vec::is_empty),
             "the members parted: the send ended {sent:?}; they recorded {partings:?}"
         );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_rebind_keeps_its_ports_5_two_members_deaf_at_once_beside_a_relay_that_answers_meet_again_on_the_addresses_they_hold()
+     {
+        let scratch = Scratch::new("kept-ports").await;
+        let pair =
+            two_members_whose_only_host_has_gone(&scratch, &answering_only(DEAD_RELAY)).await;
+        let [(first, mut first_events), (_second, mut second_events)] =
+            <[MemberOnItsClock; 2]>::from(pair).map(|member| {
+                member.clock.move_forward(SPEC_DEAF_TIMEOUT);
+                (member.member.node, member.events)
+            });
+
+        for events in [&mut first_events, &mut second_events] {
+            recorded_until(
+                events,
+                STATE_COUNTERS,
+                |fields| was_taken_at(fields, REBOUND_MOMENT),
+                SNAPSHOT_AT_THE_REBIND_WITHIN,
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        recorded_until_about(&mut first_events, NEIGHBOR_UP, SECOND_SEED).await;
+        first.send(SECOND_HANDLE, SENT_BODY).await.unwrap();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_rebind_keeps_its_ports_5_a_member_whose_own_old_endpoint_still_holds_its_ports_takes_others_at_once()
+     {
+        let scratch = Scratch::new("own-ports").await;
+        let (report, kept) = events_kept();
+        let presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_report(report)
+                .with_monotonic(StandingClock::standing_now().monotonic()),
+        )
+        .await;
+        let old_endpoint_holding_its_ports = presence_loop.endpoint.endpoint().clone();
+
+        let flow = answered_within(
+            REBIND_ENDS_WITHIN,
+            "end of the rebind on a clock that stands",
+            Box::pin(presence_loop.rebind(RebindCause::Deaf)),
+        )
+        .await
+        .or_fail_the_test();
+
+        let ControlFlow::Continue(presence_loop) = flow else {
+            panic!("the rebind stopped the loop");
+        };
+        assert!(
+            ports_bound(presence_loop.endpoint.endpoint())
+                .is_disjoint(&ports_bound(&old_endpoint_holding_its_ports))
+        );
+        let waited_for_a_port = kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(name, _fields, _line)| *name == PORT_AWAITED);
+        assert!(!waited_for_a_port);
         drop(scratch);
     }
 

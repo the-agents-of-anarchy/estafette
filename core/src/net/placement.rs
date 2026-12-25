@@ -188,6 +188,53 @@ impl EndpointPlacement {
     }
 }
 
+/// The UDP ports an endpoint had, one for each family, none for a family it had no socket on or whose port is left to the operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PortsHad {
+    ipv4: Option<NonZeroU16>,
+    ipv6: Option<NonZeroU16>,
+}
+
+impl PortsHad {
+    /// The ports of an endpoint's bound sockets.
+    pub(super) fn of(bound: &[SocketAddr]) -> Self {
+        let port_on = |is_of_the_family: fn(&SocketAddr) -> bool| {
+            bound
+                .iter()
+                .find(|socket| is_of_the_family(socket))
+                .and_then(|socket| NonZeroU16::new(socket.port()))
+        };
+        Self {
+            ipv4: port_on(SocketAddr::is_ipv4),
+            ipv6: port_on(SocketAddr::is_ipv6),
+        }
+    }
+
+    /// The ports to try in turn: both, then each alone, for one of them may be held.
+    pub(super) const fn both_then_each_alone(self) -> [Self; 3] {
+        [
+            self,
+            Self { ipv6: None, ..self },
+            Self { ipv4: None, ..self },
+        ]
+    }
+
+    /// The builder bound to these ports, both of them required, and to any port on a family that has none here.
+    pub(super) fn place(self, builder: Builder) -> Result<Builder, EndpointNotBound> {
+        let sockets = [
+            self.ipv4
+                .map(|port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port.get()))),
+            self.ipv6
+                .map(|port| SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.get()))),
+        ];
+        sockets
+            .into_iter()
+            .flatten()
+            .try_fold(builder, Builder::bind_addr)
+            .map_err(EndpointNotBound::AddressRefused)
+    }
+}
+
 /// Binds any free port on IPv6 and releases it at once, which a machine without IPv6 refuses.
 pub(super) fn bind_any_ipv6_port() -> io::Result<()> {
     UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).map(drop)
