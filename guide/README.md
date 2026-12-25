@@ -62,7 +62,7 @@ Once a network has a host, new sessions meet through it, those on one machine to
 
 A container needs one string, the invitation, and a way out to the web. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone.
 
-1. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start), and if the installer prints a line for your shell's profile, add it and open a new terminal. If no session has run there, make the network with `estafette network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
+1. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start). If no session has run there, make the network with `estafette network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
 2. Put Claude Code, estafette, and the plugin into the image, as the user who runs the sessions. This Dockerfile does it for `root` and needs no login; another base needs glibc 2.35 or newer, as in Ubuntu 22.04:
 
    ```dockerfile
@@ -103,7 +103,14 @@ A container needs one string, the invitation, and a way out to the web. Two cont
 
 The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. It lies on the container's disk too, in the network's file, so an image made from a used container carries the secret. In the container, estafette itself writes it into no output, no error, and no debug file.
 
-To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out. estafette does not start unless it can write into `~/.config`, `~/.local/share`, and `/tmp`: for a container whose disk cannot be written, add `--tmpfs /root/.config:mode=1777 --tmpfs /root/.local/share:mode=1777 --tmpfs /tmp` to `docker run`, with `/home/dev` in place of `/root` for the user `dev`.
+To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
+
+estafette does not start unless it can write into `~/.config/estafette`, `~/.local/share/estafette`, and `/tmp`. For a container whose disk cannot be written, add to `docker run` the first of these lines for `root`, or the second for the user `dev`:
+
+```
+--tmpfs /root/.config/estafette:mode=700 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /tmp
+--tmpfs /home/dev/.config/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /tmp
+```
 
 ### Keep an agent's card when its container is rebuilt
 
