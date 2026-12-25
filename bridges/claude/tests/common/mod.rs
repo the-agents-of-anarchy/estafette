@@ -8,8 +8,10 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use estafette_trace::{Program, TraceDirectory, TraceFileKind, trace_file_of};
-use estafette_trace_reader::{WallMs, WritingProcess, parse_trace_lines};
+use estafette_trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
 use serde_json::{Value, json};
+
+use crate::file_growth::GrowthWatch;
 
 pub const BRIDGE: &str = env!("CARGO_BIN_EXE_estafette-bridge-claude");
 const SHORT_SCRATCH_PARENT: &str = "/tmp";
@@ -219,8 +221,31 @@ pub fn bridge_alive_line_stamped_from(traces: &Path, window_ends: SystemTime) ->
     Ok(false)
 }
 
+/// Every line of the events files of the bridge runs in the trace directory, a file still being written read up to its last landed line.
+pub fn bridge_events_lines(traces: &Path) -> io::Result<Vec<TraceLine>> {
+    let mut lines = Vec::new();
+    for entry in fs::read_dir(traces)? {
+        let path = entry?.path();
+        if is_bridge_events_file(&path) {
+            lines.extend(
+                parse_trace_lines(&fs::read(&path)?, WritingProcess::MayStillBeWriting)
+                    .map_err(|failure| io::Error::other(failure.to_string()))?,
+            );
+        }
+    }
+    Ok(lines)
+}
+
+/// Watches each file of the directory for its growth, since a watched directory tells only which files appear in it.
+pub fn watch_each_file_in(directory: &Path, watch: &mut GrowthWatch) -> io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        watch.watch_path(&entry?.path()).map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
 /// Whether the path names the events file of a bridge run, or the file it rolled over into.
-pub fn is_bridge_events_file(path: &Path) -> bool {
+fn is_bridge_events_file(path: &Path) -> bool {
     path.file_name()
         .and_then(OsStr::to_str)
         .and_then(trace_file_of)
