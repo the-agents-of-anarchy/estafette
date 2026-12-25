@@ -265,12 +265,18 @@ pub(crate) fn create_card_in_registry(
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
 ) -> Result<PublicKey, CardFailure> {
     let cards_directory = directories.cards_directory(network);
-    filesystem
-        .create_private_directory(&cards_directory)
-        .map_err(|source| CardFailure::CardsDirectoryUncreatable {
-            path: cards_directory,
-            source,
-        })?;
+    for path in directories
+        .data_directory_of_cards()
+        .into_iter()
+        .chain([cards_directory.as_path()])
+    {
+        filesystem
+            .create_private_directory(path)
+            .map_err(|source| CardFailure::CardsDirectoryUncreatable {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    }
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
     create_card(
@@ -312,12 +318,13 @@ pub(crate) fn card_files_of(
     directories: &Directories,
     network: &Handle,
 ) -> io::Result<Vec<PathBuf>> {
-    if !directories.cards_may_stand() {
-        return Ok(Vec::new());
-    }
     let entries = match filesystem.read_directory(&directories.cards_directory(network)) {
         Ok(entries) => entries,
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source)
+            if source.kind() == io::ErrorKind::NotFound || !directories.cards_may_stand() =>
+        {
+            return Ok(Vec::new());
+        }
         Err(source) => return Err(source),
     };
     Ok(entries

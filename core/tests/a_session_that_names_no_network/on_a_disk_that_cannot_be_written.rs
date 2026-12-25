@@ -1,6 +1,6 @@
 //! The start of a session where its data directory cannot be written, decision 3 of spec/session-from-what-it-is-handed.md, through the shipped binary.
 
-use super::handed_an_invitation::{invitation, line_of};
+use super::handed_an_invitation::{PERMISSION_BITS, invitation, line_of};
 use super::*;
 
 /// The length of a directory name that no socket address holds the path beneath.
@@ -11,6 +11,11 @@ impl Home {
     fn data_directory(&self) -> PathBuf {
         self.root.join(".local/share/estafette")
     }
+}
+
+/// The permission bits of the directory.
+fn mode_of(directory: &Path) -> u32 {
+    fs::metadata(directory).unwrap().permissions().mode() & PERMISSION_BITS
 }
 
 /// The one line a session or the doctor tells of the trace it does without, of which the system would not make this directory.
@@ -149,11 +154,40 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
             "code": "card_not_created",
             "message": format!(
                 "cannot create {}: Permission denied (os error 13)",
-                data.join("cards").join(LOCAL).display()
+                data.display()
             )
         }),
         "{refused}"
     );
+}
+
+#[test]
+fn lists_the_card_it_makes_once_the_disk_can_be_written_and_leaves_its_directory_private_decision_3()
+ {
+    for (tag, closing) in [
+        ("later-unwritable", UNWRITABLE_DIRECTORY_MODE),
+        ("later-closed", CLOSED_DIRECTORY_MODE),
+    ] {
+        let home = Home::empty(tag);
+        let made = home.run(&["network", "create", LOCAL]);
+        assert!(made.status.success(), "{made:?}");
+        let data = home.data_directory();
+        fs::remove_dir(&data).unwrap();
+        let parent = data.parent().unwrap().to_path_buf();
+        let home = home.with_mode(parent.clone(), closing);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        assert_eq!(session.listed_cards(), Vec::<String>::new());
+        fs::set_permissions(&parent, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
+
+        let made = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
+
+        assert_eq!(made["ok"], json!(true), "{made}");
+        assert_eq!(session.listed_cards(), ["ada"], "{tag}");
+        assert_eq!(mode_of(&data), PRIVATE_DIRECTORY_MODE, "{tag}");
+        let listed_later = home.run(&["list-cards", LOCAL]);
+        assert!(listed_later.status.success(), "{tag}: {listed_later:?}");
+    }
 }
 
 #[test]
