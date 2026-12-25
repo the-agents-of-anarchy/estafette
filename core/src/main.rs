@@ -38,7 +38,7 @@ use estafette::config::ConfigError;
 use estafette::crypto::GateKey;
 use estafette::dirs::{
     CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem,
-    OperatingSystemFilesystem, ProcessUserUnknown, TraceDirectory, UnwritableBase,
+    OperatingSystemFilesystem, ProcessUserUnknown, TraceDirectory, UnwritableBase, UnwritableBases,
 };
 use estafette::event::{
     CLOCK_BEFORE_UNIX_EPOCH, Event, ExitStatus, InboxEvent, PanicLocation, ProcessEvent, RunRecord,
@@ -519,14 +519,15 @@ fn run_traced<StandardError: Write + Send + 'static>(
         }
     };
     let passed_over = variables_passed_over(&environment, setup.process_id);
-    let unwritable_data = traced.unwritable_data();
+    let unwritable =
+        traced.unwritable_bases(HandedInvitation::in_environment(&environment).as_ref());
     let trace = match started_trace(
         tracing,
         &environment,
         setup.filesystem,
         setup.effects,
         setup.bounds,
-        unwritable_data,
+        unwritable.data,
         &stderr,
     ) {
         Ok(trace) => trace,
@@ -548,7 +549,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
     let outcome = outcome_of_command(
         environment,
         cards_directory_override,
-        unwritable_data,
+        unwritable,
         setup.filesystem,
         setup.install_iroh_lines,
         &process,
@@ -590,12 +591,20 @@ impl TracedCommand {
         }
     }
 
-    /// What a data directory that cannot be written does to the command: a session, which its harness starts and nobody types, does without it.
-    const fn unwritable_data(self) -> UnwritableBase {
-        match self {
-            Self::Serving(ServingCommand::Mcp) => UnwritableBase::IsDoneWithout,
-            Self::Serving(ServingCommand::Doctor | ServingCommand::ShowPeers)
-            | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+    /// The base directories the command does without where they cannot be written: the config directory where an invitation stands in for the network's file, and the data directory in a session, which its harness starts and nobody types.
+    const fn unwritable_bases(self, handed: Option<&HandedInvitation>) -> UnwritableBases {
+        UnwritableBases {
+            config: match (self, handed) {
+                (Self::Serving(_), Some(_)) => UnwritableBase::IsDoneWithout,
+                (Self::Serving(_), None) | (Self::NamingItsNetwork(_), _) => {
+                    UnwritableBase::EndsTheCommand
+                }
+            },
+            data: match self {
+                Self::Serving(ServingCommand::Mcp) => UnwritableBase::IsDoneWithout,
+                Self::Serving(ServingCommand::Doctor | ServingCommand::ShowPeers)
+                | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
+            },
         }
     }
 }
@@ -656,17 +665,17 @@ fn announce_trace<StandardError: Write + Send + 'static>(
 fn outcome_of_command(
     environment: impl Fn(&str) -> Option<OsString>,
     cards_directory_override: CardsDirectoryOverride,
-    unwritable_data: UnwritableBase,
+    unwritable: UnwritableBases,
     filesystem: OperatingSystemFilesystem,
     install_iroh_lines: InstallIrohLines,
     process: &ProcessRecord,
     command: impl FnOnce(Directories, &ProcessRecord) -> Result<ExitStatus, CommandLineFailure>,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    Directories::establish_with_data(
+    Directories::establish_where_writable(
         environment,
         &filesystem,
         cards_directory_override,
-        unwritable_data,
+        unwritable,
     )
     .map_err(CommandLineFailure::Directories)
     .and_then(|directories| {

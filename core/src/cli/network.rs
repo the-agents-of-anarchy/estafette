@@ -7,7 +7,8 @@ use clap::Subcommand;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 
 use super::handed::{
-    HandedRefused, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX, owner_line_of,
+    HandedRefused, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX,
+    owner_line_of,
 };
 use super::host_setup::{
     KeptHost, add_prepared_host, parse_new_host_domain, prepare_host_long_about,
@@ -22,10 +23,7 @@ use crate::config::{
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
 };
-use crate::dirs::{
-    Directories, DirectoryFilesystem, FileTextReader, INVITATION_VARIABLE,
-    OperatingSystemFilesystem,
-};
+use crate::dirs::{Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem};
 use crate::event::{Event, ExitStatus, ProcessEvent, write_run_record};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
