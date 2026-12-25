@@ -12,7 +12,7 @@ use crate::event::{Event, EventFields, RunRecord};
 use crate::wire::Nonce;
 
 /// The longest a test waits for an event when it names no bound of its own.
-const RECORDED_EVENT_WITHIN: Duration = Duration::from_secs(10);
+pub const RECORDED_EVENT_WITHIN: Duration = Duration::from_secs(10);
 
 /// The bytes of a card's key that the events name it by, as spec observability decision 6 states.
 const SPEC_SHORT_ID_BYTES: usize = 5;

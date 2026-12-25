@@ -2329,6 +2329,11 @@ pub(crate) mod tests {
         RecordedEvent, next_recorded, next_recorded_meeting, record_dropping_every_event,
         recorded_events, recorded_until,
     };
+    #[cfg(feature = "relay")]
+    use crate::{
+        net::endpoint::tests::QUIC_IDLE_TIMEOUT,
+        test_waits::{RECORDED_EVENT_WITHIN, next_recorded_within},
+    };
 
     /// Every event the run record has handed the receiver so far, in order.
     pub fn recorded_so_far(
@@ -2899,6 +2904,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// The longest iroh holds a connection, and its last path with it, once no packet of the peer arrives: the idle timeout, which the next keep-alive starts anew once.
+    #[cfg(feature = "relay")]
+    const IDLE_CONNECTION_CLOSED_WITHIN: Duration =
+        QUIC_IDLE_TIMEOUT.saturating_add(QUIC_KEEP_ALIVE_INTERVAL);
+
     #[cfg(feature = "relay")]
     #[tokio::test]
     async fn observability_decision_9_and_6_a_relay_path_that_iroh_closes_is_recorded_closed_with_its_kind_port_and_salted_hash()
@@ -2921,9 +2931,13 @@ pub(crate) mod tests {
         ];
 
         link.relay.shutdown().await.unwrap();
-        let closed = next_recorded(&mut link.this_side, "transport.path_closed")
-            .await
-            .or_fail_the_test();
+        let closed = next_recorded_within(
+            &mut link.this_side,
+            "transport.path_closed",
+            IDLE_CONNECTION_CLOSED_WITHIN.saturating_add(RECORDED_EVENT_WITHIN),
+        )
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             field(&closed, "connection"),
