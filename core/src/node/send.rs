@@ -193,6 +193,7 @@ fn refusal_error(reason: Option<&str>) -> ErrorCode {
 const fn failure_error(failure: &DirectError) -> ErrorCode {
     match failure {
         DirectError::Unreachable => ErrorCode::Unreachable,
+        DirectError::AnswerLost => ErrorCode::AnswerLost,
         DirectError::Timeout => ErrorCode::Timeout,
         DirectError::Refused
         | DirectError::UnsealableRequest(_)
@@ -1036,6 +1037,7 @@ mod tests {
     const fn variant_name(failure: &DirectError) -> &'static str {
         match failure {
             DirectError::Unreachable => "Unreachable",
+            DirectError::AnswerLost => "AnswerLost",
             DirectError::Timeout => "Timeout",
             DirectError::Refused => "Refused",
             DirectError::UnsealableRequest(_) => "UnsealableRequest",
@@ -1051,6 +1053,7 @@ mod tests {
     fn spec_3_10_a_failed_ack_is_unreachable_or_timeout_only_for_those_failures() {
         let expected = [
             (DirectError::Unreachable, ErrorCode::Unreachable),
+            (DirectError::AnswerLost, ErrorCode::AnswerLost),
             (DirectError::Timeout, ErrorCode::Timeout),
             (DirectError::Refused, ErrorCode::Refused),
             (
@@ -1095,6 +1098,7 @@ mod tests {
                 candidates: Vec::new(),
             },
             ErrorCode::Unreachable,
+            ErrorCode::AnswerLost,
             ErrorCode::Timeout,
             ErrorCode::Refused,
             ErrorCode::BadRequest,
