@@ -33,7 +33,6 @@ use estafette::cli::observer::{
     self, Interruption, ObserverCommand, ObserverCommandError, ObserverEffects, OperatorEffects,
 };
 use estafette::cli::placement::{FlagsWithoutAHost, PlacementArgs};
-use estafette::cli::relay_check::{RelayAnswer, RelayCheck, relay_check_as_a_member};
 use estafette::clock::{MonotonicClock, RuntimeClock};
 use estafette::config::ConfigError;
 use estafette::crypto::GateKey;
@@ -51,6 +50,7 @@ use estafette::mcp::{self, ServedNetwork, ServerEffects};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
+use estafette::net::relay_check::{RelayAnswer, RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{
     Exit, Network, NodeEffects, NodeError, ReadRegistryKeys, RelayProbe, ShutdownSignal,

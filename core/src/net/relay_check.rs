@@ -10,7 +10,7 @@ use iroh::{RelayUrl, SecretKey};
 use iroh_relay::client::ConnectError;
 use iroh_relay::tls::{CaTlsConfig, default_provider};
 
-use crate::net::way_to_relays::{WebProxy, relay_client};
+use super::way_to_relays::{WebProxy, relay_client};
 
 /// What answered a connection to a relay, each failure with its cause.
 #[derive(Debug)]
