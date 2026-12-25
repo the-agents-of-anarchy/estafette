@@ -2039,6 +2039,44 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn spec_3_13_test_send_says_of_a_body_past_the_limit_what_the_send_tool_says() {
+        let lab = Lab::new("send-too-large").await;
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
+        let members = lab.start_members(two_members()).await;
+        lab.write_network_config(&[FIRST_SEED, SECOND_SEED]);
+        let test_send = ObserverCommand::TestSend {
+            network: NETWORK_NAME.parse().unwrap(),
+            cards_directory: CardsDirectoryArg::default(),
+            handle: SECOND_HANDLE.parse().unwrap(),
+            body: "x".repeat(wire::MESSAGE_BODY_LIMIT_BYTES + 1),
+            debug: DebugArgs::default(),
+        };
+
+        let refusal = run(
+            &test_send,
+            &lab.directories,
+            operating_system_filesystem(),
+            lab.effects(
+                members
+                    .iter()
+                    .map(|member| member.address.clone())
+                    .collect(),
+                never_interrupted(),
+            ),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            "the message was not delivered: The body exceeds the size limit."
+        );
+        drop(lab);
+    }
+
+    #[tokio::test]
     async fn spec_3_5_test_send_refuses_an_operator_card_that_names_another_network() {
         let lab = Lab::new("send-other-network").await;
         lab.write_network_config(&[]);
