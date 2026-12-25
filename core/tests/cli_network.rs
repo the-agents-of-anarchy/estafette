@@ -527,9 +527,9 @@ mod network_commands {
         let line = stdout_of(&prepared);
         assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
         let standard_error = String::from_utf8(prepared.stderr).unwrap();
-        assert!(
-            standard_error.contains("`estafette network show-invitation home-lab`"),
-            "{standard_error}"
+        assert_eq!(
+            standard_error,
+            "prepared a host of network home-lab at https://second.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette run-prepared-host <bind IP>`, as ESTAFETTE_HOST_SETUP, and a copy belongs where passwords are kept: nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. Those who join later need an invitation that names it: `estafette network show-invitation home-lab` prints one on a machine whose network file names this host.\n"
         );
         owner.require_no_secret_in(&standard_error, &[]);
         let bytes = HEXLOWER

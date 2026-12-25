@@ -146,6 +146,7 @@ pub(super) fn write_setup_line(
 pub(super) fn record_prepared_host(
     network: &Handle,
     domain: &RelayDomain,
+    is_named_in_a_file_here: bool,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     write_run_record(
@@ -155,6 +156,7 @@ pub(super) fn record_prepared_host(
             relay: domain.url().clone(),
             variable: HOST_SETUP_VARIABLE,
             command: RUN_PREPARED_HOST_COMMAND,
+            is_named_in_a_file_here,
         }
         .into(),
     )

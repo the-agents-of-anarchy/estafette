@@ -51,6 +51,8 @@ impl From<ExitStatus> for u8 {
 
 /// Where a copy of a setup line belongs, and what losing the line costs.
 pub const KEEPING_A_SETUP_LINE: &str = "a copy belongs where passwords are kept: a lost line cannot be made again, and the host then needs another domain";
+/// What is said of keeping a setup line whose host no file of this machine names.
+const KEEPING_AN_UNRECORDED_SETUP_LINE: &str = "a copy belongs where passwords are kept: nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
 
 super::event_names! {
     /// The names of the process's events: its command, its clock and its claim.
@@ -93,6 +95,7 @@ pub enum ProcessEvent {
         relay: RelayUrl,
         variable: &'static str,
         command: &'static str,
+        is_named_in_a_file_here: bool,
     },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
@@ -300,9 +303,15 @@ impl AreaEvent for ProcessEvent {
                 relay,
                 variable,
                 command,
+                is_named_in_a_file_here,
             } => Some(format!(
-                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {command} <bind IP>`, as {variable}, and {KEEPING_A_SETUP_LINE}. Those who join later need an invitation that names it: `estafette network show-invitation {network}` prints one on a machine whose network file names this host.",
-                network = network.as_str()
+                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {command} <bind IP>`, as {variable}, and {keeping}. Those who join later need an invitation that names it: `estafette network show-invitation {network}` prints one on a machine whose network file names this host.",
+                network = network.as_str(),
+                keeping = if *is_named_in_a_file_here {
+                    KEEPING_A_SETUP_LINE
+                } else {
+                    KEEPING_AN_UNRECORDED_SETUP_LINE
+                }
             )),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
