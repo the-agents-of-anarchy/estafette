@@ -88,7 +88,7 @@ fn join_long_about() -> String {
 /// The long help of the add-host command.
 fn add_host_long_about() -> String {
     format!(
-        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line, and then a line on stderr says that every running session of the network must end first.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
+        "Add a host to the hosts of a network already configured here.\n\nReads: the network configuration file and the host address line argument.\nProduces: the configuration file rewritten with the host added as configured by you; a host the file already names takes the relay of the line, and then a line on stderr says that every running session of the network must end first; the first host of a network makes a line on stderr that says that every running session of the network must be started again to reach it.\nRefuses: a line that does not start with `{HOST_LINE_PREFIX}` followed by lowercase hexadecimal; a node id that is not an Ed25519 public key; a network with no configuration file here; a relay that is not {}.",
         AcceptedValue::RelayUrl
     )
 }
@@ -1136,7 +1136,7 @@ fn configuration_of_invitation(invitation: &Invitation) -> Result<NetworkConfig,
     })
 }
 
-/// Adds the host as configured to the network's configuration and rewrites it, saying so when a named host took another relay.
+/// Adds the host as configured to the network's configuration and rewrites it, saying so when it is the network's first or a named host took another relay.
 fn add_host(
     network: &Handle,
     host_line: &HostAddr,
@@ -1147,12 +1147,24 @@ fn add_host(
 ) -> Result<(), Failure> {
     let (config_file, mut config) = load_configured_network(network, directories, filesystem)?;
     let added = configured_host(host_line)?;
+    let is_first_host = config.hosts.is_empty();
     let change = config.add_host(added, now_unix_seconds);
     rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
     match change {
         RelayChange::Replaced => write_relay_replaced_line(record, network, host_line),
+        RelayChange::NotReplaced if is_first_host => write_first_host_line(record, network),
         RelayChange::NotReplaced => Ok(()),
     }
+}
+
+/// Writes the line telling that sessions which began while the network named no host do not reach its first one.
+fn write_first_host_line(record: &mut impl Write, network: &Handle) -> Result<(), Failure> {
+    writeln!(
+        record,
+        "network {}: this is its first host, so every running session of the network must be started again to reach it",
+        network.as_str()
+    )
+    .map_err(Failure::Output)
 }
 
 /// Writes the line telling that the host has another relay and what to do about running sessions.
