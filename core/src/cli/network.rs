@@ -655,8 +655,9 @@ fn run_command(
                 fill_from_secure_source,
                 now_unix_seconds,
             )?;
+            let is_named_in_a_file_here = added.is_some();
             write_setup_line(&setup, added, filesystem, result)?;
-            record_prepared_host(network, domain, record)
+            record_prepared_host(network, domain, is_named_in_a_file_here, record)
         }
     }
 }
