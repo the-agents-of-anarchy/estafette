@@ -13,28 +13,30 @@ use super::handed::{
     handed_owner_key,
 };
 use super::infra::{
-    BEHIND_PROXY_SUMMARY, InfrastructureCommand, RelayDomain, RelayDomainRefused,
-    behind_proxy_long_help, parse_relay_domain, proxy_port_parser,
+    BEHIND_PROXY_SUMMARY, CERTIFYING_PLACE, InfrastructureCommand, NETWORK_PLACEHOLDER,
+    RelayDomain, RelayDomainRefused, behind_proxy_long_help, parse_relay_domain, proxy_port_parser,
 };
 use super::network::{
     Failure, NetworkCommandError, NetworkFilesystem, configured_host, create_parent_directory,
-    invitation_naming_every_host, io_failure, read_network_config, rewrite_network_config,
-    write_new_owner_only_file,
+    giving_a_network_up, invitation_naming_every_host, io_failure, read_network_config,
+    rewrite_network_config, write_new_owner_only_file,
 };
 use crate::config::{ConfigError, Host, NetworkConfig, host_relay_url};
 use crate::crypto::{
     HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
     verify_host_certificate,
 };
-use crate::dirs::Directories;
-use crate::event::{HOW_A_LOST_SETUP_LINE_IS_REPLACED, ProcessEvent, write_run_record};
+use crate::dirs::{CERTIFICATE_EXTENSION, Directories, KEY_EXTENSION};
+use crate::event::{
+    HOW_A_LOST_SETUP_LINE_IS_REPLACED, ProcessEvent, start_from_the_hosts_files, write_run_record,
+};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
     generate_secret_key, parse_secret_key, render_network_secret, render_public_key,
     render_secret_key,
 };
-use crate::wire::{HostSetup, SignatureBytes, WirePublicKey};
+use crate::wire::{CodecError, HostSetup, SignatureBytes, WirePublicKey};
 pub use estafette_trace::HOST_SETUP_VARIABLE;
 use estafette_trace::SETUP_LINE_PREFIX;
 
@@ -373,6 +375,36 @@ pub enum SetupLineRefused {
     CertificateNotVerified,
 }
 
+impl SetupLineRefused {
+    /// What to do with the line that was refused, none where the reason says it.
+    const fn act(&self) -> &'static str {
+        match self {
+            Self::NotDecoded(
+                InviteError::NotHexadecimal
+                | InviteError::Codec(CodecError::Malformed(_) | CodecError::TrailingBytes),
+            ) => "",
+            Self::NotDecoded(InviteError::Codec(CodecError::UnsupportedVersion { .. })) => {
+                ". Run the version of estafette that made it"
+            }
+            Self::NotSet
+            | Self::NotDecoded(
+                InviteError::WrongPrefix { .. }
+                | InviteError::NoHost
+                | InviteError::Encode(_)
+                | InviteError::Codec(
+                    CodecError::PastWireLimit { .. }
+                    | CodecError::RelayUrlTooLong { .. }
+                    | CodecError::AddrOverCap,
+                ),
+            )
+            | Self::UnusableField(_)
+            | Self::CertificateNotVerified => {
+                ". Put the whole setup line in it, from where you keep it"
+            }
+        }
+    }
+}
+
 impl fmt::Display for SetupLineRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -392,7 +424,9 @@ impl fmt::Display for SetupLineRefused {
         }
         write!(
             formatter,
-            ". Put the whole setup line in it, from where you keep it. If you have none, or lost it, make one for a domain that has had no host, with `estafette network prepare-host <network> <domain>` where the network's owner key is kept"
+            "{}. If it is lost, a host that has run starts from its own files, where it ran: {}. With neither line nor files, make a line for a domain that has had no host: `estafette network prepare-host {NETWORK_PLACEHOLDER} <domain>`, {CERTIFYING_PLACE}",
+            self.act(),
+            start_from_the_hosts_files(NETWORK_PLACEHOLDER)
         )
     }
 }
@@ -545,6 +579,9 @@ fn write_unless_another_start_did(
     }
 }
 
+/// Where a setup line starts whose place is taken here.
+const WHERE_NOTHING_STANDS: &str = "on another server or with an empty volume";
+
 /// What stands on this machine under the setup line's network name and is another than the line's.
 #[derive(Debug)]
 pub(super) enum StandsBesideSetupLine {
@@ -567,9 +604,13 @@ impl fmt::Display for StandsBesideSetupLine {
                 config_file,
             } => write!(
                 formatter,
-                "network {} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Run this host with a data and a configuration directory of its own, or hand it a line that was made for the network that stands",
+                "network {} already stands here with another secret or owner than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written: {} holds it. Start this line {WHERE_NOTHING_STANDS}. Or, to give that network up here, {}",
                 network.as_str(),
-                config_file.display()
+                config_file.display(),
+                giving_a_network_up(
+                    network.as_str(),
+                    config_file.parent().unwrap_or(config_file)
+                )
             ),
             Self::AnotherHost {
                 network,
@@ -577,9 +618,11 @@ impl fmt::Display for StandsBesideSetupLine {
                 path,
             } => write!(
                 formatter,
-                "a host of network {} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or run this one with a data and a configuration directory of its own",
+                "a host of network {} already stands here: {} holds another {differing} than the setup line in {HOST_SETUP_VARIABLE}, so nothing was written. Start that host as it was started before, or this line {WHERE_NOTHING_STANDS}. Or, to give that host up, end it and move {network}.{KEY_EXTENSION} and {network}.{CERTIFICATE_EXTENSION} out of `{}`. Keep the key: without it that host never comes back",
                 network.as_str(),
-                path.display()
+                path.display(),
+                path.parent().unwrap_or(path).display(),
+                network = network.as_str()
             ),
         }
     }
