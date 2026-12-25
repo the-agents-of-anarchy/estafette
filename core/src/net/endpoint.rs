@@ -1812,6 +1812,27 @@ pub(crate) mod tests {
         });
     }
 
+    #[test]
+    fn a_rebind_keeps_its_ports_5_a_taken_ipv6_port_leaves_the_ipv4_port_its_failed_bind_held_for_a_moment()
+     {
+        on_a_single_blocking_thread(async {
+            let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+            let had = sockets_by_family(&node.endpoint);
+            let released = node.released().await;
+            let _taker_where_there_is_ipv6 = had
+                .get(1)
+                .map(|socket| std::net::UdpSocket::bind(socket).unwrap());
+
+            let rebound = rebound_with_late_closes(Box::pin(released.bind())).await;
+
+            assert_eq!(
+                sockets_by_family(&rebound.endpoint).first(),
+                had.first(),
+                "the IPv4 socket"
+            );
+        });
+    }
+
     #[tokio::test]
     async fn spec_3_8_a_rebound_endpoint_keeps_its_key_lookup_relay_map_and_gate_and_the_old_one_closes()
      {
