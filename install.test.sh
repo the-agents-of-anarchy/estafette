@@ -15,7 +15,8 @@ main() {
 
     system_path=/usr/bin:/bin
     expect "$not_on_path; add this line to ~/.zshrc: $path_line" SHELL=/bin/zsh PATH=$system_path
-    expect "$not_on_path; add this line to ~/.bashrc: $path_line" SHELL=/usr/local/bin/bash PATH=$system_path
+    expect "$not_on_path; add this line to ~/.bash_profile: $path_line" SHELL=/bin/bash "PATH=$(uname_of Darwin arm64):$system_path"
+    expect "$not_on_path; add this line to ~/.bashrc: $path_line" SHELL=/usr/local/bin/bash "PATH=$(uname_of Linux x86_64):$system_path"
     expect "$not_on_path; add this line to your shell's profile: $path_line" SHELL=/usr/bin/fish PATH=$system_path
     expect "$not_on_path; add this line to your shell's profile: $path_line" SHELL= PATH=$system_path
 
@@ -26,6 +27,12 @@ main() {
 
     [ "$failures" -eq 0 ] || exit 1
     printf 'install.sh names the file for the PATH line\n'
+}
+
+uname_of() {
+    write_program "$scratch/$1/uname"
+    printf 'case $1 in -s) echo %s ;; -m) echo %s ;; esac\n' "$1" "$2" >>"$scratch/$1/uname"
+    printf '%s\n' "$scratch/$1"
 }
 
 write_program() {

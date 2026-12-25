@@ -82,8 +82,9 @@ main() {
         found=$(command -v "$program") || continue
         [ "$found" -ef "$directory/$program" ] || others="${others:+$others and }$found"
     done
-    case ${SHELL:-} in
+    case "$system ${SHELL:-}" in
         */zsh) profile='~/.zshrc' ;;
+        Darwin*/bash) profile='~/.bash_profile' ;;
         */bash) profile='~/.bashrc' ;;
         *) profile="your shell's profile" ;;
     esac
