@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use estafette::wire::{self, Payload, WirePublicKey};
+use estafette::wire::{self, Addr, Payload, WirePublicKey};
 use iroh::SecretKey;
 use iroh_gossip::TopicId;
 use iroh_gossip::api::Event;
@@ -42,15 +42,13 @@ fn announcing<'address>(addresses: &[&'address str]) -> Vec<&'address str> {
         .collect()
 }
 
-/// The direct addresses the topic's event carries in a Presence of the card, none for any other event.
-fn direct_addresses_announced(event: &Event, card: WirePublicKey) -> Option<Vec<SocketAddr>> {
+/// The address the topic's event carries in a Presence of the card, none for any other event.
+pub fn address_announced(event: &Event, card: WirePublicKey) -> Option<Addr> {
     let Event::Received(message) = event else {
         return None;
     };
     match wire::decode::<Payload>(&message.content) {
-        Ok(Payload::Presence(presence)) if presence.card == card => {
-            Some(presence.addr.direct().to_vec())
-        }
+        Ok(Payload::Presence(presence)) if presence.card == card => Some(presence.addr),
         _ => None,
     }
 }
@@ -68,10 +66,10 @@ fn direct_addresses_of_a_member_started_with(test_tag: &str, flags: &[&str]) -> 
     host.wait_for_events("Presence of the member", PRESENCE_WITHIN, |events| {
         announced = events
             .iter()
-            .find_map(|event| direct_addresses_announced(event, WirePublicKey::from(card.id)));
+            .find_map(|event| address_announced(event, WirePublicKey::from(card.id)));
         announced.is_some()
     });
-    announced.unwrap()
+    announced.unwrap().direct().to_vec()
 }
 
 /// The addresses as sockets.

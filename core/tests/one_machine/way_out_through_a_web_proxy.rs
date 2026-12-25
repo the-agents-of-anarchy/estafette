@@ -1,16 +1,19 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::process::Output;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use estafette::wire::WirePublicKey;
 use estafette_trace_reader::TraceLine;
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
 use serde_json::json;
 
+use crate::announced_addresses_of_a_member::address_announced;
 use crate::chosen_port_of_a_member::{REBOUND_MOMENT, shares_a_port};
 use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
@@ -32,6 +35,12 @@ pub const HTTPS_PROXY: &str = "HTTPS_PROXY";
 pub const ALL_PROXY: &str = "ALL_PROXY";
 /// The name of this machine that a relay on it is reached at with no proxy between.
 pub const THIS_MACHINE: &str = "localhost";
+/// The address of this machine that a second relay on it is reached at with no proxy between.
+const THIS_MACHINES_ADDRESS: &str = "127.0.0.1";
+/// The address of a web proxy that nothing answers at: port 9 of this machine, which no test listens on.
+const DEAD_WEB_PROXY: &str = "http://127.0.0.1:9";
+/// A list of exempt hosts that does not name the relay.
+const ANOTHER_HOST: &str = "other.example";
 /// The two variables that name the hosts reached without the web proxy.
 pub const NO_PROXY: &str = "NO_PROXY";
 pub const NO_PROXY_IN_LOWER_CASE: &str = "no_proxy";
@@ -39,6 +48,9 @@ pub const NO_PROXY_IN_LOWER_CASE: &str = "no_proxy";
 const RELAY_URL: &str = "https://relay.estafette.invalid/";
 /// The host and port a tunnel to the relay is asked to.
 const RELAY_TARGET: &str = "relay.estafette.invalid:443";
+/// The event a member records for each variable it passed over, and its field naming the variable (spec/observability.md decision 9).
+const PASSED_OVER_EVENT: &str = "process.proxy_passed_over";
+const VARIABLE_FIELD: &str = "variable";
 /// The event a member records for each path it selects (spec/observability.md decision 9).
 const PATH_SELECTED_EVENT: &str = "transport.path_selected";
 /// The kind of a path that goes through no relay, as an events line names it.
@@ -65,8 +77,9 @@ const DIRECT_PATH_WITHIN: Duration = Duration::from_secs(20);
 const PROBED_WITHIN: Duration = Duration::from_secs(30);
 /// The exit code of a usage error (spec 3.13).
 const USAGE_ERROR_EXIT_CODE: i32 = 2;
-/// The variable that names a file of certificate authorities.
+/// The variable that names a file of certificate authorities, and the name of that file on the machine.
 const SSL_CERT_FILE: &str = "SSL_CERT_FILE";
+const AUTHORITIES_FILE: &str = "authorities.pem";
 
 /// A relay on this machine that serves plain HTTP, as one behind a reverse proxy does.
 struct RunningRelay {
@@ -122,12 +135,24 @@ pub fn passed_over_line(variable: &str) -> String {
     )
 }
 
+/// The lines of the standard error that say a variable was passed over.
+fn lines_on_variables_passed_over(said: &str) -> Vec<&str> {
+    said.lines()
+        .filter(|line| line.contains("passed over"))
+        .collect()
+}
+
+/// The URL of the relay behind the front, at a port of this machine by that name of it.
+fn url_past_every_proxy(name_of_this_machine: &str, front: &TlsFront) -> String {
+    format!("https://{name_of_this_machine}:{}/", front.port)
+}
+
 /// A network whose one host is reached at its relay alone, and that relay through a web proxy by its name, or past every proxy.
 pub struct NetworkBehindAWebProxy {
     host: ScriptedNode,
     pub network: LocalNetwork,
     proxy: WebProxy,
-    _front: TlsFront,
+    front: TlsFront,
     relay: RunningRelay,
 }
 
@@ -140,7 +165,7 @@ impl NetworkBehindAWebProxy {
     /// Starts the same network with its relay reached at a port of this machine, past every proxy.
     pub fn start_reached_directly(test_tag: &str) -> Self {
         Self::with_its_relay_named(test_tag, THIS_MACHINE, |front| {
-            format!("https://{THIS_MACHINE}:{}/", front.port)
+            url_past_every_proxy(THIS_MACHINE, front)
         })
     }
 
@@ -157,14 +182,14 @@ impl NetworkBehindAWebProxy {
         let front = TlsFront::started_before(relay.address, &authority);
         network.add_stand_in_host_reached_at(&host, &relay_url(&front));
         let proxy = WebProxy::started_before(relay.address, &authority);
-        let authorities = network.machine().root.join("authorities.pem");
+        let authorities = network.machine().root.join(AUTHORITIES_FILE);
         fs::write(&authorities, &authority.pem).unwrap();
         network.set_variable(SSL_CERT_FILE, authorities.into_os_string());
         Self {
             host,
             network,
             proxy,
-            _front: front,
+            front,
             relay,
         }
     }
@@ -334,12 +359,8 @@ fn session_from_what_it_is_handed_decision_8_a_web_proxy_named_without_its_schem
         "{report}"
     );
     let said = String::from_utf8(diagnosed.stderr).unwrap();
-    let passed_over: Vec<&str> = said
-        .lines()
-        .filter(|line| line.contains("passed over"))
-        .collect();
     assert_eq!(
-        passed_over,
+        lines_on_variables_passed_over(&said),
         [
             passed_over_line(HTTPS_PROXY),
             passed_over_line("https_proxy")
@@ -348,6 +369,30 @@ fn session_from_what_it_is_handed_decision_8_a_web_proxy_named_without_its_schem
     assert_holds_no_password(report.as_bytes(), "the doctor's standard output");
     assert_holds_no_password(said.as_bytes(), "the doctor's standard error");
     network.assert_no_file_holds_the_password();
+}
+
+#[test]
+fn session_from_what_it_is_handed_decisions_8_and_10_a_doctor_beside_a_socks_proxy_says_once_that_it_passed_it_over_and_that_it_reached_the_relay_directly()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp18");
+    network
+        .network
+        .set_variable(ALL_PROXY, socks_proxy_address());
+
+    let diagnosed = network.diagnosed();
+
+    let report = String::from_utf8(diagnosed.stdout).unwrap();
+    assert!(
+        report.contains("relays\tpass\trelays answering: 1, reached directly\n"),
+        "{report}"
+    );
+    let said = String::from_utf8(diagnosed.stderr).unwrap();
+    assert_eq!(
+        lines_on_variables_passed_over(&said),
+        [passed_over_line(ALL_PROXY)]
+    );
+    assert_holds_no_password(report.as_bytes(), "the doctor's standard output");
+    assert_holds_no_password(said.as_bytes(), "the doctor's standard error");
 }
 
 #[test]
@@ -498,6 +543,101 @@ pub fn assert_finds_its_home_relay(member: &Member) {
     member.wait_until("a home relay", HOME_RELAY_CONNECTED_WITHIN, |lines| {
         lines.iter().any(is_home_relay_connected).then_some(())
     });
+}
+
+/// A member on a network whose relay it reaches with no proxy, in an environment that holds the variables, once it found its home relay and told the others that it is reached there.
+#[track_caller]
+fn member_that_told_its_home_relay(
+    test_tag: &str,
+    variables: &[(&'static str, OsString)],
+) -> (NetworkBehindAWebProxy, Member) {
+    let network = NetworkBehindAWebProxy::start_reached_directly(test_tag);
+    for (variable, value) in variables {
+        network.network.set_variable(variable, value.clone());
+    }
+    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy = network.member_claiming(&card);
+    assert_finds_its_home_relay(&amy);
+    let relay = url_past_every_proxy(THIS_MACHINE, &network.front);
+    network.host.wait_for_events(
+        "Presence that names the home relay",
+        HOME_RELAY_CONNECTED_WITHIN,
+        |events| {
+            events
+                .iter()
+                .filter_map(|event| address_announced(event, WirePublicKey::from(card.id)))
+                .any(|address| address.relays().iter().any(|told| told.as_str() == relay))
+        },
+    );
+    (network, amy)
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_member_whose_environment_names_a_socks_proxy_for_every_scheme_finds_its_home_relay_and_tells_the_others()
+ {
+    let (network, amy) =
+        member_that_told_its_home_relay("wp19", &[(ALL_PROXY, socks_proxy_address())]);
+
+    let passed_over = amy.wait_for_event(PASSED_OVER_EVENT, HOME_RELAY_CONNECTED_WITHIN);
+    assert_eq!(passed_over.value(VARIABLE_FIELD), Some(&json!(ALL_PROXY)));
+    network.assert_no_file_holds_the_password();
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_member_whose_environment_names_a_socks_proxy_for_https_finds_its_home_relay_and_tells_the_others()
+ {
+    member_that_told_its_home_relay("wp20", &[(HTTPS_PROXY, socks_proxy_address())]);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_member_whose_relay_the_second_exempt_list_alone_names_finds_its_home_relay_and_tells_the_others()
+ {
+    member_that_told_its_home_relay(
+        "wp21",
+        &[
+            (HTTPS_PROXY, DEAD_WEB_PROXY.into()),
+            (NO_PROXY, ANOTHER_HOST.into()),
+            (NO_PROXY_IN_LOWER_CASE, THIS_MACHINE.into()),
+        ],
+    );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_member_whose_two_relays_are_named_by_one_exempt_list_each_reaches_both_and_asks_the_proxy_for_neither()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp22").with_the_proxy_named();
+    let second_relay = RunningRelay::start();
+    let second_host = network
+        .network
+        .stand_in_host_at_relay(second_relay.url_beside_it());
+    let second_authority = ProxyAuthority::certifying(THIS_MACHINES_ADDRESS);
+    let second_front = TlsFront::started_before(second_relay.address, &second_authority);
+    network.network.add_stand_in_host_reached_at(
+        &second_host,
+        &url_past_every_proxy(THIS_MACHINES_ADDRESS, &second_front),
+    );
+    File::options()
+        .append(true)
+        .open(network.network.machine().root.join(AUTHORITIES_FILE))
+        .unwrap()
+        .write_all(second_authority.pem.as_bytes())
+        .unwrap();
+    network.network.set_variable(NO_PROXY, THIS_MACHINE.into());
+    network
+        .network
+        .set_variable(NO_PROXY_IN_LOWER_CASE, THIS_MACHINES_ADDRESS.into());
+    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+
+    let amy = network.member_claiming(&card);
+    second_host.admit(EndpointAddr::from_parts(
+        card.id,
+        [TransportAddr::Relay(second_relay.url_beside_it())],
+    ));
+
+    assert_finds_its_home_relay(&amy);
+    network.host.wait_for_neighbor_up(card.id);
+    second_host.wait_for_neighbor_up(card.id);
+    assert_eq!(network.proxy.tunnels(), Vec::<String>::new());
 }
 
 /// Whether each relay probe among the lines answered, in order.
