@@ -706,6 +706,34 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
+    fn whose_card_was_left_as_a_key_alone_is_found_by_a_running_one_the_registry_no_longer_lists_network_on_one_machine_decision_3_beside_session_handed_decision_19()
+     {
+        let home = Home::empty("unlisted-runner");
+        let mut ana = home.start_session("ana", &[]);
+        ana.take_part_as("ana");
+        let left = home.run(&["create-card", LOCAL, "ben", "ben"]);
+        assert!(left.status.success(), "{left:?}");
+        let cards = home.root.join(".local/share/estafette/cards").join(LOCAL);
+        for card in ["ana.yaml", "ben.yaml"] {
+            fs::remove_file(cards.join(card)).unwrap();
+        }
+        let key_left = fs::read(cards.join("ben.key")).unwrap();
+        let mut ben = home.start_session("ben", &[]);
+
+        ben.take_part_as("ben");
+
+        assert_eq!(ben.listed_cards(), ["ben"]);
+        ana.wait_until_online("ben");
+        ben.wait_until_online("ana");
+        ana.delivers_to(&mut ben, "ben");
+        ben.delivers_to(&mut ana, "ana");
+        assert!(
+            fs::read(cards.join("ben.key")).unwrap() == key_left,
+            "the key was replaced"
+        );
+    }
+
+    #[test]
     fn given_a_port_and_an_address_to_announce_in_a_network_with_a_host_answers_and_binds_that_port_member_wishes_decisions_6_and_9()
      {
         let home = Home::empty("chosen-port");
