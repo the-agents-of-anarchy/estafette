@@ -218,7 +218,7 @@ impl PanicLocation {
 /// Why init failed once it held or tried the card's sidecar lock, each cause answering its own code.
 pub enum ClaimFailure {
     /// The sidecar lock task ended without a result.
-    LockTaskFailed(JoinError),
+    LockTaskFailed(Handle, JoinError),
     /// The network configuration was refused.
     NetworkRefused(Handle, NodeError),
     /// The endpoint was not bound.
@@ -230,7 +230,9 @@ pub enum ClaimFailure {
 impl AnsweredFailure for ClaimFailure {
     fn answered_code(&self) -> ErrorCode {
         match self {
-            Self::LockTaskFailed(_) => ErrorCode::SidecarInvalid,
+            Self::LockTaskFailed(network, _) => ErrorCode::SidecarInvalid {
+                network: network.clone(),
+            },
             Self::EndpointUnbound(network, EndpointNotBound::PortHeld(held)) => {
                 ErrorCode::OwnPortHeld {
                     network: network.clone(),
@@ -315,7 +317,7 @@ impl AreaEvent for ProcessEvent {
             Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
             Self::InvitedHostsNotMoved { .. } => ProcessEventName::InvitedHostsNotMoved,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
-            Self::ClaimFailed(ClaimFailure::LockTaskFailed(_)) => {
+            Self::ClaimFailed(ClaimFailure::LockTaskFailed(..)) => {
                 ProcessEventName::ClaimLockTaskFailed
             }
             Self::ClaimFailed(ClaimFailure::NetworkRefused(..)) => {
@@ -404,7 +406,7 @@ impl AreaEvent for ProcessEvent {
             Self::ClaimFailed(failure) => {
                 let code = failure.answered_code();
                 Some(match failure {
-                    ClaimFailure::LockTaskFailed(source) => format!(
+                    ClaimFailure::LockTaskFailed(_, source) => format!(
                         "init answered {}: the sidecar lock task did not finish: {source}",
                         code.code()
                     ),
@@ -508,9 +510,11 @@ mod tests {
 
     #[tokio::test]
     async fn observability_decision_8_a_failed_lock_task_renders_the_init_line_with_its_code() {
-        let event: Event =
-            ProcessEvent::ClaimFailed(ClaimFailure::LockTaskFailed(cancelled_task_failure().await))
-                .into();
+        let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::LockTaskFailed(
+            "acme".parse().unwrap(),
+            cancelled_task_failure().await,
+        ))
+        .into();
 
         let line = run_record_of(&event);
 

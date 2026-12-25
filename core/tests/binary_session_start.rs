@@ -759,7 +759,8 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
-    fn is_refused_a_card_by_the_tool_in_the_words_of_the_command_decision_10() {
+    fn is_refused_a_card_that_exists_by_the_tool_in_the_words_of_the_command_and_told_to_use_it_decision_10()
+     {
         let home = Home::empty("refused-card");
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
@@ -772,7 +773,10 @@ mod a_session_that_names_no_network {
             again["error"],
             json!({
                 "code": "card_not_created",
-                "message": first_line_told(&home.run(&["create-card", LOCAL, "mine", "bob"]))
+                "message": format!(
+                    "{}: to use it, call `init` with it",
+                    first_line_told(&home.run(&["create-card", LOCAL, "mine", "bob"]))
+                )
             })
         );
         assert_eq!(
@@ -936,10 +940,11 @@ mod a_session_that_names_no_network {
 
         let refused = session.call("init", &json!({"card": "garden"}));
 
-        let message = refused["error"]["message"].as_str().unwrap_or_default();
-        assert!(
-            message.ends_with(&format!("another process holds UDP port {port}.")),
-            "{refused}"
+        assert_eq!(
+            refused["error"]["message"],
+            json!(format!(
+                "This session did not join the network {LOCAL}: another process holds UDP port {port}. End that process, or start the server with another `--udp-port`."
+            ))
         );
     }
 

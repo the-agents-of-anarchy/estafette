@@ -102,7 +102,7 @@ impl fmt::Display for CreationError {
         match self {
             Self::AlreadyExists { path } => write!(
                 formatter,
-                "{} already exists; create never overwrites",
+                "{} already exists and was left as it is",
                 path.display()
             ),
             Self::StandingKeyUnusable { path, refusal } => write!(
@@ -1050,10 +1050,7 @@ mod tests {
 
         assert_eq!(
             outcome.unwrap_err().to_string(),
-            format!(
-                "{} already exists; create never overwrites",
-                sidecar.display()
-            )
+            format!("{} already exists and was left as it is", sidecar.display())
         );
         assert_eq!(names_in(&directory), ["e.key"]);
     }
@@ -1450,7 +1447,7 @@ mod tests {
         );
         assert_eq!(
             failure.to_string(),
-            format!("{} already exists; create never overwrites", card.display())
+            format!("{} already exists and was left as it is", card.display())
         );
         assert_eq!(
             std::fs::read_to_string(&card).unwrap(),

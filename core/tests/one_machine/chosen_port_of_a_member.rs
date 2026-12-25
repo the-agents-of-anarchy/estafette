@@ -84,7 +84,7 @@ fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_famil
         assert_eq!(
             refused["error"]["message"],
             json!(format!(
-                "Could not open this machine's connection to the network {NETWORK}. Run `estafette doctor {NETWORK}` in a shell to see why. This member's endpoint was not bound: another process holds UDP port {port}."
+                "This session did not join the network {NETWORK}: another process holds UDP port {port}. End that process, or start the server with another `--udp-port`."
             )),
             "{address}"
         );

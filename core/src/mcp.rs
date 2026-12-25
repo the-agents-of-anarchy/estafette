@@ -294,7 +294,11 @@ impl Server {
             |seed| (self.effects.fill_card_seed)(seed),
         )
         .map_err(|refusal| ErrorCode::CardNotCreated {
-            reason: refusal.to_string(),
+            reason: if refusal.is_of_an_existing_card() {
+                format!("{refusal}: to use it, call `init` with it")
+            } else {
+                refusal.to_string()
+            },
         })?;
         Ok(ToolResult::CreatedCard {
             handle: handle.as_str().to_owned(),
@@ -353,7 +357,7 @@ impl Server {
         let card = self.registry_card(&name)?;
         let usable = card
             .check_usable_on(self.served.network.as_str())
-            .map_err(|_unusable| ErrorCode::CardInvalid)?;
+            .map_err(|_unusable| self.card_invalid())?;
         let public = public_with_description(card, input.description.as_deref())?;
         let lock = self.lock_sidecar(&name, usable.public_key).await?;
         let node = self
@@ -362,7 +366,7 @@ impl Server {
         Ok((name, node, lock))
     }
 
-    /// `bad_request` once this session has claimed a card, and the session's refusal while it is stopping.
+    /// That the session has joined already once it has claimed a card, and the session's refusal while it is stopping.
     fn refuse_a_second_claim(&self) -> Result<(), ErrorCode> {
         self.session.node().map_or_else(
             |refusal| {
@@ -372,7 +376,7 @@ impl Server {
                     Err(refusal)
                 }
             },
-            |_claimed| Err(ErrorCode::BadRequest),
+            |_claimed| Err(ErrorCode::AlreadyJoined),
         )
     }
 
@@ -401,10 +405,17 @@ impl Server {
                         reason: failure.to_string(),
                     }
                 } else {
-                    ErrorCode::CardInvalid
+                    self.card_invalid()
                 }
             })?;
-        text.parse().map_err(|_invalid| ErrorCode::CardInvalid)
+        text.parse().map_err(|_invalid| self.card_invalid())
+    }
+
+    /// `card_invalid` for a card of the served network.
+    fn card_invalid(&self) -> ErrorCode {
+        ErrorCode::CardInvalid {
+            network: self.served.network.clone(),
+        }
     }
 
     /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
@@ -423,7 +434,7 @@ impl Server {
             &*self.effects.node.monotonic,
         )
         .await
-        .map_err(|refusal| InitRefusal::Refused(claim_refusal(&refusal)))
+        .map_err(|refusal| InitRefusal::Refused(claim_refusal(&self.served.network, &refusal)))
     }
 
     /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned.
@@ -496,13 +507,20 @@ impl Server {
         match listing {
             Ok(Ok(cards)) => Ok(ToolResult::Cards { cards }),
             Ok(Err(unreadable)) if unreadable.is_out_of_reach() => {
-                (self.effects.node.report)(ListCardsFailure::RegistryUnreadable(unreadable).into());
+                (self.effects.node.report)(
+                    ListCardsFailure::RegistryUnreadable(self.served.network.clone(), unreadable)
+                        .into(),
+                );
                 Ok(ToolResult::Cards { cards: Vec::new() })
             }
-            Ok(Err(unreadable)) => {
-                Err(self.recorded(ListCardsFailure::RegistryUnreadable(unreadable)))
-            }
-            Err(failure) => Err(self.recorded(ListCardsFailure::TaskFailed(failure))),
+            Ok(Err(unreadable)) => Err(self.recorded(ListCardsFailure::RegistryUnreadable(
+                self.served.network.clone(),
+                unreadable,
+            ))),
+            Err(failure) => Err(self.recorded(ListCardsFailure::TaskFailed(
+                self.served.network.clone(),
+                failure,
+            ))),
         }
     }
 
@@ -694,22 +712,24 @@ fn handle_argument(argument: &'static str, value: &str) -> Result<Handle, ErrorC
     })
 }
 
-/// The card's public mapping as the bytes Presence carries, with the description under `public.description`, `bad_request` past the cap.
+/// The card's public mapping as the bytes Presence carries, with the description under `public.description`, refused as too long past the cap.
 fn public_with_description(card: Card, description: Option<&str>) -> Result<Vec<u8>, ErrorCode> {
     match description {
         None => Ok(card.public_json()),
         Some(description) => card
             .with_description(description)
             .map(|described| described.public_json())
-            .map_err(|_over_cap| ErrorCode::BadRequest),
+            .map_err(|_over_cap| ErrorCode::DescriptionTooLong),
     }
 }
 
 /// The error code of a sidecar that could not be claimed: `card_held` for a lock still taken, `sidecar_invalid` for anything else.
-const fn claim_refusal(refusal: &SidecarError) -> ErrorCode {
+fn claim_refusal(network: &Handle, refusal: &SidecarError) -> ErrorCode {
     match refusal {
         SidecarError::CardHeld => ErrorCode::CardHeld,
-        SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid,
+        SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid {
+            network: network.clone(),
+        },
     }
 }
 
@@ -2476,7 +2496,7 @@ mod tests {
                 "you": unclaimed(),
                 "error": {
                     "code": "sidecar_invalid",
-                    "message": "The sidecar is absent, unreadable, has wrong permissions, or does not match the card."
+                    "message": "This card's key file is missing, is damaged, cannot be read, does not have the permissions 0600, or belongs to another card. `estafette doctor acme` in a shell names the file."
                 }
             })
         );
@@ -2497,7 +2517,7 @@ mod tests {
                 refused["error"],
                 json!({
                     "code": "card_not_found",
-                    "message": "No card with that name on this machine. `list_cards` shows the cards there are; to make one, call `create_card`."
+                    "message": "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`."
                 }),
                 "{name}"
             );
@@ -2506,7 +2526,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn member_wishes_decision_2_init_of_a_card_another_holder_has_locked_says_to_claim_another()
+    async fn member_wishes_decision_2_init_of_a_card_another_session_holds_says_to_ask_the_user_for_another_name()
      {
         let machine = Machine::new("card-held");
         machine.create_card("amy-card", "amy", AMY_SEED);
@@ -2520,7 +2540,7 @@ mod tests {
             refused["error"],
             json!({
                 "code": "card_held",
-                "message": "Another live process on this machine holds that card. Claim a card of your own, or end the session that holds it; a holder that died has already freed it."
+                "message": "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card."
             })
         );
     }
@@ -2553,7 +2573,14 @@ mod tests {
         for (name, _) in cases {
             let refused = client.envelope("init", json!({ "card": name })).await;
 
-            assert_eq!(refused["error"]["code"], "card_invalid", "{name}");
+            assert_eq!(
+                refused["error"],
+                json!({
+                    "code": "card_invalid",
+                    "message": "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it."
+                }),
+                "{name}"
+            );
             assert_eq!(refused["you"], unclaimed(), "{name}");
         }
     }
@@ -2575,8 +2602,38 @@ mod tests {
             )
             .await;
 
-        assert_eq!(refused["error"]["code"], "bad_request");
+        assert_eq!(
+            refused["error"],
+            json!({
+                "code": "bad_request",
+                "message": "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes."
+            })
+        );
         assert_eq!(refused["you"], unclaimed());
+    }
+
+    #[tokio::test]
+    async fn a_second_init_is_told_that_the_session_has_joined_and_how_to_go_on() {
+        let _slot = node_slot().await;
+        let machine = Machine::new("second-init");
+        machine.create_card("amy-card", "amy", AMY_SEED);
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        client.envelope("init", json!({ "card": "amy-card" })).await;
+
+        let again = client.envelope("init", json!({ "card": "amy-card" })).await;
+
+        assert_eq!(
+            again,
+            json!({
+                "ok": false,
+                "you": { "card": "amy-card", "handle": "amy", "status": "claimed" },
+                "error": {
+                    "code": "bad_request",
+                    "message": "This session has already joined, as the handle in `you`. Go on with `peers`, `send` and `inbox`."
+                }
+            })
+        );
     }
 
     #[tokio::test]
@@ -2766,7 +2823,7 @@ mod tests {
             refused["error"],
             json!({
                 "code": "unreachable",
-                "message": "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why."
+                "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
             })
         );
         assert_eq!(refused["you"], unclaimed());
@@ -3220,7 +3277,7 @@ mod tests {
                 {
                     "to": "nobody",
                     "delivered": false,
-                    "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` lists who is here now." }
+                    "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
                 },
                 { "to": "bob", "id": id, "delivered": true, "attached": false }
             ] })
@@ -3328,7 +3385,7 @@ mod tests {
             answer["error"],
             json!({
                 "code": "unreachable",
-                "message": "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why."
+                "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
             })
         );
         assert_eq!(
@@ -3373,7 +3430,7 @@ mod tests {
             answer["error"],
             json!({
                 "code": "unreachable",
-                "message": "Could not open this machine's connection to the network acme. Run `estafette doctor acme` in a shell to see why."
+                "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
             })
         );
         assert_eq!(
@@ -3622,7 +3679,7 @@ mod tests {
                     json!({ "results": [{
                         "to": "bob",
                         "delivered": false,
-                        "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` lists who is here now." }
+                        "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
                     }] })
                 ),
                 ("inbox", json!({ "messages": [], "last_seq": 0 })),

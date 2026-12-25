@@ -72,10 +72,10 @@ impl Session {
         }
     }
 
-    /// Claims the card for the node, refusing a second claim with `bad_request` and a claim while Stopping with `refused`, and records the claim, leaving a refusal to the caller that answers it.
+    /// Claims the card for the node, refusing a second claim as one that has joined already and a claim while Stopping with `refused`, and records the claim, leaving a refusal to the caller that answers it.
     ///
     /// # Errors
-    /// `ErrorCode::BadRequest` when a card is claimed, `ErrorCode::Refused` when the session is stopping.
+    /// `ErrorCode::AlreadyJoined` when a card is claimed, `ErrorCode::Refused` when the session is stopping.
     pub fn claim(
         &self,
         card: Handle,
@@ -110,7 +110,7 @@ impl Session {
                 drop(phase);
                 Ok((node, identity))
             }
-            Phase::Claimed(_) => Err(ErrorCode::BadRequest),
+            Phase::Claimed(_) => Err(ErrorCode::AlreadyJoined),
             Phase::Stopping(_) => Err(ErrorCode::Refused),
         }
     }
@@ -584,7 +584,7 @@ mod tests {
             .unwrap();
         let refused = session.claim(card_named(SECOND_CARD), second.node, second_lock);
 
-        assert_eq!(refused.err(), Some(ErrorCode::BadRequest));
+        assert_eq!(refused.err(), Some(ErrorCode::AlreadyJoined));
 
         assert_eq!(
             recorded_so_far(&mut recorded),
@@ -662,7 +662,7 @@ mod tests {
             .unwrap();
         let second_claim = session.claim(card_named(SECOND_CARD), second.node, second_lock);
 
-        assert_eq!(second_claim.err(), Some(ErrorCode::BadRequest));
+        assert_eq!(second_claim.err(), Some(ErrorCode::AlreadyJoined));
         assert!(Arc::ptr_eq(&session.node().unwrap(), &claimed));
         drop(scratch);
     }
