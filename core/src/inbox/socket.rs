@@ -147,7 +147,7 @@ impl Drop for Attachment {
     }
 }
 
-/// Whether a count of attached clients is any: at least one client (spec 3.11).
+/// Whether the count holds at least one attached client (spec 3.11).
 const fn is_any_client(clients: usize) -> bool {
     clients > 0
 }

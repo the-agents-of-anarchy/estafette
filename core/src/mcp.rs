@@ -20,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::card::Card;
-use crate::cli::cards::{CardRegistryReader, NewCard, SeedSource, create_card_with_fresh_key};
+use crate::cli::cards::{CardRegistryReader, NewCard, SeedSource, create_card_in_registry};
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
@@ -249,11 +249,11 @@ impl Server {
         }
     }
 
-    /// Makes a card with a fresh key in the served network's registry, claiming nothing.
+    /// Makes a card in the served network's registry, with a fresh key unless its key file already stands, claiming nothing.
     fn create_card(&self, input: &CreateCardInput) -> Result<ToolResult, ErrorCode> {
         let card = handle_argument(CARD_ARGUMENT, &input.card)?;
         let handle = handle_argument(HANDLE_ARGUMENT, &input.handle)?;
-        let public_key = create_card_with_fresh_key(
+        let public_key = create_card_in_registry(
             &self.served.directories,
             self.effects.card_directories.as_ref(),
             &self.served.network,
