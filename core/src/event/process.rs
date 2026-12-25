@@ -15,7 +15,7 @@ use super::{
 };
 use crate::config::HostAtTwoRelays;
 use crate::dirs::TraceFileKind;
-use crate::errors::ErrorCode;
+use crate::errors::{CardsDoctorCommand, ErrorCode};
 use crate::handle::Handle;
 use crate::net::placement::EndpointNotBound;
 use crate::node::{ClaimedCard, NodeError, ShutdownSignal};
@@ -218,7 +218,7 @@ impl PanicLocation {
 /// Why init failed once it held or tried the card's sidecar lock, each cause answering its own code.
 pub enum ClaimFailure {
     /// The sidecar lock task ended without a result.
-    LockTaskFailed(Handle, JoinError),
+    LockTaskFailed(CardsDoctorCommand, JoinError),
     /// The network configuration was refused.
     NetworkRefused(Handle, NodeError),
     /// The endpoint was not bound.
@@ -230,8 +230,8 @@ pub enum ClaimFailure {
 impl AnsweredFailure for ClaimFailure {
     fn answered_code(&self) -> ErrorCode {
         match self {
-            Self::LockTaskFailed(network, _) => ErrorCode::SidecarInvalid {
-                network: network.clone(),
+            Self::LockTaskFailed(doctor, _) => ErrorCode::SidecarInvalid {
+                doctor: doctor.clone(),
             },
             Self::EndpointUnbound(network, EndpointNotBound::PortHeld(held)) => {
                 ErrorCode::OwnPortHeld {
@@ -407,7 +407,7 @@ impl AreaEvent for ProcessEvent {
                 let code = failure.answered_code();
                 Some(match failure {
                     ClaimFailure::LockTaskFailed(_, source) => format!(
-                        "init answered {}: the sidecar lock task did not finish: {source}",
+                        "init answered {}: the task that locks the card's key file did not finish: {source}",
                         code.code()
                     ),
                     ClaimFailure::NetworkRefused(_, source)
@@ -511,7 +511,7 @@ mod tests {
     #[tokio::test]
     async fn observability_decision_8_a_failed_lock_task_renders_the_init_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::LockTaskFailed(
-            "acme".parse().unwrap(),
+            CardsDoctorCommand(String::new()),
             cancelled_task_failure().await,
         ))
         .into();
@@ -520,7 +520,7 @@ mod tests {
 
         assert!(
             line.starts_with(
-                "init answered sidecar_invalid: the sidecar lock task did not finish: "
+                "init answered sidecar_invalid: the task that locks the card's key file did not finish: "
             ),
             "{line}"
         );

@@ -20,8 +20,8 @@ const SCRATCH_PREFIX: &str = "estafette-cli-cards";
 const NETWORK: &str = "acme";
 /// More bytes than `create-card` reads of a key file in search of a key.
 const MORE_THAN_A_KEY_FILE_IS_READ: usize = 5000;
-const KEY_AMONG_OTHER_BYTES: &str = "the sidecar holds 64 or more hexadecimal characters, but not a key's 64 alone; leave in it the 64 characters of its key and nothing else, with at most one newline after them";
-const KEY_FILE_TOO_LONG: &str = "the sidecar is 4096 bytes long or longer, too long to be a key; leave in it the 64 characters of its key and nothing else, with at most one newline after them";
+const KEY_AMONG_OTHER_BYTES: &str = "the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: leave in it the 64 characters of its key and nothing else, with at most one newline after them";
+const KEY_FILE_TOO_LONG: &str = "the card's key file is 4096 bytes long or longer, too long to be a key: leave in it the 64 characters of its key and nothing else, with at most one newline after them";
 
 struct Outcome {
     status: ExitStatus,
@@ -313,7 +313,7 @@ fn create_card_refuses_a_key_others_may_read_naming_it_and_leaves_its_mode_of_se
         assert_eq!(
             refused.stderr,
             format!(
-                "cannot use the key file {}, which stands without its card: the sidecar has permissions {mode:04o}; only 0600 is accepted\n",
+                "cannot use the key file {}, which stands without its card: the card's key file has permissions {mode:04o}; only 0600 is accepted\n",
                 key.display()
             )
         );

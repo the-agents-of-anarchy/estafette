@@ -18,12 +18,13 @@ use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
     CARD_EXTENSION, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY, CardsDirectoryOverride,
     Directories, DirectoriesError, DirectoryFilesystem, FileTextReader, KEY_EXTENSION,
-    OperatingSystemFilesystem,
+    OperatingSystemFilesystem, shell_word,
 };
-use crate::handle::{Handle, HandleError};
+use crate::handle::{AnnouncedHandle, Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{
-    CARD_FILE_MODE, CreationError, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES, create_card,
+    CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
+    SidecarError, create_card,
 };
 
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
@@ -264,6 +265,42 @@ pub type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 pub(crate) struct NewCard<'a> {
     pub(crate) file_name: &'a Handle,
     pub(crate) handle: &'a Handle,
+}
+
+/// What is wrong with the card's key file, with the act that ends it where this program knows one.
+pub(super) fn key_file_refusal(
+    problem: &SidecarError,
+    directories: &Directories,
+    network: &Handle,
+    card: &Handle,
+    handle: &AnnouncedHandle,
+) -> String {
+    let card_file = directories.card_file(network, card);
+    let key_file = directories.card_sidecar_file(network, card);
+    let files_in_the_way = match problem {
+        SidecarError::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { .. }) => {
+            return format!(
+                "{problem}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
+                shell_word(&key_file)
+            );
+        }
+        SidecarError::CardHeld => return format!("{problem}: run this again once it has ended"),
+        SidecarError::Invalid(
+            InvalidSidecar::KeyAmongOtherBytes | InvalidSidecar::TooLongForAKey,
+        ) => return format!("{}: {problem}", key_file.display()),
+        SidecarError::Io(_) => return problem.to_string(),
+        SidecarError::Invalid(InvalidSidecar::Missing) => format!("`{}`", card_file.display()),
+        SidecarError::Invalid(
+            InvalidSidecar::SeedNotThirtyTwoHexBytes | InvalidSidecar::PublicKeyDiffersFromCard,
+        ) => format!("`{}` and `{}`", card_file.display(), key_file.display()),
+    };
+    format!(
+        "{problem}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `estafette create-card {} {} {}{}`",
+        network.as_str(),
+        card.as_str(),
+        handle.as_str(),
+        directories.cards_directory_option()
+    )
 }
 
 /// Creates the card in the network's cards directory for the key file that stands there without it, else for a key of a fresh seed, returning its public key.

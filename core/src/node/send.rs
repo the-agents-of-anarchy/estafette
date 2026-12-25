@@ -215,6 +215,7 @@ mod tests {
     use iroh::protocol::{AcceptError, ProtocolHandler};
 
     use crate::crypto::CryptoError;
+    use crate::errors::CardsDoctorCommand;
     use crate::event::test_fixtures::ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT;
     use crate::net::direct::tests::closed_within_the_documented_latency;
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer};
@@ -1081,13 +1082,13 @@ mod tests {
             },
             ErrorCode::CardHeld,
             ErrorCode::CardInvalid {
-                network: "acme".parse().unwrap(),
+                doctor: CardsDoctorCommand(String::new()),
             },
             ErrorCode::CardNotCreated {
                 reason: String::new(),
             },
             ErrorCode::SidecarInvalid {
-                network: "acme".parse().unwrap(),
+                doctor: CardsDoctorCommand(String::new()),
             },
             ErrorCode::UnknownHandle,
             ErrorCode::AmbiguousHandle {

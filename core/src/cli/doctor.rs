@@ -11,7 +11,9 @@ use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
-use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of};
+use crate::cli::cards::{
+    CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of, key_file_refusal,
+};
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
 use crate::cli::network::{
@@ -26,7 +28,7 @@ use crate::dirs::{
     OperatingSystemFilesystem,
 };
 use crate::event::{Event, ExitStatus};
-use crate::handle::{Handle, HandleError};
+use crate::handle::{AnnouncedHandle, Handle, HandleError};
 use crate::net::relay_check::{RelayAnswer, RelayCheck};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
@@ -326,6 +328,7 @@ struct RegistryCard {
 /// A card of the registry that parses and is usable on the network.
 struct ValidCard {
     name: Handle,
+    handle: AnnouncedHandle,
     public_key: PublicKey,
 }
 
@@ -399,6 +402,7 @@ fn validate_card_file(
         .map_err(CardProblem::Unusable)?;
     Ok(ValidCard {
         name,
+        handle: usable.requested_handle,
         public_key: usable.public_key,
     })
 }
@@ -454,11 +458,15 @@ async fn sidecars_verdict(
         let sidecar = directories.card_sidecar_file(network, &valid.name);
         match claim(&sidecar, valid.public_key.as_bytes(), clock).await {
             Ok(_) | Err(SidecarError::CardHeld) => {}
-            Err(problem) => failures.push(format!("{}: {problem}", sidecar.display())),
+            Err(problem) => failures.push(format!(
+                "{}: {}",
+                sidecar.display(),
+                key_file_refusal(&problem, directories, network, &valid.name, &valid.handle)
+            )),
         }
     }
     Verdict::of_failures(
-        format!("sidecars matching: {}", valid_cards.len()),
+        format!("key files matching: {}", valid_cards.len()),
         &failures,
     )
 }
@@ -996,7 +1004,7 @@ mod tests {
             assert_eq!(verdict_word_of_check(&lines, check), "pass", "{lines:?}");
         }
         assert_eq!(detail_of_check(&lines, "cards"), "cards valid: 3");
-        assert_eq!(detail_of_check(&lines, "sidecars"), "sidecars matching: 3");
+        assert_eq!(detail_of_check(&lines, "sidecars"), "key files matching: 3");
         assert_eq!(
             detail_of_check(&lines, "relays"),
             "relays answering: 2, reached directly"
@@ -1025,7 +1033,7 @@ mod tests {
             detail_of_check(&lines, "cards").contains(&format!("{INVALID_CARD_NAME}.yaml")),
             "{lines:?}"
         );
-        assert_eq!(detail_of_check(&lines, "sidecars"), "sidecars matching: 3");
+        assert_eq!(detail_of_check(&lines, "sidecars"), "key files matching: 3");
     }
 
     #[tokio::test]
@@ -1102,25 +1110,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_13_doctor_says_how_to_go_on_without_the_key_file_of_a_card() {
-        let lab = Lab::healthy("missing-key-file").await;
-        let key_file = lab.directories.card_sidecar_file(
-            &NETWORK_NAME.parse().unwrap(),
-            &OTHER_CARD_NAME.parse().unwrap(),
-        );
-        fs::remove_file(&key_file).unwrap();
+    async fn spec_3_13_doctor_says_what_is_wrong_with_a_card_s_key_file_and_how_to_go_on() {
+        const OTHERS_MAY_READ: u32 = 0o644;
+        type Damage = fn(&Path);
+        let lab = Lab::healthy("damaged-key-file").await;
+        let network = NETWORK_NAME.parse().unwrap();
+        let name = OTHER_CARD_NAME.parse().unwrap();
+        let card_file = lab
+            .directories
+            .card_file(&network, &name)
+            .display()
+            .to_string();
+        let key_file = lab.directories.card_sidecar_file(&network, &name);
+        let key_path = key_file.display().to_string();
+        let damages: [(Damage, String); 4] = [
+            (
+                |file| {
+                    fs::set_permissions(file, fs::Permissions::from_mode(OTHERS_MAY_READ)).unwrap();
+                },
+                format!(
+                    "the card's key file has permissions 0644; only 0600 is accepted: run `chmod 600 '{key_path}'`"
+                ),
+            ),
+            (
+                |file| {
+                    fs::set_permissions(file, fs::Permissions::from_mode(OWNER_ONLY_FILE_MODE))
+                        .unwrap();
+                    fs::write(
+                        file,
+                        format!("{}\n", data_encoding::HEXLOWER.encode(&UNRELATED_SEED)),
+                    )
+                    .unwrap();
+                },
+                format!(
+                    "the card's key file holds the key of another card: restore it from your backup, or move `{card_file}` and `{key_path}` to another place and make the card anew with `estafette create-card lab ned ned`"
+                ),
+            ),
+            (
+                |file| fs::write(file, "no key").unwrap(),
+                format!(
+                    "the card's key file holds no key, which is 64 hexadecimal characters: restore it from your backup, or move `{card_file}` and `{key_path}` to another place and make the card anew with `estafette create-card lab ned ned`"
+                ),
+            ),
+            (
+                |file| fs::remove_file(file).unwrap(),
+                format!(
+                    "the card's key file is missing: restore it from your backup, or move `{card_file}` to another place and make the card anew with `estafette create-card lab ned ned`"
+                ),
+            ),
+        ];
 
-        let (status, lines) = lab.diagnose().await;
+        for (damage, told) in damages {
+            damage(&key_file);
+
+            let (status, lines) = lab.diagnose().await;
+
+            assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+            assert_eq!(
+                line_of_check(&lines, "sidecars"),
+                format!("sidecars\tfail\t{key_path}: {told}")
+            );
+        }
         drop(lab);
-
-        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
-        assert_eq!(
-            line_of_check(&lines, "sidecars"),
-            format!(
-                "sidecars\tfail\t{}: the card's key file is missing: put it back from your backup, or make a card under another name with `estafette create-card`",
-                key_file.display()
-            )
-        );
     }
 
     #[test]
@@ -1190,7 +1241,7 @@ mod tests {
         drop(lab);
 
         assert_eq!(status, ExitStatus::Success);
-        assert_eq!(detail_of_check(&lines, "sidecars"), "sidecars matching: 3");
+        assert_eq!(detail_of_check(&lines, "sidecars"), "key files matching: 3");
     }
 
     /// The longest a diagnosis takes once the test has moved every wait it asked: chosen, not measured, far above the real work of binding and probing.

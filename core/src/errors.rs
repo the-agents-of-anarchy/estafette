@@ -1,8 +1,9 @@
 use crate::card::PUBLIC_MAX_BYTES;
+use crate::dirs::Directories;
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
+use crate::node::DEPARTURE_WAIT;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
-use estafette_private_entry::OWNER_ONLY_FILE_MODE;
 use estafette_trace::CARDS_DIRECTORY_VARIABLE;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
@@ -55,13 +56,13 @@ pub enum ErrorCode {
     },
     CardHeld,
     CardInvalid {
-        network: Handle,
+        doctor: CardsDoctorCommand,
     },
     CardNotCreated {
         reason: String,
     },
     SidecarInvalid {
-        network: Handle,
+        doctor: CardsDoctorCommand,
     },
     UnknownHandle,
     AmbiguousHandle {
@@ -116,6 +117,21 @@ fn doctor_command(network: &Handle) -> String {
     format!("`estafette doctor {}`", network.as_str())
 }
 
+/// The command that checks the cards a session takes its own from, as it is typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardsDoctorCommand(pub(crate) String);
+
+impl CardsDoctorCommand {
+    /// The command for the network's cards in the cards directory of this run.
+    pub(crate) fn of(network: &Handle, directories: &Directories) -> Self {
+        Self(format!(
+            "`estafette doctor {}{}`",
+            network.as_str(),
+            directories.cards_directory_option()
+        ))
+    }
+}
+
 impl ErrorCode {
     /// The stable code that names this failure on the wire and in the envelope.
     #[must_use]
@@ -152,17 +168,17 @@ impl ErrorCode {
             Self::CardHeld => Cow::Borrowed(
                 "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card.",
             ),
-            Self::CardInvalid { network } => Cow::Owned(format!(
+            Self::CardInvalid { doctor } => Cow::Owned(format!(
                 "A card's file here cannot be read, is damaged, or is for another network. {} in a shell names it.",
-                doctor_command(network)
+                doctor.0
             )),
             Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
             Self::CardsOutOfReach { reason } => Cow::Owned(format!(
                 "{reason}; open that directory to the user of this session, or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
             )),
-            Self::SidecarInvalid { network } => Cow::Owned(format!(
-                "This card's key file is missing, is damaged, cannot be read, does not have the permissions {OWNER_ONLY_FILE_MODE:04o}, or belongs to another card. {} in a shell names the file.",
-                doctor_command(network)
+            Self::SidecarInvalid { doctor } => Cow::Owned(format!(
+                "This card's key file is missing or cannot be used. {} in a shell names the file and the fault.",
+                doctor.0
             )),
             Self::UnknownHandle => Cow::Borrowed(
                 "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
@@ -172,7 +188,7 @@ impl ErrorCode {
                 candidates.join(", ")
             )),
             Self::Unreachable => Cow::Borrowed(
-                "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.",
+                "Could not reach that member. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, send again and say that it may be a repeat.",
             ),
             Self::NetworkUnopened { network } => Cow::Owned(format!(
                 "This session could not join the network {}. {} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
@@ -196,8 +212,9 @@ impl ErrorCode {
                 "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
             )),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
-                "This session did not join the network {}: {held}. End that process, or start the server with another `--udp-port`.",
-                network.as_str()
+                "This session did not join the network {}: {held}. If your own session on that port just ended, call `init` again in {} seconds; otherwise end that process, or start the server with another `--udp-port`.",
+                network.as_str(),
+                DEPARTURE_WAIT.as_secs()
             )),
             Self::ArgumentNotAHandle {
                 argument,
@@ -369,7 +386,7 @@ mod tests {
         assert_eq!(held.code(), failed_init.code());
         assert_eq!(
             held.to_string(),
-            "This session did not join the network acme: another process holds UDP port 4242. End that process, or start the server with another `--udp-port`."
+            "This session did not join the network acme: another process holds UDP port 4242. If your own session on that port just ended, call `init` again in 5 seconds; otherwise end that process, or start the server with another `--udp-port`."
         );
     }
 
@@ -407,7 +424,7 @@ mod tests {
             ),
             (
                 ErrorCode::CardInvalid {
-                    network: "acme".parse().unwrap(),
+                    doctor: CardsDoctorCommand("`estafette doctor acme`".to_owned()),
                 },
                 "card_invalid",
                 "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it.",
@@ -421,10 +438,10 @@ mod tests {
             ),
             (
                 ErrorCode::SidecarInvalid {
-                    network: "acme".parse().unwrap(),
+                    doctor: CardsDoctorCommand("`estafette doctor acme`".to_owned()),
                 },
                 "sidecar_invalid",
-                "This card's key file is missing, is damaged, cannot be read, does not have the permissions 0600, or belongs to another card. `estafette doctor acme` in a shell names the file.",
+                "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault.",
             ),
             (
                 ErrorCode::UnknownHandle,
@@ -441,7 +458,7 @@ mod tests {
             (
                 ErrorCode::Unreachable,
                 "unreachable",
-                "Could not connect to that member. Nothing was delivered, and nothing waits for it; send again once it is back.",
+                "Could not reach that member. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, send again and say that it may be a repeat.",
             ),
             (
                 ErrorCode::NetworkUnopened {

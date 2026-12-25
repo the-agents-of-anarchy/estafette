@@ -135,7 +135,7 @@ enum Command {
         #[command(flatten)]
         debug: DebugArgs,
     },
-    /// Check the configuration file permissions, each card, each sidecar, each known relay and the visibility of a peer, print one line per check, and exit 3 when any check fails
+    /// Check the configuration file permissions, each card, each card's key file, each known relay and the visibility of a peer, print one line per check, and exit 3 when any check fails
     #[command(name = ServingCommand::Doctor.name())]
     Doctor {
         #[command(flatten)]
