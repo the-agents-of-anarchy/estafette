@@ -1931,7 +1931,6 @@ pub(crate) mod tests {
         closings.pop().unwrap()
     }
 
-    /// Requires the closing to be written with its connection's id, its peer, the side that opened it and the reason's word, in that order.
     /// What standard error says of a connection that ended before the other side proved the network's secret, up to the reason.
     const ENDED_EARLY_OPENING: &str = "a connection ended before the other side showed that it holds this network's secret. This is usual for about half a minute after a host or another member starts again. It is unusual when it goes on while none does: then the other side is no member, or has another secret (";
 
@@ -1961,6 +1960,7 @@ pub(crate) mod tests {
         String::from_utf8(line).unwrap()
     }
 
+    /// Requires the closing to be written with its connection's id, its peer, the side that opened it and the reason's word, in that order.
     #[track_caller]
     fn assert_written_as(closing: GateFailure, peer: EndpointId, direction: &str, reason: &str) {
         line_of_closing_written_as(closing, peer, direction, reason);
