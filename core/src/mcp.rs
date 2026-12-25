@@ -29,7 +29,7 @@ use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{Directories, DirectoryFilesystem, is_out_of_reach};
-use crate::errors::{Envelope, ErrorCode, You};
+use crate::errors::{CardsDoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
@@ -295,7 +295,7 @@ impl Server {
         )
         .map_err(|refusal| ErrorCode::CardNotCreated {
             reason: if refusal.is_of_an_existing_card() {
-                format!("{refusal}: to use it, call `init` with it")
+                format!("{refusal}: to use it, call `init` with it; if `init` finds no such card, make one under another name")
             } else {
                 refusal.to_string()
             },
@@ -414,8 +414,13 @@ impl Server {
     /// `card_invalid` for a card of the served network.
     fn card_invalid(&self) -> ErrorCode {
         ErrorCode::CardInvalid {
-            network: self.served.network.clone(),
+            doctor: self.cards_doctor_command(),
         }
+    }
+
+    /// The command that checks the cards of the served network.
+    fn cards_doctor_command(&self) -> CardsDoctorCommand {
+        CardsDoctorCommand::of(&self.served.network, &self.served.directories)
     }
 
     /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
@@ -434,7 +439,9 @@ impl Server {
             &*self.effects.node.monotonic,
         )
         .await
-        .map_err(|refusal| InitRefusal::Refused(claim_refusal(&self.served.network, &refusal)))
+        .map_err(|refusal| {
+            InitRefusal::Refused(claim_refusal(self.cards_doctor_command(), &refusal))
+        })
     }
 
     /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned.
@@ -508,17 +515,17 @@ impl Server {
             Ok(Ok(cards)) => Ok(ToolResult::Cards { cards }),
             Ok(Err(unreadable)) if unreadable.is_out_of_reach() => {
                 (self.effects.node.report)(
-                    ListCardsFailure::RegistryUnreadable(self.served.network.clone(), unreadable)
+                    ListCardsFailure::RegistryUnreadable(self.cards_doctor_command(), unreadable)
                         .into(),
                 );
                 Ok(ToolResult::Cards { cards: Vec::new() })
             }
             Ok(Err(unreadable)) => Err(self.recorded(ListCardsFailure::RegistryUnreadable(
-                self.served.network.clone(),
+                self.cards_doctor_command(),
                 unreadable,
             ))),
             Err(failure) => Err(self.recorded(ListCardsFailure::TaskFailed(
-                self.served.network.clone(),
+                self.cards_doctor_command(),
                 failure,
             ))),
         }
@@ -591,7 +598,7 @@ fn instructions() -> String {
     format!(
         concat!(
             "estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.\n\n",
-            "Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`.\n\n",
+            "Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`. After `unreachable` or `timeout` the message may have arrived all the same, so say that it may be a repeat.\n\n",
             "`inbox` returns what this server has been handed for you since `init`, the last {kept_messages} messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
         ),
         kept_messages = INBOX_BUFFER_CAPACITY,
@@ -724,12 +731,10 @@ fn public_with_description(card: Card, description: Option<&str>) -> Result<Vec<
 }
 
 /// The error code of a sidecar that could not be claimed: `card_held` for a lock still taken, `sidecar_invalid` for anything else.
-fn claim_refusal(network: &Handle, refusal: &SidecarError) -> ErrorCode {
+fn claim_refusal(doctor: CardsDoctorCommand, refusal: &SidecarError) -> ErrorCode {
     match refusal {
         SidecarError::CardHeld => ErrorCode::CardHeld,
-        SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid {
-            network: network.clone(),
-        },
+        SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid { doctor },
     }
 }
 
@@ -2496,7 +2501,7 @@ mod tests {
                 "you": unclaimed(),
                 "error": {
                     "code": "sidecar_invalid",
-                    "message": "This card's key file is missing, is damaged, cannot be read, does not have the permissions 0600, or belongs to another card. `estafette doctor acme` in a shell names the file."
+                    "message": "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault."
                 }
             })
         );
@@ -3772,7 +3777,7 @@ mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`. After `unreachable` or `timeout` the message may have arrived all the same, so say that it may be a repeat.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
         );
     }
 

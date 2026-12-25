@@ -8,8 +8,8 @@ use super::{
     AnsweredFailure, AreaEvent, Event, EventFields, OUTCOME_FIELD, TO_FIELD, answered,
     message_field,
 };
-use crate::errors::ErrorCode;
-use crate::handle::{Handle, LocalHandle};
+use crate::errors::{CardsDoctorCommand, ErrorCode};
+use crate::handle::LocalHandle;
 use crate::mcp::{RegistryFailure, ToolName};
 use crate::node::{Delivery, Undelivered};
 use crate::wire::MessageId;
@@ -75,17 +75,17 @@ pub enum InboxEvent {
 /// Why `list_cards` could not list the registry, each cause answering the code a card file that cannot be read gets at init.
 pub enum ListCardsFailure {
     /// The card registry of the network could not be read.
-    RegistryUnreadable(Handle, RegistryFailure),
+    RegistryUnreadable(CardsDoctorCommand, RegistryFailure),
     /// The listing task did not finish.
-    TaskFailed(Handle, JoinError),
+    TaskFailed(CardsDoctorCommand, JoinError),
 }
 
 impl AnsweredFailure for ListCardsFailure {
     fn answered_code(&self) -> ErrorCode {
         match self {
-            Self::RegistryUnreadable(network, _) | Self::TaskFailed(network, _) => {
+            Self::RegistryUnreadable(doctor, _) | Self::TaskFailed(doctor, _) => {
                 ErrorCode::CardInvalid {
-                    network: network.clone(),
+                    doctor: doctor.clone(),
                 }
             }
         }

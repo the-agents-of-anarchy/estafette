@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use crate::card::CardUnusable;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, NewCard, SeedSource,
-    create_card_in_registry, judge_card_text,
+    create_card_in_registry, judge_card_text, key_file_refusal,
 };
 use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
@@ -53,7 +53,7 @@ use crate::node::{
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer};
-use crate::sidecar::{HeldSidecar, SEED_BYTES, SidecarError, claim};
+use crate::sidecar::{HeldSidecar, SEED_BYTES, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
 
 /// The name the command line parses the tail command by and its trace writes.
@@ -212,7 +212,7 @@ enum Failure {
         path: PathBuf,
         source: io::Error,
     },
-    Sidecar(SidecarError),
+    KeyFile(String),
     Card(CardFailure),
     Session(ErrorCode),
     NoPresentMember {
@@ -239,7 +239,7 @@ impl fmt::Display for Failure {
             Self::Topic(source) => write!(formatter, "the gossip topic failed: {source}"),
             Self::Inbox(source) => write!(formatter, "{source}"),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
-            Self::Sidecar(source) => write!(formatter, "{source}"),
+            Self::KeyFile(refusal) => formatter.write_str(refusal),
             Self::Card(source) => write!(formatter, "{source}"),
             Self::Session(code) => write!(formatter, "the session did not take the node: {code}"),
             Self::TopicClosed => formatter.write_str("the gossip topic closed"),
@@ -258,7 +258,7 @@ impl fmt::Display for Failure {
                 ServingCommand::ShowPeers.name(),
                 network.as_str()
             ),
-            Self::NotDelivered(code) => write!(formatter, "the message was not delivered: {code}"),
+            Self::NotDelivered(code) => write!(formatter, "delivery was not confirmed: {code}"),
             Self::Output(source) => write!(formatter, "cannot write the result: {source}"),
             Self::PayloadRender { kind, source } => {
                 write!(formatter, "cannot print a {kind} payload: {source}")
@@ -291,7 +291,7 @@ impl ObserverCommandError {
             | Failure::Topic(_)
             | Failure::Inbox(_)
             | Failure::Io { .. }
-            | Failure::Sidecar(_)
+            | Failure::KeyFile(_)
             | Failure::Card(_)
             | Failure::Session(_)
             | Failure::NoPresentMember { .. }
@@ -553,7 +553,15 @@ async fn claim_operator_card(
     let (card, usable) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;
     let held = claim(&sidecar_file, usable.public_key.as_bytes(), clock)
         .await
-        .map_err(Failure::Sidecar)?;
+        .map_err(|problem| {
+            Failure::KeyFile(key_file_refusal(
+                &problem,
+                directories,
+                network,
+                &name,
+                &usable.requested_handle,
+            ))
+        })?;
     Ok(OperatorCard {
         name,
         held,
@@ -2182,7 +2190,10 @@ pub(crate) mod tests {
         .await
         .unwrap_err();
 
-        assert_eq!(refusal.to_string(), "another process holds this card");
+        assert_eq!(
+            refusal.to_string(),
+            "another running session or `estafette test-send` holds this card: run this again once it has ended"
+        );
         assert_eq!(String::from_utf8(output).unwrap(), "");
         drop(lab);
     }

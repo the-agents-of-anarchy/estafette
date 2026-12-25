@@ -777,7 +777,7 @@ mod a_session_that_names_no_network {
             json!({
                 "code": "card_not_created",
                 "message": format!(
-                    "{}: to use it, call `init` with it",
+                    "{}: to use it, call `init` with it; if `init` finds no such card, make one under another name",
                     first_line_told(&home.run(&["create-card", LOCAL, "mine", "bob"]))
                 )
             })
@@ -946,9 +946,108 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused["error"]["message"],
             json!(format!(
-                "This session did not join the network {LOCAL}: another process holds UDP port {port}. End that process, or start the server with another `--udp-port`."
+                "This session did not join the network {LOCAL}: another process holds UDP port {port}. If your own session on that port just ended, call `init` again in 5 seconds; otherwise end that process, or start the server with another `--udp-port`."
             ))
         );
+    }
+
+    /// Runs in a shell, over this binary, the one command of estafette the text quotes that starts with the words.
+    fn run_as_pasted(home: &Home, text: &str, words: &str) -> Output {
+        let quoted = text
+            .split('`')
+            .find(|quoted| quoted.starts_with(words))
+            .unwrap_or_else(|| panic!("no command {words} in: {text}"));
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args(["-c", &quoted.replacen("estafette", BINARY, 1)])
+            .env_clear()
+            .env("HOME", &home.root)
+            .env("XDG_RUNTIME_DIR", &home.root);
+        shell.output_within(COMMAND_ENDS_WITHIN).unwrap()
+    }
+
+    #[test]
+    fn told_that_a_lone_key_file_bars_a_card_name_gets_a_card_by_doing_as_told() {
+        let home = Home::empty("lone-key");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
+        let cards = home.root.join(".local/share/estafette/cards/local");
+        fs::rename(cards.join("ben.yaml"), home.root.join("ben.yaml")).unwrap();
+
+        let barred = session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
+        let not_found = session.call("init", &json!({"card": "ben"}));
+        let made = session.call(
+            "create_card",
+            &json!({"card": "ben-again", "handle": "ben"}),
+        );
+
+        assert_eq!(
+            barred["error"]["message"],
+            json!(
+                "a card of that name, or its key file, already exists and was left as it is: to use it, call `init` with it; if `init` finds no such card, make one under another name"
+            )
+        );
+        assert_eq!(not_found["error"]["code"], json!("card_not_found"));
+        assert_eq!(made["ok"], json!(true), "{made}");
+    }
+
+    #[test]
+    fn given_a_cards_directory_of_its_own_names_the_doctor_run_that_finds_the_damaged_file() {
+        let home = Home::empty("own-cards");
+        let cards = home.root.join("ana's cards");
+        let mut session = home.start_session("session", &["--cards-dir", cards.to_str().unwrap()]);
+        session.shake_hands();
+        session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
+        let key_file = cards.join("local/ben.key");
+        let card_file = cards.join("local/ben.yaml");
+        fs::rename(&key_file, home.root.join("ben.key")).unwrap();
+
+        let mut checks_named_by_the_refusal = |code: &str| {
+            let refused = session.call("init", &json!({"card": "ben"}));
+            assert_eq!(refused["error"]["code"], json!(code), "{refused}");
+            let message = refused["error"]["message"].as_str().unwrap();
+            let found = run_as_pasted(&home, message, "estafette doctor local --cards-dir ");
+            String::from_utf8(found.stdout).unwrap()
+        };
+
+        let keyless = checks_named_by_the_refusal("sidecar_invalid");
+        fs::write(&card_file, "handle: [unclosed").unwrap();
+        let damaged = checks_named_by_the_refusal("card_invalid");
+
+        assert!(
+            keyless.contains(&format!("sidecars\tfail\t{}: ", key_file.display())),
+            "{keyless}"
+        );
+        assert!(
+            damaged.contains(&format!("cards\tfail\t{} is ", card_file.display())),
+            "{damaged}"
+        );
+    }
+
+    #[test]
+    fn a_test_send_without_the_operator_s_key_file_goes_on_after_the_act_it_names() {
+        let home = Home::empty("operator-key");
+        home.run(&["network", "create", LOCAL]);
+        home.run(&["create-card", LOCAL, "operator", "operator"]);
+        let cards = home.root.join(".local/share/estafette/cards/local");
+        fs::remove_file(cards.join("operator.key")).unwrap();
+        let test_send = ["test-send", LOCAL, "ben", "hi", NO_DEBUG];
+
+        let refused = first_line_told(&home.run(&test_send));
+        fs::rename(cards.join("operator.yaml"), home.root.join("operator.yaml")).unwrap();
+        let made = run_as_pasted(&home, &refused, "estafette create-card ");
+        let sent = first_line_told(&home.run(&test_send));
+
+        assert_eq!(
+            refused,
+            format!(
+                "the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator operator`",
+                cards.join("operator.yaml").display()
+            )
+        );
+        assert!(made.status.success(), "{made:?}");
+        assert!(sent.starts_with("delivery was not confirmed: "), "{sent}");
     }
 
     #[test]

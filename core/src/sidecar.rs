@@ -49,28 +49,28 @@ pub enum SidecarError {
 impl fmt::Display for SidecarError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(InvalidSidecar::Missing) => formatter.write_str(
-                "the card's key file is missing: put it back from your backup, or make a card under another name with `estafette create-card`",
-            ),
+            Self::Invalid(InvalidSidecar::Missing) => {
+                formatter.write_str("the card's key file is missing")
+            }
             Self::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { mode }) => write!(
                 formatter,
-                "the sidecar has permissions {mode:04o}; only 0600 is accepted"
+                "the card's key file has permissions {mode:04o}; only {OWNER_ONLY_FILE_MODE:04o} is accepted"
             ),
-            Self::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes) => formatter.write_str(
-                "the sidecar holds no 64 hexadecimal characters of either case, with an optional final newline",
-            ),
+            Self::Invalid(InvalidSidecar::SeedNotThirtyTwoHexBytes) => formatter
+                .write_str("the card's key file holds no key, which is 64 hexadecimal characters"),
             Self::Invalid(InvalidSidecar::KeyAmongOtherBytes) => write!(
                 formatter,
-                "the sidecar holds 64 or more hexadecimal characters, but not a key's 64 alone; {LEAVE_THE_KEY_ALONE}"
+                "the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: {LEAVE_THE_KEY_ALONE}"
             ),
             Self::Invalid(InvalidSidecar::TooLongForAKey) => write!(
                 formatter,
-                "the sidecar is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, too long to be a key; {LEAVE_THE_KEY_ALONE}"
+                "the card's key file is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, too long to be a key: {LEAVE_THE_KEY_ALONE}"
             ),
-            Self::Invalid(InvalidSidecar::PublicKeyDiffersFromCard) => formatter.write_str(
-                "the public key derived from the sidecar differs from the public_key of the card",
-            ),
-            Self::CardHeld => formatter.write_str("another process holds this card"),
+            Self::Invalid(InvalidSidecar::PublicKeyDiffersFromCard) => {
+                formatter.write_str("the card's key file holds the key of another card")
+            }
+            Self::CardHeld => formatter
+                .write_str("another running session or `estafette test-send` holds this card"),
             Self::Io(error) => error.fmt(formatter),
         }
     }
@@ -600,7 +600,7 @@ mod tests {
         assert!(matches!(outcome, Err(SidecarError::CardHeld)));
         assert_eq!(
             outcome.err().unwrap().to_string(),
-            "another process holds this card"
+            "another running session or `estafette test-send` holds this card"
         );
     }
 
@@ -782,7 +782,7 @@ mod tests {
 
             assert_eq!(
                 outcome.err().unwrap().to_string(),
-                "the sidecar holds 64 or more hexadecimal characters, but not a key's 64 alone; leave in it the 64 characters of its key and nothing else, with at most one newline after them",
+                "the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: leave in it the 64 characters of its key and nothing else, with at most one newline after them",
                 "case {index}"
             );
         }
@@ -927,7 +927,7 @@ mod tests {
         assert_eq!(
             outcome.unwrap_err().to_string(),
             format!(
-                "cannot use the key file {}, which stands without its card: another process holds this card",
+                "cannot use the key file {}, which stands without its card: another running session or `estafette test-send` holds this card",
                 sidecar.display()
             )
         );
