@@ -23,12 +23,9 @@ impl fmt::Display for InviteError {
             Self::WrongPrefix { expected } => {
                 write!(formatter, "the text must start with `{expected}`")
             }
-            Self::NotHexadecimal => write!(
-                formatter,
-                "after the prefix come lowercase hexadecimal digits 0-9 and a-f only, in pairs"
-            ),
             Self::NoHost => write!(formatter, "an invitation names at least one host"),
-            Self::Codec(CodecError::Malformed(_) | CodecError::TrailingBytes) => {
+            Self::NotHexadecimal
+            | Self::Codec(CodecError::Malformed(_) | CodecError::TrailingBytes) => {
                 formatter.write_str("the text is cut short or damaged: copy the whole line again")
             }
             Self::Codec(source) => write!(formatter, "{source}"),
@@ -132,6 +129,7 @@ mod tests {
     const FIRST_RELAY: &str = "https://relay-one.example/";
     const SECOND_RELAY: &str = "https://relay-two.example.net/";
     const NETWORK_NAME: &str = "home-lab";
+    const COPY_AGAIN: &str = "the text is cut short or damaged: copy the whole line again";
 
     fn host(id_byte: u8, relay: &str) -> HostAddr {
         HostAddr {
@@ -233,6 +231,19 @@ mod tests {
             parse_host_line(&cut_between_bytes),
             Err(InviteError::Codec(CodecError::Malformed(_)))
         ));
+    }
+
+    #[test]
+    fn a_line_cut_at_any_digit_says_to_copy_the_whole_line_again() {
+        let invitation = render_invitation(&two_host_invitation()).unwrap();
+        for cut in INVITATION_PREFIX.len()..invitation.len() {
+            let refusal = parse_invitation(invitation.split_at(cut).0).unwrap_err();
+            assert_eq!(refusal.to_string(), COPY_AGAIN, "cut at {cut}");
+        }
+        for cut in HOST_LINE_PREFIX.len()..PINNED_HOST_LINE.len() {
+            let refusal = parse_host_line(PINNED_HOST_LINE.split_at(cut).0).unwrap_err();
+            assert_eq!(refusal.to_string(), COPY_AGAIN, "cut at {cut}");
+        }
     }
 
     #[test]
