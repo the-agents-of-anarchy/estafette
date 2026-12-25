@@ -1082,20 +1082,18 @@ fn of_none_leaves_the_doctor_and_show_peers_the_network_a_session_would_serve_de
 }
 
 #[test]
-fn of_none_has_the_doctor_and_show_peers_end_where_no_network_stands_and_make_none_decision_7() {
-    for command in ["doctor", "show-peers"] {
-        let home = Home::empty(&format!("first-{command}"));
+fn of_none_has_show_peers_end_where_no_network_stands_and_make_none_decision_7() {
+    let home = Home::empty("first-show-peers");
 
-        let ended = home.run(&[command, NO_DEBUG]);
+    let ended = home.run(&["show-peers", NO_DEBUG]);
 
-        assert_eq!(ended.status.code(), Some(USAGE_ERROR_CODE), "{ended:?}");
-        assert!(ended.stdout.is_empty(), "{ended:?}");
-        assert_eq!(
-            told_by(&ended),
-            "no network stands here: `estafette network create local` makes one, and `estafette network join '<invitation>'` joins one\n"
-        );
-        assert!(!home.networks_directory().exists());
-    }
+    assert_eq!(ended.status.code(), Some(USAGE_ERROR_CODE), "{ended:?}");
+    assert!(ended.stdout.is_empty(), "{ended:?}");
+    assert_eq!(
+        told_by(&ended),
+        "no network stands here: `estafette network create local` makes one, and `estafette network join '<invitation>'` joins one\n"
+    );
+    assert!(!home.networks_directory().exists());
 }
 
 #[test]

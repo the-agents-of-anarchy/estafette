@@ -61,6 +61,9 @@ pub fn network_to_serve_help(command: ServingCommand) -> String {
         WhereNoneStands::MakeOne => format!(
             "The network to serve, which must exist; without a name, the network `{LOCAL_NETWORK}` where this machine has it, else its only network, else a new network `{LOCAL_NETWORK}`, and a machine with several others needs the name"
         ),
+        WhereNoneStands::SayNoneIsHere => format!(
+            "The network to check, which must exist; without a name, the network `{LOCAL_NETWORK}` where it stands here, else the only one here, and among several others the name is needed; where no network is here yet, `{LOCAL_NETWORK}` or no name passes and says so"
+        ),
         WhereNoneStands::End => format!(
             "The network to look into, which must exist; without a name, the network `{LOCAL_NETWORK}` where it stands here, else the only one here, and among several others the name is needed"
         ),
@@ -475,7 +478,8 @@ impl ServingCommand {
     const fn where_none_stands(self) -> WhereNoneStands {
         match self {
             Self::Mcp => WhereNoneStands::MakeOne,
-            Self::Doctor | Self::ShowPeers => WhereNoneStands::End,
+            Self::Doctor => WhereNoneStands::SayNoneIsHere,
+            Self::ShowPeers => WhereNoneStands::End,
         }
     }
 }
@@ -484,6 +488,8 @@ impl ServingCommand {
 enum WhereNoneStands {
     /// It makes the network `local` and serves it.
     MakeOne,
+    /// It says that none is here yet and that the first session makes the network `local`.
+    SayNoneIsHere,
     /// It ends and says how to make or join one.
     End,
 }
@@ -600,14 +606,10 @@ impl fmt::Display for NetworkToServeError {
                 first,
                 others,
             } => {
-                let networks: Vec<&str> = std::iter::once(first)
-                    .chain(others)
-                    .map(Handle::as_str)
-                    .collect();
                 write!(
                     formatter,
                     "this machine has several networks and none is named {LOCAL_NETWORK}: {}; name the one to serve: estafette {} {}",
-                    networks.join(", "),
+                    names_of(std::iter::once(first).chain(others)),
                     command.name(),
                     first.as_str()
                 )
@@ -623,6 +625,12 @@ impl fmt::Display for NetworkToServeError {
 }
 
 impl std::error::Error for NetworkToServeError {}
+
+/// The names of the networks in their order, as a message lists them.
+pub(super) fn names_of<'network>(networks: impl IntoIterator<Item = &'network Handle>) -> String {
+    let names: Vec<&str> = networks.into_iter().map(Handle::as_str).collect();
+    names.join(", ")
+}
 
 impl From<Failure> for NetworkToServeError {
     fn from(source: Failure) -> Self {
@@ -711,7 +719,7 @@ pub fn network_to_serve(
     )
 }
 
-/// The network of a command that was told none: `local` where the machine has it, else the machine's only network, else a new one named `local` for a command that makes one.
+/// The network of a command that was told none: `local` where the machine has it, else the machine's only network, else a new one named `local` for a command that makes one or says that a session does.
 fn network_of_this_machine(
     command: ServingCommand,
     directories: &Directories,
@@ -729,7 +737,9 @@ fn network_of_this_machine(
         }),
         [] => match command.where_none_stands() {
             WhereNoneStands::End => Err(NetworkToServeError::NoneStands),
-            WhereNoneStands::MakeOne => Ok(SettledNetwork::New(local)),
+            WhereNoneStands::MakeOne | WhereNoneStands::SayNoneIsHere => {
+                Ok(SettledNetwork::New(local))
+            }
         },
     }
 }
@@ -811,7 +821,7 @@ fn new_or_left_owner_key(
 }
 
 /// Every network with a configuration file, in name order, none when their directory does not exist.
-fn configured_networks(
+pub(super) fn configured_networks(
     directories: &Directories,
     filesystem: &impl CardRegistryReader,
 ) -> Result<Vec<Handle>, Failure> {

@@ -1176,8 +1176,9 @@ fn run_doctor_command(
     filesystem: OperatingSystemFilesystem,
     result: &mut impl Write,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    let settled = settled_network(asked, &directories, filesystem, process)?;
-    let served = network_made_where_new(settled, &directories, filesystem, process)?;
+    let to_check =
+        doctor::network_to_check(asked, &directories, &filesystem, process.record.as_ref())
+            .map_err(CommandLineFailure::NetworkToServe)?;
     let ObserverRuntime {
         directories,
         runtime,
@@ -1187,7 +1188,7 @@ fn run_doctor_command(
     let check_relay = relay_check_of(process)?;
     runtime
         .block_on(doctor::run(
-            &served,
+            &to_check,
             &directories,
             &filesystem,
             effects,
