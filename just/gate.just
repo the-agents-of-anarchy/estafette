@@ -8,13 +8,18 @@ built_binary := "target/debug/estafette"
 claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
 
 [default]
-[doc("The whole gate: the light gate, then the heavy gate; CI runs it")]
+[doc("The whole gate: the light gate, then the installer's test, then the heavy gate; CI runs it")]
 [group('verify')]
-check: check-light check-heavy
+check: check-light check-installer check-heavy
 
 [doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied; stops at the first failure")]
 [group('verify')]
 check-light: fmt-check no-test-sleeps clippy clippy-relay
+
+[doc("Run install.sh against a stand-in release in a scratch home, with no network, and fail unless it names the right shell file for the PATH line")]
+[group('verify')]
+check-installer:
+    sh install.test.sh
 
 [doc("The heavy gate, run once at a head: takes the machine-wide heavy gate lock first, printing the holder and waiting while another heavy gate holds it, then every test of the workspace, then the pinned advisory audit, both always run; writes one evidence file (commit, tree, worktree status, seconds waited for the lock, times, each exit code, every test result line with its binary, ignored tests, the full log's path) under target/heavy-evidence/ or at evidence_path, whatever the outcome, prints its absolute path as the last line of standard output and exits nonzero when either command failed")]
 [group('verify')]
