@@ -291,47 +291,36 @@ impl Drop for InboxSocket {
     }
 }
 
-/// Removes the sockets nobody listens on that this process or a process that no longer runs left.
+/// Clears this process's socket name, then removes each other socket nobody listens on whose process is not known to run.
 fn remove_stale_sockets(
     directories: &Directories,
     own_process_id: u32,
     processes: &impl ProcessTable,
 ) -> Result<(), InboxSocketError> {
-    for path in stale_sockets_in(directories, own_process_id, processes)? {
-        remove_file_if_present(&path).map_err(clearing_failure_in(directories))?;
+    clear_own_name(directories, own_process_id)?;
+    let clear_failure = clearing_failure_in(directories);
+    for entry in fs::read_dir(directories.runtime_directory()).map_err(&clear_failure)? {
+        let path = entry.map_err(&clear_failure)?.path();
+        let is_of_an_ended_process = socket_owner_process_id(directories, &path)
+            .is_some_and(|process_id| !processes.is_known_to_run(process_id));
+        if is_of_an_ended_process && matches!(listener_at(&path), Listener::Nobody) {
+            remove_file_if_present(&path).map_err(&clear_failure)?;
+        }
     }
     Ok(())
 }
 
-/// The sockets in the runtime directory that nobody listens on and whose process is this one or no longer runs, refusing when another listens under this process's name.
-fn stale_sockets_in(
-    directories: &Directories,
-    own_process_id: u32,
-    processes: &impl ProcessTable,
-) -> Result<Vec<PathBuf>, InboxSocketError> {
-    let clear_failure = clearing_failure_in(directories);
-    let mut stale_sockets = Vec::new();
-    for entry in fs::read_dir(directories.runtime_directory()).map_err(&clear_failure)? {
-        let path = entry.map_err(&clear_failure)?.path();
-        let Some(process_id) = socket_owner_process_id(directories, &path) else {
-            continue;
-        };
-        let is_own = process_id == own_process_id;
-        if !is_own && processes.is_known_to_run(process_id) {
-            continue;
-        }
-        match listener_at(&path) {
-            Listener::Answers if is_own => {
-                return Err(InboxSocketError::SocketNameHeld {
-                    path,
-                    directory: directories.runtime_directory().to_path_buf(),
-                });
-            }
-            Listener::Nobody => stale_sockets.push(path),
-            Listener::Answers | Listener::Unknown => {}
-        }
+/// Removes a socket nobody listens on from this process's name, refusing when another process listens there.
+fn clear_own_name(directories: &Directories, own_process_id: u32) -> Result<(), InboxSocketError> {
+    let path = directories.inbox_socket_file(own_process_id);
+    match listener_at(&path) {
+        Listener::Answers => Err(InboxSocketError::SocketNameHeld {
+            path,
+            directory: directories.runtime_directory().to_path_buf(),
+        }),
+        Listener::Nobody => remove_file_if_present(&path).map_err(clearing_failure_in(directories)),
+        Listener::Unknown => Ok(()),
     }
-    Ok(stale_sockets)
 }
 
 /// What a connection to a socket path shows about who listens there.
@@ -467,6 +456,8 @@ mod tests {
         OrFailTheTest, RecordedEvent, answered_within, next_recorded_of_any_name,
     };
     use serde_json::Value;
+    use std::cell::RefCell;
+    use std::os::unix::net::UnixListener as StandardUnixListener;
     use tokio::sync::mpsc;
 
     const OWN_PROCESS_ID: u32 = 4_242;
@@ -826,6 +817,103 @@ mod tests {
             "{refusal:?}"
         );
         assert!(dead.iter().all(|path| path.exists()));
+    }
+
+    #[derive(Default)]
+    struct TableRecordingItsQueries {
+        queried: RefCell<Vec<u32>>,
+    }
+
+    impl ProcessTable for TableRecordingItsQueries {
+        fn is_known_to_run(&self, process_id: u32) -> bool {
+            self.queried.borrow_mut().push(process_id);
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn session_handed_decision_17_a_start_refused_for_a_held_name_judges_no_other_socket() {
+        let directories = scratch_directories("held-name-first");
+        let _holder =
+            StandardUnixListener::bind(directories.inbox_socket_file(OWN_PROCESS_ID)).unwrap();
+        for process_id in (4_001..=4_006).chain(7_001..=7_006) {
+            drop(StandardUnixListener::bind(directories.inbox_socket_file(process_id)).unwrap());
+        }
+        let table = TableRecordingItsQueries::default();
+
+        let refusal = InboxSocket::start(
+            &directories,
+            OWN_PROCESS_ID,
+            &table,
+            Arc::new(RuntimeClock),
+            |_failure| {},
+        )
+        .err();
+
+        assert!(
+            matches!(refusal, Some(InboxSocketError::SocketNameHeld { .. })),
+            "{refusal:?}"
+        );
+        assert_eq!(table.queried.take(), Vec::<u32>::new());
+    }
+
+    /// A table whose query about any later socket lets another start bind the name of the socket judged first.
+    struct TableWhoseLaterQueriesLetAnotherStartTakeTheFirstName<'a> {
+        directories: &'a Directories,
+        first_name: RefCell<Option<PathBuf>>,
+        bound_by_the_other_start: RefCell<Option<StandardUnixListener>>,
+    }
+
+    impl ProcessTable for TableWhoseLaterQueriesLetAnotherStartTakeTheFirstName<'_> {
+        fn is_known_to_run(&self, process_id: u32) -> bool {
+            let mut first_name = self.first_name.borrow_mut();
+            let mut bound = self.bound_by_the_other_start.borrow_mut();
+            match (&*first_name, &*bound) {
+                (None, _) => {
+                    *first_name = Some(self.directories.inbox_socket_file(process_id));
+                }
+                (Some(name), None) => {
+                    remove_file_if_present(name).unwrap();
+                    *bound = Some(StandardUnixListener::bind(name).unwrap());
+                }
+                (Some(_), Some(_)) => {}
+            }
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn session_handed_decision_17_a_socket_bound_while_a_start_judges_the_others_is_kept() {
+        let directories = scratch_directories("bound-meanwhile");
+        let dead: Vec<PathBuf> = (7_001..=7_004)
+            .map(|process_id| directories.inbox_socket_file(process_id))
+            .collect();
+        for path in &dead {
+            drop(StandardUnixListener::bind(path).unwrap());
+        }
+        let table = TableWhoseLaterQueriesLetAnotherStartTakeTheFirstName {
+            directories: &directories,
+            first_name: RefCell::default(),
+            bound_by_the_other_start: RefCell::default(),
+        };
+
+        let _socket = InboxSocket::start(
+            &directories,
+            OWN_PROCESS_ID,
+            &table,
+            Arc::new(RuntimeClock),
+            |_failure| {},
+        )
+        .unwrap();
+
+        let taken = table.first_name.take().unwrap();
+        assert!(
+            StandardUnixStream::connect(&taken).is_ok(),
+            "the socket another start bound at {} was removed",
+            taken.display()
+        );
+        let standing: Vec<&PathBuf> = dead.iter().filter(|path| path.exists()).collect();
+        assert_eq!(standing, [&taken]);
     }
 
     struct TableWhoseQueryLetsAnotherStartRemoveTheSocket {
