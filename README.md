@@ -51,13 +51,13 @@ You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu
    Join estafette under the name "anna".
    ```
 
-   Once it has joined, tell the second:
+   Claude Code may ask once for each estafette tool: choose "Yes, and don't ask again" each time. Once the first session has joined, tell the second:
 
    ```
    Join estafette under the name "ben" and say hello to anna over estafette.
    ```
 
-   Claude Code may ask once for each estafette tool: choose "Yes, and don't ask again" each time. The hello appears in the first session.
+   The hello appears in the first session.
 
 ## Or let an agent set it up
 
