@@ -7,10 +7,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::{
-    BRIDGE_STDERR_FILE, CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, is_bridge_events_file,
+    BRIDGE_STDERR_FILE, CONFIG_HOME, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
+    watch_each_file_in,
 };
 use estafette_bridge_claude::permission_class::PermissionClass;
-use estafette_trace_reader::{TraceLine, WritingProcess, parse_trace_lines};
+use estafette_trace_reader::TraceLine;
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use serde_json::Value;
 
@@ -208,13 +209,6 @@ fn wait_until(
     }
 }
 
-fn watch_each_file_in(directory: &Path, watch: &mut GrowthWatch) -> io::Result<()> {
-    for entry in fs::read_dir(directory)? {
-        watch.watch_path(&entry?.path()).map_err(io::Error::other)?;
-    }
-    Ok(())
-}
-
 fn peer_records_with_body(transcript_text: &str, body: &str) -> Vec<Value> {
     transcript_text
         .lines()
@@ -376,21 +370,6 @@ struct Scenario {
     debug_log: String,
     records: Vec<Value>,
     class: PermissionClass,
-}
-
-/// Every line of the events files of the bridge runs in the trace directory, a file still being written read up to its last landed line.
-fn bridge_events_lines(traces: &Path) -> io::Result<Vec<TraceLine>> {
-    let mut lines = Vec::new();
-    for entry in fs::read_dir(traces)? {
-        let path = entry?.path();
-        if is_bridge_events_file(&path) {
-            lines.extend(
-                parse_trace_lines(&fs::read(&path)?, WritingProcess::MayStillBeWriting)
-                    .map_err(|failure| io::Error::other(failure.to_string()))?,
-            );
-        }
-    }
-    Ok(lines)
 }
 
 /// How many lines of the bridge's events are of the event and name the message.

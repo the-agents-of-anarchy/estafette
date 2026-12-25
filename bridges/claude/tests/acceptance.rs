@@ -10,7 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
-use common::{BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from};
+use common::{
+    BRIDGE, BRIDGE_ALIVE_EVENT, Fixture, bridge_alive_line_stamped_from, bridge_events_lines,
+    watch_each_file_in,
+};
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
@@ -31,6 +34,8 @@ const NETWORK: &str = "lab";
 const CARD: &str = "ana-card";
 const HANDLE: &str = "ana";
 const DOCTOR_CHECK_COUNT: usize = 5;
+/// The event the bridge records when it connects to a member's inbox.
+const INBOX_CONNECTED_EVENT: &str = "inbox.connected";
 /// Taken by each test that serves this test process's pid, since of two bridges for one harness one ends.
 static BRIDGE_TURN: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "macos")]
@@ -90,6 +95,44 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         report.lines().filter(|line| line.starts_with("ok")).count(),
         DOCTOR_CHECK_COUNT,
         "{report}"
+    );
+}
+
+#[test]
+fn spec_3_12_the_bridge_connects_to_the_inbox_of_a_member_its_session_started() {
+    let fixture = Fixture::new().unwrap();
+    fixture
+        .run_estafette_successfully(&["network", "create", NETWORK])
+        .unwrap();
+    fixture
+        .run_estafette_successfully(&["create-card", NETWORK, CARD, HANDLE])
+        .unwrap();
+    let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
+    let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _bridge = fixture.spawn_bridge().unwrap();
+
+    let traces = fixture.traces_directory().unwrap();
+    let mut watch = GrowthWatch::of_path(&traces).unwrap();
+    let connected = first_found_as_files_grow(
+        &mut watch,
+        BRIDGE_START_DEADLINE,
+        Instant::now,
+        || {},
+        |watch| {
+            watch_each_file_in(&traces, watch).unwrap();
+            bridge_events_lines(&traces)
+                .unwrap()
+                .iter()
+                .any(|line| line.event == INBOX_CONNECTED_EVENT)
+                .then_some(())
+        },
+    );
+
+    assert!(
+        connected.is_ok(),
+        "the bridge connected to no inbox within {BRIDGE_START_DEADLINE:?}"
     );
 }
 
