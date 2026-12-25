@@ -97,7 +97,7 @@ pub enum Interruption {
 /// The commands that join a network apart from its members: two as an observer without a card, one as the reserved operator card.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ObserverCommand {
-    /// Join the network without a card, wait out the observer wait, and print each peer as handle, status, attached and public, refusing a network without a configuration file
+    /// List who is in the network: a line each with handle, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network with no file here
     #[command(name = ServingCommand::ShowPeers.name())]
     ShowPeers {
         #[arg(help = network_to_serve_help(ServingCommand::ShowPeers))]
@@ -117,7 +117,7 @@ pub enum ObserverCommand {
         #[command(flatten)]
         debug: DebugArgs,
     },
-    /// Send one message as the reserved operator card, creating the card when absent, and print the delivery, refusing a network without a configuration file or a card another process holds
+    /// Send one test message to a member, from the name `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network with no file here, and a card `operator` that another process holds
     #[command(name = TEST_SEND_COMMAND)]
     TestSend {
         /// The network to send on
