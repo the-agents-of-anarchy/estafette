@@ -255,6 +255,12 @@ impl TraceRefused {
         &self.path
     }
 
+    /// Whether the trace was refused a directory that stands and is not private to the user, where every other cause is the disk's.
+    #[must_use]
+    pub fn names_an_unsafe_directory(&self) -> bool {
+        estafette_private_entry::is_unsafe_directory(&self.source)
+    }
+
     /// What the trace could not do, to which path and why, without what a person may do about it.
     #[must_use]
     pub fn cause(&self) -> String {

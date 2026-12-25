@@ -100,6 +100,20 @@ impl From<ExistingDirectoryRefused> for io::Error {
     }
 }
 
+/// Whether the failure refuses a directory that stands and is not private to the user who could enter it, where every other failure is the disk's.
+#[must_use]
+pub fn is_unsafe_directory(failure: &io::Error) -> bool {
+    failure
+        .get_ref()
+        .and_then(|refusal| refusal.downcast_ref::<ExistingDirectoryRefused>())
+        .is_some_and(|refused| match refused.found {
+            DirectoryFinding::ClosedByItsOwner { .. } => false,
+            DirectoryFinding::Untrusted(_)
+            | DirectoryFinding::NotADirectory
+            | DirectoryFinding::GrantsAccessBeyondOwner { .. } => true,
+        })
+}
+
 /// Refuses the entry the facts describe unless it is a private directory of the user, naming the path.
 ///
 /// # Errors

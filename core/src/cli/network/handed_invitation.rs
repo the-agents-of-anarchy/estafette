@@ -12,10 +12,11 @@ use super::{
 use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
-use crate::dirs::{Directories, is_out_of_reach, is_unsafe_directory};
+use crate::dirs::{Directories, is_out_of_reach};
 use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
+use estafette_private_entry::is_unsafe_directory;
 
 /// What to do about a text that is no whole invitation.
 const PUT_THE_WHOLE_LINE: &str = "put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
