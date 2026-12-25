@@ -52,7 +52,7 @@ pub use direct::DirectEvent;
 pub use gossip::GossipEvent;
 pub use inbox::{InboxEvent, ListCardsFailure};
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
-pub(crate) use process::KEEPING_A_SETUP_LINE;
+pub(crate) use process::HOW_A_LOST_SETUP_LINE_IS_REPLACED;
 pub use process::{
     CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, HeldInMemory,
     PanicLocation, ProcessEvent,

@@ -30,6 +30,7 @@ use crate::crypto::{
 };
 use crate::dirs::{
     Directories, NETWORK_CONFIG_EXTENSION, OWNER_KEY_EXTENSION, OperatingSystemFilesystem,
+    shell_word,
 };
 use crate::event::{RunRecord, TransportEvent};
 use crate::handle::Handle;
@@ -69,14 +70,14 @@ const PORT_CHOSEN_BY_OS: u16 = 0;
 #[cfg(feature = "relay")]
 const LETS_ENCRYPT_PRODUCTION_DIRECTORY: bool = true;
 const NETWORK_PLACEHOLDER: &str = "<network>";
-const CERTIFYING_PLACE: &str = "where the network was made";
+const CERTIFYING_PLACE: &str = "where the network's owner key is kept";
 const RUN_ABOUT: &str = "Run this host's relay and bootstrap node for a network";
 pub(super) const BEHIND_PROXY_SUMMARY: &str = "Serve the relay as plain HTTP on this TCP port of the bind address, behind a reverse proxy that holds the certificate";
 
 /// The long help of `--behind-proxy`: what the host then does, and what the proxy must do.
 pub(super) fn behind_proxy_long_help() -> String {
     format!(
-        "{BEHIND_PROXY_SUMMARY}.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay."
+        "{BEHIND_PROXY_SUMMARY}.\n\nThe host then orders no certificate and serves no QUIC address discovery, listens on no other TCP port, and announces https://<domain>/ all the same. Port 0 is refused.\n\nSuch a host cannot tell members their public addresses, so two members that both sit behind routers talk through it for good, where a host without a proxy could have let them meet directly; that costs time, not messages.\n\nThe proxy must hold the certificate of the domain, pass every path at the root of that domain to this port, and pass WebSocket upgrades. A path below the root cannot work, since iroh always connects to /relay."
     )
 }
 
@@ -337,8 +338,8 @@ impl fmt::Display for Failure {
                 config_file,
             } => write!(
                 formatter,
-                "network {network} has no configuration file here: copy {network}.{NETWORK_CONFIG_EXTENSION} from {CERTIFYING_PLACE} to `{}`, and leave {network}.{OWNER_KEY_EXTENSION} where it is",
-                config_file.display()
+                "network {network} has no configuration file here: run `mkdir -p -m 700 {}` and copy {network}.{NETWORK_CONFIG_EXTENSION} there from where the network was made, leaving {network}.{OWNER_KEY_EXTENSION} where it is",
+                shell_word(config_file.parent().unwrap_or(config_file))
             ),
             Self::Config(source) => write!(formatter, "{source}"),
             Self::Node(source) => write!(formatter, "{source}"),
@@ -1709,7 +1710,7 @@ mod tests {
         let invalid_certificates = [
             (
                 None,
-                "where the network was made and write its output to that file",
+                "where the network's owner key is kept and write its output to that file",
             ),
             (
                 Some(certificate_line(OWNER_SEED, HOST_SEED).to_uppercase()),
@@ -1747,7 +1748,10 @@ mod tests {
             let refusal = outcome.unwrap_err().to_string();
             assert!(refusal.contains(refusal_names), "{refusal}");
             assert!(refusal.contains(&filled_certify_command), "{refusal}");
-            assert!(refusal.contains("where the network was made"), "{refusal}");
+            assert!(
+                refusal.contains("where the network's owner key is kept"),
+                "{refusal}"
+            );
         }
         assert!(seen.relay_sites.lock().unwrap().is_empty());
         assert!(seen.bound.borrow().is_empty());
@@ -3112,8 +3116,8 @@ mod tests {
         assert_eq!(
             outcome.unwrap_err().to_string(),
             format!(
-                "network {NETWORK} has no configuration file here: copy {NETWORK}.toml from where the network was made to `{}`, and leave {NETWORK}.owner.key where it is",
-                scratch.config_file().display()
+                "network {NETWORK} has no configuration file here: run `mkdir -p -m 700 '{directory}'` and copy {NETWORK}.toml there from where the network was made, leaving {NETWORK}.owner.key where it is",
+                directory = scratch.config_file().parent().unwrap().display()
             )
         );
         assert!(!scratch.key_file().exists());

@@ -52,10 +52,8 @@ impl From<ExitStatus> for u8 {
     }
 }
 
-/// Where a copy of a setup line belongs, and what losing the line costs.
-pub const KEEPING_A_SETUP_LINE: &str = "a copy belongs where passwords are kept: a lost line cannot be made again, and the host then needs another domain";
-/// What is said of keeping a setup line whose host no file of this machine names.
-const KEEPING_AN_UNRECORDED_SETUP_LINE: &str = "a copy belongs where passwords are kept: nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
+/// What the help says of keeping a setup line and of what a lost one costs.
+pub const HOW_A_LOST_SETUP_LINE_IS_REPLACED: &str = "keep a copy where you keep passwords. Where the network's file names the host, a lost line cannot be made again, and the host then needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members";
 
 super::event_names! {
     /// The names of the process's events: its command, its clock and its claim.
@@ -374,15 +372,21 @@ impl AreaEvent for ProcessEvent {
                 variable,
                 command,
                 is_named_in_a_file_here,
-            } => Some(format!(
-                "prepared a host of network {network} at {relay}: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette {command} <bind IP>`, as {variable}, and {keeping}. Those who join later need an invitation that names it: `estafette network show-invitation {network}` prints one on a machine whose network file names this host.",
-                network = network.as_str(),
-                keeping = if *is_named_in_a_file_here {
-                    KEEPING_A_SETUP_LINE
+            } => {
+                let network = network.as_str();
+                let loss_and_invitation = if *is_named_in_a_file_here {
+                    format!(
+                        "A lost line cannot be made again, and the host then needs another domain. If this is the network's first host, start every running session of the network again once it serves, since a running one does not see it. For sessions elsewhere, `estafette network show-invitation {network}` prints an invitation that names it."
+                    )
                 } else {
-                    KEEPING_AN_UNRECORDED_SETUP_LINE
-                }
-            )),
+                    format!(
+                        "Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. For sessions elsewhere, `estafette network show-invitation {network}` prints an invitation that names it where the network's file names this host."
+                    )
+                };
+                Some(format!(
+                    "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. {loss_and_invitation}"
+                ))
+            }
             Self::ProxyPassedOver { variable } => Some(format!(
                 "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
             )),
