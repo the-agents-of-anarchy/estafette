@@ -1112,7 +1112,7 @@ fn run_network_command(
 ) -> Result<(), CommandLineFailure> {
     let handed = HandedValues {
         owner_key: environment(handed::OWNER_KEY_VARIABLE),
-        invitation: environment(handed::INVITATION_VARIABLE),
+        invitation: HandedInvitation::in_environment(&environment),
     };
     let directories =
         Directories::establish(environment, &filesystem, CardsDirectoryOverride::NotOffered)

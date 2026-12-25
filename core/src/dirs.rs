@@ -27,7 +27,7 @@ const TEMPORARY_DIRECTORY_VARIABLE: &str = "TMPDIR";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 pub(crate) const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
 /// The variable that hands a command the invitation of the network it serves.
-pub const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+pub(crate) const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 pub(crate) const CARDS_SUBDIRECTORY: &str = "cards";
 const NETWORKS_SUBDIRECTORY: &str = "networks";
 const INFRASTRUCTURE_SUBDIRECTORY: &str = "infra";

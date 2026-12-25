@@ -10,8 +10,7 @@ use iroh::{PublicKey, RelayUrl, SecretKey, Signature};
 
 use super::debug::DebugArgs;
 use super::handed::{
-    HandedNetwork, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, handed_network,
-    handed_owner_key,
+    HandedNetwork, NetworkSources, OWNER_KEY_VARIABLE, handed_network, handed_owner_key,
 };
 use super::infra::{
     BEHIND_PROXY_SUMMARY, InfrastructureCommand, RelayDomain, RelayDomainRefused,
@@ -26,7 +25,7 @@ use crate::crypto::{
     HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
     verify_host_certificate,
 };
-use crate::dirs::Directories;
+use crate::dirs::{Directories, INVITATION_VARIABLE};
 use crate::event::{KEEPING_A_SETUP_LINE, ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
@@ -208,7 +207,7 @@ pub(super) fn add_prepared_host(
         network,
         directories,
         filesystem,
-        sources.handed.invitation.as_deref(),
+        sources.handed.invitation.as_ref(),
     )?;
     refuse_named_relay(network, &config, domain)?;
     let (owner, origin) = handed_owner_key(

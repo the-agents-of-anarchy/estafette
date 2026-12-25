@@ -2,18 +2,17 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{
-    Failure, NetworkCommandError, NetworkFilesystem, NetworkToServe, NetworkToServeError,
-    invited_configuration, invited_network, io_failure, write_new_network_file,
+    Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError, configuration_of_invitation,
+    invited_network, io_failure, write_new_network_file,
 };
 use crate::config::{ConfigError, NetworkConfig};
 use crate::dirs::{Directories, INVITATION_VARIABLE, handed_invitation_text, is_unsafe_directory};
 use crate::event::{Event, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
-use crate::wire::Invitation;
 
 /// What to do about a text that is no whole invitation.
 const PUT_THE_WHOLE_LINE: &str = "put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
@@ -27,9 +26,104 @@ impl HandedInvitation {
         handed_invitation_text(&environment).map(Self)
     }
 
-    /// The invitation the text renders.
-    fn read(&self) -> Result<Invitation, InvitationUnreadable> {
-        parse_invitation(&self.0).map_err(InvitationUnreadable::from)
+    /// The network the text invites to, refusing a text that nobody can join by and an invitation to another network than the one named.
+    pub(in crate::cli) fn network(
+        &self,
+        named: Option<&Handle>,
+    ) -> Result<InvitedNetwork, InvitationRefused> {
+        let invitation = parse_invitation(&self.0).map_err(InvitationRefused::from)?;
+        let network = invited_network(&invitation).map_err(|refusal| unusable(&refusal))?;
+        if let Some(named) = named.filter(|named| **named != network) {
+            return Err(InvitationRefused::OfAnotherName {
+                named: named.clone(),
+            });
+        }
+        let config =
+            configuration_of_invitation(&invitation).map_err(|refusal| unusable(&refusal))?;
+        config
+            .validate(Path::new(INVITATION_VARIABLE))
+            .map_err(|refusal| InvitationRefused::Unusable(refusal.to_string()))?;
+        Ok(InvitedNetwork { network, config })
+    }
+}
+
+/// The refusal of an invitation that was read and that `network join` refuses, naming the variable.
+fn unusable(refusal: &Failure) -> InvitationRefused {
+    InvitationRefused::Unusable(format!("{INVITATION_VARIABLE}: {refusal}"))
+}
+
+/// The network an invitation names and the configuration it gives.
+pub(in crate::cli) struct InvitedNetwork {
+    pub(in crate::cli) network: Handle,
+    pub(in crate::cli) config: NetworkConfig,
+}
+
+impl InvitedNetwork {
+    /// Refuses the configuration that stands here under the network's name when its secret or owner is another.
+    pub(in crate::cli) fn require_same_network(
+        &self,
+        standing: &NetworkConfig,
+        directories: &Directories,
+    ) -> Result<(), InvitationRefused> {
+        if (&standing.secret, &standing.owner) == (&self.config.secret, &self.config.owner) {
+            return Ok(());
+        }
+        Err(InvitationRefused::AnotherNetworkStands {
+            network: self.network.clone(),
+            config_file: directories.network_config_file(&self.network),
+            owner_key_file: directories.owner_key_file(&self.network),
+        })
+    }
+}
+
+/// Why the invitation handed over is not taken.
+#[derive(Debug)]
+pub enum InvitationRefused {
+    /// The text is no invitation to join by.
+    Unreadable(InvitationUnreadable),
+    /// The invitation gives a network nobody can join, for the reason stated.
+    Unusable(String),
+    /// The command names another network than the invitation.
+    OfAnotherName { named: Handle },
+    /// Another network of the invitation's name stands here.
+    AnotherNetworkStands {
+        network: Handle,
+        config_file: PathBuf,
+        owner_key_file: PathBuf,
+    },
+}
+
+impl From<InviteError> for InvitationRefused {
+    fn from(refusal: InviteError) -> Self {
+        Self::Unreadable(refusal.into())
+    }
+}
+
+impl fmt::Display for InvitationRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable(refusal) => refusal.fmt(formatter),
+            Self::Unusable(reason) => write!(
+                formatter,
+                "{reason}; hand over an invitation that `estafette network show-invitation <network>` prints where the network was made"
+            ),
+            Self::OfAnotherName { named } => write!(
+                formatter,
+                "network {} is not the one that the invitation in {INVITATION_VARIABLE} names: give that one, or unset the variable",
+                named.as_str()
+            ),
+            Self::AnotherNetworkStands {
+                network,
+                config_file,
+                owner_key_file,
+            } => write!(
+                formatter,
+                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset the variable and give the name {network}. To put the invited one in its place, end its sessions and move {config_file} and, where it stands, {owner_key_file} to another directory; keep the owner key, since only with it can that network get another host",
+                network = network.as_str(),
+                config_file = config_file.display(),
+                owner_key_file = owner_key_file.display()
+            ),
+        }
     }
 }
 
@@ -83,21 +177,14 @@ impl fmt::Display for InvitationUnreadable {
 /// Joins the network of the invitation handed over, refusing a name that is not the invitation's, and holds it in memory where the disk cannot be written, which is recorded.
 pub(super) fn network_of_invitation(
     handed: &HandedInvitation,
-    named: Option<Handle>,
+    named: Option<&Handle>,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     record: &dyn Fn(Event),
 ) -> Result<NetworkToServe, NetworkToServeError> {
-    let invitation = handed
-        .read()
-        .map_err(NetworkToServeError::InvitationUnreadable)?;
-    let network = invited_network(&invitation).map_err(unusable)?;
-    if let Some(named) = named.filter(|named| *named != network) {
-        return Err(NetworkToServeError::NotTheInvitedNetwork { named });
-    }
-    let config_file = directories.network_config_file(&network);
-    let invited = invited_configuration(&invitation, &config_file).map_err(unusable)?;
-    let joined = joined_configuration(&network, invited, directories, filesystem)?;
+    let invited = handed.network(named)?;
+    let joined = joined_configuration(&invited, directories, filesystem)?;
+    let network = invited.network;
     match joined.kept_in_file {
         Ok(()) => Ok(NetworkToServe::configured_here(network)),
         Err(Failure::Io { path, source }) if !is_unsafe_directory(&source) => {
@@ -115,11 +202,6 @@ pub(super) fn network_of_invitation(
     }
 }
 
-/// Wraps the refusal of an invitation that was read and names a network nobody can join.
-const fn unusable(refusal: Failure) -> NetworkToServeError {
-    NetworkToServeError::InvitationUnusable(NetworkCommandError(refusal))
-}
-
 /// The configuration of the network joined, and whether its file holds it.
 struct Joined {
     config: NetworkConfig,
@@ -128,25 +210,24 @@ struct Joined {
 
 /// Writes the network's file where none stands, else adds the invited hosts to the one that stands, which another session may have written in the same moment.
 fn joined_configuration(
-    network: &Handle,
-    invited: NetworkConfig,
+    invited: &InvitedNetwork,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Joined, NetworkToServeError> {
-    let config_file = directories.network_config_file(network);
+    let config_file = directories.network_config_file(&invited.network);
     if let Some(standing) = standing_configuration(&config_file, filesystem)? {
-        return with_invited_hosts(network, &standing, &invited, directories, filesystem);
+        return with_invited_hosts(&standing, invited, directories, filesystem);
     }
-    match write_new_network_file(network, &invited, &config_file, filesystem) {
+    match write_new_network_file(&invited.network, &invited.config, &config_file, filesystem) {
         Err(Failure::NetworkAlreadyExists {
             left_behind: None, ..
         }) => {
             let standing =
                 super::read_network_config(filesystem, &config_file).map_err(Failure::from)?;
-            with_invited_hosts(network, &standing, &invited, directories, filesystem)
+            with_invited_hosts(&standing, invited, directories, filesystem)
         }
         kept_in_file => Ok(Joined {
-            config: invited,
+            config: invited.config.clone(),
             kept_in_file,
         }),
     }
@@ -168,21 +249,14 @@ fn standing_configuration(
 
 /// Adds the invited hosts to the standing configuration, writing its file only when that changes it, and refuses a file of another secret or owner.
 fn with_invited_hosts(
-    network: &Handle,
     standing: &NetworkConfig,
-    invited: &NetworkConfig,
+    invited: &InvitedNetwork,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Joined, NetworkToServeError> {
-    let config_file = directories.network_config_file(network);
-    if (&standing.secret, &standing.owner) != (&invited.secret, &invited.owner) {
-        return Err(NetworkToServeError::AnotherNetworkOfInvitedName {
-            network: network.clone(),
-            config_file,
-            owner_key_file: directories.owner_key_file(network),
-        });
-    }
-    let config = standing.with_hosts_of(invited);
+    invited.require_same_network(standing, directories)?;
+    let config_file = directories.network_config_file(&invited.network);
+    let config = standing.with_hosts_of(&invited.config);
     let text = config.validated_text(&config_file).map_err(Failure::from)?;
     let kept_in_file = if config == standing.with_hosts_of(standing) {
         Ok(())
@@ -213,7 +287,7 @@ mod tests {
     use crate::keys::render_network_secret;
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
-    use crate::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
+    use crate::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
 
     /// The operating system's number for a write on a file system mounted read-only.
     const READ_ONLY_FILE_SYSTEM: i32 = 30;

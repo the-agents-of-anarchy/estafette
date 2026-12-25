@@ -43,7 +43,7 @@ use estafette_private_entry::{
 
 mod handed_invitation;
 
-pub use handed_invitation::{HandedInvitation, InvitationUnreadable};
+pub use handed_invitation::{HandedInvitation, InvitationRefused, InvitationUnreadable};
 
 const CREATE_ABOUT: &str = "Create a network on this machine";
 const JOIN_ABOUT: &str = "Join a network from an invitation";
@@ -541,18 +541,8 @@ pub enum NetworkToServeError {
     },
     /// The command names no network, and none stands here for it to look into.
     NoneStands,
-    /// The text handed over is no invitation to join by.
-    InvitationUnreadable(InvitationUnreadable),
-    /// The invitation handed over names a network nobody can join.
-    InvitationUnusable(NetworkCommandError),
-    /// The command names another network than the invitation handed over.
-    NotTheInvitedNetwork { named: Handle },
-    /// Another network of the invitation's name stands here.
-    AnotherNetworkOfInvitedName {
-        network: Handle,
-        config_file: PathBuf,
-        owner_key_file: PathBuf,
-    },
+    /// The invitation handed over is not taken.
+    Invitation(InvitationRefused),
     /// The machine's networks could not be read, or the network's file not written.
     Failed(NetworkCommandError),
 }
@@ -564,10 +554,14 @@ impl NetworkToServeError {
         match self {
             Self::NameNeeded { .. }
             | Self::NoneStands
-            | Self::InvitationUnreadable(_)
-            | Self::InvitationUnusable(_)
-            | Self::NotTheInvitedNetwork { .. } => ExitStatus::UsageError,
-            Self::AnotherNetworkOfInvitedName { .. } | Self::Failed(_) => ExitStatus::Failure,
+            | Self::Invitation(
+                InvitationRefused::Unreadable(_)
+                | InvitationRefused::Unusable(_)
+                | InvitationRefused::OfAnotherName { .. },
+            ) => ExitStatus::UsageError,
+            Self::Invitation(InvitationRefused::AnotherNetworkStands { .. }) | Self::Failed(_) => {
+                ExitStatus::Failure
+            }
         }
     }
 }
@@ -595,27 +589,7 @@ impl fmt::Display for NetworkToServeError {
                 formatter,
                 "no network stands here: `estafette network create {LOCAL_NETWORK}` makes one, and `estafette network join '<invitation>'` joins one"
             ),
-            Self::InvitationUnreadable(refusal) => refusal.fmt(formatter),
-            Self::InvitationUnusable(refusal) => write!(
-                formatter,
-                "the invitation in {INVITATION_VARIABLE} cannot be joined: {refusal}; hand over one that `estafette network show-invitation <network>` prints where the network was made"
-            ),
-            Self::NotTheInvitedNetwork { named } => write!(
-                formatter,
-                "network {} is not the one that the invitation in {INVITATION_VARIABLE} names: leave the name out, or unset the variable",
-                named.as_str()
-            ),
-            Self::AnotherNetworkOfInvitedName {
-                network,
-                config_file,
-                owner_key_file,
-            } => write!(
-                formatter,
-                "network {network} already stands here with another secret or owner than the invitation in {INVITATION_VARIABLE}, so nothing was written. To use it as it is, unset the variable and give the name {network}. To put the invited one in its place, end its sessions and move {config_file} and, where it stands, {owner_key_file} to another directory; keep the owner key, since only with it can that network get another host",
-                network = network.as_str(),
-                config_file = config_file.display(),
-                owner_key_file = owner_key_file.display()
-            ),
+            Self::Invitation(refusal) => refusal.fmt(formatter),
             Self::Failed(source) => source.fmt(formatter),
         }
     }
@@ -626,6 +600,12 @@ impl std::error::Error for NetworkToServeError {}
 impl From<Failure> for NetworkToServeError {
     fn from(source: Failure) -> Self {
         Self::Failed(NetworkCommandError(source))
+    }
+}
+
+impl From<InvitationRefused> for NetworkToServeError {
+    fn from(refusal: InvitationRefused) -> Self {
+        Self::Invitation(refusal)
     }
 }
 
@@ -692,7 +672,7 @@ pub fn network_to_serve(
     if let Some(handed) = handed {
         return handed_invitation::network_of_invitation(
             &handed,
-            named,
+            named.as_ref(),
             directories,
             filesystem,
             record,
@@ -1091,7 +1071,8 @@ fn join_network(
     let network = invited_network(invitation)?;
     let config_file = directories.network_config_file(&network);
     refuse_existing_file(filesystem, &network, &config_file)?;
-    let invited = invited_configuration(invitation, &config_file)?;
+    let invited = configuration_of_invitation(invitation)?;
+    invited.validate(&config_file)?;
     write_new_network_file(&network, &invited, &config_file, filesystem)
 }
 
@@ -1101,16 +1082,6 @@ fn invited_network(invitation: &Invitation) -> Result<Handle, Failure> {
         .network
         .parse()
         .map_err(Failure::InvitationNetworkName)
-}
-
-/// The configuration the invitation gives the network's file, refusing an owner, a host or a relay that is unusable.
-fn invited_configuration(
-    invitation: &Invitation,
-    config_file: &Path,
-) -> Result<NetworkConfig, Failure> {
-    let invited = configuration_of_invitation(invitation)?;
-    invited.validate(config_file)?;
-    Ok(invited)
 }
 
 /// Writes the configuration whole as the file of a network that has none here, making the file's directory.
@@ -1126,9 +1097,7 @@ fn write_new_network_file(
 }
 
 /// The configuration the invitation's network has, refusing an owner or a host node id that is no key.
-pub(super) fn configuration_of_invitation(
-    invitation: &Invitation,
-) -> Result<NetworkConfig, Failure> {
+fn configuration_of_invitation(invitation: &Invitation) -> Result<NetworkConfig, Failure> {
     let owner = public_key_of(&invitation.owner).ok_or(Failure::InvitationOwnerNotAKey)?;
     let hosts = invitation
         .hosts
