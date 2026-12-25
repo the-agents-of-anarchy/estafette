@@ -259,7 +259,7 @@ fn ends_as_before_where_the_data_directory_is_open_to_others_decision_3() {
 }
 
 #[test]
-fn is_told_of_the_variable_that_shortens_a_socket_path_too_long_for_the_system() {
+fn is_told_of_the_variable_that_shortens_a_socket_path_too_long_for_the_system_decision_3() {
     let home = Home::empty("long-runtime");
     home.create_network_told_by_its_card(LOCAL);
     let runtime = home.root.join("r".repeat(SOCKET_PATH_TOO_LONG));
