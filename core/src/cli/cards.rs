@@ -18,7 +18,7 @@ use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
     CARD_EXTENSION, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY, CardsDirectoryOverride,
     Directories, DirectoriesError, DirectoryFilesystem, FileTextReader, KEY_EXTENSION,
-    OperatingSystemFilesystem, shell_word,
+    OperatingSystemFilesystem,
 };
 use crate::handle::{AnnouncedHandle, Handle, HandleError};
 use crate::keys::render_public_key;
@@ -278,17 +278,12 @@ pub(super) fn key_file_refusal(
     let card_file = directories.card_file(network, card);
     let key_file = directories.card_sidecar_file(network, card);
     let files_in_the_way = match problem {
-        SidecarError::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { .. }) => {
-            return format!(
-                "{problem}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
-                shell_word(&key_file)
-            );
-        }
-        SidecarError::CardHeld => return format!("{problem}: run this again once it has ended"),
+        SidecarError::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { .. })
+        | SidecarError::CardHeld
+        | SidecarError::Io(_) => return problem.with_its_act(&key_file),
         SidecarError::Invalid(
             InvalidSidecar::KeyAmongOtherBytes | InvalidSidecar::TooLongForAKey,
         ) => return format!("{}: {problem}", key_file.display()),
-        SidecarError::Io(_) => return problem.to_string(),
         SidecarError::Invalid(InvalidSidecar::Missing) => format!("`{}`", card_file.display()),
         SidecarError::Invalid(
             InvalidSidecar::SeedNotThirtyTwoHexBytes | InvalidSidecar::PublicKeyDiffersFromCard,

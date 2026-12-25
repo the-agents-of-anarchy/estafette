@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
 use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
+use crate::dirs::shell_word;
 use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_public_key, render_secret_key};
 use estafette_private_entry::{
@@ -78,6 +79,27 @@ impl fmt::Display for SidecarError {
 
 impl std::error::Error for SidecarError {}
 
+impl SidecarError {
+    /// What is wrong with the key file at the path, with the act that ends it where one does and the fault does not say it.
+    pub(crate) fn with_its_act(&self, key_file: &Path) -> String {
+        match self {
+            Self::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { .. }) => format!(
+                "{self}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
+                shell_word(key_file)
+            ),
+            Self::CardHeld => format!("{self}: run this again once it has ended"),
+            Self::Invalid(
+                InvalidSidecar::Missing
+                | InvalidSidecar::SeedNotThirtyTwoHexBytes
+                | InvalidSidecar::KeyAmongOtherBytes
+                | InvalidSidecar::TooLongForAKey
+                | InvalidSidecar::PublicKeyDiffersFromCard,
+            )
+            | Self::Io(_) => self.to_string(),
+        }
+    }
+}
+
 impl From<io::Error> for SidecarError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
@@ -107,8 +129,9 @@ impl fmt::Display for CreationError {
             ),
             Self::StandingKeyUnusable { path, refusal } => write!(
                 formatter,
-                "cannot use the key file {}, which stands without its card: {refusal}",
-                path.display()
+                "cannot use the key file {}, which stands without its card: {}",
+                path.display(),
+                refusal.with_its_act(path)
             ),
             Self::Io(error) => error.fmt(formatter),
         }
@@ -927,7 +950,7 @@ mod tests {
         assert_eq!(
             outcome.unwrap_err().to_string(),
             format!(
-                "cannot use the key file {}, which stands without its card: another running session or `estafette test-send` holds this card",
+                "cannot use the key file {}, which stands without its card: another running session or `estafette test-send` holds this card: run this again once it has ended",
                 sidecar.display()
             )
         );
