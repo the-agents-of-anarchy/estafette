@@ -403,6 +403,43 @@ fn serves_from_memory_where_only_the_runtime_directory_can_be_written_decision_3
 }
 
 #[test]
+fn spares_the_config_directory_to_the_commands_that_read_it_and_to_no_other_decision_3() {
+    let home = Home::empty("no-config-commands");
+    let config = home.root.join(".config");
+    let home = home.with_unwritable(config.clone());
+    let home = home.handed(&line_of(&invitation()));
+
+    for arguments in [
+        &["list-cards", LOCAL][..],
+        &["create-card", LOCAL, LOCAL, LOCAL],
+        &["network", "create", LOCAL],
+        &["network", "prepare-host", INVITED, NEW_HOST_DOMAIN],
+        &["tail", LOCAL, NO_DEBUG],
+        &["test-send", LOCAL, LOCAL, "hello", NO_DEBUG],
+    ] {
+        let refused = home.run(arguments);
+
+        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{arguments:?}");
+        assert_eq!(
+            told_by(&refused),
+            format!(
+                "cannot create {}: Permission denied (os error 13)\n",
+                config.join("estafette").display()
+            ),
+            "{arguments:?}"
+        );
+    }
+    for command in SERVING_COMMANDS {
+        let told = told_by(&home.run(&[command, NO_DEBUG]));
+
+        assert!(
+            told.starts_with("network handed is held in memory alone"),
+            "{command}: {told}"
+        );
+    }
+}
+
+#[test]
 fn serves_the_added_hosts_from_memory_where_the_standing_file_cannot_be_written_decision_3() {
     let home = Home::empty("unwritable-file");
     let joined = home.run(&["network", "join", &line_of(&invitation())]);

@@ -8,8 +8,9 @@ use super::{
     Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError, configuration_of_invitation,
     invited_network, io_failure, write_new_network_file,
 };
+use crate::cli::handed::INVITATION_VARIABLE;
 use crate::config::{ConfigError, NetworkConfig};
-use crate::dirs::{Directories, INVITATION_VARIABLE, handed_invitation_text, is_unsafe_directory};
+use crate::dirs::{Directories, is_unsafe_directory};
 use crate::event::{Event, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
@@ -23,7 +24,10 @@ pub struct HandedInvitation(String);
 impl HandedInvitation {
     /// The text the environment hands over, none where the variable is unset or holds blanks alone.
     pub fn in_environment(environment: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        handed_invitation_text(&environment).map(Self)
+        environment(INVITATION_VARIABLE)
+            .map(|text| text.to_string_lossy().trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .map(Self)
     }
 
     /// The network the text invites to, refusing a text that nobody can join by and an invitation to another network than the one named.

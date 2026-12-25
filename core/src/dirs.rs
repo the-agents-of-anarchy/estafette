@@ -26,8 +26,6 @@ pub(crate) const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
 const TEMPORARY_DIRECTORY_VARIABLE: &str = "TMPDIR";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 pub(crate) const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
-/// The variable that hands a command the invitation of the network it serves.
-pub(crate) const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 pub(crate) const CARDS_SUBDIRECTORY: &str = "cards";
 const NETWORKS_SUBDIRECTORY: &str = "networks";
 const INFRASTRUCTURE_SUBDIRECTORY: &str = "infra";
@@ -152,6 +150,13 @@ pub enum UnwritableBase {
     IsDoneWithout,
 }
 
+/// What a config or a data directory that cannot be written does to a command; without a runtime directory none starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwritableBases {
+    pub config: UnwritableBase,
+    pub data: UnwritableBase,
+}
+
 /// The three base directories and the cards directory of one run, and every path derived from them.
 #[derive(Debug, Clone)]
 pub struct Directories {
@@ -162,7 +167,7 @@ pub struct Directories {
 }
 
 impl Directories {
-    /// Resolves the base directories, creates them with mode 0700, and applies the cards directory override of a command that offers one; where the environment hands over an invitation, a disk that cannot take the config directory is no failure.
+    /// Resolves the base directories, creates them with mode 0700, and applies the cards directory override of a command that offers one.
     ///
     /// # Errors
     ///
@@ -172,36 +177,34 @@ impl Directories {
         filesystem: &impl DirectoryFilesystem,
         cards_directory_override: CardsDirectoryOverride,
     ) -> Result<Self, DirectoriesError> {
-        Self::establish_with_data(
+        Self::establish_where_writable(
             environment,
             filesystem,
             cards_directory_override,
-            UnwritableBase::EndsTheCommand,
+            UnwritableBases {
+                config: UnwritableBase::EndsTheCommand,
+                data: UnwritableBase::EndsTheCommand,
+            },
         )
     }
 
-    /// Establishes the directories, a data directory that the disk cannot take left to the act that writes in it where the command does without it.
+    /// Establishes the directories, leaving out each one that the disk cannot take and the command does without.
     ///
     /// # Errors
     ///
     /// Fails when a base cannot be resolved, or cannot be created and is needed.
-    pub fn establish_with_data(
+    pub fn establish_where_writable(
         environment: impl Fn(&str) -> Option<OsString>,
         filesystem: &impl DirectoryFilesystem,
         cards_directory_override: CardsDirectoryOverride,
-        unwritable_data: UnwritableBase,
+        unwritable: UnwritableBases,
     ) -> Result<Self, DirectoriesError> {
         let config =
             xdg_base_directory(&environment, CONFIG_HOME_VARIABLE, CONFIG_HOME_UNDER_HOME)?
                 .join(PRODUCT_NAME);
         let data = estafette_trace::data_base_directory(&environment)?;
-        let unwritable_config = if handed_invitation_text(&environment).is_some() {
-            UnwritableBase::IsDoneWithout
-        } else {
-            UnwritableBase::EndsTheCommand
-        };
-        create_base_directory_where_writable(filesystem, &config, unwritable_config)?;
-        create_base_directory_where_writable(filesystem, &data, unwritable_data)?;
+        create_base_directory_where_writable(filesystem, &config, unwritable.config)?;
+        create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
         let runtime =
             runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
         create_base_directory(filesystem, &runtime)?;
@@ -314,15 +317,6 @@ fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
     non_empty_variable(environment, RUNTIME_DIRECTORY_VARIABLE)
         .or_else(|| non_empty_variable(environment, TEMPORARY_DIRECTORY_VARIABLE))
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
-}
-
-/// The text of the invitation the environment hands over, without the blanks at its ends, none where that leaves nothing.
-pub(crate) fn handed_invitation_text(
-    environment: &impl Fn(&str) -> Option<OsString>,
-) -> Option<String> {
-    environment(INVITATION_VARIABLE)
-        .map(|text| text.to_string_lossy().trim().to_owned())
-        .filter(|text| !text.is_empty())
 }
 
 /// Creates the base directory, or does without it where the disk cannot take it and the command needs none; a directory that stands and is not private is refused either way.
