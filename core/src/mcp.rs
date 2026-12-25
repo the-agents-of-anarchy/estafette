@@ -127,7 +127,7 @@ impl fmt::Display for RegistryFailure {
     }
 }
 
-/// Serves the seven tools over the standard streams until the end of standard input or a signal, then says how the process is to end.
+/// Serves the seven tools over the standard streams until the end of standard input or a signal, then says how the session ended.
 pub async fn serve(
     standard_input: impl AsyncRead + Unpin + Send + 'static,
     standard_output: impl AsyncWrite + Unpin + Send + 'static,
@@ -1089,7 +1089,6 @@ mod tests {
     use crate::net::endpoint::DIRECT_ALPN;
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::EndpointPlacement;
-    use crate::node::RuntimeShutdown;
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::seeded_draws::Draws;
     use crate::sidecar;
@@ -1808,7 +1807,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_9_the_end_of_standard_input_ends_the_session_with_its_runtime_awaited() {
+    async fn spec_3_9_the_end_of_standard_input_stops_the_session() {
         let machine = Machine::new("input-ends");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -1818,11 +1817,11 @@ mod tests {
             .await
             .or_fail_the_test();
 
-        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
+        assert_eq!(exit.unwrap(), Exit::Stopped);
     }
 
     #[tokio::test]
-    async fn spec_3_9_sigterm_ends_the_session_with_its_runtime_shut_down_in_the_background() {
+    async fn spec_3_9_sigterm_stops_the_session() {
         let machine = Machine::new("sigterm");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -1832,11 +1831,11 @@ mod tests {
             .await
             .or_fail_the_test();
 
-        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::InBackground));
+        assert_eq!(exit.unwrap(), Exit::Stopped);
     }
 
     #[tokio::test]
-    async fn spec_3_9_sigint_ends_the_session_with_its_runtime_awaited() {
+    async fn spec_3_9_sigint_stops_the_session() {
         let machine = Machine::new("sigint");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -1846,11 +1845,11 @@ mod tests {
             .await
             .or_fail_the_test();
 
-        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
+        assert_eq!(exit.unwrap(), Exit::Stopped);
     }
 
     #[tokio::test]
-    async fn spec_3_9_sighup_ends_the_session_with_its_runtime_awaited() {
+    async fn spec_3_9_sighup_stops_the_session() {
         let machine = Machine::new("sighup");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -1860,7 +1859,7 @@ mod tests {
             .await
             .or_fail_the_test();
 
-        assert_eq!(exit.unwrap(), Exit::Stopped(RuntimeShutdown::Awaited));
+        assert_eq!(exit.unwrap(), Exit::Stopped);
     }
 
     /// The node's second interval snapshot is due strictly after the server's first unclaimed one, since the node starts no earlier than the server.
@@ -3331,7 +3330,7 @@ mod tests {
         .or_fail_the_test()
         .unwrap();
 
-        assert_eq!(exit, Exit::Stopped(RuntimeShutdown::Awaited));
+        assert_eq!(exit, Exit::Stopped);
         assert!(stopped_at.elapsed() >= DEPARTURE_WAIT);
     }
 

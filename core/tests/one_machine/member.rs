@@ -2,6 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Command;
 use std::time::Duration;
 
+use estafette::node::ShutdownSignal;
 use estafette_trace_reader::{TraceLine, WallMs};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use serde_json::{Value, json};
@@ -26,7 +27,6 @@ const BODY_KEY: &str = "body";
 const ENDPOINT_BIND_WAIT: Duration = Duration::from_secs(10);
 /// The command that lists the sockets a process holds.
 pub const OPEN_FILES_COMMAND: &str = "lsof";
-const TERMINATE_SIGNAL_FLAG: &str = "-TERM";
 const IPV4_SOCKET_TYPE: &str = "IPv4";
 const IPV6_SOCKET_TYPE: &str = "IPv6";
 const LSOF_TYPE_FIELD: char = 't';
@@ -162,7 +162,18 @@ impl Member {
         udp_ports_of(self.process_id, IPV6_SOCKET_TYPE)
     }
 
-    /// Sends the process SIGTERM, the signal that stops its session with the runtime shut down in the background.
+    /// The id of the member's process, which names its inbox socket.
+    pub const fn process_id(&self) -> u32 {
+        self.process_id
+    }
+
+    /// Sends the process the signal, one that starts the stop of its session.
+    #[track_caller]
+    pub fn signal(&self, signal: ShutdownSignal) {
+        send_signal(self.process_id, signal);
+    }
+
+    /// Sends the process SIGTERM.
     #[track_caller]
     pub fn terminate(&self) {
         terminate(self.process_id);
@@ -172,11 +183,26 @@ impl Member {
 /// Sends the process SIGTERM, failing the test naming the process when it cannot be sent.
 #[track_caller]
 pub fn terminate(process_id: u32) {
+    send_signal(process_id, ShutdownSignal::Terminate);
+}
+
+/// Sends the process the signal, failing the test naming both when it cannot be sent.
+#[track_caller]
+fn send_signal(process_id: u32, signal: ShutdownSignal) {
     let sent = Command::new(SIGNAL_COMMAND)
-        .args([TERMINATE_SIGNAL_FLAG, &process_id.to_string()])
+        .args([signal_flag(signal), &process_id.to_string()])
         .status()
         .unwrap();
-    assert!(sent.success(), "SIGTERM was not sent to {process_id}");
+    assert!(sent.success(), "{signal:?} was not sent to {process_id}");
+}
+
+/// The flag by which the signal command names the signal.
+const fn signal_flag(signal: ShutdownSignal) -> &'static str {
+    match signal {
+        ShutdownSignal::Terminate => "-TERM",
+        ShutdownSignal::Interrupt => "-INT",
+        ShutdownSignal::Hangup => "-HUP",
+    }
 }
 
 /// What finds the first events line that names the event.
@@ -254,6 +280,7 @@ mod stopping_a_claimed_member {
     use serde_json::json;
 
     use super::{INBOX_TOOL, Member};
+    use crate::end_of_a_server::{events_of_an_end_that_left_nothing, standing_inbox_socket};
     use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork};
     use crate::scratch_machine::KeptFilesPolicy;
 
@@ -317,20 +344,22 @@ mod stopping_a_claimed_member {
     }
 
     #[test]
-    fn spec_3_9_a_second_signal_while_stopping_exits_the_member_before_its_departure_wait_ends() {
-        let (mut member, _network) = claimed_member("second-signal");
+    fn spec_3_9_a_second_signal_while_stopping_exits_the_member_before_its_departure_wait_ends_and_leaves_nothing()
+     {
+        let (mut member, network) = claimed_member("second-signal");
+        let inbox_socket = standing_inbox_socket(network.machine(), member.process_id());
 
         member.terminate();
         member.wait_for_event(DEPARTURE_HANDED_OVER_EVENT, STEP_WAIT);
         member.terminate();
         member.server_mut().wait_for_exit();
-        let events = member.wait_until("the exit", STEP_WAIT, |lines| {
-            lines
-                .iter()
-                .any(|line| line.event == EXITED_EVENT)
-                .then(|| lines.into_iter().map(|line| line.event).collect::<Vec<_>>())
-        });
+        let events: Vec<String> =
+            events_of_an_end_that_left_nothing(network.machine(), &inbox_socket)
+                .into_iter()
+                .map(|line| line.event)
+                .collect();
 
+        assert_eq!(events.last().map(String::as_str), Some(EXITED_EVENT));
         assert_eq!(
             events
                 .iter()
