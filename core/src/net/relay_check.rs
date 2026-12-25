@@ -93,3 +93,57 @@ fn answer_of_failed_handshake(failure: &io::Error) -> RelayAnswer {
         _ => RelayAnswer::NotARelay(format!("the TLS handshake failed: {failure}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use tokio::net::TcpSocket;
+
+    use super::*;
+    use crate::test_relays::https_url_at;
+    use crate::test_waits::{OrFailTheTest, answered_within};
+
+    const TIMES_ASKED: usize = 3;
+    /// How long a port with nothing listening may take to refuse a connection: chosen, not measured.
+    const REFUSED_WITHIN: Duration = Duration::from_secs(10);
+
+    /// The source of the made, counting each one it makes.
+    fn counting<Made>(
+        make: impl Fn() -> Made + Send + Sync + 'static,
+    ) -> (Arc<AtomicUsize>, impl Fn() -> Made + Send + Sync + 'static) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&count);
+        (count, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            make()
+        })
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_7_each_question_goes_under_a_key_of_its_own_and_through_the_name_servers_the_machine_has_then()
+     {
+        let port_held_closed = TcpSocket::new_v4().unwrap();
+        port_held_closed
+            .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap();
+        let relay = https_url_at(port_held_closed.local_addr().unwrap());
+        let (resolvers_made, fresh_resolver) = counting(DnsResolver::new);
+        let (keys_made, fresh_key) = counting(SecretKey::generate);
+        let ask =
+            relay_check_as_a_member(&CaTlsConfig::embedded(), fresh_resolver, fresh_key).unwrap();
+
+        for _ in 0..TIMES_ASKED {
+            let answer = answered_within(REFUSED_WITHIN, "refusal", ask(relay.clone(), None))
+                .await
+                .or_fail_the_test();
+            assert!(!answer.comes_from_a_relay(), "{answer:?}");
+        }
+
+        assert_eq!(resolvers_made.load(Ordering::SeqCst), TIMES_ASKED);
+        assert_eq!(keys_made.load(Ordering::SeqCst), TIMES_ASKED);
+        drop(port_held_closed);
+    }
+}
