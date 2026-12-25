@@ -180,7 +180,7 @@ scp -p estafette-host.env you@203.0.113.10:
 
 The file holds the host's key and the network's secret, so whoever reads it is the host. `prepare-host` shows them once and refuses a second host for the same domain. Keep the laptop's copy where you keep passwords, as the host's backup.
 
-To prepare a host from a machine that holds neither file, set `ESTAFETTE_OWNER_KEY` to the line `estafette network show-owner-key local` prints and `ESTAFETTE_INVITATION` to the one `estafette network show-invitation local` prints, both on the machine that made the network, then run `prepare-host` on the machine that holds neither. Keep the owner key where you keep passwords, since whoever reads it can add a relay. Prepare each domain once, since a second line for one domain makes a second host that takes the first one's members.
+To prepare a host from a machine that holds neither file, set `ESTAFETTE_OWNER_KEY` to the line `estafette network show-owner-key local` prints and `ESTAFETTE_INVITATION` to the one `estafette network show-invitation local` prints, both on the machine that made the network, then run `prepare-host` on the machine that holds neither. Keep the owner key where you keep passwords, since whoever reads it can add a relay. Prepare each domain once, since a second line for one domain makes a second host that takes the first one's members. The network's file does not name such a host yet: once it serves, run `estafette network add-host local 'estafette-host-1:...'` on the machine that made the network, with the address line the host printed at its start, and then print the invitation.
 
 **3. Server: run the host as a service**, under your own user, so that it survives your logout and a reboot.
 
