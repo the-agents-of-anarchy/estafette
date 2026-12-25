@@ -55,17 +55,17 @@ impl fmt::Display for HandedRefused {
         match self {
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line `estafette network show-owner-key {name}` prints on a machine that holds the file, as the one that created the network does",
+                "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line that `estafette network show-owner-key {name}` prints where the network was made, or wherever else that file is kept",
                 name = network.as_str()
             ),
             Self::NoNetwork { network } => write!(
                 formatter,
-                "network {name} has no configuration file here: put its invitation, as `estafette network show-invitation {name}` prints it, in {INVITATION_VARIABLE}, or create or join the network",
+                "network {name} has no configuration file here: put in {INVITATION_VARIABLE} the invitation that `estafette network show-invitation {name}` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create {name}`",
                 name = network.as_str()
             ),
             Self::NotAnOwnerLine { network } => write!(
                 formatter,
-                "{OWNER_KEY_VARIABLE} holds no owner key: it takes `{OWNER_LINE_PREFIX}` followed by 64 lowercase hexadecimal characters, as `estafette network show-owner-key {}` prints it",
+                "{OWNER_KEY_VARIABLE} holds no owner key: copy the whole line again that `estafette network show-owner-key {}` prints, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters",
                 network.as_str()
             ),
             Self::Invitation(refusal) => write!(formatter, "{refusal}"),

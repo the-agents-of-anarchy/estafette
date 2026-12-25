@@ -755,7 +755,7 @@ fn that_names_no_host_is_refused_with_the_reason_and_writes_nothing_decision_4()
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             told_by(&refused),
-            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, give it one with `estafette network prepare-host`, and hand over the invitation it has then\n"
+            "the invitation in ESTAFETTE_INVITATION names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette network prepare-host <network> '<domain>'`, and hand over the invitation it has then\n"
         );
         assert!(!home.networks_directory().exists());
     }
@@ -774,7 +774,7 @@ fn beside_another_name_on_the_command_line_is_a_usage_error_decision_5() {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             told_by(&refused),
-            "network garden is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable\n"
+            "the invitation in ESTAFETTE_INVITATION is of another network than garden: name that one, or put there the one that `estafette network show-invitation garden` prints, or unset the variable\n"
         );
         assert_eq!(home.network_file_names(), files_before);
     }

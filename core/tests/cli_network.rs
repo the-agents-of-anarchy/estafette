@@ -199,7 +199,7 @@ mod network_commands {
         assert!(!machine.root.join("data/estafette/infra").exists());
     }
 
-    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette run-prepared-host <bind IP>`, as ESTAFETTE_HOST_SETUP, and a copy belongs where passwords are kept: a lost line cannot be made again, and the host then needs another domain. Those who join later need an invitation that names it: `estafette network show-invitation home-lab` prints one on a machine whose network file names this host.\n";
+    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. A lost line cannot be made again, and the host then needs another domain. If this is the network's first host, start every running session of the network again once it serves, since a running one does not see it. For sessions elsewhere, `estafette network show-invitation home-lab` prints an invitation that names it.\n";
 
     #[test]
     fn host_from_one_line_decision_3_prepare_host_says_on_standard_error_what_the_line_is_and_where_it_goes()
@@ -228,8 +228,7 @@ mod network_commands {
             "ESTAFETTE_HOST_SETUP",
             "estafette run-prepared-host <bind IP>",
             "owner key file",
-            "a copy belongs where passwords are kept",
-            "a lost line cannot be made again, and the host then needs another domain",
+            "keep a copy where you keep passwords. Where the network's file names the host, a lost line cannot be made again, and the host then needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
             "Refuses:",
             "a domain whose relay the network's file already names",
             "A domain must be a lowercase host name",
@@ -253,7 +252,7 @@ mod network_commands {
         assert_eq!(String::from_utf8(refused.stdout).unwrap(), "");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "network home-lab already names a host with the relay https://relay.example/: two hosts of one domain would take each other's members, so prepare a host of another domain\n"
+            "network home-lab already names a host with the relay https://relay.example/, and two hosts of one domain would take each other's members. If that host was made with a setup line, the line still starts it; if the line is lost, prepare a host of another domain\n"
         );
         assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
     }
@@ -278,7 +277,7 @@ mod network_commands {
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
             format!(
-                "{}: this owner key is not the one network home-lab names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written\n",
+                "{}: this owner key is not the one network home-lab names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made\n",
                 machine.owner_key_file(NETWORK).display()
             )
         );
@@ -492,7 +491,7 @@ mod network_commands {
     const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
     const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
     const HANDED_DOMAIN: &str = "second.example";
-    const OWNER_LINE_NOTE: &str = "the line on standard output is the owner key of network home-lab: whoever reads it can add a relay to the network, and it belongs where passwords are kept\n";
+    const OWNER_LINE_NOTE: &str = "the line on standard output is the owner key of network home-lab: whoever reads it can add a relay to the network, so keep it where you keep passwords\n";
 
     struct Owner {
         machine: Machine,
@@ -611,7 +610,7 @@ mod network_commands {
         let standard_error = String::from_utf8(prepared.stderr).unwrap();
         assert_eq!(
             standard_error,
-            "prepared a host of network home-lab at https://second.example/: whoever reads the line on standard output is that host and holds the network's secret. It is shown once. It goes to the machine that is to run `estafette run-prepared-host <bind IP>`, as ESTAFETTE_HOST_SETUP, and a copy belongs where passwords are kept: nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. Those who join later need an invitation that names it: `estafette network show-invitation home-lab` prints one on a machine whose network file names this host.\n"
+            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. For sessions elsewhere, `estafette network show-invitation home-lab` prints an invitation that names it where the network's file names this host.\n"
         );
         owner.require_no_secret_in(&standard_error, &[]);
         let bytes = HEXLOWER
@@ -752,7 +751,7 @@ mod network_commands {
             config_file.display(),
             owner.machine.owner_key_file(NETWORK).display()
         );
-        let differing_name = "network home-lab is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable".to_owned();
+        let differing_name = "the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable".to_owned();
         let differing_owner_key = format!(
             "ESTAFETTE_OWNER_KEY holds another key than {}: unset the variable, since the file wins; nothing was written",
             owner.machine.owner_key_file(NETWORK).display()
@@ -798,10 +797,10 @@ mod network_commands {
         let owner = Owner::with_one_host("handed-unusable");
         let stranger = Owner::with_one_host("handed-unusable-stranger");
         let elsewhere = Machine::fresh("handed-unusable-elsewhere");
-        let no_owner_key = "ESTAFETTE_OWNER_KEY holds no owner key: it takes `estafette-owner-1:` followed by 64 lowercase hexadecimal characters, as `estafette network show-owner-key home-lab` prints it";
-        let foreign_owner_key = "ESTAFETTE_OWNER_KEY: this owner key is not the one network home-lab names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written";
-        let no_invitation = "ESTAFETTE_INVITATION holds no invitation: its text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
-        let cut_invitation = "ESTAFETTE_INVITATION holds no invitation: after the prefix come lowercase hexadecimal digits only, in pairs; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
+        let no_owner_key = "ESTAFETTE_OWNER_KEY holds no owner key: copy the whole line again that `estafette network show-owner-key home-lab` prints, `estafette-owner-1:` and 64 lowercase hexadecimal characters";
+        let foreign_owner_key = "ESTAFETTE_OWNER_KEY: this owner key is not the one network home-lab names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made";
+        let no_invitation = "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
+        let cut_invitation = "ESTAFETTE_INVITATION holds no invitation: the text is cut short or damaged; put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
         let digits = owner.key_line.strip_prefix(OWNER_LINE_PREFIX).unwrap();
         let cut_owner_line = owner.key_line.split_at(owner.key_line.len() - 1).0;
         let upper_digits = format!("{OWNER_LINE_PREFIX}{}", digits.to_uppercase());
@@ -932,7 +931,7 @@ mod network_commands {
         require_refused_with(
             USAGE_ERROR,
             &refused,
-            "network home-lab is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable",
+            "the invitation in ESTAFETTE_INVITATION is of another network than home-lab: name that one, or put there the one that `estafette network show-invitation home-lab` prints, or unset the variable",
         );
     }
 
@@ -955,11 +954,11 @@ mod network_commands {
 
         require_refused(
             &without_the_key,
-            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line `estafette network show-owner-key home-lab` prints on a machine that holds the file, as the one that created the network does",
+            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line that `estafette network show-owner-key home-lab` prints where the network was made, or wherever else that file is kept",
         );
         require_refused(
             &without_the_network,
-            "network home-lab has no configuration file here: put its invitation, as `estafette network show-invitation home-lab` prints it, in ESTAFETTE_INVITATION, or create or join the network",
+            "network home-lab has no configuration file here: put in ESTAFETTE_INVITATION the invitation that `estafette network show-invitation home-lab` prints where the network is, or join it here with `estafette network join '<invitation>'`, or make a new one with `estafette network create home-lab`",
         );
     }
 
@@ -972,7 +971,7 @@ mod network_commands {
 
         require_refused(
             &refused,
-            "network home-lab already names a host with the relay https://other.example/: two hosts of one domain would take each other's members, so prepare a host of another domain",
+            "network home-lab already names a host with the relay https://other.example/, and two hosts of one domain would take each other's members. If that host was made with a setup line, the line still starts it; if the line is lost, prepare a host of another domain",
         );
     }
 
@@ -996,7 +995,7 @@ mod network_commands {
         assert_eq!(unprinted.status.code(), Some(1), "{unprinted:?}");
         assert_eq!(
             String::from_utf8(unprinted.stderr).unwrap(),
-            "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file\n"
+            "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file, so run this again once its output can be written\n"
         );
         assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
     }
@@ -1067,7 +1066,7 @@ mod network_commands {
         assert_eq!(unprinted.status.code(), Some(1), "{unprinted:?}");
         assert_eq!(
             String::from_utf8(unprinted.stderr).unwrap(),
-            "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file\n"
+            "cannot write the setup line: Broken pipe (os error 32); the host was not kept in the network's file, so run this again once its output can be written\n"
         );
         assert_eq!(fs::read(machine.config_file(NETWORK)).unwrap(), before);
         stdout_of(&machine.run(&["network", "prepare-host", NETWORK, PREPARED_DOMAIN]));
@@ -1964,7 +1963,7 @@ mod network_commands {
         let message = String::from_utf8(output.stderr).unwrap();
         assert_eq!(
             message,
-            "network home-lab names no host yet, so it has no invitation: set up a host first, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows\n"
+            "network home-lab names no host yet, so it has no invitation: set up a host first. It begins with `estafette network prepare-host home-lab '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows\n"
         );
     }
 

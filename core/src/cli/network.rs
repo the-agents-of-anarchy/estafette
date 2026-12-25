@@ -107,7 +107,7 @@ const SHOW_INVITATION_LONG_ABOUT: &str = "Print the invitation string of a netwo
 /// The long help of the show-owner-key command.
 fn show_owner_key_long_about() -> String {
     format!(
-        "Print the owner key of a network as one line.\n\nReads: the owner key file of the network.\nProduces: one line on stdout, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters; on stderr what it is.\nWhoever reads the line can add a relay to the network, so it belongs where passwords are kept. `network prepare-host` takes it from {OWNER_KEY_VARIABLE} on a machine that holds no owner key file.\nRefuses: a network with no owner key file on this machine."
+        "Print the owner key of a network as one line.\n\nReads: the owner key file of the network.\nProduces: one line on stdout, `{OWNER_LINE_PREFIX}` and 64 lowercase hexadecimal characters; on stderr what it is.\nWhoever reads the line can add a relay to the network, so it belongs where passwords are kept. `network prepare-host` takes it from {OWNER_KEY_VARIABLE} where no owner key file stands.\nRefuses: a network with no owner key file here."
     )
 }
 
@@ -158,6 +158,7 @@ pub enum NetworkCommand {
     PrepareHost {
         #[arg(help = NETWORK_HELP)]
         network: Handle,
+        /// The domain name members will reach the new host at, such as `relay.example.com`
         #[arg(value_parser = parse_new_host_domain)]
         domain: RelayDomain,
     },
@@ -347,12 +348,12 @@ impl fmt::Display for Failure {
             ),
             Self::NetworkHasNoHost { network } => write!(
                 formatter,
-                "network {} names no host yet, so it has no invitation: set up a host first, as {GUIDE_ADDRESS}#set-up-a-host shows",
-                network.as_str()
+                "network {network} names no host yet, so it has no invitation: set up a host first. It begins with `estafette network prepare-host {network} '<domain>'`, as {GUIDE_ADDRESS}#set-up-a-host shows",
+                network = network.as_str()
             ),
             Self::RelayAlreadyNamed { network, relay } => write!(
                 formatter,
-                "network {} already names a host with the relay {relay}: two hosts of one domain would take each other's members, so prepare a host of another domain",
+                "network {} already names a host with the relay {relay}, and two hosts of one domain would take each other's members. If that host was made with a setup line, the line still starts it; if the line is lost, prepare a host of another domain",
                 network.as_str()
             ),
             Self::StandingNetworkFileUnreadable(source) => write!(
@@ -384,7 +385,7 @@ impl fmt::Display for Failure {
             Self::Handed(refusal) => write!(formatter, "{refusal}"),
             Self::OwnerKeyOfAnotherNetwork { network, origin } => write!(
                 formatter,
-                "{}: this owner key is not the one network {} names, so no machine would accept a host it certifies: prepare the host on the machine that made the network; nothing was written",
+                "{}: this owner key is not the one network {} names, so no session would accept a host it certifies, and nothing was written: prepare the host where the network was made",
                 origin,
                 network.as_str()
             ),
@@ -424,7 +425,7 @@ fn write_setup_line_not_written(
     match kept {
         None => write!(
             formatter,
-            "cannot write the setup line: {source}; the host was not kept in the network's file"
+            "cannot write the setup line: {source}; the host was not kept in the network's file, so run this again once its output can be written"
         ),
         Some(KeptHost {
             relay,
@@ -1261,7 +1262,7 @@ fn show_owner_key(
     writeln!(result, "{}", owner_line_of(&owner)).map_err(Failure::Output)?;
     writeln!(
         record,
-        "the line on standard output is the owner key of network {}: whoever reads it can add a relay to the network, and it belongs where passwords are kept",
+        "the line on standard output is the owner key of network {}: whoever reads it can add a relay to the network, so keep it where you keep passwords",
         network.as_str()
     )
     .map_err(Failure::Output)

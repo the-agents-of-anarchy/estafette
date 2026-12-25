@@ -61,7 +61,7 @@ const ROUNDS_OF_TWO_STARTS_AT_ONCE: usize = 30;
 /// How the system words a write that finds a file in its place.
 const FILE_EXISTS: &str = "File exists";
 /// What every refusal of a setup line ends with.
-const HOW_TO_MAKE_A_LINE: &str = ": make a line with `estafette network prepare-host <network> <domain>` on the machine that holds the network's owner key, and put it in ESTAFETTE_HOST_SETUP\n";
+const HOW_TO_MAKE_A_LINE: &str = ". Put the whole setup line in it, from where you keep it. If you have none, or lost it, make one for a domain that has had no host, with `estafette network prepare-host <network> <domain>` where the network's owner key is kept\n";
 
 /// A network on its owner's machine with one host prepared for it, and the fresh machine that host is to run on.
 struct PreparedHost {
@@ -641,7 +641,7 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
         ),
         (
             Some(format!("{line}0")),
-            "ESTAFETTE_HOST_SETUP holds no setup line: after the prefix come lowercase hexadecimal digits 0-9 and a-f only, in pairs",
+            "ESTAFETTE_HOST_SETUP holds no setup line: the text is cut short or damaged: copy the whole line again",
         ),
         (
             Some(of_another_version(line)),
@@ -840,8 +840,8 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
     for statement in [
         "Whoever reads the line is the host and holds the network's secret",
         "It was shown once",
-        "a copy belongs where passwords are kept",
-        "a lost line cannot be made again, and the host then needs another domain",
+        "keep a copy where you keep passwords. Where the network's file names the host, a lost line cannot be made again, and the host then needs another domain; where prepare-host ran without that file, the same command prints another line, and a second line for one domain makes a second host that takes the first one's members",
+        "Such a host cannot tell members their public addresses, so two members that both sit behind routers talk through it for good, where a host without a proxy could have let them meet directly; that costs time, not messages.",
         HOST_SETUP_VARIABLE,
         BEHIND_PROXY_OPTION,
         "a standing network configuration file names this host at the line's domain from then on",

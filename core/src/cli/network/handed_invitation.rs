@@ -126,8 +126,8 @@ impl fmt::Display for InvitationRefused {
             ),
             Self::OfAnotherName { named } => write!(
                 formatter,
-                "network {} is not the one that the invitation in {INVITATION_VARIABLE} names: give that one, or unset the variable",
-                named.as_str()
+                "the invitation in {INVITATION_VARIABLE} is of another network than {named}: name that one, or put there the one that `estafette network show-invitation {named}` prints, or unset the variable",
+                named = named.as_str()
             ),
             Self::AnotherNetworkStands {
                 network,
@@ -173,11 +173,11 @@ impl fmt::Display for InvitationUnreadable {
         match self {
             Self::WrongPrefix => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds no invitation: its text must start with `{INVITATION_PREFIX}`; {PUT_THE_WHOLE_LINE}"
+                "{INVITATION_VARIABLE} holds no invitation: the text must start with `{INVITATION_PREFIX}`; {PUT_THE_WHOLE_LINE}"
             ),
             Self::NotHexadecimal => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds no invitation: after the prefix come lowercase hexadecimal digits only, in pairs; {PUT_THE_WHOLE_LINE}"
+                "{INVITATION_VARIABLE} holds no invitation: the text is cut short or damaged; {PUT_THE_WHOLE_LINE}"
             ),
             Self::NotWhole => write!(
                 formatter,
@@ -185,7 +185,7 @@ impl fmt::Display for InvitationUnreadable {
             ),
             Self::NoHost => write!(
                 formatter,
-                "the invitation in {INVITATION_VARIABLE} names no host, and sessions that share no machine meet through a host alone: where the network was made, give it one with `estafette network prepare-host`, and hand over the invitation it has then"
+                "the invitation in {INVITATION_VARIABLE} names no host, and sessions that share no machine meet through a host alone: where the network was made, make one with `estafette network prepare-host <network> '<domain>'`, and hand over the invitation it has then"
             ),
         }
     }
