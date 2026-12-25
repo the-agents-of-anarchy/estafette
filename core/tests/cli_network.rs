@@ -27,7 +27,7 @@ mod network_commands {
     use estafette::cli::cards::CardRegistryReader;
     use estafette::cli::handed::{HandedValues, NetworkSources};
     use estafette::cli::network::{
-        NetworkAsked, NetworkCommand, NetworkFilesystem, WhereNoneStands, network_to_serve, run,
+        NetworkAsked, NetworkCommand, NetworkFilesystem, ServingCommand, network_to_serve, run,
     };
     use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
     use estafette::crypto::{NetworkSecret, verify_host_certificate};
@@ -2245,8 +2245,7 @@ mod network_commands {
     /// What a session is told that names no network and is handed no invitation.
     const fn told_nothing() -> NetworkAsked {
         NetworkAsked {
-            command: "mcp",
-            where_none_stands: WhereNoneStands::MakeOne,
+            command: ServingCommand::Mcp,
             named: None,
             handed: None,
         }

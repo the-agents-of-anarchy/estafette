@@ -277,7 +277,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    use super::super::{NetworkAsked, WhereNoneStands, network_to_serve};
+    use super::super::{NetworkAsked, ServingCommand, network_to_serve};
     use super::*;
     use crate::cli::cards::CardRegistryReader;
     use crate::crypto::{KEY_LEN, NetworkSecret};
@@ -385,8 +385,7 @@ mod tests {
         };
         let settled = network_to_serve(
             NetworkAsked {
-                command: "mcp",
-                where_none_stands: WhereNoneStands::MakeOne,
+                command: ServingCommand::Mcp,
                 named: named.map(|name| name.parse().unwrap()),
                 handed: HandedInvitation::in_environment(|name| {
                     (name == INVITATION_VARIABLE).then(|| text.into())

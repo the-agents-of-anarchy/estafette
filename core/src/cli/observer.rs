@@ -22,7 +22,7 @@ use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
 use crate::cli::network::{
     HandedInvitation, NetworkAsked, NetworkFilesystem, NetworkToServe, NetworkToServeError,
-    WhereNoneStands, network_to_serve, network_to_serve_help,
+    ServingCommand, network_to_serve, network_to_serve_help,
 };
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
 use crate::config::ConfigError;
@@ -52,8 +52,6 @@ use crate::peers::{Effect, Peer};
 use crate::sidecar::{HeldSidecar, SEED_BYTES, SidecarError, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
 
-/// The name the command line parses the show-peers command by and its trace writes.
-pub const SHOW_PEERS_COMMAND: &str = "show-peers";
 /// The name the command line parses the tail command by and its trace writes.
 pub const TAIL_COMMAND: &str = "tail";
 /// The name the command line parses the test-send command by and its trace writes.
@@ -87,9 +85,9 @@ pub enum Interruption {
 #[derive(Debug, Clone, Subcommand)]
 pub enum ObserverCommand {
     /// Join the network without a card, wait out the observer wait, and print each peer as handle, status, attached and public, refusing a network without a configuration file
-    #[command(name = SHOW_PEERS_COMMAND)]
+    #[command(name = ServingCommand::ShowPeers.name())]
     ShowPeers {
-        #[arg(help = network_to_serve_help(WhereNoneStands::End))]
+        #[arg(help = network_to_serve_help(ServingCommand::ShowPeers))]
         network: Option<Handle>,
         #[command(flatten)]
         debug: DebugArgs,
@@ -123,7 +121,7 @@ impl ObserverCommand {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::ShowPeers { .. } => SHOW_PEERS_COMMAND,
+            Self::ShowPeers { .. } => ServingCommand::ShowPeers.name(),
             Self::Tail { .. } => TAIL_COMMAND,
             Self::TestSend { .. } => TEST_SEND_COMMAND,
         }
@@ -309,8 +307,7 @@ async fn run_command(
         ObserverCommand::ShowPeers { network, .. } => {
             let served = network_to_serve(
                 NetworkAsked {
-                    command: SHOW_PEERS_COMMAND,
-                    where_none_stands: WhereNoneStands::End,
+                    command: ServingCommand::ShowPeers,
                     named: network.clone(),
                     handed,
                 },
