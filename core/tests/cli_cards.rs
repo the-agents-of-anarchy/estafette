@@ -17,6 +17,8 @@ mod common;
 
 const SCRATCH_PREFIX: &str = "estafette-cli-cards";
 const NETWORK: &str = "acme";
+/// More bytes than `create-card` reads of a key file in search of a key.
+const MORE_THAN_A_KEY_FILE_IS_READ: usize = 5000;
 
 struct Outcome {
     status: ExitStatus,
@@ -323,6 +325,12 @@ fn create_card_keeps_a_file_whose_whole_key_other_bytes_surround_and_names_it_of
         format!("{whole_key}\n\n"),
         format!("\n{whole_key}\n"),
         format!("{whole_key} the key of ana, moved here by hand\n"),
+        format!("\n\n\n{whole_key}\n"),
+        format!("\u{feff}{whole_key}\n"),
+        format!("seed: {whole_key}\n"),
+        format!("\"{whole_key}\"\n"),
+        format!("{whole_key}00"),
+        format!("{}{whole_key}\n", " ".repeat(MORE_THAN_A_KEY_FILE_IS_READ)),
     ]
     .into_iter()
     .enumerate()

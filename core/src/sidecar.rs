@@ -26,6 +26,8 @@ const LOCK_RETRY_WINDOW: Duration = Duration::from_millis(200);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 const LINE_TERMINATOR: &str = "\n";
 const SIDECAR_READ_LIMIT_BYTES: usize = SECRET_KEY_LINE_MAX_BYTES + 1;
+/// How far a key file without its card is searched for a key; one this long or longer is never taken for a broken key.
+pub(crate) const STANDING_KEY_SEARCH_BYTES: usize = 4096;
 
 /// Why a sidecar fails the claim checks of spec 3.5, all reported as `sidecar_invalid`.
 #[derive(Debug, PartialEq, Eq)]
@@ -162,7 +164,7 @@ pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
 /// Writes a card of the handle for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
 ///
 /// # Errors
-/// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, has other bytes around it or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
+/// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, may have other bytes around it or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
 pub fn create_card(
     card_path: &Path,
     sidecar_path: &Path,
@@ -231,29 +233,29 @@ fn mint_key(sidecar_path: &Path, seed: &[u8; SEED_BYTES]) -> Result<SecretKey, C
     Ok(secret_key)
 }
 
-/// The key that stands at the path of a card that does not exist, none once the path holds no key, a file that is no key being removed, and refused when other bytes surround it or its mode is not 0600.
+/// The key that stands at the path of a card that does not exist, none once the path holds no key, a file that is no key being removed, and refused when other bytes may surround it or its mode is not 0600.
 fn key_to_keep_at(sidecar_path: &Path) -> Result<Option<SecretKey>, SidecarError> {
     let mut file = match open_regular_sidecar(sidecar_path) {
         Err(SidecarError::Invalid(InvalidSidecar::Missing)) => return Ok(None),
         opened => opened?,
     };
-    let contents = read_sidecar(&mut file)?;
+    let contents = read_at_most(STANDING_KEY_SEARCH_BYTES, &mut file)?;
     match secret_key_of(&contents) {
         Ok(secret_key) => {
             require_owner_read_write_only(&file)?;
             Ok(Some(secret_key))
         }
-        Err(refusal) if opens_with_a_whole_key(&contents) => Err(refusal),
+        Err(refusal) if may_hold_a_whole_key(&contents) => Err(refusal),
         Err(_no_key) => remove_broken_key(&file, sidecar_path).map(|()| None),
     }
 }
 
-/// Whether a whole key stands at the start of the contents, blanks before it and anything after it aside.
-fn opens_with_a_whole_key(contents: &[u8]) -> bool {
-    contents
-        .trim_ascii_start()
-        .get(..HEX_CHARS_PER_KEY)
-        .is_some_and(|digits| secret_key_of(digits).is_ok())
+/// Whether as many hexadecimal digits as a key has stand in a row anywhere in the contents, or could in what the search left unread.
+fn may_hold_a_whole_key(contents: &[u8]) -> bool {
+    contents.len() >= STANDING_KEY_SEARCH_BYTES
+        || contents
+            .split(|byte| !byte.is_ascii_hexdigit())
+            .any(|digits| digits.len() >= HEX_CHARS_PER_KEY)
 }
 
 /// Removes the broken key file under its lock, unless another creation has put a file of its own at the path since it was judged.
@@ -385,14 +387,14 @@ fn require_owner_read_write_only(file: &File) -> Result<(), SidecarError> {
 
 /// Reads the secret key from at most the sidecar's read limit of its text.
 fn read_secret_key(source: impl Read) -> Result<SecretKey, SidecarError> {
-    secret_key_of(&read_sidecar(source)?)
+    secret_key_of(&read_at_most(SIDECAR_READ_LIMIT_BYTES, source)?)
 }
 
-/// Reads at most the sidecar's read limit.
-fn read_sidecar(source: impl Read) -> Result<Vec<u8>, SidecarError> {
+/// Reads at most the given number of bytes.
+fn read_at_most(limit_bytes: usize, source: impl Read) -> Result<Vec<u8>, SidecarError> {
     let mut contents = Vec::new();
     source
-        .take(u64::try_from(SIDECAR_READ_LIMIT_BYTES).map_err(io::Error::other)?)
+        .take(u64::try_from(limit_bytes).map_err(io::Error::other)?)
         .read_to_end(&mut contents)?;
     Ok(contents)
 }
