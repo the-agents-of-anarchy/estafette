@@ -3,4 +3,5 @@ pub mod endpoint;
 mod gate;
 pub mod gossip;
 pub mod placement;
+pub mod second_start;
 pub mod way_to_relays;

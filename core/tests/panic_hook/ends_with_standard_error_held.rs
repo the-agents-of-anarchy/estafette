@@ -63,6 +63,7 @@ fn after_a_panic_raised_while_standard_error_is_held() -> AfterThePanic {
             armed: Arc::clone(&armed),
         },
         ProcessSetup {
+            process_id: std::process::id(),
             filesystem: OperatingSystemFilesystem::of_this_process().unwrap(),
             effects: &trace_effects,
             bounds: TraceBounds {

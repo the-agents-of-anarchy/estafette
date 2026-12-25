@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -45,6 +46,7 @@ use estafette::mcp::{self, ServedNetwork, ServerEffects};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
+use estafette::net::second_start::{SecondStart, variables_passed_over};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{
     Exit, Network, NodeEffects, NodeError, RelayProbe, ShutdownSignal, relay_answers,
@@ -92,9 +94,10 @@ type InstallIrohLines = fn(Arc<Trace>) -> Result<(), IrohLinesRefused>;
 /// Sets the panic hook that writes each panic's source location into a trace's events file and reports through a standard error record a flush that left a file unfinished, done once per process by the composition root.
 type RecordPanics = fn(Arc<Trace>, RunRecord);
 
-/// What a process runs on: the filesystem as its user uses it, and, for the trace of a process that starts an endpoint, its effects, its bounds, the install that sends iroh's own lines to it, and the panic hook that records into it.
+/// What a process runs on: its id, the filesystem as its user uses it, and, for the trace of a process that starts an endpoint, its effects, its bounds, the install that sends iroh's own lines to it, and the panic hook that records into it.
 #[derive(Clone, Copy)]
 struct ProcessSetup<'effects> {
+    process_id: u32,
     filesystem: OperatingSystemFilesystem,
     effects: &'effects TraceEffects,
     bounds: TraceBounds,
@@ -148,6 +151,18 @@ enum Command {
         #[command(flatten)]
         debug: DebugArgs,
     },
+}
+
+impl Command {
+    /// Whether the command starts an endpoint, as the doctor does for its checks.
+    const fn starts_an_endpoint(&self) -> bool {
+        match self {
+            #[cfg(feature = "relay")]
+            Self::Infrastructure(_) | Self::PreparedHost(_) => true,
+            Self::Observer(_) | Self::Mcp { .. } | Self::Doctor { .. } => true,
+            Self::Cards(_) | Self::Network { .. } => false,
+        }
+    }
 }
 
 /// What stops a command before or while it runs, by the part of the program that refused.
@@ -256,10 +271,18 @@ fn main() -> ExitCode {
             )));
         }
     };
+    let environment = |name: &str| std::env::var_os(name);
+    let process_id = std::process::id();
+    if command.starts_an_endpoint()
+        && let Some(second_start) = SecondStart::called_for_by(environment, process_id)
+    {
+        start_again_in_place(&second_start, &arguments);
+    }
     let status = run_command(
         command,
-        |name| std::env::var_os(name),
+        environment,
         ProcessSetup {
+            process_id,
             filesystem,
             effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
             bounds: TraceBounds::SPEC,
@@ -268,6 +291,19 @@ fn main() -> ExitCode {
         },
     );
     ExitCode::from(u8::from(status))
+}
+
+/// Starts the program again in this process with the same arguments, coming back only where it cannot be started again.
+fn start_again_in_place(second_start: &SecondStart, arguments: &[OsString]) {
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let mut start = std::process::Command::new(program);
+    if let Some((name, arguments)) = arguments.split_first() {
+        start.arg0(name).args(arguments);
+    }
+    second_start.prepare(&mut start);
+    drop(start.exec());
 }
 
 /// The refusal of a command line with every argument that may hold a secret left out of it, none when no argument may hold one.
@@ -444,6 +480,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
             return ExitStatus::UsageError;
         }
     };
+    let passed_over = variables_passed_over(&environment, setup.process_id);
     let trace = match started_trace(
         tracing,
         &environment,
@@ -465,7 +502,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
         }
         .into(),
     );
-    for variable in process.way_to_relays.passed_over() {
+    for variable in passed_over {
         (process.record)(ProcessEvent::ProxyPassedOver { variable }.into());
     }
     let outcome = outcome_of_command(
@@ -1475,6 +1512,47 @@ mod tests {
     }
 
     #[test]
+    fn session_from_what_it_is_handed_decision_16_the_commands_that_start_an_endpoint_alone_may_start_twice()
+     {
+        let command_lines: &[(&[&str], bool)] = &[
+            (&["show-peers", "lab"], true),
+            (&["tail", "lab"], true),
+            (&["test-send", "lab", "ana", "hello"], true),
+            (&["mcp", "lab"], true),
+            (&["doctor", "lab"], true),
+            #[cfg(feature = "relay")]
+            (
+                &["run-infrastructure", "lab", "127.0.0.1", "relay.example"],
+                true,
+            ),
+            #[cfg(feature = "relay")]
+            (&["run-prepared-host", "127.0.0.1"], true),
+            (&["create-card", "lab", "card", "ana"], false),
+            (&["list-cards", "lab"], false),
+            (&["network", "create", "lab"], false),
+        ];
+        let tried: BTreeSet<&str> = command_lines.iter().map(|(words, _)| words[0]).collect();
+        let defined = EstafetteArguments::command();
+        let defined: BTreeSet<&str> = defined
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect();
+        assert_eq!(tried, defined);
+        for (words, starts_an_endpoint) in command_lines {
+            let parsed = EstafetteArguments::try_parse_from(
+                std::iter::once(&"estafette").chain(words.iter()),
+            )
+            .unwrap();
+
+            assert_eq!(
+                parsed.command.starts_an_endpoint(),
+                *starts_an_endpoint,
+                "{words:?}"
+            );
+        }
+    }
+
+    #[test]
     fn observability_decision_1_the_last_of_debug_and_no_debug_wins_and_debug_is_the_default() {
         let cases: [(&[&str], Tracing); 4] = [
             (&[], Tracing::Debug),
@@ -1665,6 +1743,7 @@ mod tests {
             Command::Observer(observer),
             environment,
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
@@ -1787,6 +1866,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             io::sink(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds::SPEC,
@@ -1841,6 +1921,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
@@ -2050,6 +2131,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
@@ -2094,6 +2176,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
@@ -2135,6 +2218,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
@@ -2179,6 +2263,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
@@ -2220,6 +2305,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
@@ -2261,6 +2347,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &trace_effects,
                 bounds: TraceBounds {
@@ -2302,6 +2389,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             standard_error.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
@@ -2363,6 +2451,7 @@ mod tests {
             CardsDirectoryOverride::Offered(None),
             io::sink(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
@@ -2572,6 +2661,7 @@ mod tests {
                         .command,
                     &environment,
                     ProcessSetup {
+                        process_id: std::process::id(),
                         filesystem: filesystem_of_this_process(),
                         effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                         bounds: TraceBounds::SPEC,
@@ -2604,6 +2694,7 @@ mod tests {
                 CardsDirectoryOverride::Offered(None),
                 io::sink(),
                 ProcessSetup {
+                    process_id: std::process::id(),
                     filesystem: filesystem_of_this_process(),
                     effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                     bounds: TraceBounds::SPEC,
@@ -2689,6 +2780,7 @@ mod tests {
             &mut printed,
             recorded.clone(),
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,
@@ -2733,6 +2825,7 @@ mod tests {
             command,
             environment,
             ProcessSetup {
+                process_id: std::process::id(),
                 filesystem: filesystem_of_this_process(),
                 effects: &TraceEffects::of_the_operating_system(trace_clocks_started_now()),
                 bounds: TraceBounds::SPEC,

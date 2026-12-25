@@ -1,0 +1,230 @@
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::os::unix::process::CommandExt;
+use std::process::Stdio;
+
+use estafette_trace_reader::TraceLine;
+use serde_json::json;
+
+use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
+use crate::member::Member;
+use crate::scratch_machine::KeptFilesPolicy;
+use crate::scratch_machine::bounded_command::{self, COMMAND_ENDS_WITHIN};
+use crate::scratch_machine::owned_process::OwnedProcess;
+use crate::way_out_through_a_web_proxy::{
+    ALL_PROXY, HTTPS_PROXY, NO_PROXY, NO_PROXY_IN_LOWER_CASE, NetworkBehindAWebProxy, THIS_MACHINE,
+    assert_finds_its_home_relay, socks_proxy_address,
+};
+use crate::web_proxy::PROXY_PASSWORD;
+
+#[path = "../common/process_listing.rs"]
+mod process_listing;
+
+use process_listing::arguments_and_environment_of;
+
+/// The variable the first start hands the names of the variables passed over on in.
+const HANDED_ON: &str = "ESTAFETTE_PROXIES_PASSED_OVER";
+/// The variable that names the web proxy for HTTPS, in lower case.
+const HTTPS_PROXY_IN_LOWER_CASE: &str = "https_proxy";
+/// The event a member records for each variable it passed over, and its field naming the variable.
+const PASSED_OVER_EVENT: &str = "process.proxy_passed_over";
+const VARIABLE_FIELD: &str = "variable";
+/// The event a process records when it starts.
+const STARTED_EVENT: &str = "process.started";
+/// The name a test starts the program under, which is not its file's.
+const ANOTHER_NAME: &str = "estafette-under-another-name";
+/// The first line an MCP client sends.
+const FIRST_LINE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"first-line","version":"0"}}}"#;
+/// The request id the first line carries and its answer repeats.
+const FIRST_REQUEST_ID: u64 = 1;
+
+/// The address of a web proxy that nothing answers at: port 9 of this machine, which no test listens on.
+const DEAD_WEB_PROXY: &str = "http://127.0.0.1:9";
+/// A list of exempt hosts that does not name the relay.
+const ANOTHER_HOST: &str = "other.example";
+
+/// A member on a network whose relay it reaches with no proxy, in an environment that holds the variables, once it claimed its card.
+#[track_caller]
+fn member_reaching_its_relay_directly(
+    test_tag: &str,
+    variables: &[(&'static str, OsString)],
+) -> (NetworkBehindAWebProxy, Member) {
+    let network = NetworkBehindAWebProxy::start_reached_directly(test_tag);
+    for (variable, value) in variables {
+        network.network.set_variable(variable, value.clone());
+    }
+    let amy = network.member_claiming(&network.network.create_card(AMY_CARD, AMY_HANDLE));
+    (network, amy)
+}
+
+/// A server started under another name whose standard input held an MCP client's first line before the start, once it answered that line, with the pipe that keeps its input open.
+#[track_caller]
+fn server_that_answered_a_line_sent_before_its_start(
+    network: &LocalNetwork,
+) -> (OwnedProcess, io::PipeWriter) {
+    let (input, mut client) = io::pipe().unwrap();
+    writeln!(client, "{FIRST_LINE}").unwrap();
+    let (process, answers) = network.machine().start_printing_lines(
+        network
+            .machine()
+            .command()
+            .arg0(ANOTHER_NAME)
+            .args(["mcp", NETWORK])
+            .stdin(input)
+            .stderr(Stdio::null()),
+        ANOTHER_NAME,
+        COMMAND_ENDS_WITHIN,
+    );
+    let (_arrived, answer) = answers.recv().unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["id"], json!(FIRST_REQUEST_ID), "{answer}");
+    (process, client)
+}
+
+/// The words of the listing that name one of the variables, in order of their text.
+fn variables_among(words: &[String], names: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = words
+        .iter()
+        .filter(|word| {
+            word.split_once('=')
+                .is_some_and(|(name, _value)| names.contains(&name))
+        })
+        .cloned()
+        .collect();
+    found.sort();
+    found
+}
+
+/// Requires the member's one trace to name one start of the process and those variables passed over, each once.
+#[track_caller]
+fn assert_trace_names_passed_over(member: &Member, wanted: &[&str]) {
+    let lines: Vec<TraceLine> = member.wait_until("the claim", COMMAND_ENDS_WITHIN, Some);
+    let started = lines.iter().filter(|line| line.event == STARTED_EVENT);
+    assert_eq!(started.count(), 1);
+    let passed_over: Vec<_> = lines
+        .iter()
+        .filter(|line| line.event == PASSED_OVER_EVENT)
+        .map(|line| line.value(VARIABLE_FIELD).unwrap().clone())
+        .collect();
+    assert_eq!(passed_over, wanted);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_member_whose_environment_names_a_socks_proxy_for_every_scheme_finds_its_home_relay()
+ {
+    let (network, amy) =
+        member_reaching_its_relay_directly("ss1", &[(ALL_PROXY, socks_proxy_address())]);
+
+    assert_finds_its_home_relay(&amy);
+
+    assert_trace_names_passed_over(&amy, &[ALL_PROXY]);
+    network.assert_no_file_holds_the_password();
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_member_whose_environment_names_a_socks_proxy_for_https_finds_its_home_relay()
+ {
+    let (_network, amy) =
+        member_reaching_its_relay_directly("ss2", &[(HTTPS_PROXY, socks_proxy_address())]);
+
+    assert_finds_its_home_relay(&amy);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_member_whose_relay_the_second_exempt_list_alone_names_finds_its_home_relay()
+ {
+    let (_network, amy) = member_reaching_its_relay_directly(
+        "ss3",
+        &[
+            (HTTPS_PROXY, DEAD_WEB_PROXY.into()),
+            (NO_PROXY, ANOTHER_HOST.into()),
+            (NO_PROXY_IN_LOWER_CASE, THIS_MACHINE.into()),
+        ],
+    );
+
+    assert_finds_its_home_relay(&amy);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_second_start_keeps_the_process_its_name_its_arguments_and_its_pipes_and_is_handed_names_and_never_a_value()
+ {
+    let network = LocalNetwork::create("ss4", &KeptFilesPolicy::from_environment());
+    let usable = format!("http://session:{PROXY_PASSWORD}@127.0.0.1:9");
+    network.set_variable(HTTPS_PROXY, socks_proxy_address());
+    network.set_variable(HTTPS_PROXY_IN_LOWER_CASE, socks_proxy_address());
+    network.set_variable(ALL_PROXY, usable.clone().into());
+    network.set_variable(NO_PROXY, "one.example, two.example".into());
+    network.set_variable(NO_PROXY_IN_LOWER_CASE, "two.example three.example".into());
+
+    let (process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
+
+    let process_id = process.child().id();
+    let words = arguments_and_environment_of(process_id);
+    assert_eq!(words[..3], [ANOTHER_NAME, "mcp", NETWORK]);
+    assert!(words[3].contains('='), "a further argument: {}", words[3]);
+    let joined = "one.example,three.example,two.example";
+    assert_eq!(
+        variables_among(
+            &words,
+            &[
+                HTTPS_PROXY,
+                HTTPS_PROXY_IN_LOWER_CASE,
+                ALL_PROXY,
+                NO_PROXY,
+                NO_PROXY_IN_LOWER_CASE,
+                HANDED_ON
+            ]
+        ),
+        [
+            format!("{ALL_PROXY}={usable}"),
+            format!("{HANDED_ON}={process_id}:{HTTPS_PROXY},{HTTPS_PROXY_IN_LOWER_CASE}"),
+            format!("{NO_PROXY}={joined}"),
+            format!("{NO_PROXY_IN_LOWER_CASE}={joined}"),
+        ]
+    );
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_names_handed_on_from_outside_neither_keep_a_member_from_its_home_relay_nor_are_said()
+ {
+    let (_network, amy) = member_reaching_its_relay_directly(
+        "ss5",
+        &[
+            (HANDED_ON, "1:HTTPS_PROXY,all_proxy".into()),
+            (ALL_PROXY, socks_proxy_address()),
+        ],
+    );
+
+    assert_finds_its_home_relay(&amy);
+
+    assert_trace_names_passed_over(&amy, &[ALL_PROXY]);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_names_handed_on_from_outside_are_not_said_where_no_variable_is_passed_over()
+ {
+    let (_network, amy) =
+        member_reaching_its_relay_directly("ss6", &[(HANDED_ON, "HTTPS_PROXY".into())]);
+
+    assert_trace_names_passed_over(&amy, &[]);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_server_whose_proxy_is_usable_and_whose_exempt_lists_agree_starts_once()
+ {
+    let network = LocalNetwork::create("ss9", &KeptFilesPolicy::from_environment());
+    network.set_variable(HTTPS_PROXY, DEAD_WEB_PROXY.into());
+    network.set_variable(NO_PROXY, "one.example,TWO.example".into());
+    network.set_variable(NO_PROXY_IN_LOWER_CASE, "two.example,one.example".into());
+
+    let (process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
+
+    let words = arguments_and_environment_of(process.child().id());
+    assert_eq!(
+        variables_among(&words, &[HANDED_ON, NO_PROXY, NO_PROXY_IN_LOWER_CASE]),
+        [
+            "NO_PROXY=one.example,TWO.example",
+            "no_proxy=two.example,one.example"
+        ]
+    );
+}
