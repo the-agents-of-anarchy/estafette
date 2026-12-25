@@ -776,6 +776,32 @@ fn beside_another_name_on_the_command_line_is_a_usage_error_decision_5() {
 }
 
 #[test]
+fn beside_the_name_local_is_refused_by_the_doctor_also_where_no_network_is_here_yet_decisions_5_and_6()
+ {
+    for (tag, text, refusal) in [
+        (
+            "another",
+            line_of(&invitation()),
+            "network local is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable\n",
+        ),
+        (
+            "none",
+            "no invitation".to_owned(),
+            "ESTAFETTE_INVITATION holds no invitation: its text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made\n",
+        ),
+    ] {
+        let home = Home::empty(&format!("doctor-local-handed-{tag}")).handed(&text);
+
+        let refused = home.run(&["doctor", LOCAL, NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
+        assert_eq!(told_by(&refused), refusal);
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(!home.networks_directory().exists());
+    }
+}
+
+#[test]
 fn beside_its_own_name_on_the_command_line_serves_its_network_decision_5() {
     let home = Home::empty("own-name").handed(&line_of(&invitation()));
     let mut session = home.start_session("session", &[INVITED]);
