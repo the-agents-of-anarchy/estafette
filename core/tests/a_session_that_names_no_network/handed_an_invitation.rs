@@ -888,7 +888,8 @@ fn is_refused_by_prepare_host_in_the_words_a_session_is_refused_in_decision_7() 
 }
 
 #[test]
-fn whose_relay_is_no_https_url_is_refused_by_the_name_of_what_holds_it_and_never_by_a_file() {
+fn whose_relay_is_no_https_url_is_refused_by_the_name_of_what_holds_it_and_never_by_a_file_decision_7()
+ {
     let line = line_of(&Invitation {
         hosts: vec![host(FIRST_HOST_SEED, "http://relay-one.invalid/")],
         ..invitation()
@@ -1134,16 +1135,11 @@ const PATH_VARIABLES: [&str; 6] = [
 fn lines_put_where_a_path_belongs() -> Vec<String> {
     let line = line_of(&invitation());
     let [uppercase, _, lowercase] = text_forms_of(&bytes_of(SECRET_SEED));
-    let wrapped: Vec<&str> = line
-        .as_bytes()
-        .chunks(TERMINAL_WIDTHS[0])
-        .map(|part| std::str::from_utf8(part).unwrap())
-        .collect();
     vec![
         line.clone(),
         line.get(..line.len() / 2).unwrap().to_owned(),
         line.to_ascii_uppercase(),
-        wrapped.join("\n"),
+        wrapped_at(TERMINAL_WIDTHS[0], &line).join("\n"),
         format!("/srv/{line}/cards"),
         line.replace("invite-1:", "invite-2:"),
         format!("estafette-owner-1:{lowercase}"),
