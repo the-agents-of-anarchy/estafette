@@ -50,12 +50,9 @@ use estafette::mcp::{self, ServedNetwork, ServerEffects};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
-use estafette::net::relay_check::{RelayAnswer, RelayCheck, relay_check_as_a_member};
+use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
-use estafette::node::{
-    Exit, Network, NodeEffects, NodeError, ReadRegistryKeys, RelayProbe, ShutdownSignal,
-    relay_answers,
-};
+use estafette::node::{Exit, Network, NodeEffects, NodeError, ReadRegistryKeys, ShutdownSignal};
 use estafette::sidecar;
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
@@ -203,7 +200,7 @@ impl fmt::Display for CommandLineFailure {
             Self::Infrastructure(source) => write!(formatter, "{source}"),
             Self::RelayTrust(source) => write!(
                 formatter,
-                "cannot set up TLS for the relays check: {source}"
+                "cannot set up TLS to ask whether a relay answers: {source}"
             ),
             Self::Doctor(source) => write!(formatter, "{source}"),
             Self::Trace(source) => write!(formatter, "{source}"),
@@ -973,20 +970,7 @@ fn relay_check_of(process: &ProcessRecord) -> Result<RelayCheck, CommandLineFail
     .map_err(CommandLineFailure::RelayTrust)
 }
 
-/// The relay probe this process hands its node: a TCP connect to a relay reached past every web proxy, the doctor's check of a relay reached through one.
-fn relay_probe_of(process: &ProcessRecord) -> Result<RelayProbe, CommandLineFailure> {
-    let check_relay = relay_check_of(process)?;
-    Ok(Arc::new(move |relay, web_proxy| {
-        if web_proxy.is_none() {
-            Box::pin(relay_answers(relay))
-        } else {
-            let answer = check_relay(relay, web_proxy);
-            Box::pin(async move { matches!(answer.await, RelayAnswer::Relay) })
-        }
-    }))
-}
-
-/// The side effects of the MCP server and its node: the clocks, a secure random source, the endpoint binding where the placement says and recording its transport to the process, the run record, and the filesystem.
+/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the endpoint binding where the placement says and recording its transport to the process, the run record, and the filesystem.
 fn server_effects(
     inbox: Arc<InboxSocket>,
     process: ProcessRecord,
@@ -1001,7 +985,7 @@ fn server_effects(
             fill_probe_nonce: Arc::new(|nonce: &mut Nonce| fill_with_secure_random_bytes(nonce)),
             report: Arc::clone(&process.record),
             inbox,
-            probe_relay: relay_probe_of(&process)?,
+            probe_relay: relay_check_of(&process)?,
             read_registry_keys,
         },
         bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
@@ -1217,7 +1201,7 @@ fn observer_effects(
     interrupted: Pin<Box<dyn Future<Output = ()> + Send>>,
     process: &ProcessRecord,
 ) -> Result<(ObserverEffects, OperatorEffects), CommandLineFailure> {
-    let probe_relay = relay_probe_of(process)?;
+    let probe_relay = relay_check_of(process)?;
     let record = Arc::clone(&process.record);
     let accept_record = Arc::clone(&record);
     let process = process.clone();

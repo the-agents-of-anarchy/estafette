@@ -1099,6 +1099,7 @@ mod tests {
     use crate::seeded_draws::Draws;
     use crate::sidecar;
     use crate::test_clocks::StandingClock;
+    use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
         OrFailTheTest, RecordedEvent, answered_within, found_within, record_dropping_every_event,
         recorded_events, recorded_until, wall_clock_ms,
@@ -1580,7 +1581,7 @@ mod tests {
                 }),
                 report: plan.report,
                 inbox,
-                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                probe_relay: every_relay_answers(),
                 read_registry_keys: None,
             },
             bind_endpoint: plan.bind_endpoint,

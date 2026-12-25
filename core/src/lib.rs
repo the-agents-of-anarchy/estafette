@@ -36,6 +36,8 @@ pub mod stream_items;
 #[cfg(test)]
 mod test_clocks;
 #[cfg(test)]
+mod test_relays;
+#[cfg(test)]
 mod test_waits;
 #[cfg(test)]
 #[path = "../tests/common/this_process_directory.rs"]

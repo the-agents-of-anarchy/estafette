@@ -39,13 +39,13 @@ use crate::net::endpoint::{
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::net::placement::EndpointNotBound;
+use crate::net::relay_check::RelayCheck;
 use crate::node::{
     Clock, DEPARTURE_WAIT, Delivery, DirectAnswer, DirectRequest, DirectRequester, Identity,
-    KnownHostAddress, Network, Node, NodeEffects, NodeError, PeerRows, ProbeNonceSource,
-    RelayProbe, Session, broadcast_recorded, known_host_addresses, next_recorded_gossip_event,
-    observer_wait_over_at, presence_request, record_counters, replace_lookup_entry,
-    seed_lookup_with_known_hosts, send_in_background, serve, snapshot_due_after,
-    taken_without_a_row_record,
+    KnownHostAddress, Network, Node, NodeEffects, NodeError, PeerRows, ProbeNonceSource, Session,
+    broadcast_recorded, known_host_addresses, next_recorded_gossip_event, observer_wait_over_at,
+    presence_request, record_counters, replace_lookup_entry, seed_lookup_with_known_hosts,
+    send_in_background, serve, snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer};
@@ -171,7 +171,7 @@ pub struct ObserverEffects {
 /// The side effects only a node that announces itself needs; `test-send` alone reads the nonce source and the inbox start, and the doctor reads the relay probe.
 pub struct OperatorEffects {
     pub fill_probe_nonce: ProbeNonceSource,
-    pub probe_relay: RelayProbe,
+    pub probe_relay: RelayCheck,
     pub start_inbox: StartInbox,
 }
 
@@ -1097,6 +1097,7 @@ pub(crate) mod tests {
     use crate::peers::{FailedContactKind, PeerTable, Status};
     use crate::stream_items::StreamExt;
     use crate::test_clocks::{LeapingClock, StandingClock};
+    use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
         KeptEvent, PROBE_NONCE, RecordedEvent, answered_within, events_kept, found_within,
         gossip_events_recorded_until, next_recorded_meeting, record_dropping_every_event,
@@ -1376,7 +1377,7 @@ pub(crate) mod tests {
             };
             let operator_effects = OperatorEffects {
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
-                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                probe_relay: every_relay_answers(),
                 start_inbox: Box::new(move || {
                     InboxSocket::start(
                         &directories,
@@ -1458,7 +1459,7 @@ pub(crate) mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut Nonce| *nonce = PROBE_NONCE),
                 report: record_dropping_every_event(),
                 inbox: Arc::clone(&inbox),
-                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                probe_relay: every_relay_answers(),
                 read_registry_keys: None,
             },
         )

@@ -1107,6 +1107,7 @@ mod tests {
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
+    use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
         KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED,
         WaitMissed, answered_within, events_kept, found_within, gossip_events_recorded_until,
@@ -2608,7 +2609,7 @@ mod tests {
                 fill_probe_nonce: Arc::new(|nonce: &mut wire::Nonce| *nonce = PROBE_NONCE),
                 report: Arc::new(|_record| {}),
                 inbox: Arc::new(inbox),
-                probe_relay: Arc::new(|_relay, _web_proxy| Box::pin(async { true })),
+                probe_relay: every_relay_answers(),
                 read_registry_keys: None,
             },
         )

@@ -1,4 +1,4 @@
-//! The check of a relay the doctor and a member behind a web proxy make: a connection made as a member makes it, over HTTPS with the roots members trust.
+//! What answers at a relay's URL, the one question a member asks before a rebind and while it holds one back, and the doctor asks of every relay: a connection made as a member makes it, over HTTPS with the roots members trust.
 
 use std::future::Future;
 use std::io;
@@ -22,14 +22,28 @@ pub enum RelayAnswer {
     NotARelay(String),
 }
 
-/// Says what answers at a relay URL, reached through the web proxy when one is given, the side effect of reaching a relay.
+impl RelayAnswer {
+    /// Whether it is a relay that answered.
+    #[must_use]
+    pub(crate) const fn comes_from_a_relay(&self) -> bool {
+        match self {
+            Self::Relay => true,
+            Self::Silent(_)
+            | Self::CertificateRefused(_)
+            | Self::HandshakeRefused(_)
+            | Self::NotARelay(_) => false,
+        }
+    }
+}
+
+/// Says what answers at a relay URL, reached through the web proxy when one is given, the side effect of asking a relay.
 pub type RelayCheck = Arc<
     dyn Fn(RelayUrl, Option<&WebProxy>) -> Pin<Box<dyn Future<Output = RelayAnswer> + Send>>
         + Send
         + Sync,
 >;
 
-/// The check that connects to a relay as a member does, trusting the roots, under a key and with a name resolver of its own for each connection.
+/// The check that connects to a relay as a member does, trusting the roots, each connection under a key and through a resolver of its own.
 ///
 /// # Errors
 ///
