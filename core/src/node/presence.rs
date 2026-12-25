@@ -1562,6 +1562,7 @@ pub(super) mod tests {
             }
         }
 
+        /// The plan whose node reads the keys of its machine's cards through the reader.
         pub(in crate::node) fn with_registry(self, read_registry_keys: ReadRegistryKeys) -> Self {
             Self {
                 read_registry_keys,

@@ -100,6 +100,20 @@ mod tests {
     }
 
     #[test]
+    fn network_on_one_machine_decision_2_a_session_tries_the_ports_of_its_card_in_the_order_their_counters_count()
+     {
+        for (key, ports) in PORTS_WORKED_OUT_APART {
+            let card: PublicKey = key.parse().unwrap();
+
+            assert_eq!(
+                loopback_ports_of(&card).map(|port| port.socket().port()),
+                ports,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
     fn network_on_one_machine_decision_2_every_port_of_every_card_is_from_20000_through_31999() {
         const SEEDED_CARDS: u64 = 4000;
         const CARDS_ENOUGH_TO_COME_NEAR_BOTH_ENDS_WITHIN: u16 = 50;
