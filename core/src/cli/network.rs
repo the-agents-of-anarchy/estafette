@@ -7,7 +7,8 @@ use clap::Subcommand;
 use iroh::{PublicKey, RelayUrl, SecretKey};
 
 use super::handed::{
-    HandedRefused, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX, owner_line_of,
+    HandedRefused, INVITATION_VARIABLE, NetworkSources, OWNER_KEY_VARIABLE, OWNER_LINE_PREFIX,
+    owner_line_of,
 };
 use super::host_setup::{
     KeptHost, add_prepared_host, parse_new_host_domain, prepare_host_long_about,
@@ -325,7 +326,7 @@ impl fmt::Display for Failure {
             ),
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {} has no owner key file here: only the machine that created the network can certify a host",
+                "network {} has no owner key file here: the machine that created the network has it, and `estafette network prepare-host` also runs without it, with the owner key in {OWNER_KEY_VARIABLE} and, where the network's file is missing too, an invitation in {INVITATION_VARIABLE}",
                 network.as_str()
             ),
             Self::Handed(refusal) => write!(formatter, "{refusal}"),
