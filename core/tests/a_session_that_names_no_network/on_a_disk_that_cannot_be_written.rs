@@ -1,5 +1,6 @@
 //! The start of a session where its data directory cannot be written, decision 3 of spec/session-from-what-it-is-handed.md, through the shipped binary.
 
+use super::handed_an_invitation::{invitation, line_of};
 use super::*;
 
 /// The length of a directory name that no socket address holds the path beneath.
@@ -12,10 +13,10 @@ impl Home {
     }
 }
 
-/// The one line a session tells of the trace it does without, of which the system would not make this directory.
+/// The one line a session or the doctor tells of the trace it does without, of which the system would not make this directory.
 fn told_of_no_trace_at(unmade: &Path) -> String {
     format!(
-        "this session writes no debug trace: cannot create the trace directory {}: Permission denied (os error 13); once that is put right, the next session writes one\n",
+        "no debug trace is written: cannot create the trace directory {}: Permission denied (os error 13); once that is put right, the next start writes one\n",
         unmade.display()
     )
 }
@@ -46,8 +47,7 @@ fn has_every_other_command_end_without_its_debug_trace_as_before_decision_3() {
     let home = home.with_unwritable(data);
 
     for arguments in [
-        &["doctor"][..],
-        &["show-peers"],
+        &["show-peers"][..],
         &["tail", LOCAL],
         &["test-send", LOCAL, LOCAL, "hello"],
     ] {
@@ -62,6 +62,69 @@ fn has_every_other_command_end_without_its_debug_trace_as_before_decision_3() {
             )
         );
     }
+}
+
+/// Requires that the doctor judged the network's file, its cards and their key files right, and went on to the last check.
+fn assert_judged_to_the_end(diagnosed: &Output) {
+    let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
+    let verdicts: Vec<(&str, &str)> = report
+        .lines()
+        .map(|line| {
+            let mut columns = line.split('\t');
+            (columns.next().unwrap(), columns.next().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        verdicts[..3],
+        [("config", "pass"), ("cards", "pass"), ("sidecars", "pass")],
+        "{report}"
+    );
+    assert_eq!(verdicts.last().unwrap().0, "peers", "{report}");
+}
+
+#[test]
+fn has_the_doctor_judge_the_rest_without_a_data_directory_decision_7() {
+    let home = Home::empty("no-data-doctor");
+    let made = home.run(&["network", "create", LOCAL]);
+    assert!(made.status.success(), "{made:?}");
+    let data = home.data_directory();
+    fs::remove_dir(&data).unwrap();
+    let home = home.with_unwritable(data.parent().unwrap().to_path_buf());
+
+    for (flag, told) in [
+        (NO_DEBUG, String::new()),
+        (DEBUG, told_of_no_trace_at(&data)),
+    ] {
+        let diagnosed = home.run(&["doctor", flag]);
+
+        assert_judged_to_the_end(&diagnosed);
+        assert_eq!(String::from_utf8(diagnosed.stderr).unwrap(), told);
+    }
+}
+
+#[test]
+fn has_the_doctor_judge_the_rest_where_its_user_may_not_enter_the_home_decision_7() {
+    let home = Home::empty("closed-home-doctor");
+    let closed = home.root.join("home");
+    let home = home.with_closed(closed.clone());
+    let mut home = home.handed(&line_of(&invitation()));
+    home.variables
+        .push(("HOME", closed.to_str().unwrap().to_owned()));
+
+    let diagnosed = home.run(&["doctor", DEBUG]);
+
+    assert_judged_to_the_end(&diagnosed);
+    let told = String::from_utf8(diagnosed.stderr).unwrap();
+    assert!(
+        told.starts_with("no debug trace is written: cannot create the trace directory "),
+        "{told}"
+    );
+    assert!(
+        told.contains(
+            "\nnetwork handed is held in memory alone, since its file cannot be written: "
+        ),
+        "{told}"
+    );
 }
 
 #[test]
@@ -127,8 +190,7 @@ fn has_every_other_command_end_without_a_data_directory_as_before_decision_3() {
     let home = home.with_unwritable(data.parent().unwrap().to_path_buf());
 
     for arguments in [
-        &["doctor", NO_DEBUG][..],
-        &["show-peers", NO_DEBUG],
+        &["show-peers", NO_DEBUG][..],
         &["tail", LOCAL, NO_DEBUG],
         &["test-send", LOCAL, LOCAL, "hello", NO_DEBUG],
         &["list-cards", LOCAL],

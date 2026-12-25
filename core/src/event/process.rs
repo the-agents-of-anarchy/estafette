@@ -419,7 +419,7 @@ impl AreaEvent for ProcessEvent {
                 })
             }
             Self::TraceNotStarted(refused) => Some(format!(
-                "this session writes no debug trace: {}; once that is put right, the next session writes one",
+                "no debug trace is written: {}; once that is put right, the next start writes one",
                 refused.cause()
             )),
             Self::TraceNotDrained { file, drain } => Some(format!(
