@@ -698,6 +698,51 @@ mod network_commands {
     }
 
     #[test]
+    fn host_from_one_line_decision_14_an_invitation_that_join_would_refuse_is_refused_naming_the_variable()
+     {
+        let owner = Owner::with_one_host("handed-unjoinable");
+        let elsewhere = Machine::fresh("handed-unjoinable-elsewhere");
+        let invited = parse_invitation(&owner.invitation).unwrap();
+        let mut with_a_relay_that_is_no_url = invited.clone();
+        with_a_relay_that_is_no_url.hosts[0].relay =
+            WireRelayUrl::try_from("httqs://other.example/".to_owned()).unwrap();
+        let mut with_a_host_of_no_key = invited.clone();
+        with_a_host_of_no_key.hosts[0].id = NOT_A_PUBLIC_KEY;
+        let mut with_an_owner_of_no_key = invited;
+        with_an_owner_of_no_key.owner = NOT_A_PUBLIC_KEY;
+        let cases = [
+            (
+                with_a_relay_that_is_no_url,
+                "ESTAFETTE_INVITATION: the relay of entry 1 in hosts must be an https URL of at most 128 bytes",
+            ),
+            (
+                with_a_host_of_no_key,
+                "ESTAFETTE_INVITATION: the host's node id is not an Ed25519 public key",
+            ),
+            (
+                with_an_owner_of_no_key,
+                "ESTAFETTE_INVITATION: the invitation's owner is not an Ed25519 public key",
+            ),
+        ];
+
+        for (invitation, message) in cases {
+            let handed = render_invitation(&invitation).unwrap();
+
+            let refused = prepared_on(
+                &elsewhere,
+                &[
+                    (OWNER_KEY_VARIABLE, &owner.key_line),
+                    (INVITATION_VARIABLE, &handed),
+                ],
+                HANDED_DOMAIN,
+            );
+
+            require_refused(&refused, message);
+            assert_eq!(files_beneath(&elsewhere.root), Vec::<PathBuf>::new());
+        }
+    }
+
+    #[test]
     fn host_from_one_line_decision_14_an_invitation_of_another_network_name_is_refused() {
         let owner = Owner::with_one_host("handed-another-name");
         let elsewhere = Machine::fresh("handed-another-name-elsewhere");
