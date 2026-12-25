@@ -12,7 +12,6 @@ use crate::dirs::Directories;
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_invitation};
 use crate::keys::{parse_secret_key, render_key_bytes};
-use crate::wire::Invitation;
 
 /// The environment variable that stands for the owner key's file where none stands.
 pub const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
@@ -41,6 +40,7 @@ pub(super) enum HandedRefused {
     NoNetwork { network: Handle },
     NotAnOwnerLine { network: Handle },
     NotAnInvitation(InviteError),
+    UnjoinableInvitation(String),
     InvitationOfAnotherNetwork { network: Handle },
     OwnerKeyDiffers { path: PathBuf },
     InvitationDiffers { path: PathBuf },
@@ -69,6 +69,9 @@ impl fmt::Display for HandedRefused {
                     formatter,
                     "{INVITATION_VARIABLE} holds no invitation: {source}"
                 )
+            }
+            Self::UnjoinableInvitation(reason) => {
+                write!(formatter, "{INVITATION_VARIABLE}: {reason}")
             }
             Self::InvitationOfAnotherNetwork { network } => write!(
                 formatter,
@@ -171,10 +174,9 @@ pub(super) fn handed_network(
                 return Err(HandedRefused::InvitationOfAnotherNetwork { network }.into());
             }
             let config_file = directories.network_config_file(&network);
-            let config = configuration_of_invitation(&invitation)?;
             Ok(HandedNetwork {
                 config_file,
-                config,
+                config: invitation.config,
                 stands: false,
             })
         }
@@ -182,26 +184,38 @@ pub(super) fn handed_network(
     }
 }
 
-/// Reads the invitation the variable holds.
-fn invitation_in(value: &OsStr) -> Result<Invitation, HandedRefused> {
-    value
+/// What the invitation in the variable says of its network.
+struct InvitedNetwork {
+    network: String,
+    config: NetworkConfig,
+}
+
+/// Reads the invitation the variable holds, refusing one that `network join` would refuse.
+fn invitation_in(value: &OsStr) -> Result<InvitedNetwork, Failure> {
+    let invitation = value
         .to_str()
         .ok_or(InviteError::NotHexadecimal)
         .and_then(parse_invitation)
-        .map_err(HandedRefused::NotAnInvitation)
+        .map_err(HandedRefused::NotAnInvitation)?;
+    let config = configuration_of_invitation(&invitation)
+        .map_err(|refusal| HandedRefused::UnjoinableInvitation(refusal.to_string()))?;
+    config.validated_text(Path::new(INVITATION_VARIABLE))?;
+    Ok(InvitedNetwork {
+        network: invitation.network,
+        config,
+    })
 }
 
 /// Refuses an invitation of another network name, secret or owner than the file's.
 fn require_same_network(
     network: &Handle,
     config: &NetworkConfig,
-    invitation: &Invitation,
+    invited: &InvitedNetwork,
     config_file: &Path,
 ) -> Result<(), Failure> {
-    let invited = configuration_of_invitation(invitation)?;
-    let is_same = invitation.network == network.as_str()
-        && invited.secret.eq_ignore_ascii_case(&config.secret)
-        && invited.owner.eq_ignore_ascii_case(&config.owner);
+    let is_same = invited.network == network.as_str()
+        && invited.config.secret.eq_ignore_ascii_case(&config.secret)
+        && invited.config.owner.eq_ignore_ascii_case(&config.owner);
     if is_same {
         Ok(())
     } else {
