@@ -12,7 +12,8 @@ use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::cards::{CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of};
-use crate::cli::lines::{HOST_LINE_PLACEHOLDER, tab_separated_line};
+use crate::cli::handed::INVITATION_VARIABLE;
+use crate::cli::lines::tab_separated_line;
 use crate::cli::network::{NetworkToServe, ServingCommand, network_to_serve_help};
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
@@ -364,7 +365,7 @@ async fn sidecars_verdict(
     )
 }
 
-/// Fails a network that names no host, or naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes.
+/// Passes a network that names no host, saying whom its sessions meet, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes.
 async fn known_relays_verdict(
     served: &NetworkToServe,
     directories: &Directories,
@@ -378,10 +379,7 @@ async fn known_relays_verdict(
         Err(refusal) => return Verdict::Failed(refusal.to_string()),
     };
     if relays.is_empty() {
-        return Verdict::Failed(format!(
-            "the network names no host: run `estafette network add-host {} '{HOST_LINE_PLACEHOLDER}'`",
-            served.network().as_str()
-        ));
+        return Verdict::Passed(sessions_meet_only_here());
     }
     let web_proxy = way_to_relays.web_proxy_to(&relays);
     let deadline = later_by(clock.now(), RELAY_ANSWER_DEADLINE);
@@ -410,6 +408,13 @@ async fn known_relays_verdict(
     Verdict::of_failures(
         format!("relays answering: {}, reached {way_taken}", relays.len()),
         &failures,
+    )
+}
+
+/// What the relays check says of a network that names no host, which works between the sessions here.
+fn sessions_meet_only_here() -> String {
+    format!(
+        "the network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`{INVITATION_VARIABLE}`, or `estafette network join '<invitation>'`), or give this one a host"
     )
 }
 
@@ -1329,7 +1334,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_behind_a_proxy_decision_11_doctor_fails_the_relays_check_of_a_network_that_names_no_host()
+    async fn network_on_one_machine_decision_13_doctor_passes_the_relays_check_of_a_network_that_names_no_host_saying_how_to_meet_others()
      {
         let lab = Lab::without_peers("no-host").await;
         lab.name_no_host();
@@ -1344,10 +1349,10 @@ mod tests {
         drop(lab);
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
-        assert_eq!(verdict_word_of_check(&lines, "relays"), "fail");
+        assert_eq!(verdict_word_of_check(&lines, "relays"), "pass");
         assert_eq!(
             detail_of_check(&lines, "relays"),
-            "the network names no host: run `estafette network add-host lab '<host address line>'`"
+            "the network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host"
         );
     }
 

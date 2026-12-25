@@ -415,6 +415,27 @@ fn network_on_one_machine_decision_12_test_send_delivers_to_a_session_of_a_netwo
 }
 
 #[test]
+fn network_on_one_machine_decisions_12_and_13_the_doctor_passes_every_check_of_a_network_without_a_host_whose_sessions_met()
+ {
+    let network = LocalNetwork::create("n12d", &KeptFilesPolicy::from_environment());
+    let (_amy, _bob) = amy_and_bob_met_on(&network);
+
+    let printed = network.machine().run(&["doctor", NETWORK, "--no-debug"]);
+
+    let config = network
+        .machine()
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    assert_eq!(
+        printed,
+        format!(
+            "config\tpass\t{} has permissions 0600\ncards\tpass\tcards valid: 2\nsidecars\tpass\tsidecars matching: 2\nrelays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host\npeers\tpass\tpeers seen by the observer: 2\n",
+            config.display()
+        )
+    );
+}
+
+#[test]
 fn network_on_one_machine_decision_12_show_peers_finds_sessions_whose_cards_another_directory_holds()
  {
     let network = LocalNetwork::create("n12c", &KeptFilesPolicy::from_environment());
