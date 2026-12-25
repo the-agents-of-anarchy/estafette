@@ -83,6 +83,9 @@ const BODY_ARGUMENT: &str = "body";
 /// The argument naming the sequence after which the inbox is read, spec 3.10.
 const SINCE_ARGUMENT: &str = "since";
 
+/// What `init` answers under `reach` in a network that names no host, spec/network-on-one-machine.md decision 15.
+const REACH_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host";
+
 /// Binds the node's endpoint under the card key, the gate key and the relays of the known hosts, as the composition root binds it.
 pub type BindEndpoint =
     Arc<dyn Fn(SecretKey, GateKey, Vec<RelayUrl>, MonotonicClock) -> EndpointBinding + Send + Sync>;
@@ -304,7 +307,7 @@ impl Server {
         Ok(ToolResult::Inbox { messages, last_seq })
     }
 
-    /// Claims the input's card for this session by the init sequence of spec 3.10 and returns its effective handle and inbox path, recording once why it did not, whether its checks, a failure or the session stopped it.
+    /// Claims the input's card for this session by the init sequence of spec 3.10 and returns its effective handle, its inbox path and, without a host, whom it can meet, recording once why it did not, whether its checks, a failure or the session stopped it.
     async fn init(&self, input: InitInput) -> Result<ToolResult, ErrorCode> {
         let _one_init_at_a_time = self.init_gate.lock().await;
         self.claim_prepared(input)
@@ -434,6 +437,7 @@ impl Server {
         Ok(ToolResult::Claimed {
             handle: node.own_handle().as_str().to_owned(),
             inbox_path: self.effects.node.inbox.path().to_owned(),
+            reach: reach_in(&self.served.config),
         })
     }
 
@@ -613,6 +617,11 @@ fn registry_card_at(
     Some((name, usable))
 }
 
+/// Whom a session of the network can meet, told where the network names no host and none where it names one.
+fn reach_in(config: &NetworkConfig) -> Option<&'static str> {
+    config.hosts.is_empty().then_some(REACH_WITHOUT_A_HOST)
+}
+
 /// The relays of the configuration's hosts, which the endpoint's relay map starts from (spec 3.8).
 fn known_host_relays(config: &NetworkConfig) -> Vec<RelayUrl> {
     config
@@ -746,6 +755,8 @@ enum ToolResult {
     Claimed {
         handle: String,
         inbox_path: PathBuf,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reach: Option<&'static str>,
     },
     Peers {
         peers: Vec<PresentPeer>,
@@ -947,14 +958,14 @@ impl ToolName {
         }
     }
 
-    /// The description given to the harness, exactly as spec 3.10 words it, or decision 3 of spec/member-wishes.md and decisions 10 and 11 of spec/network-on-one-machine.md where they replace it.
+    /// The description given to the harness, exactly as spec 3.10 words it, or decision 3 of spec/member-wishes.md and decisions 10, 11 and 15 of spec/network-on-one-machine.md where they replace it.
     const fn description(self) -> &'static str {
         match self {
             Self::ListCards => {
                 "List the identity cards on this machine and whether each is in use. If the list is empty, create one with create_card."
             }
             Self::Init => {
-                "Claim one card for this session. Returns the handle you must use. Call once."
+                "Claim one card for this session. Returns the handle you must use. Call once. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others."
             }
             Self::Peers => {
                 "List the members that are present, with their handles and descriptions. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens."
@@ -1318,6 +1329,18 @@ mod tests {
     impl Drop for Machine {
         fn drop(&mut self) {
             crate::scratch_removal::remove_when_the_test_ends(&self.root);
+        }
+    }
+
+    /// A configured host of the network at the relay, never heard from.
+    fn host_with_relay(seed: u8, relay: &str) -> Host {
+        Host {
+            id: crate::wire::WirePublicKey::from(
+                SecretKey::from_bytes(&[seed; KEY_BYTES]).public(),
+            ),
+            relay: relay.to_owned(),
+            ts: None,
+            origin: HostOrigin::Configured,
         }
     }
 
@@ -2504,7 +2527,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_init_claims_the_card_and_returns_its_handle_and_inbox_path_in_time() {
+    async fn spec_3_10_init_claims_the_card_and_returns_its_handle_its_inbox_path_and_whom_it_can_reach_without_a_host_in_time()
+     {
         let _slot = node_slot().await;
         let machine = Machine::new("init");
         machine.create_card("amy-card", "amy", AMY_SEED);
@@ -2528,7 +2552,37 @@ mod tests {
             json!({
                 "ok": true,
                 "you": { "card": "amy-card", "handle": "amy", "status": "claimed" },
-                "result": { "handle": "amy", "inbox_path": inbox_path }
+                "result": {
+                    "handle": "amy",
+                    "inbox_path": inbox_path,
+                    "reach": "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host"
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_15_init_answers_the_fields_it_had_where_the_network_names_a_host()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("init-with-host");
+        machine.create_card("amy-card", "amy", AMY_SEED);
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                config: network_config(vec![host_with_relay(FIRST_HOST_SEED, FIRST_HOST_RELAY)]),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let claimed = client.envelope("init", json!({ "card": "amy-card" })).await;
+
+        assert_eq!(
+            claimed["result"],
+            json!({
+                "handle": "amy",
+                "inbox_path": machine.directories().inbox_socket_file(FIRST_PROCESS_ID)
             })
         );
     }
@@ -2558,14 +2612,6 @@ mod tests {
         let machine = Machine::new("host-relays");
         machine.create_card("amy-card", "amy", AMY_SEED);
         let bound_with = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let host_with_relay = |seed: u8, relay: &str| Host {
-            id: crate::wire::WirePublicKey::from(
-                SecretKey::from_bytes(&[seed; KEY_BYTES]).public(),
-            ),
-            relay: relay.to_owned(),
-            ts: None,
-            origin: HostOrigin::Configured,
-        };
         let mut client = start_server(
             &machine,
             ServerPlan {
@@ -3641,7 +3687,7 @@ mod tests {
                 },
                 {
                     "name": "init",
-                    "description": "Claim one card for this session. Returns the handle you must use. Call once.",
+                    "description": "Claim one card for this session. Returns the handle you must use. Call once. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "card": { "type": "string" }, "description": { "type": "string" } },
