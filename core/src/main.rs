@@ -877,7 +877,7 @@ fn serve_mcp(
             directories,
             network,
             config,
-            config_path,
+            config_path: Some(config_path),
         };
         let effects = server_effects(
             Arc::new(inbox),
