@@ -687,6 +687,48 @@ fn session_from_what_it_is_handed_decision_8_the_look_of_a_deaf_member_whose_rel
     assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
 }
 
+/// Three looks at a rebind held back, 5000 ms apart, and longer than the 20 s between two rebinds (decision 2 of spec/members-without-a-host.md, spec 3.14).
+const HELD_THROUGH: Duration = Duration::from_secs(25);
+
+#[test]
+fn members_without_a_host_7_two_members_whose_host_stopped_behind_a_proxy_that_goes_on_answering_stay_together_with_no_rebind()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp23");
+    let (mut amy, mut bob) = network.amy_and_bob_met();
+    let NetworkBehindAWebProxy {
+        host,
+        relay,
+        network: _network,
+        proxy: _proxy,
+        front: _proxy_of_the_host,
+    } = network;
+
+    drop(host);
+    drop(relay);
+    let held = [&amy, &bob].map(|member| {
+        member
+            .wait_for_event(REBIND_HELD_EVENT, LOOKED_ONCE_DEAF_WITHIN)
+            .wall_ms
+    });
+    for (member, held_since) in [&amy, &bob].into_iter().zip(held) {
+        member.wait_for_time_to_pass(held_since, HELD_THROUGH);
+    }
+
+    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+    assert!(call_succeeded(&sent), "{sent}");
+    assert_eq!(bob.inbox_bodies(), [BODY]);
+    for member in [&amy, &bob] {
+        let rebinds = member.wait_until("the member's events", LOOKED_ONCE_DEAF_WITHIN, |lines| {
+            let recorded = lines
+                .iter()
+                .filter(|line| line.event == REBINDING_EVENT)
+                .count();
+            Some(recorded)
+        });
+        assert_eq!(rebinds, 0);
+    }
+}
+
 #[test]
 fn session_from_what_it_is_handed_decision_8_the_look_a_deaf_member_with_a_neighbor_takes_before_it_closes_goes_through_the_proxy_under_a_key_of_its_own()
  {
