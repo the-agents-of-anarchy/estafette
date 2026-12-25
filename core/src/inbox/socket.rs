@@ -220,7 +220,7 @@ impl InboxSocket {
     ) -> Result<Self, InboxSocketError> {
         let socket_path = directories.inbox_socket_file(process_id);
         remove_stale_sockets(directories, process_id, processes)?;
-        let listener = bind_owner_only(&socket_path)?;
+        let listener = bind_owner_only(directories, &socket_path)?;
         Ok(Self::serving(
             socket_path,
             listener,
@@ -314,12 +314,17 @@ fn remove_stale_sockets(
 fn clear_own_name(directories: &Directories, own_process_id: u32) -> Result<(), InboxSocketError> {
     let path = directories.inbox_socket_file(own_process_id);
     match listener_at(&path) {
-        Listener::Answers => Err(InboxSocketError::SocketNameHeld {
-            path,
-            directory: directories.runtime_directory().to_path_buf(),
-        }),
+        Listener::Answers => Err(name_held(directories, &path)),
         Listener::Nobody => remove_file_if_present(&path).map_err(clearing_failure_in(directories)),
         Listener::Unknown => Ok(()),
+    }
+}
+
+/// The refusal of a start whose socket name another process holds, naming the runtime directory they share.
+fn name_held(directories: &Directories, socket_path: &Path) -> InboxSocketError {
+    InboxSocketError::SocketNameHeld {
+        path: socket_path.to_path_buf(),
+        directory: directories.runtime_directory().to_path_buf(),
     }
 }
 
@@ -358,11 +363,17 @@ fn socket_owner_process_id(directories: &Directories, path: &Path) -> Option<u32
     (directories.inbox_socket_file(process_id) == path).then_some(process_id)
 }
 
-/// Binds the socket and restricts it to its owner, removing it again when the restriction fails.
-fn bind_owner_only(socket_path: &Path) -> Result<UnixListener, InboxSocketError> {
-    let listener = UnixListener::bind(socket_path).map_err(|source| InboxSocketError::Bind {
-        path: socket_path.to_path_buf(),
-        source,
+/// Binds the socket and restricts it to its owner, removing it again when the restriction fails and refusing a name taken since it was judged as one held.
+fn bind_owner_only(
+    directories: &Directories,
+    socket_path: &Path,
+) -> Result<UnixListener, InboxSocketError> {
+    let listener = UnixListener::bind(socket_path).map_err(|source| match source.kind() {
+        io::ErrorKind::AddrInUse => name_held(directories, socket_path),
+        _ => InboxSocketError::Bind {
+            path: socket_path.to_path_buf(),
+            source,
+        },
     })?;
     fs::set_permissions(
         socket_path,
@@ -893,6 +904,53 @@ mod tests {
             "{refusal:?}"
         );
         assert_eq!(table.queried.take(), Vec::<u32>::new());
+    }
+
+    /// A table whose first query lets another start bind the name.
+    struct TableWhoseQueryLetsAnotherStartTakeTheName {
+        name: PathBuf,
+        bound_by_the_other_start: RefCell<Option<StandardUnixListener>>,
+    }
+
+    impl ProcessTable for TableWhoseQueryLetsAnotherStartTakeTheName {
+        fn is_known_to_run(&self, _process_id: u32) -> bool {
+            self.bound_by_the_other_start
+                .borrow_mut()
+                .get_or_insert_with(|| StandardUnixListener::bind(&self.name).unwrap());
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn session_handed_decision_13_a_name_taken_while_a_start_judges_the_others_is_refused_as_held()
+     {
+        let directories = scratch_directories("own-name-taken");
+        let own = directories.inbox_socket_file(OWN_PROCESS_ID);
+        drop(StandardUnixListener::bind(directories.inbox_socket_file(DEAD_PROCESS_ID)).unwrap());
+        let table = TableWhoseQueryLetsAnotherStartTakeTheName {
+            name: own.clone(),
+            bound_by_the_other_start: RefCell::default(),
+        };
+
+        let refusal = InboxSocket::start(
+            &directories,
+            OWN_PROCESS_ID,
+            &table,
+            Arc::new(RuntimeClock),
+            |_failure| {},
+        )
+        .err()
+        .unwrap();
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "another process listens on {}, so this session would take its place: containers that share the runtime directory {} can name their sockets alike, so give each its own through XDG_RUNTIME_DIR",
+                own.display(),
+                directories.runtime_directory().display()
+            )
+        );
+        StandardUnixStream::connect(&own).unwrap();
     }
 
     /// A table whose query about any later socket lets another start bind the name of the socket judged first.
