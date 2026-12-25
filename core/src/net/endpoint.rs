@@ -347,15 +347,20 @@ impl Binding {
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
     pub(crate) async fn bind(&self) -> Result<NodeEndpoint, EndpointNotBound> {
-        let bound = match &self.placement {
-            EndpointPlacement::OnEveryAddress(chosen) => self.bind_on_every_address(chosen).await,
-            EndpointPlacement::OnLoopbackAlone => {
-                bind_on_loopback(&self.secret_key.public(), self.ports_had, || {
-                    self.unplaced_builder()
-                })
-                .await
+        let bound = Box::pin(async {
+            match &self.placement {
+                EndpointPlacement::OnEveryAddress(chosen) => {
+                    self.bind_on_every_address(chosen).await
+                }
+                EndpointPlacement::OnLoopbackAlone => {
+                    bind_on_loopback(&self.secret_key.public(), self.ports_had, || {
+                        self.unplaced_builder()
+                    })
+                    .await
+                }
             }
-        }?;
+        })
+        .await?;
         Ok(NodeEndpoint {
             endpoint: BoundEndpoint::of(bound, self.placement.announced()),
             binding: self.clone(),
