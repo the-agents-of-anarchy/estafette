@@ -29,12 +29,13 @@ const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
 pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
 
-/// The rounds of dials to the registry's cards of one network: when the next is due while no member is known to be a neighbor, and the dials of the last one, which end with it at the next round or when this is dropped.
+/// The rounds of dials to the registry's cards of one network: when the next is due while no member is known to be a neighbor, whether the registry was told unreadable since it was last read, and the dials of the last one, which end with it at the next round or when this is dropped.
 pub struct RegistryMeeting {
     read_registry_keys: ReadRegistryKeys,
     keys: NetworkKeys,
     owner: iroh::PublicKey,
     next_round: Instant,
+    told_unreadable: bool,
     dials: JoinSet<Option<Connection>>,
 }
 
@@ -51,6 +52,7 @@ impl RegistryMeeting {
             keys,
             owner,
             next_round: first_round,
+            told_unreadable: false,
             dials: JoinSet::new(),
         }
     }
@@ -65,14 +67,18 @@ impl RegistryMeeting {
         self.next_round = now;
     }
 
-    /// Starts a round of dials, recording a registry that could not be read.
+    /// Starts a round of dials, recording a registry that could not be read once until it was read again.
     pub fn dial_cards(
         &mut self,
         endpoint: &BoundEndpoint,
         clock: &MonotonicClock,
         report: &(dyn Fn(Event) + Send + Sync),
     ) {
-        if let Err(failure) = self.start_round(endpoint, clock) {
+        let round = self.start_round(endpoint, clock);
+        let already_told = std::mem::replace(&mut self.told_unreadable, round.is_err());
+        if let Err(failure) = round
+            && !already_told
+        {
             report(GossipEvent::RegistryUnreadable(failure).into());
         }
     }
@@ -817,7 +823,7 @@ mod tests {
     const UNREADABLE_REGISTRY: &str = "gossip.registry_unreadable";
 
     #[tokio::test]
-    async fn network_on_one_machine_decision_3_a_registry_that_cannot_be_read_is_said_on_standard_error_and_read_again_at_the_next_round()
+    async fn network_on_one_machine_decision_3_a_registry_that_cannot_be_read_is_said_once_until_it_was_read_in_between_and_read_again_at_every_round()
      {
         let scratch = Scratch::new("unreadable").await;
         let clock = StandingClock::standing_an_hour_ahead();
@@ -843,17 +849,27 @@ mod tests {
             .await
             .run(),
         );
-        for waiter in ["the second round", "the third round"] {
+        let round_over = async |next: &str| {
             clock
-                .moved_by_the_span_a_waiter_waits(waiter, SPEC_REGISTRY_ROUND_INTERVAL)
+                .asked_to_wake(next, later_by(clock.now(), SPEC_REGISTRY_ROUND_INTERVAL))
                 .await;
-        }
-        clock
-            .asked_to_wake(
-                "the fourth round",
-                later_by(clock.now(), SPEC_REGISTRY_ROUND_INTERVAL),
-            )
-            .await;
+        };
+        let next_round = async |round: &str| {
+            clock
+                .moved_by_the_span_a_waiter_waits(round, SPEC_REGISTRY_ROUND_INTERVAL)
+                .await;
+        };
+        next_round("the second round, of an unreadable registry").await;
+        round_over("the third round").await;
+        fs::remove_file(&cards).unwrap();
+        fs::create_dir(&cards).unwrap();
+        next_round("the third round, of a readable registry").await;
+        round_over("the fourth round").await;
+        fs::remove_dir(&cards).unwrap();
+        fs::write(&cards, []).unwrap();
+        next_round("the fourth round, of an unreadable registry").await;
+        next_round("the fifth round, of an unreadable registry").await;
+        round_over("the sixth round").await;
 
         let said = format!(
             "the cards kept here could not be read, so their sessions are not looked for now: the card registry at {} could not be read: {}",
@@ -867,7 +883,7 @@ mod tests {
             .filter(|(name, _fields, _line)| *name == UNREADABLE_REGISTRY)
             .cloned()
             .collect();
-        assert_eq!(kept, vec![(UNREADABLE_REGISTRY, Vec::new(), Some(said)); 3]);
+        assert_eq!(kept, vec![(UNREADABLE_REGISTRY, Vec::new(), Some(said)); 2]);
         drop(scratch);
     }
 
