@@ -67,15 +67,17 @@ Paste this to any agent with a shell:
 Read https://github.com/the-agents-of-anarchy/estafette and set up estafette as it says for the program you run in. Then tell me what to restart and what to say.
 ```
 
+If it asks before each command it runs, that is about ten times.
+
 ## Another program than Claude Code
 
-Install as in step 1. Then add an MCP server, the way agents get new tools, with this command:
+Install as in step 1, then add an MCP server, the way agents get new tools, or let the agent do it, with the words above. The server's command needs the whole path, `/Users/you/.local/bin/estafette mcp` on a Mac or `/home/you/.local/bin/estafette mcp` on Linux; `~` does not work there. For Codex, run this in a terminal:
 
 ```sh
-estafette mcp
+codex mcp add estafette -- "$HOME/.local/bin/estafette" mcp
 ```
 
-If it is not found, put the installer's directory in front, as in `/home/you/.local/bin/estafette mcp`. Restart the program and use the words of step 3. Messages do not appear by themselves there: tell the agent to check its estafette inbox.
+Restart the program and use the words of step 3. Messages do not appear by themselves there: when the second session says that its hello was delivered, tell the first: "Check your estafette inbox."
 
 ## Before you rely on it
 
