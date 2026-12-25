@@ -1758,6 +1758,28 @@ mod network_commands {
     }
 
     #[test]
+    fn network_on_one_machine_decision_14_the_first_host_alone_makes_add_host_say_that_running_sessions_must_be_started_again()
+     {
+        const FIRST_HOST_LINE: &str = "network home-lab: this is its first host, so every running session of the network must be started again to reach it\n";
+        let machine = Machine::fresh("add-host-first");
+        machine.run(&["network", "create", NETWORK]);
+        let said_when_added = |seed: u8, relay: &str| {
+            let line = host_line(&host_address(seed, relay));
+            let output = machine.run(&["network", "add-host", NETWORK, &line]);
+            assert_eq!(stdout_of(&output), "");
+            String::from_utf8(output.stderr).unwrap()
+        };
+
+        let of_the_first = said_when_added(7, "https://relay-one.example/");
+        let of_the_second = said_when_added(9, "https://relay-two.example.net/");
+
+        assert_eq!(
+            (of_the_first.as_str(), of_the_second.as_str()),
+            (FIRST_HOST_LINE, "")
+        );
+    }
+
+    #[test]
     fn spec_3_13_certify_host_without_the_owner_key_file_fails_with_exit_1() {
         let machine = Machine::fresh("certify-without-key");
         let host = host_address(7, "https://relay-one.example/");
@@ -1920,6 +1942,19 @@ mod network_commands {
         let valid_line_with_bad_network =
             machine.run(&["network", "add-host", "9lives", &host_line(&host)]);
         assert_eq!(valid_line_with_bad_network.status.code(), Some(2));
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_14_the_help_of_add_host_tells_of_the_line_the_first_host_makes()
+     {
+        let machine = Machine::fresh("help-of-add-host");
+
+        let help = stdout_of(&machine.run(&["network", "add-host", "--help"]));
+
+        assert!(
+            help.contains("the first host of a network makes a line on stderr that says that every running session of the network must be started again to reach it"),
+            "{help}"
+        );
     }
 
     #[test]
