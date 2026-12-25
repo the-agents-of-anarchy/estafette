@@ -9,11 +9,11 @@ use serde_json::json;
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
 use crate::member::Member;
 use crate::scratch_machine::KeptFilesPolicy;
-use crate::scratch_machine::bounded_command::{self, COMMAND_ENDS_WITHIN};
+use crate::scratch_machine::bounded_command::{self, COMMAND_ENDS_WITHIN, wait_with_output_within};
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::way_out_through_a_web_proxy::{
     ALL_PROXY, HTTPS_PROXY, NO_PROXY, NO_PROXY_IN_LOWER_CASE, NetworkBehindAWebProxy, THIS_MACHINE,
-    assert_finds_its_home_relay, socks_proxy_address,
+    assert_finds_its_home_relay, passed_over_line, socks_proxy_address,
 };
 use crate::web_proxy::PROXY_PASSWORD;
 
@@ -33,6 +33,8 @@ const VARIABLE_FIELD: &str = "variable";
 const STARTED_EVENT: &str = "process.started";
 /// The name a test starts the program under, which is not its file's.
 const ANOTHER_NAME: &str = "estafette-under-another-name";
+/// The exit code of a command that failed (spec 3.13).
+const FAILURE_EXIT_CODE: i32 = 1;
 /// The first line an MCP client sends.
 const FIRST_LINE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"first-line","version":"0"}}}"#;
 /// The request id the first line carries and its answer repeats.
@@ -207,6 +209,64 @@ fn session_from_what_it_is_handed_decision_16_names_handed_on_from_outside_are_n
         member_reaching_its_relay_directly("ss6", &[(HANDED_ON, "HTTPS_PROXY".into())]);
 
     assert_trace_names_passed_over(&amy, &[]);
+}
+
+/// A list of exempt hosts so long that the system takes an environment that holds two of them, and refuses one that holds each of them twice.
+fn long_exempt_list(domain: &str) -> OsString {
+    const HOSTS: u32 = if cfg!(target_os = "macos") { 2700 } else { 900 };
+    let hosts: Vec<String> = (0..HOSTS)
+        .map(|host| format!("{host:0100}.{domain}"))
+        .collect();
+    hosts.join(",").into()
+}
+
+/// A network with one card whose environment calls for a second start that the system refuses.
+fn network_that_cannot_start_the_program_again(test_tag: &str) -> LocalNetwork {
+    let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
+    network.create_card(AMY_CARD, AMY_HANDLE);
+    network.set_variable(ALL_PROXY, socks_proxy_address());
+    network.set_variable(NO_PROXY, long_exempt_list("one.example"));
+    network.set_variable(NO_PROXY_IN_LOWER_CASE, long_exempt_list("two.example"));
+    network
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_server_that_cannot_be_started_again_goes_on_and_answers_the_line_sent_before_its_start()
+ {
+    let network = network_that_cannot_start_the_program_again("ss7");
+
+    let (process, _client) = server_that_answered_a_line_sent_before_its_start(&network);
+
+    let words = arguments_and_environment_of(process.child().id());
+    assert_eq!(words[..3], [ANOTHER_NAME, "mcp", NETWORK]);
+    assert_eq!(variables_among(&words, &[HANDED_ON]), [""; 0]);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_16_a_doctor_that_cannot_be_started_again_says_once_what_it_passed_over_and_fails_on_a_closed_output_as_ever()
+ {
+    let network = network_that_cannot_start_the_program_again("ss8");
+    let (reader, closed_output) = io::pipe().unwrap();
+    drop(reader);
+
+    let doctor = network
+        .machine()
+        .command()
+        .args(["doctor", NETWORK])
+        .stdin(Stdio::null())
+        .stdout(closed_output)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let diagnosed = wait_with_output_within(doctor, COMMAND_ENDS_WITHIN).unwrap();
+
+    let said = String::from_utf8(diagnosed.stderr).unwrap();
+    let passed_over: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("passed over"))
+        .collect();
+    assert_eq!(passed_over, [passed_over_line(ALL_PROXY)]);
+    assert_eq!(diagnosed.status.code(), Some(FAILURE_EXIT_CODE), "{said}");
 }
 
 #[test]
