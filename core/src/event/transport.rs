@@ -96,7 +96,7 @@ pub enum TransportEvent {
     },
     /// The home relay's connection status changed.
     HomeRelay { location: Location, connected: bool },
-    /// A rebind probed a known host's relay, which answered within the relay probe timeout or did not.
+    /// A rebind asked a known host's relay, which answered as a relay within the bound of a look or did not.
     RelayProbed { location: Location, answered: bool },
     /// The relay map this node dials through gained or lost a relay, naming the known host it belongs to when one has it, and where it is.
     RelayMapEdited {

@@ -33,8 +33,8 @@ use crate::wire::{self, Addr, IntroduceAck};
 const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
 /// The least time between any two rebinds (spec:781, spec:786, spec:1017).
 const REBIND_INTERVAL: Duration = Duration::from_secs(20);
-/// How long a look waits for a known host's relay to answer as a relay (spec:1019, decision 7 of `spec/members-without-a-host.md`).
-const RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
+/// How long a look waits for the known hosts' relays to answer as relays: a name lookup, TCP, TLS and the relay's own answer, about four round trips (decision 7 of `spec/members-without-a-host.md`).
+const LOOK_BOUND: Duration = Duration::from_millis(3000);
 /// The time between two looks at whether a rebind held back may go ahead (decision 2 of `spec/members-without-a-host.md`).
 const HELD_REBIND_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
 /// How long after a rebind's join the member waits for a member neighbor before asking to join the members (spec:782, spec:1020).
@@ -397,7 +397,7 @@ impl PresenceLoop {
             .collect()
     }
 
-    /// Each relay of the known hosts with whether it answered the probe before the node's clock reads the relay probe timeout past the probe.
+    /// Each relay of the known hosts with whether it answered as a relay before the node's clock reads the look's bound past the question.
     async fn probe_known_relays(&self) -> Vec<(RelayUrl, bool)> {
         let relays: BTreeSet<RelayUrl> = self
             .known_hosts
@@ -406,7 +406,7 @@ impl PresenceLoop {
             .map(|host| host.relay)
             .collect();
         let web_proxy = self.endpoint.web_proxy();
-        let deadline = later_by(self.monotonic.now(), RELAY_PROBE_TIMEOUT);
+        let deadline = later_by(self.monotonic.now(), LOOK_BOUND);
         let answers = join_all(relays.iter().map(|relay| {
             before_deadline(
                 &*self.monotonic,
@@ -703,7 +703,8 @@ pub(super) mod tests {
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
-    const SPEC_RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
+    /// The bound of a look, for the whole question put to a relay (decision 7 of spec/members-without-a-host.md).
+    const SPEC_LOOK_BOUND: Duration = Duration::from_millis(3000);
     const SPEC_MEMBER_JOIN_WAIT: Duration = Duration::from_millis(1500);
     const SPEC_MEMBER_JOIN_INTERVAL: Duration = Duration::from_millis(3000);
     const SPEC_MEMBER_JOIN_TRIES: u32 = 10;
@@ -728,14 +729,14 @@ pub(super) mod tests {
     const PEER_ONLY_RELAY: &str = "https://relay-peer.estafette.invalid/";
     const KEPT_RELAY: &str = "https://relay-answers-in-time.estafette.invalid/";
     const STRIPPED_RELAY: &str = "https://relay-answers-late.estafette.invalid/";
-    const ANSWER_WITHIN_THE_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-    const ANSWER_AFTER_THE_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+    const ANSWER_WITHIN_THE_LOOK_BOUND: Duration = Duration::from_millis(2000);
+    const ANSWER_AFTER_THE_LOOK_BOUND: Duration = Duration::from_millis(3500);
     const SPEC_INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
     const REBIND_SLACK: Duration = Duration::from_secs(2);
 
     const ATTACHED_ONLY_IN_THE_PEERS_ACK: bool = true;
     const REBINDS_JOIN_ONCE_DEAF_WITHIN: Duration = IROH_DOCUMENTED_CLOSE_LATENCY
-        .saturating_add(SPEC_RELAY_PROBE_TIMEOUT)
+        .saturating_add(SPEC_LOOK_BOUND)
         .saturating_add(REBIND_SLACK);
 
     /// What a test heard, in order, waking each waiter at every new entry.
@@ -1215,15 +1216,15 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_14_a_relay_answering_within_the_1000_ms_probe_timeout_is_kept_and_one_answering_after_it_is_stripped()
+    async fn members_without_a_host_7_a_relay_answering_within_the_3000_ms_of_a_look_is_kept_and_one_answering_after_them_is_stripped()
      {
         let scratch = Scratch::new("probe-timeout").await;
         let clock = StandingClock::standing_now();
         let relays = RelaysAnsweringOnTheClock::new(
             clock.monotonic(),
             &[
-                (KEPT_RELAY, ANSWER_WITHIN_THE_PROBE_TIMEOUT),
-                (STRIPPED_RELAY, ANSWER_AFTER_THE_PROBE_TIMEOUT),
+                (KEPT_RELAY, ANSWER_WITHIN_THE_LOOK_BOUND),
+                (STRIPPED_RELAY, ANSWER_AFTER_THE_LOOK_BOUND),
             ],
         );
         let (record, mut events) = recorded_events();
@@ -1263,10 +1264,10 @@ pub(super) mod tests {
                 KNOWN_HOST_RELAYS.len()
             )
         });
-        clock.move_forward(ANSWER_WITHIN_THE_PROBE_TIMEOUT);
+        clock.move_forward(ANSWER_WITHIN_THE_LOOK_BOUND);
         found_within(
             RELAY_ANSWER_TAKEN_WITHIN,
-            "answer of the relay answering within the probe timeout, counted from the clock reading it",
+            "answer of the relay answering within the look's bound, counted from the clock reading it",
             async || relays.has_answered(KEPT_RELAY).then_some(()),
         )
         .await
@@ -1276,9 +1277,9 @@ pub(super) mod tests {
             .collect();
         assert!(
             judged_early.is_empty(),
-            "relays were judged before the clock read the probe timeout past the probe: {judged_early:?}"
+            "relays were judged before the clock read the look's bound past the look: {judged_early:?}"
         );
-        clock.move_forward(PROBE_TIMEOUT_LEFT_AFTER_THE_ANSWER_WITHIN_IT);
+        clock.move_forward(LOOK_BOUND_LEFT_AFTER_THE_ANSWER_WITHIN_IT);
         next_recorded(&mut events, RELAY_PROBED)
             .await
             .or_fail_the_test();
@@ -1752,8 +1753,8 @@ pub(super) mod tests {
         IROH_DOCUMENTED_CLOSE_LATENCY.saturating_add(REBIND_SLACK);
     /// The longest a stand-in relay takes to answer once the clock reads its delay.
     const RELAY_ANSWER_TAKEN_WITHIN: Duration = Duration::from_secs(5);
-    const PROBE_TIMEOUT_LEFT_AFTER_THE_ANSWER_WITHIN_IT: Duration =
-        SPEC_RELAY_PROBE_TIMEOUT.saturating_sub(ANSWER_WITHIN_THE_PROBE_TIMEOUT);
+    const LOOK_BOUND_LEFT_AFTER_THE_ANSWER_WITHIN_IT: Duration =
+        SPEC_LOOK_BOUND.saturating_sub(ANSWER_WITHIN_THE_LOOK_BOUND);
     const SOCKET_COUNTERS: usize = 35;
     const GOSSIP_COUNTERS: usize = 18;
     /// The fields of a counters snapshot: its moment, then the counters iroh keeps for the socket and for the gossip.
@@ -2395,7 +2396,7 @@ pub(super) mod tests {
             PEER_SEED,
             "peer's lookup entry without the dead relay",
             |entry| !relays_of(entry).contains(&DEAD_RELAY.to_owned()),
-            IROH_DOCUMENTED_CLOSE_LATENCY + SPEC_RELAY_PROBE_TIMEOUT + REBIND_SLACK,
+            IROH_DOCUMENTED_CLOSE_LATENCY + SPEC_LOOK_BOUND + REBIND_SLACK,
         )
         .await
         .or_fail_the_test();
@@ -2579,7 +2580,7 @@ pub(super) mod tests {
             later_by(started, SPEC_JOIN_TIMEOUT),
             later_by(started, SPEC_DEAF_TIMEOUT),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
-            later_by(rebound_at, SPEC_RELAY_PROBE_TIMEOUT),
+            later_by(rebound_at, SPEC_LOOK_BOUND),
             first_ask_due,
             later_by(rebound_at, SPEC_JOIN_TIMEOUT),
             later_by(rebound_at, SPEC_REBIND_INTERVAL),
@@ -2634,8 +2635,8 @@ pub(super) mod tests {
     const SPEC_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
     const LATER_LOOKS_AT_ONE_HOLD: u32 = 2;
     /// What is left until the next look, counted from the start of the one before, once that one ran out its bound.
-    const LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT: Duration =
-        SPEC_LOOK_INTERVAL.saturating_sub(SPEC_RELAY_PROBE_TIMEOUT);
+    const LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND: Duration =
+        SPEC_LOOK_INTERVAL.saturating_sub(SPEC_LOOK_BOUND);
     const REBIND_HELD: &str = "transport.rebind_held";
     /// How far into a hold a payload is heard, short of the next look.
     const HEARD_INTO_THE_HOLD: Duration = Duration::from_millis(1700);
@@ -2727,14 +2728,11 @@ pub(super) mod tests {
                 relay.reached_since(taken).await;
             }
             self.clock
-                .moved_by_the_span_a_waiter_waits(
-                    "the answers of the relays",
-                    SPEC_RELAY_PROBE_TIMEOUT,
-                )
+                .moved_by_the_span_a_waiter_waits("the answers of the relays", SPEC_LOOK_BOUND)
                 .await;
             self.waits_for(
                 "the next look at the rebind held back",
-                LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
+                LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND,
             )
             .await;
         }
@@ -3039,7 +3037,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn members_without_a_host_2_a_look_whose_probe_runs_out_its_1000_ms_is_followed_by_the_next_5000_ms_after_it_began()
+    async fn members_without_a_host_2_a_look_that_runs_out_its_3000_ms_is_followed_by_the_next_5000_ms_after_it_began()
      {
         let scratch = Scratch::new("no-host-silent").await;
         let (first, _second) =
@@ -3047,14 +3045,14 @@ pub(super) mod tests {
 
         first.clock.move_forward(SPEC_DEAF_TIMEOUT);
         first
-            .waits_for("the answer of the relay", SPEC_RELAY_PROBE_TIMEOUT)
+            .waits_for("the answer of the relay", SPEC_LOOK_BOUND)
             .await;
-        first.clock.move_forward(SPEC_RELAY_PROBE_TIMEOUT);
+        first.clock.move_forward(SPEC_LOOK_BOUND);
 
         first
             .waits_for(
                 "the next look at the rebind held back",
-                LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
+                LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND,
             )
             .await;
         drop(scratch);
@@ -3117,10 +3115,10 @@ pub(super) mod tests {
 
         first.clock.move_forward(SPEC_DEAF_TIMEOUT);
         first
-            .waits_for("the answers of the relays", SPEC_RELAY_PROBE_TIMEOUT)
+            .waits_for("the answers of the relays", SPEC_LOOK_BOUND)
             .await;
         assert_eq!(first.partings_recorded(), Vec::new());
-        first.clock.move_forward(SPEC_RELAY_PROBE_TIMEOUT);
+        first.clock.move_forward(SPEC_LOOK_BOUND);
         let before_the_rebind = first.rebinds_deaf().await;
 
         assert!(
@@ -3167,10 +3165,10 @@ pub(super) mod tests {
 
         first.clock.move_forward(SPEC_DEAF_TIMEOUT);
         first
-            .waits_for("the answers of the relays", SPEC_RELAY_PROBE_TIMEOUT)
+            .waits_for("the answers of the relays", SPEC_LOOK_BOUND)
             .await;
         introducing_peer.introduce_to(&first.member.endpoint).await;
-        first.clock.move_forward(SPEC_RELAY_PROBE_TIMEOUT);
+        first.clock.move_forward(SPEC_LOOK_BOUND);
         recorded_until(
             &mut first.events,
             STATE_COUNTERS,
@@ -3524,10 +3522,7 @@ pub(super) mod tests {
             .await;
         for _look in 0..LATER_LOOKS_AT_ONE_HOLD {
             first
-                .holds_after_a_look_at_stalled_relays(
-                    LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
-                    &[&relay],
-                )
+                .holds_after_a_look_at_stalled_relays(LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND, &[&relay])
                 .await;
         }
         let sent = first.member.node.send(SECOND_HANDLE, SENT_BODY).await;
@@ -3542,9 +3537,7 @@ pub(super) mod tests {
         );
 
         relay.answer();
-        first
-            .clock
-            .move_forward(LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT);
+        first.clock.move_forward(LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND);
 
         first.rebinds_deaf().await;
         assert!(first.next_relay_probed_answered().await);
@@ -3573,7 +3566,7 @@ pub(super) mod tests {
         first.rebinds_deaf().await;
         first
             .clock
-            .moved_by_the_span_a_waiter_waits("the answer of the relay", SPEC_RELAY_PROBE_TIMEOUT)
+            .moved_by_the_span_a_waiter_waits("the answer of the relay", SPEC_LOOK_BOUND)
             .await;
         assert!(!first.next_relay_probed_answered().await);
         recorded_until(
@@ -3584,6 +3577,36 @@ pub(super) mod tests {
         )
         .await
         .or_fail_the_test();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_7_a_relay_that_answers_2000_ms_after_it_was_asked_counts_as_living_and_the_member_rebinds()
+     {
+        let scratch = Scratch::new("far-relay").await;
+        let relay_clock = StandingClock::standing_now();
+        let relays = RelaysAnsweringOnTheClock::new(
+            relay_clock.monotonic(),
+            &[(DEAD_RELAY, ANSWER_WITHIN_THE_LOOK_BOUND)],
+        );
+        let (mut first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &relays.probe()).await;
+
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        first
+            .waits_for("the answer of the relay", SPEC_LOOK_BOUND)
+            .await;
+        first.clock.move_forward(ANSWER_WITHIN_THE_LOOK_BOUND);
+        relay_clock
+            .moved_by_the_span_a_waiter_waits("the relay's answer", ANSWER_WITHIN_THE_LOOK_BOUND)
+            .await;
+
+        let before_the_rebind = first.rebinds_deaf().await;
+        assert!(
+            !holds_a_rebind_held(&before_the_rebind),
+            "{before_the_rebind:?}"
+        );
+        assert!(first.next_relay_probed_answered().await);
         drop(scratch);
     }
 
@@ -3638,12 +3661,12 @@ pub(super) mod tests {
         let during_the_look = relay.connections_of(member).await;
         first
             .clock
-            .moved_by_the_span_a_waiter_waits("the answer of the relay", SPEC_RELAY_PROBE_TIMEOUT)
+            .moved_by_the_span_a_waiter_waits("the answer of the relay", SPEC_LOOK_BOUND)
             .await;
         first
             .waits_for(
                 "the next look at the rebind held back",
-                LOOK_INTERVAL_LEFT_AFTER_THE_PROBE_TIMEOUT,
+                LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND,
             )
             .await;
 

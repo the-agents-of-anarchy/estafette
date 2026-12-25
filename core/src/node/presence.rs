@@ -145,7 +145,7 @@ pub struct NodeEffects {
     pub report: RunRecord,
     /// The inbox socket that started with the process.
     pub inbox: Arc<InboxSocket>,
-    /// What answers at a relay's URL, `relay_check_as_a_member` in production; the node gives it the relay probe timeout.
+    /// What answers at a relay's URL, `relay_check_as_a_member` in production; the node gives it the bound of a look.
     pub probe_relay: RelayCheck,
     /// Reads the keys of this machine's cards of the network, for a node that meets the others by dialing those cards; none for a node that meets them through hosts.
     pub read_registry_keys: Option<ReadRegistryKeys>,
