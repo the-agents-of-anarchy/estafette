@@ -51,7 +51,7 @@ impl fmt::Display for HandedRefused {
         match self {
             Self::NoOwnerKey { network } => write!(
                 formatter,
-                "network {name} has no owner key file here: only the machine that created the network holds it, and `estafette network show-owner-key {name}` prints there the line to put in {OWNER_KEY_VARIABLE}",
+                "network {name} has no owner key file here: put in {OWNER_KEY_VARIABLE} the line `estafette network show-owner-key {name}` prints on a machine that holds the file, as the one that created the network does",
                 name = network.as_str()
             ),
             Self::NoNetwork { network } => write!(

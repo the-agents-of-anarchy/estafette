@@ -508,12 +508,17 @@ mod network_commands {
     fn host_from_one_line_decision_13_show_owner_key_without_the_file_says_which_machine_has_it() {
         let machine = Machine::fresh("show-owner-key-nowhere");
 
-        let shown = machine.run(&["network", "show-owner-key", NETWORK]);
+        let line = host_line(&host_address(7, "https://other.example/"));
 
-        require_refused(
-            &shown,
-            "network home-lab has no owner key file here: only the machine that created the network can certify a host",
-        );
+        let shown = machine.run(&["network", "show-owner-key", NETWORK]);
+        let certified = machine.run(&["network", "certify", NETWORK, &line]);
+
+        for refused in [shown, certified] {
+            require_refused(
+                &refused,
+                "network home-lab has no owner key file here: the machine that created the network has it, and `estafette network prepare-host` also runs without it, with the owner key in ESTAFETTE_OWNER_KEY and, where the network's file is missing too, an invitation in ESTAFETTE_INVITATION",
+            );
+        }
     }
 
     #[test]
@@ -784,7 +789,7 @@ mod network_commands {
 
         require_refused(
             &without_the_key,
-            "network home-lab has no owner key file here: only the machine that created the network holds it, and `estafette network show-owner-key home-lab` prints there the line to put in ESTAFETTE_OWNER_KEY",
+            "network home-lab has no owner key file here: put in ESTAFETTE_OWNER_KEY the line `estafette network show-owner-key home-lab` prints on a machine that holds the file, as the one that created the network does",
         );
         require_refused(
             &without_the_network,
