@@ -225,7 +225,8 @@ fn binary_run_infrastructure_refused_for_want_of_a_certificate_with_no_debug_wri
     .unwrap();
 }
 
-fn assert_refused_naming_the_missing_configuration(root: &Path, output: &Output) {
+/// Requires a refusal that says how to get the absent network, after the trace files' announcement and alone.
+fn assert_refused_with_the_commands_that_get_the_network(root: &Path, output: &Output) {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, Vec::<u8>::new());
     let announcement = trace_files::announcement_of_one_run(&root.join(DATA_HOME));
@@ -234,16 +235,12 @@ fn assert_refused_naming_the_missing_configuration(root: &Path, output: &Output)
         stderr.starts_with(&announcement),
         "{announcement:?}: {stderr}"
     );
-    let message = stderr
-        .get(announcement.len()..)
-        .unwrap_or_default()
-        .to_owned();
-    assert!(
-        message.starts_with(&root.display().to_string()),
-        "{message}"
+    assert_eq!(
+        stderr.strip_prefix(&announcement).unwrap_or_default(),
+        format!(
+            "there is no network {ABSENT_NETWORK} here: `estafette network create {ABSENT_NETWORK}` makes it, `estafette network join '<invitation>'` joins one\n"
+        )
     );
-    assert!(message.ends_with('\n'), "{message}");
-    assert_eq!(message.lines().count(), 1, "{message}");
 }
 
 #[test]
@@ -252,7 +249,7 @@ fn binary_show_peers_on_a_network_without_configuration_is_refused_of_spec_3_13(
 
     let output = run_binary(&root, &["show-peers", ABSENT_NETWORK]).unwrap();
 
-    assert_refused_naming_the_missing_configuration(&root, &output);
+    assert_refused_with_the_commands_that_get_the_network(&root, &output);
 }
 
 #[test]
@@ -261,7 +258,7 @@ fn binary_tail_on_a_network_without_configuration_is_refused_of_spec_3_13() {
 
     let output = run_binary(&root, &["tail", ABSENT_NETWORK]).unwrap();
 
-    assert_refused_naming_the_missing_configuration(&root, &output);
+    assert_refused_with_the_commands_that_get_the_network(&root, &output);
 }
 
 #[test]
@@ -270,7 +267,7 @@ fn binary_test_send_on_a_network_without_configuration_is_refused_of_spec_3_13()
 
     let output = run_binary(&root, &["test-send", ABSENT_NETWORK, HANDLE, BODY]).unwrap();
 
-    assert_refused_naming_the_missing_configuration(&root, &output);
+    assert_refused_with_the_commands_that_get_the_network(&root, &output);
 }
 
 #[test]

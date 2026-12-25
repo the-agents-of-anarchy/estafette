@@ -638,11 +638,11 @@ mod a_session_that_names_no_network {
             for (missing, told) in [
                 (
                     "societty",
-                    "there is no network societty here: `estafette network create societty` makes it now, and `estafette network join '<invitation>'` joins one\n",
+                    "there is no network societty here: `estafette network create societty` makes it, `estafette network join '<invitation>'` joins one\n",
                 ),
                 (
                     LOCAL,
-                    "there is no network local here: a session makes it if it names no network and finds none here, `estafette network create local` makes it now, and `estafette network join '<invitation>'` joins one\n",
+                    "there is no network local here: `estafette network create local` makes it, `estafette network join '<invitation>'` joins one\n",
                 ),
             ] {
                 let refused = home.run(&["mcp", NO_DEBUG, missing]);

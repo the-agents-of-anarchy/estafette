@@ -1496,7 +1496,7 @@ mod tests {
             assert_eq!(
                 line_of_check(&lines, check),
                 format!(
-                    "{check}\tfail\tthere is no network lab here: `estafette network create lab` makes it now, and `estafette network join '<invitation>'` joins one"
+                    "{check}\tfail\tthere is no network lab here: `estafette network create lab` makes it, `estafette network join '<invitation>'` joins one"
                 )
             );
         }

@@ -4368,7 +4368,7 @@ pub(crate) mod tests {
         assert_eq!(
             refusal.to_string(),
             format!(
-                "there is no network {NETWORK_NAME} here: `estafette network create {NETWORK_NAME}` makes it now, and `estafette network join '<invitation>'` joins one"
+                "there is no network {NETWORK_NAME} here: `estafette network create {NETWORK_NAME}` makes it, `estafette network join '<invitation>'` joins one"
             )
         );
         assert_eq!(String::from_utf8(output).unwrap(), "");
