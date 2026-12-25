@@ -54,6 +54,7 @@ use crate::wire::{
     self, Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
     PresenceRequest, Unreachable, Version,
 };
+use gossip_neighbors::GossipNeighbors;
 use rebind::Rebinding;
 pub use rebind::{RelayProbe, relay_answers};
 pub use registry_meeting::ReadRegistryKeys;
@@ -583,6 +584,7 @@ struct PresenceLoop {
     request_seqs: RequestSeqs,
     relay_loss: RelayLossWatch,
     known_hosts: Arc<KnownHosts>,
+    neighbors: GossipNeighbors,
     rebinding: Rebinding,
     registry_meeting: Option<RegistryMeeting>,
     departure_hold: DepartureHold,
@@ -641,6 +643,7 @@ impl PresenceLoop {
             request_seqs: RequestSeqs::default(),
             relay_loss: RelayLossWatch::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
+            neighbors: GossipNeighbors::default(),
             rebinding: Rebinding::new(subscribed, effects.probe_relay),
             registry_meeting: effects
                 .read_registry_keys
@@ -713,10 +716,8 @@ impl PresenceLoop {
             Wake::Topic(Some(Err(failure))) => {
                 match &failure {
                     GossipError::Lagged => {
-                        self.rebinding.topic_lagged();
-                        if let Some(meeting) = &mut self.registry_meeting {
-                            meeting.topic_lagged(self.monotonic.now());
-                        }
+                        self.neighbors.topic_lagged();
+                        self.bring_the_registry_round_forward();
                     }
                     GossipError::Seal(_) | GossipError::Topic(_) => {}
                 }
@@ -755,19 +756,14 @@ impl PresenceLoop {
             GossipEvent::Joined => self.take_joined().await,
             GossipEvent::JoinTimedOut => self.take_join_timeout().await,
             GossipEvent::NeighborUp(node) => {
-                self.rebinding.neighbor_up(node);
-                if let Some(meeting) = &mut self.registry_meeting {
-                    meeting.neighbor_up(node);
-                }
+                self.neighbors.up(node);
                 self.broadcast_held_departure().await;
                 let effects = self.state.rows.take_neighbor_up(node, now_ms);
                 self.perform(effects).await;
             }
             GossipEvent::NeighborDown(node) => {
-                self.rebinding.neighbor_down(node);
-                if let Some(meeting) = &mut self.registry_meeting {
-                    meeting.neighbor_down(node, self.monotonic.now());
-                }
+                self.neighbors.down(node);
+                self.bring_the_registry_round_forward();
                 let effects = self.state.rows.take_neighbor_down(node, now_ms);
                 self.perform(effects).await;
             }
@@ -982,7 +978,7 @@ impl PresenceLoop {
     async fn depart(&mut self, stopped_at_ms: u64) {
         self.registry_meeting = None;
         let seq = self.announcer.next_seq(stopped_at_ms);
-        if self.rebinding.may_hold_a_neighbor() {
+        if self.neighbors.may_hold_one() {
             self.broadcast_departure(seq).await;
         } else {
             self.departure_hold = DepartureHold::UntilFirstNeighbor { seq };
@@ -1152,6 +1148,8 @@ async fn rebind_cause_once_due(
     }
 }
 
+#[path = "gossip_neighbors.rs"]
+mod gossip_neighbors;
 #[path = "rebind.rs"]
 mod rebind;
 #[path = "registry_meeting.rs"]

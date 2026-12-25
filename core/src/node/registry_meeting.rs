@@ -1,6 +1,5 @@
 //! How a member of a network without a host finds the others of its machine: while no member is its gossip neighbor it dials every other card of the registry where that card's session listens, round after round, and hands gossip each connection a card answers (`spec/network-on-one-machine.md` decisions 3 and 4).
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,10 +27,9 @@ const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
 pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
 
-/// The rounds of dials to the registry's cards: the neighbors the topic told of since it last lagged, which put the rounds off, when the next is due, and the dials of the last one, which end with it at the next round or when this is dropped.
+/// The rounds of dials to the registry's cards: when the next is due while no member is known to be a neighbor, and the dials of the last one, which end with it at the next round or when this is dropped.
 pub(super) struct RegistryMeeting {
     read_registry_keys: ReadRegistryKeys,
-    neighbors: BTreeSet<EndpointId>,
     next_round: Instant,
     dials: JoinSet<Option<Connection>>,
 }
@@ -41,27 +39,9 @@ impl RegistryMeeting {
     pub(super) fn starting_at(first_round: Instant, read_registry_keys: ReadRegistryKeys) -> Self {
         Self {
             read_registry_keys,
-            neighbors: BTreeSet::new(),
             next_round: first_round,
             dials: JoinSet::new(),
         }
-    }
-
-    /// Notes a neighbor the topic told of.
-    pub(super) fn neighbor_up(&mut self, node: EndpointId) {
-        self.neighbors.insert(node);
-    }
-
-    /// Notes that a neighbor went, and takes the next round to now, so a member whose last neighbor has gone dials at once.
-    pub(super) fn neighbor_down(&mut self, node: EndpointId, now: Instant) {
-        self.neighbors.remove(&node);
-        self.next_round = now;
-    }
-
-    /// Notes that the topic lagged, which may have swallowed the end of any neighbor: none counts until the topic tells of one anew, and the next round is due now.
-    pub(super) fn topic_lagged(&mut self, now: Instant) {
-        self.neighbors.clear();
-        self.next_round = now;
     }
 
     /// Dials every card of the registry but the endpoint's own, giving up the last round's dials, and takes the next round to one interval later.
@@ -134,12 +114,19 @@ fn is_answer_under_another_key(failure: &ConnectError) -> bool {
 }
 
 impl PresenceLoop {
-    /// When the next round of dials to the registry's cards is due, none in a network with a host and none while a member is known to be a neighbor.
+    /// When the next round of dials to the registry's cards is due, none in a network with a host and none while a member is known to be a neighbor, which one told of before the topic last lagged is not.
     pub(super) fn registry_round_due(&self) -> Option<Instant> {
         self.registry_meeting
             .as_ref()
-            .filter(|meeting| meeting.neighbors.is_empty())
+            .filter(|_meeting| !self.neighbors.hold_one_told_since_the_last_lag())
             .map(|meeting| meeting.next_round)
+    }
+
+    /// Takes the next round of dials to the registry's cards to now, for a neighbor that went or may have gone, so a member that has none dials at once.
+    pub(super) fn bring_the_registry_round_forward(&mut self) {
+        if let Some(meeting) = &mut self.registry_meeting {
+            meeting.next_round = self.monotonic.now();
+        }
     }
 
     /// Starts a round of dials to the registry's cards, recording a registry that could not be read.
@@ -196,7 +183,7 @@ mod tests {
         SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, closed_within_the_documented_latency,
         unrecorded_register, was_taken_at,
     };
-    use crate::net::endpoint::{NodeEndpoint, StartedRouter};
+    use crate::net::endpoint::{NodeEndpoint, RebindCause, StartedRouter};
     use crate::net::gossip::tests::{
         SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL, floods_received_by, presence_flood_below,
     };
@@ -360,6 +347,9 @@ mod tests {
     /// The longest a dialed session takes to become a neighbor, or a neighbor whose endpoint closed to be told gone.
     const NEIGHBOR_WAIT: Duration = Duration::from_secs(15);
 
+    /// The longest a rebind takes: the close of the old endpoint at its bound, and the bind of the next.
+    const REBIND_WAIT: Duration = Duration::from_secs(10);
+
     /// The longest a session takes to bind its endpoint and join the topic.
     const SESSION_WAIT: Duration = Duration::from_secs(10);
 
@@ -500,6 +490,49 @@ mod tests {
             }
             presence_loop = after;
         }
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_member_that_rebinds_dials_again_though_nobody_tells_it_that_its_neighbor_went()
+     {
+        let scratch = Scratch::new("rebound").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let neighbor = card_with_ports_of_its_own(110);
+        let registry = ScriptedRegistry::of(vec![neighbor.public()]);
+        let mut readings = registry.readings.subscribe();
+        let member = idle_presence_loop(&scratch, member_beside(&registry, &clock)).await;
+        let neighbor_id = neighbor.public();
+        let gone = GossipingSession::holding(neighbor, EndpointPlacement::OnLoopbackAlone).await;
+        let member = answered_within(
+            NEIGHBOR_WAIT,
+            "neighbor told",
+            Box::pin(told_of(member, neighbor_id)),
+        )
+        .await
+        .or_fail_the_test();
+        closed_within_the_documented_latency(gone.endpoint.endpoint().close()).await;
+
+        let flow = answered_within(
+            REBIND_WAIT,
+            "end of the rebind",
+            Box::pin(member.rebind(RebindCause::Deaf)),
+        )
+        .await
+        .or_fail_the_test();
+
+        let ControlFlow::Continue(rebound) = flow else {
+            panic!("the rebind stopped the loop");
+        };
+        let _rebound = tokio::spawn(rebound.run());
+        answered_within(
+            DIAL_WAIT,
+            "round of a member that rebound",
+            readings.wait_for(|count| *count == 2),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+        drop(scratch);
     }
 
     /// The longest a member takes to read all it held unread when its topic lagged, thousands of payloads, on a machine that runs other tests beside it.
