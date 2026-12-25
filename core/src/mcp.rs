@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::card::Card;
+use crate::card::{Card, UsableCard};
 use crate::cli::cards::{CardRegistryReader, NewCard, SeedSource, create_card_in_registry};
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
@@ -556,11 +556,11 @@ fn listed_cards(
 ) -> Result<Vec<ListedCard>, RegistryFailure> {
     let mut cards: Vec<ListedCard> = registry_cards(directories, network, registry)?
         .into_iter()
-        .map(|(name, card)| ListedCard {
+        .map(|(name, usable)| ListedCard {
             held: claimed == Some(&name)
                 || is_card_held(&directories.card_sidecar_file(network, &name)),
             name: name.as_str().to_owned(),
-            handle: card.handle().to_owned(),
+            handle: usable.requested_handle.as_str().to_owned(),
         })
         .collect();
     cards.sort_by(|first, second| first.name.cmp(&second.name));
@@ -572,7 +572,7 @@ fn registry_cards(
     directories: &Directories,
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
-) -> Result<Vec<(Handle, Card)>, RegistryFailure> {
+) -> Result<Vec<(Handle, UsableCard)>, RegistryFailure> {
     let cards_directory = directories.cards_directory(network);
     let entries = match registry.read_directory(&cards_directory) {
         Ok(entries) => entries,
@@ -600,25 +600,24 @@ pub fn registry_keys(
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<PublicKey>, RegistryFailure> {
     Ok(registry_cards(directories, network, registry)?
-        .iter()
-        .filter_map(|(_name, card)| card.check_usable_on(network.as_str()).ok())
-        .map(|usable| usable.public_key)
+        .into_iter()
+        .map(|(_name, usable)| usable.public_key)
         .collect())
 }
 
-/// The card at the path with its name, when the path is a card file whose stem is a card name and whose text is a card usable on the network.
+/// What the card at the path holds, with the card's name, when the path is a card file whose stem is a card name and whose text is a card usable on the network.
 fn registry_card_at(
     registry: &(dyn CardRegistryReader + Send + Sync),
     path: &Path,
     network: &str,
-) -> Option<(Handle, Card)> {
+) -> Option<(Handle, UsableCard)> {
     if path.extension()? != CARD_EXTENSION {
         return None;
     }
     let name = path.file_stem()?.to_str()?.parse().ok()?;
     let card: Card = registry.read_text(path).ok()?.parse().ok()?;
-    card.check_usable_on(network).ok()?;
-    Some((name, card))
+    let usable = card.check_usable_on(network).ok()?;
+    Some((name, usable))
 }
 
 /// The relays of the configuration's hosts, which the endpoint's relay map starts from (spec 3.8).
