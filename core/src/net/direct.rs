@@ -5185,7 +5185,13 @@ pub(crate) mod tests {
         link.client.probe(peer, PROBE_NONCE).await.unwrap();
 
         link.client.release_endpoint().await;
-        let client_node = link.client_node.released().await.bind().await.unwrap();
+        let client_node = link
+            .client_node
+            .released()
+            .await
+            .bind(&BTreeSet::new())
+            .await
+            .unwrap();
         link.client.follow(client_node.endpoint().clone());
 
         link.client.probe(peer, PROBE_NONCE).await.unwrap();

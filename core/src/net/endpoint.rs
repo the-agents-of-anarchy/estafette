@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -85,19 +86,20 @@ impl NodeEndpoint {
         connections: HeldConnections,
         placement: EndpointPlacement,
     ) -> Result<Self, EndpointNotBound> {
+        let known_relays: BTreeSet<RelayUrl> = way_out.relays.into_iter().collect();
         Binding {
             secret_key,
             placement,
             ports_had: None,
             address_lookup: MemoryLookup::new(),
-            relay_map: way_out.relays.into_iter().collect(),
+            relay_map: known_relays.iter().cloned().collect(),
             way_to_relays: way_out.way_to_relays,
             gate_key,
             fill_nonce: Arc::new(fill_nonce),
             report_gate_closing: Arc::new(report_gate_closing),
             connections,
         }
-        .bind()
+        .bind(&known_relays)
         .await
     }
 
@@ -174,11 +176,10 @@ impl NodeEndpoint {
         }
     }
 
-    /// The web proxy the endpoint a rebind binds next reaches its relays through, if any.
+    /// The web proxy a node that knows the relays reaches them through, if any, whether or not the relay map holds each of them still.
     #[must_use]
-    pub(crate) fn web_proxy(&self) -> Option<WebProxy> {
-        let relays: Vec<RelayUrl> = self.binding.relay_map.urls();
-        self.binding.way_to_relays.web_proxy_to(&relays).cloned()
+    pub(crate) fn web_proxy_to(&self, relays: &BTreeSet<RelayUrl>) -> Option<WebProxy> {
+        self.binding.way_to_relays.web_proxy_to(relays).cloned()
     }
 
     /// Records an edit of the relay map: what it did, the known host the relay belongs to, and where the relay is.
@@ -342,19 +343,22 @@ async fn queued_socket_closes_started() {
 }
 
 impl Binding {
-    /// Binds an endpoint where the placement says, keeping the ports the last one had.
+    /// Binds an endpoint where the placement says, keeping the ports the last one had and going out to its relays the way of a node that knows the relays given, since the relay map may have lost one.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
-    pub(crate) async fn bind(&self) -> Result<NodeEndpoint, EndpointNotBound> {
+    pub(crate) async fn bind(
+        &self,
+        known_relays: &BTreeSet<RelayUrl>,
+    ) -> Result<NodeEndpoint, EndpointNotBound> {
         let bound = Box::pin(async {
             match &self.placement {
                 EndpointPlacement::OnEveryAddress(chosen) => {
-                    self.bind_on_every_address(chosen).await
+                    self.bind_on_every_address(chosen, known_relays).await
                 }
                 EndpointPlacement::OnLoopbackAlone => {
                     bind_on_loopback(&self.secret_key.public(), self.ports_had, || {
-                        self.unplaced_builder()
+                        self.unplaced_builder(known_relays)
                     })
                     .await
                 }
@@ -374,6 +378,7 @@ impl Binding {
     async fn bind_on_every_address(
         &self,
         chosen: &ChosenPlacement,
+        known_relays: &BTreeSet<RelayUrl>,
     ) -> Result<Endpoint, EndpointNotBound> {
         for ports in self
             .ports_had
@@ -381,18 +386,20 @@ impl Binding {
             .flat_map(PortsHad::both_then_each_alone)
         {
             if let Ok(endpoint) = chosen
-                .bind(self.unplaced_builder(), |builder| ports.place(builder))
+                .bind(self.unplaced_builder(known_relays), |builder| {
+                    ports.place(builder)
+                })
                 .await
             {
                 return Ok(endpoint);
             }
             queued_socket_closes_started().await;
         }
-        chosen.bind(self.unplaced_builder(), Ok).await
+        chosen.bind(self.unplaced_builder(known_relays), Ok).await
     }
 
-    /// The builder of an endpoint with the key, gate, relay map and way to the relays, and the lookup as its only address source, bound nowhere yet.
-    fn unplaced_builder(&self) -> Builder {
+    /// The builder of an endpoint with the key, gate, relay map and way to the known relays, and the lookup as its only address source, bound nowhere yet.
+    fn unplaced_builder(&self, known_relays: &BTreeSet<RelayUrl>) -> Builder {
         let gate = NetworkSecretGate::new(
             self.gate_key,
             self.secret_key.public(),
@@ -408,7 +415,7 @@ impl Binding {
                 .transport_config(quic_transport_config())
                 .address_lookup(self.address_lookup.clone())
                 .hooks(gate),
-            &self.relay_map.urls::<Vec<_>>(),
+            known_relays,
         )
     }
 }
@@ -1745,7 +1752,7 @@ pub(crate) mod tests {
         assert!(node.endpoint.wire_addr().direct().starts_with(&sockets));
         assert_iroh_was_given(&node.endpoint, &sockets);
 
-        let rebound = node.released().await.bind().await.unwrap();
+        let rebound = node.released().await.bind(&BTreeSet::new()).await.unwrap();
 
         assert!(rebound.endpoint.wire_addr().direct().starts_with(&sockets));
         assert_iroh_was_given(&rebound.endpoint, &sockets);
@@ -1764,7 +1771,7 @@ pub(crate) mod tests {
         let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
         let had = sockets_by_family(&node.endpoint);
 
-        let rebound = node.released().await.bind().await.unwrap();
+        let rebound = node.released().await.bind(&BTreeSet::new()).await.unwrap();
 
         assert_eq!(sockets_by_family(&rebound.endpoint), had);
     }
@@ -1783,7 +1790,7 @@ pub(crate) mod tests {
                 .map(|(socket, _taken)| std::net::UdpSocket::bind(socket).unwrap())
                 .collect();
 
-            let rebound = released.bind().await.unwrap();
+            let rebound = released.bind(&BTreeSet::new()).await.unwrap();
 
             let changed: Vec<bool> = sockets_by_family(&rebound.endpoint)
                 .iter()
@@ -1833,9 +1840,10 @@ pub(crate) mod tests {
             let had = sockets_by_family(&node.endpoint);
             closed_within_the_documented_latency(node.endpoint.close()).await;
 
-            let rebound =
-                rebound_with_late_closes(Box::pin(async { node.released().await.bind().await }))
-                    .await;
+            let rebound = rebound_with_late_closes(Box::pin(async {
+                node.released().await.bind(&BTreeSet::new()).await
+            }))
+            .await;
 
             assert_eq!(sockets_by_family(&rebound.endpoint), had);
         });
@@ -1852,7 +1860,7 @@ pub(crate) mod tests {
                 .get(1)
                 .map(|socket| std::net::UdpSocket::bind(socket).unwrap());
 
-            let rebound = rebound_with_late_closes(Box::pin(released.bind())).await;
+            let rebound = rebound_with_late_closes(Box::pin(released.bind(&BTreeSet::new()))).await;
 
             assert_eq!(
                 sockets_by_family(&rebound.endpoint).first(),
@@ -1876,7 +1884,12 @@ pub(crate) mod tests {
             .await;
         let before = member.endpoint.clone();
 
-        let member = member.released().await.bind().await.unwrap();
+        let member = member
+            .released()
+            .await
+            .bind(&BTreeSet::new())
+            .await
+            .unwrap();
 
         assert!(before.is_closed());
         assert!(!member.endpoint.is_closed());

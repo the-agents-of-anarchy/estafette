@@ -101,11 +101,17 @@ impl AccessControl for Clients {
 }
 
 impl RunningRelay {
+    /// Starts a relay at a port of its own.
     fn start() -> Self {
+        Self::start_at((Ipv4Addr::LOCALHOST, 0).into())
+    }
+
+    /// Starts a relay at the address.
+    fn start_at(address: SocketAddr) -> Self {
         let clients = Clients::default();
         let runtime = DrivenRuntime::start();
         let mut config = ServerConfig::default();
-        let mut relay = RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
+        let mut relay = RelayConfig::new(address);
         relay.access = Arc::new(clients.clone());
         config.relay = Some(relay);
         let server = runtime.handle().block_on(Server::spawn(config)).unwrap();
@@ -115,6 +121,12 @@ impl RunningRelay {
             _server: server,
             _runtime: runtime,
         }
+    }
+
+    /// How many times the relay took the client.
+    fn times_taken(&self, client: EndpointId) -> usize {
+        let taken = self.clients.0.lock().unwrap();
+        taken.iter().filter(|id| **id == client).count()
     }
 
     /// The URL a node beside the relay reaches it at, with no proxy between.
@@ -270,7 +282,13 @@ impl NetworkBehindAWebProxy {
     /// Starts amy and bob and waits until each lists the other online.
     #[track_caller]
     fn amy_and_bob_met(&self) -> (Member, Member) {
-        let mut amy = self.member_claiming(&self.network.create_card(AMY_CARD, AMY_HANDLE));
+        self.bob_met_by(&self.network.create_card(AMY_CARD, AMY_HANDLE))
+    }
+
+    /// Starts amy under the card and bob, and waits until each lists the other online.
+    #[track_caller]
+    fn bob_met_by(&self, amy_card: &Card) -> (Member, Member) {
+        let mut amy = self.member_claiming(amy_card);
         let mut bob = self.member_claiming(&self.network.create_card(BOB_CARD, BOB_HANDLE));
         amy.server_mut()
             .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
@@ -685,6 +703,78 @@ fn session_from_what_it_is_handed_decision_8_the_look_of_a_deaf_member_whose_rel
 
     let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
     assert_eq!(probed.value(ANSWERED_FIELD), Some(&json!(true)));
+}
+
+/// Amy, met with bob and holding her rebind back since their one relay stopped with its host, that relay started again at its address, exempt from the proxy named, which does not reach it.
+struct HeldUntilItsExemptRelayReturned {
+    amy: Member,
+    amy_id: EndpointId,
+    relay: RunningRelay,
+    _bob: Member,
+    _network: LocalNetwork,
+    _proxy: WebProxy,
+    _front: TlsFront,
+}
+
+impl HeldUntilItsExemptRelayReturned {
+    #[track_caller]
+    fn on_a_network(test_tag: &str) -> Self {
+        let behind =
+            NetworkBehindAWebProxy::start_reached_directly(test_tag).with_the_proxy_named();
+        behind.network.set_variable(NO_PROXY, THIS_MACHINE.into());
+        behind.proxy.open_tunnels(false);
+        let amy_card = behind.network.create_card(AMY_CARD, AMY_HANDLE);
+        let (amy, bob) = behind.bob_met_by(&amy_card);
+        let NetworkBehindAWebProxy {
+            host,
+            network,
+            proxy,
+            front,
+            relay,
+        } = behind;
+        let address = relay.address;
+        drop(host);
+        drop(relay);
+        amy.wait_for_event(REBIND_HELD_EVENT, LOOKED_ONCE_DEAF_WITHIN);
+        Self {
+            amy,
+            amy_id: amy_card.id,
+            relay: RunningRelay::start_at(address),
+            _bob: bob,
+            _network: network,
+            _proxy: proxy,
+            _front: front,
+        }
+    }
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_a_held_member_asks_its_lost_exempt_relay_past_the_proxy_and_rebinds_once_it_is_back()
+ {
+    let held = HeldUntilItsExemptRelayReturned::on_a_network("wp24");
+
+    let since_held = held.amy.wait_until(
+        "relay probed after the rebind was held back",
+        REBOUND_AFTER_A_LOOK_WITHIN,
+        once_probed_from(REBIND_HELD_EVENT),
+    );
+
+    assert_eq!(probes_answered(&since_held), [true]);
+}
+
+#[test]
+fn session_from_what_it_is_handed_decision_8_the_endpoint_of_a_rebind_reaches_the_lost_exempt_relay_past_the_proxy()
+ {
+    let held = HeldUntilItsExemptRelayReturned::on_a_network("wp25");
+    held.amy
+        .wait_for_event(REBINDING_EVENT, REBOUND_AFTER_A_LOOK_WITHIN);
+    let taken_before_the_rebind = held.relay.times_taken(held.amy_id);
+
+    held.amy.wait_until(
+        "connection of the rebound member to its relay",
+        HOME_RELAY_CONNECTED_WITHIN,
+        |_lines| (held.relay.times_taken(held.amy_id) > taken_before_the_rebind).then_some(()),
+    );
 }
 
 /// Three looks at a rebind held back, 5000 ms apart, and longer than the 20 s between two rebinds (decision 2 of spec/members-without-a-host.md, spec 3.14).

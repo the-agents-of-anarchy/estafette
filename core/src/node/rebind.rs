@@ -361,12 +361,14 @@ impl PresenceLoop {
 
     /// Lets go of the closed endpoint with everything here that keeps its sockets, binds a fresh one where the old one was placed, and serves it with a fresh gossip instance, stopping the loop when none is bound.
     async fn on_a_fresh_endpoint(mut self: Box<Self>) -> ControlFlow<(), Box<Self>> {
+        let known_relays = self.known_relays();
         self.client.release_endpoint().await;
         drop(self.router);
         drop(self.gossip);
         let binding = self.endpoint.released().await;
         let bound = bound_once_its_port_is_free(
             &binding,
+            &known_relays,
             &*self.monotonic,
             &*self.report,
             &mut self.snapshot_due,
@@ -454,15 +456,19 @@ impl PresenceLoop {
             .collect()
     }
 
-    /// Asks each relay of the known hosts whether it answers as a relay before the node's clock reads the look's bound past now.
-    fn probe_known_relays(&self) -> impl Future<Output = RelayAnswers> + Send + use<> {
-        let relays: BTreeSet<RelayUrl> = self
-            .known_hosts
+    /// The relays of the known hosts.
+    fn known_relays(&self) -> BTreeSet<RelayUrl> {
+        self.known_hosts
             .addresses()
             .into_iter()
             .map(|host| host.relay)
-            .collect();
-        let web_proxy = self.endpoint.web_proxy();
+            .collect()
+    }
+
+    /// Asks each relay of the known hosts whether it answers as a relay before the node's clock reads the look's bound past now.
+    fn probe_known_relays(&self) -> impl Future<Output = RelayAnswers> + Send + use<> {
+        let relays = self.known_relays();
+        let web_proxy = self.endpoint.web_proxy_to(&relays);
         let probe_relay = Arc::clone(&self.rebinding.probe_relay);
         let monotonic = Arc::clone(&self.monotonic);
         let deadline = later_by(monotonic.now(), LOOK_BOUND);
@@ -587,13 +593,14 @@ impl PresenceLoop {
 /// Binds the endpoint, trying again every port retry interval for as long as the port chosen for it is held, recording the wait once, and a snapshot of no counters whenever one falls due on the member's own schedule.
 async fn bound_once_its_port_is_free(
     binding: &Binding,
+    known_relays: &BTreeSet<RelayUrl>,
     monotonic: &dyn MonotonicTime,
     report: &(dyn Fn(Event) + Send + Sync),
     snapshot_due: &mut Instant,
 ) -> Result<NodeEndpoint, EndpointNotBound> {
     let mut wait_recorded = false;
     loop {
-        let held = match binding.bind().await {
+        let held = match binding.bind(known_relays).await {
             Err(EndpointNotBound::PortHeld(held)) => held,
             ended => return ended,
         };
