@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
+use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Subcommand};
 use estafette_private_entry::OWNER_ONLY_FILE_MODE;
+use estafette_trace::require_path_without_a_secret;
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
-use crate::cli::line_in_a_path::cards_directory_parser;
 use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
     CARD_EXTENSION, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY, CardsDirectoryOverride,
@@ -26,12 +27,13 @@ use crate::sidecar::{
 };
 
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
+const CARDS_DIRECTORY_FLAG: &str = "--cards-dir";
 const LIST_CARDS_ABOUT: &str = "List the cards of a network";
 
 /// Names where the cards directory of a network comes from, for the help texts.
 fn cards_directory_description() -> String {
     format!(
-        "--cards-dir or {CARDS_DIRECTORY_VARIABLE} followed by the network name, else the data directory's {CARDS_SUBDIRECTORY}/<network>"
+        "{CARDS_DIRECTORY_FLAG} or {CARDS_DIRECTORY_VARIABLE} followed by the network name, else the data directory's {CARDS_SUBDIRECTORY}/<network>"
     )
 }
 
@@ -51,6 +53,13 @@ fn list_cards_long_about() -> String {
         "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the card name, the handle and the public key, separated by tabs; nothing more when the cards directory does not exist.\nRefuses: a network that breaks this rule: {}; a card file whose name is not a handle or whose content is not a valid card; a directory that cannot be read.",
         HandleError::NotAHandle
     )
+}
+
+/// Reads the cards directory of the command line, refusing a line with a secret in it.
+fn cards_directory_parser() -> impl TypedValueParser<Value = PathBuf> {
+    PathBufValueParser::new().try_map(|path| {
+        require_path_without_a_secret(CARDS_DIRECTORY_FLAG, &path.to_string_lossy()).map(|()| path)
+    })
 }
 
 /// The flag that names the cards directory in place of the default one.

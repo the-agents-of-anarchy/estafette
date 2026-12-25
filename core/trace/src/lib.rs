@@ -8,6 +8,7 @@ use std::time::Duration;
 
 mod debug_flag;
 mod directory;
+mod environment;
 mod files;
 mod line;
 mod operating_system;
@@ -16,10 +17,18 @@ mod writer;
 
 pub use debug_flag::{BoundsInHelpUnits, DEBUG_FLAG_SUMMARY, Tracing};
 pub use directory::{
-    BaseDirectoryUnresolvable, DATA_HOME_VARIABLE, HOME_VARIABLE, ROLLED_OVER_TRACE_SUFFIX,
-    TraceDirectory, TraceFileKind, TraceFiles, data_base_directory, events_trace_file_name,
-    non_empty_variable, raw_trace_file_name, rolled_over_trace_file, trace_file_of,
-    xdg_base_directory,
+    BaseDirectoryUnresolvable, ROLLED_OVER_TRACE_SUFFIX, TraceDirectory, TraceFileKind, TraceFiles,
+    data_base_directory, events_trace_file_name, non_empty_variable, raw_trace_file_name,
+    rolled_over_trace_file, trace_file_of, xdg_base_directory,
+};
+pub use environment::{
+    CARDS_DIRECTORY_VARIABLE, CLAUDE_CONFIG_DIRECTORY_VARIABLE, CONFIG_HOME_VARIABLE,
+    DATA_HOME_VARIABLE, EXEMPT_HOSTS_VARIABLES, HOME_VARIABLE, HOST_SETUP_VARIABLE,
+    INVITATION_VARIABLE, MESSAGING_SOCKET_VARIABLE, MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine,
+    OWNER_KEY_VARIABLE, RUNTIME_DIRECTORY_VARIABLE, SECRET_HEXADECIMAL_DIGITS,
+    TEMPORARY_DIRECTORY_VARIABLE, VARIABLES, VariableContent, WEB_PROXY_VARIABLES,
+    holds_hexadecimal_digits_in_a_row, process_variable, require_no_misplaced_secret_line,
+    require_path_without_a_secret,
 };
 pub use files::{PRODUCT_NAME, Program, run_name_pattern};
 pub use run::{BridgeRun, EstafetteRun};

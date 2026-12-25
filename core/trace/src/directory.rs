@@ -2,10 +2,9 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::environment::{DATA_HOME_VARIABLE, HOME_VARIABLE};
 use crate::files::PRODUCT_NAME;
 
-pub const HOME_VARIABLE: &str = "HOME";
-pub const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
 const DATA_HOME_UNDER_HOME: &str = ".local/share";
 const TRACES_SUBDIRECTORY: &str = "traces";
 const EVENTS_TRACE_SUFFIX: &str = ".events.jsonl";

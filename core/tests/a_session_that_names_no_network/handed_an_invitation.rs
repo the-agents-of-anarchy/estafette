@@ -12,6 +12,7 @@ use super::*;
 use estafette::crypto::NetworkSecret;
 use estafette::invite::{INVITATION_PREFIX, render_invitation};
 use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
+use estafette_trace::VARIABLES;
 use iroh::SecretKey;
 
 const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
@@ -1145,16 +1146,6 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
     }
 }
 
-/// The variables that a path is built from.
-const PATH_VARIABLES: [&str; 6] = [
-    "ESTAFETTE_CARDS_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_RUNTIME_DIR",
-    "TMPDIR",
-    "HOME",
-];
-
 /// Texts that hold a line with the secret in them, as a slip puts them where a path belongs.
 fn lines_put_where_a_path_belongs() -> Vec<String> {
     let line = line_of(&invitation());
@@ -1173,29 +1164,69 @@ fn lines_put_where_a_path_belongs() -> Vec<String> {
     ]
 }
 
+/// The variable that holds the token of the harness's session, which may be written in hexadecimal digits.
+const TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
+/// The variables that are not refused for a line in them: the three that hand one over, and those of a web proxy, which have a rule of their own.
+const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
+    "ESTAFETTE_INVITATION",
+    "ESTAFETTE_OWNER_KEY",
+    "ESTAFETTE_HOST_SETUP",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// What the refusal of the text says belongs in the variable, none where the text is not refused there.
+fn belongs_in(variable: &str, text: &str) -> Option<&'static str> {
+    match variable {
+        TOKEN_VARIABLE => text.contains(':').then_some("the session's token"),
+        other => (!VARIABLES_WITH_ANOTHER_RULE.contains(&other)).then_some("a path"),
+    }
+}
+
 #[test]
-fn put_where_a_path_belongs_is_refused_by_the_name_of_the_place_and_told_nowhere_decision_6() {
-    for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
-        for variable in PATH_VARIABLES {
-            let mut home = Home::empty("line-as-path");
+fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_name_decision_6() {
+    let secret = bytes_of(SECRET_SEED);
+    let texts = lines_put_where_a_path_belongs();
+    for (variable, _content) in VARIABLES {
+        for (case, text) in texts.iter().enumerate() {
+            let mut home = Home::empty("line-as-value");
             home.variables = vec![(variable, text.clone())];
-
-            for arguments in [&["mcp"][..], &["doctor"], &["list-cards", LOCAL]] {
-                let refused = home.run(arguments);
-
+            let refused_for = belongs_in(variable, text);
+            let commands: &[&[&str]] = if refused_for.is_some() {
+                &[&["mcp"], &["list-cards", LOCAL], &["doctor"]]
+            } else {
+                &[&["mcp"], &["list-cards", LOCAL]]
+            };
+            for arguments in commands {
                 let context = format!("{variable}, text {case}, {arguments:?}");
-                assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{context}");
+
+                let ended = home.run(arguments);
+
+                home.assert_nothing_holds_the_secret(&secret, &ended, &context);
+                let Some(belongs) = refused_for else {
+                    continue;
+                };
+                assert_eq!(ended.status.code(), Some(USAGE_ERROR_CODE), "{context}");
                 assert_eq!(
-                    told_by(&refused),
+                    told_by(&ended),
                     format!(
-                        "{variable} holds an invitation, a setup line or an owner key line where a path belongs, so it is not shown and nothing was done; take the line out, and hand it over through ESTAFETTE_INVITATION, ESTAFETTE_HOST_SETUP or ESTAFETTE_OWNER_KEY\n"
+                        "{variable} holds an invitation, a setup line or an owner key line where {belongs} belongs, so it is not shown and nothing was done; take the line out, and hand it over through ESTAFETTE_INVITATION, ESTAFETTE_HOST_SETUP or ESTAFETTE_OWNER_KEY\n"
                     ),
                     "{context}"
                 );
-                home.assert_nothing_holds_the_secret(&bytes_of(SECRET_SEED), &refused, &context);
+                assert_eq!(fs::read_dir(&home.root).unwrap().count(), 0, "{context}");
             }
-            assert_eq!(fs::read_dir(&home.root).unwrap().count(), 0, "{variable}");
         }
+    }
+}
+
+#[test]
+fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_place_decision_6() {
+    for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
         let home = Home::empty("line-as-argument");
         for arguments in [
             &["mcp", "--cards-dir", &text][..],

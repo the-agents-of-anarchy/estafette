@@ -7,6 +7,7 @@ use std::net::IpAddr;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use estafette_trace::{EXEMPT_HOSTS_VARIABLES, WEB_PROXY_VARIABLES};
 use iroh::dns::DnsResolver;
 use iroh::endpoint::Builder;
 use iroh::{RelayUrl, SecretKey};
@@ -17,10 +18,6 @@ use rustls_native_certs::CertificateResult;
 /// The URL type iroh takes a proxy's address as.
 type Url = <RelayUrl as Deref>::Target;
 
-/// The variables that name the web proxy, the first that names one of the web proxy scheme deciding.
-const WEB_PROXY_VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
-/// The variables that name the hosts reached without the web proxy, those of both counting.
-const EXEMPT_HOSTS_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 /// The one scheme a web proxy's address may have.
 const WEB_PROXY_SCHEME: &str = "http";
 /// What stands between a proxy's scheme and the rest of its address.

@@ -22,9 +22,6 @@ use estafette::cli::host_setup::{self, PreparedHostCommand};
 use estafette::cli::infra::{
     self, InfrastructureCommand, InfrastructureCommandError, InfrastructureEffects, StopRequested,
 };
-use estafette::cli::line_in_a_path::{
-    holds_hexadecimal_digits_in_a_row, require_paths_without_a_secret_line,
-};
 use estafette::cli::network::{
     self, HandedInvitation, NetworkAsked, NetworkCommand, NetworkCommandError, NetworkToServe,
     NetworkToServeError, ServingCommand, SettledNetwork,
@@ -60,6 +57,9 @@ use estafette::trace::{
     TraceEffects, TraceRefused, TraceStop,
 };
 use estafette::wire::Nonce;
+use estafette_trace::{
+    holds_hexadecimal_digits_in_a_row, process_variable, require_no_misplaced_secret_line,
+};
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
@@ -250,7 +250,7 @@ fn main() -> ExitCode {
         }
     };
     let arguments: Vec<OsString> = std::env::args_os().collect();
-    let environment = |name: &str| std::env::var_os(name);
+    let environment = process_variable;
     let command = match command_asked(&arguments, environment) {
         Ok(command) => command,
         Err(status) => return ExitCode::from(u8::from(status)),
@@ -276,7 +276,7 @@ fn command_asked(
 ) -> Result<Command, ExitStatus> {
     let parsed = EstafetteArguments::try_parse_from(arguments)
         .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
-    require_paths_without_a_secret_line(environment).map_err(|refused| {
+    require_no_misplaced_secret_line(environment).map_err(|refused| {
         standard_error_record()(ProcessEvent::CommandFailed(Box::new(refused)).into());
         ExitStatus::UsageError
     })?;

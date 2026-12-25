@@ -2,6 +2,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
+pub(super) use estafette_trace::INVITATION_VARIABLE;
+pub use estafette_trace::OWNER_KEY_VARIABLE;
 use iroh::SecretKey;
 
 use super::network::{
@@ -13,10 +15,6 @@ use crate::dirs::Directories;
 use crate::handle::Handle;
 use crate::keys::{parse_secret_key, render_key_bytes};
 
-/// The environment variable that stands for the owner key's file where none stands.
-pub const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
-/// The environment variable that hands a command the invitation of the network it serves or prepares a host for.
-pub(super) const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 /// The text an owner key's line starts with.
 pub(super) const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
 
