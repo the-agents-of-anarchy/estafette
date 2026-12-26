@@ -1770,8 +1770,11 @@ fn listen_in_place_of(socket: &Path) -> io::Result<mpsc::Receiver<io::Result<Str
                 );
                 drop(sent);
                 let mut asked = String::new();
-                io::BufReader::new(client).read_line(&mut asked)?;
-                Ok(asked)
+                match io::BufReader::new(client).read_line(&mut asked) {
+                    Ok(_length) => Ok(asked),
+                    Err(reset) if reset.kind() == io::ErrorKind::ConnectionReset => Ok(asked),
+                    Err(failed) => Err(failed),
+                }
             });
             if sender.send(asked).is_err() {
                 return;
