@@ -786,12 +786,12 @@ fn beside_the_name_local_is_refused_by_the_doctor_also_where_no_network_is_here_
         (
             "another",
             line_of(&invitation()),
-            "network local is not the one that the invitation in ESTAFETTE_INVITATION names: give that one, or unset the variable\n",
+            "the invitation in ESTAFETTE_INVITATION is of another network than local: name that one, or put there the one that `estafette network show-invitation local` prints, or unset the variable\n",
         ),
         (
             "none",
             "no invitation".to_owned(),
-            "ESTAFETTE_INVITATION holds no invitation: its text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made\n",
+            "ESTAFETTE_INVITATION holds no invitation: the text must start with `estafette-invite-1:`; put the whole line there that `estafette network show-invitation <network>` prints where the network was made\n",
         ),
     ] {
         let home = Home::empty(&format!("doctor-local-handed-{tag}")).handed(&text);
@@ -1460,7 +1460,7 @@ fn given_to_create_card_as_a_name_is_refused_by_the_argument_and_the_rule_decisi
             refused["error"],
             json!({
                 "code": "bad_request",
-                "message": format!("invalid value '<an argument which may hold a secret, not shown>' for '{argument}': handle must match ^[a-z][a-z0-9-]*$, at most 32 characters")
+                "message": format!("invalid value '<an argument which may hold a secret, not shown>' for '{argument}': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters")
             })
         );
     }

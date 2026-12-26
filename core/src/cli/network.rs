@@ -71,7 +71,7 @@ pub fn network_to_serve_help(command: ServingCommand) -> String {
             "The network to serve, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here, else a new network `{LOCAL_NETWORK}`. With several and none named `{LOCAL_NETWORK}`, name one"
         ),
         WhereNoneStands::SayNoneIsHere => format!(
-            "The network to check, which must exist; without a name, the network `{LOCAL_NETWORK}` where it stands here, else the only one here, and among several others the name is needed; where no network is here yet, `{LOCAL_NETWORK}` or no name passes and says so"
+            "The network to check, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here. With several and none named `{LOCAL_NETWORK}`, name one. Where no network is here yet, `{LOCAL_NETWORK}` or no name passes and says so"
         ),
         WhereNoneStands::End => format!(
             "The network to look into, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here. With several and none named `{LOCAL_NETWORK}`, name one"

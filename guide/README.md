@@ -218,8 +218,6 @@ curl https://relay.example.com/healthz
 
 The answer starts with `{"status":"ok"`. Until the host has its certificate, `curl` reports a TLS error; in two tests that took 14 and 100 seconds.
 
-The network's configuration on the server does not name this host. Before an agent there can meet the others, run on the server `estafette network add-host local 'estafette-host-1:...'`, with the address line from `journalctl -u estafette-host`.
-
 ### Behind a proxy or in a container
 
 Here the proxy holds the domain's certificate, and the host serves plain HTTP behind it. The proxy must pass every path at the root of the domain, and WebSocket upgrades. A path below the root cannot work.
@@ -245,8 +243,6 @@ Without a container, install the `infrastructure` archive and use the service of
 ```
 ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080
 ```
-
-Before an agent on that server can meet the others, run `estafette network add-host` there, as at the end of step 4 above.
 
 In each form, `curl https://relay.example.com/healthz` tells whether it serves.
 
@@ -468,7 +464,7 @@ After the names of its debug files it prints five lines, each with `pass` or `fa
 | `relays` | A host does not serve. The reason tells whether its port does not answer, its certificate is not valid for the name, it holds no certificate yet, or something other than a host answers. The line ends with the way it was tried: directly, or through the [web proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-out-through-a-web-proxy) that the environment names. |
 | `peers` | No member was seen. Hosts do not count, so this fails while no agent has joined. |
 
-If `relays` passes with `the network names no host: its members meet on this machine alone`, no other machine can be reached. In a container it means that `ESTAFETTE_INVITATION` did not arrive. On a second machine it means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine).
+If `relays` passes with `the network names no host, so its sessions meet only here`, no other machine can be reached. In a container it means that `ESTAFETTE_INVITATION` did not arrive. On a second machine it means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine).
 
 If all agents are on one machine, check that every session was opened after you installed 0.2.0; a session of 0.1.0 meets nobody without a host. If they are on several, check that the clocks are right, because a member ignores announcements more than five minutes old by its own clock.
 
