@@ -283,7 +283,7 @@ impl PresenceLoop {
         Some((next_look.map_or(due, |look| look.max(due)), cause))
     }
 
-    /// Rebinds by spec 3.8 and goes on as the loop on the fresh endpoint, stopping when no endpoint or topic comes of it, or begins a look at the relays while another member is a gossip neighbor; does neither once a stop has begun.
+    /// Rebinds by spec 3.8, asking the relays while the old endpoint closes, and goes on as the loop on the fresh endpoint, stopping when no endpoint or topic comes of it, or begins a look at the relays while another member is a gossip neighbor; does neither once a stop has begun.
     pub(super) async fn rebind(
         mut self: Box<Self>,
         cause: RebindCause,
@@ -298,11 +298,15 @@ impl PresenceLoop {
             });
             return ControlFlow::Continue(self);
         }
-        self.close_for_rebind(cause).await;
-        let probed = tokio::select! {
-            probed = self.probe_known_relays() => probed,
-            () = self.state.stop_begun() => RelayAnswers::new(),
+        let probing = self.probe_known_relays();
+        let state = Arc::clone(&self.state);
+        let probed_unless_stopped = async {
+            tokio::select! {
+                probed = probing => probed,
+                () = state.stop_begun() => RelayAnswers::new(),
+            }
         };
+        let ((), probed) = tokio::join!(self.close_for_rebind(cause), probed_unless_stopped);
         self.rejoin_on_a_fresh_endpoint(probed).await
     }
 
@@ -4246,6 +4250,27 @@ pub(super) mod tests {
             .or_fail_the_test();
 
         assert!(sent.is_ok(), "{sent:?}");
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_send_called_at_a_wake_arrives_though_no_relay_answers_beside_an_old_router_that_waits()
+     {
+        let scratch = Scratch::new("wake-no-relay").await;
+        let (mut first, second, _relays) =
+            two_members_the_first_at_a_look_that_waits(&scratch).await;
+        let peer = QuietNode::answering(PEER_SEED, &[DEAD_RELAY]).await;
+        introduced_both_ways(&peer, &first.member, PEER_SEED).await;
+        let slept = UnansweredDial::begun_over_a_sleep_from(&first.member.endpoint, SLEPT).await;
+        closed_within_the_documented_latency(second.member.endpoint.close()).await;
+        first.rebinds_deaf().await;
+
+        let sent = first
+            .sends_until_the_old_router_is_given_up(PEER_HANDLE)
+            .await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        drop(slept);
         drop(scratch);
     }
 
