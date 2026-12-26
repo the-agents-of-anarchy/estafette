@@ -1962,6 +1962,31 @@ mod network_commands {
     }
 
     #[test]
+    fn an_invitation_of_another_version_given_to_join_says_which_version_or_invitation_to_use() {
+        let owner = Owner::with_one_host("join-other-version");
+        let machine = Machine::fresh("join-other-version-elsewhere");
+        let of_version_2 =
+            owner
+                .invitation
+                .replacen("estafette-invite-1:01", "estafette-invite-1:02", 1);
+
+        let refused = machine.run(&["network", "join", &of_version_2]);
+
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        let message = String::from_utf8(refused.stderr).unwrap();
+        assert_eq!(
+            message.lines().next(),
+            Some(
+                format!(
+                    "error: invalid value '{ARGUMENT_NOT_SHOWN}' for '<INVITATION>': the text is of another version of estafette: use the version that printed it, or an invitation that this one prints"
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(files_beneath(&machine.root), Vec::<PathBuf>::new());
+    }
+
+    #[test]
     fn spec_3_13_show_invitation_refuses_a_network_that_names_no_host() {
         let machine = Machine::fresh("invitation-without-host");
         machine.run(&["network", "create", NETWORK]);

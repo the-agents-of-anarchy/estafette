@@ -124,6 +124,20 @@ fn host_line_help() -> String {
     format!("The line starting with `{HOST_LINE_PREFIX}` that the host prints")
 }
 
+/// What serves in place of an invitation that another version of estafette printed.
+const OR_AN_INVITATION_OF_THIS_VERSION: &str = "or an invitation that this one prints";
+
+/// Parses the invitation given to `network join`, telling of one of another version that an invitation of this version serves too.
+fn parse_invitation_to_join_by(text: &str) -> Result<Invitation, String> {
+    parse_invitation(text).map_err(|refusal| {
+        if refusal == InviteError::OfAnotherVersion {
+            format!("{refusal}, {OR_AN_INVITATION_OF_THIS_VERSION}")
+        } else {
+            refusal.to_string()
+        }
+    })
+}
+
 /// The network commands of the operator command line.
 #[derive(Debug, Clone, Subcommand)]
 pub enum NetworkCommand {
@@ -135,7 +149,7 @@ pub enum NetworkCommand {
     #[command(about = JOIN_ABOUT, long_about = join_long_about())]
     Join {
         /// The line that `estafette network show-invitation` prints
-        #[arg(value_parser = parse_invitation)]
+        #[arg(value_parser = parse_invitation_to_join_by)]
         invitation: Invitation,
     },
     #[command(about = ADD_HOST_ABOUT, long_about = add_host_long_about())]

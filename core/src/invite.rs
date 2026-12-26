@@ -7,6 +7,9 @@ use crate::wire::{self, CodecError, EncodeError, HostAddr, Invitation, Wire};
 
 pub const HOST_LINE_PREFIX: &str = "estafette-host-1:";
 
+/// What to do with a text that another version of estafette printed.
+pub(crate) const USE_THE_VERSION_THAT_PRINTED_IT: &str = "use the version that printed it";
+
 /// Why an invitation or a host address line was refused, naming the only form accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InviteError {
@@ -15,8 +18,9 @@ pub enum InviteError {
     },
     /// The text is no whole wire structure in lowercase hexadecimal, as one cut short or damaged is not.
     CutOrDamaged,
+    /// Another version of estafette printed the text.
+    OfAnotherVersion,
     NoHost,
-    Codec(CodecError),
     Encode(EncodeError),
 }
 
@@ -30,7 +34,10 @@ impl fmt::Display for InviteError {
             Self::CutOrDamaged => {
                 formatter.write_str("the text is cut short or damaged: copy the whole line again")
             }
-            Self::Codec(source) => write!(formatter, "{source}"),
+            Self::OfAnotherVersion => write!(
+                formatter,
+                "the text is of another version of estafette: {USE_THE_VERSION_THAT_PRINTED_IT}"
+            ),
             Self::Encode(source) => write!(formatter, "{source}"),
         }
     }
@@ -106,11 +113,12 @@ pub(crate) fn parse_with_prefix<T: Wire>(
         .decode(hex.as_bytes())
         .map_err(|_decoding| InviteError::CutOrDamaged)?;
     wire::decode(&bytes).map_err(|undecoded| match undecoded {
-        CodecError::Malformed(_) | CodecError::TrailingBytes => InviteError::CutOrDamaged,
-        CodecError::PastWireLimit { .. }
-        | CodecError::UnsupportedVersion { .. }
+        CodecError::UnsupportedVersion { .. } => InviteError::OfAnotherVersion,
+        CodecError::Malformed(_)
+        | CodecError::TrailingBytes
+        | CodecError::PastWireLimit { .. }
         | CodecError::RelayUrlTooLong { .. }
-        | CodecError::AddrOverCap => InviteError::Codec(undecoded),
+        | CodecError::AddrOverCap => InviteError::CutOrDamaged,
     })
 }
 
@@ -127,6 +135,7 @@ mod tests {
         "1a",
         "68747470733a2f2f72656c61792d6f6e652e6578616d706c652f",
     );
+    const PINNED_HOST_HEX_OF_THE_VERSION: &str = "01";
     const PINNED_HOST_HEX_LAST_DIGIT: char = 'f';
     const PINNED_HOST_HEX_LAST_BYTE: &str = "2f";
     const RELAY_BYTES_OVER_THE_CAP: usize = MAX_RELAY_URL_BYTES + 1;
@@ -278,17 +287,34 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_13_a_relay_url_past_128_bytes_is_refused_when_parsing() {
+    fn spec_3_13_a_host_line_whose_relay_url_is_past_128_bytes_is_refused_as_damaged() {
         let version_and_id = format!("01{}", "a1".repeat(32));
         let long_relay = "61".repeat(RELAY_BYTES_OVER_THE_CAP);
         let relay_length = relay_length_varint(RELAY_BYTES_OVER_THE_CAP);
         let line = host_line_of_hex(&format!("{version_and_id}{relay_length}{long_relay}"));
 
-        assert_eq!(
-            parse_host_line(&line),
-            Err(InviteError::Codec(CodecError::RelayUrlTooLong {
-                bytes: RELAY_BYTES_OVER_THE_CAP
-            }))
-        );
+        assert_eq!(parse_host_line(&line).unwrap_err().to_string(), COPY_AGAIN);
+    }
+
+    #[test]
+    fn a_line_of_any_other_version_says_to_use_the_version_that_printed_it() {
+        let after_the_version = pinned_host_hex()
+            .strip_prefix(PINNED_HOST_HEX_OF_THE_VERSION)
+            .unwrap();
+
+        for version in 0..=u8::MAX {
+            let line = host_line_of_hex(&format!("{version:02x}{after_the_version}"));
+            let refusal = parse_host_line(&line).map_err(|refused| refused.to_string());
+
+            if line == PINNED_HOST_LINE {
+                assert_eq!(refusal, Ok(host(FIRST_HOST_ID_BYTE, FIRST_RELAY)));
+            } else {
+                assert_eq!(
+                    refusal.unwrap_err(),
+                    "the text is of another version of estafette: use the version that printed it",
+                    "version {version}"
+                );
+            }
+        }
     }
 }

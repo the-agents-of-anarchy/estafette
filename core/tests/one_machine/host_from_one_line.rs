@@ -689,8 +689,8 @@ fn host_from_one_line_decision_7_no_line_an_undecodable_one_another_version_and_
         ),
         (
             Some(of_another_version(line)),
-            "ESTAFETTE_HOST_SETUP holds no setup line: wire version 2 is not the supported version 1",
-            ". Run the version of estafette that made it",
+            "ESTAFETTE_HOST_SETUP holds no setup line: the text is of another version of estafette: use the version that printed it",
+            "",
         ),
         (
             Some(with_text_replaced(line, NETWORK, "9cme")),

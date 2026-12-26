@@ -35,7 +35,7 @@ use crate::keys::{
     generate_secret_key, parse_secret_key, render_network_secret, render_public_key,
     render_secret_key,
 };
-use crate::wire::{CodecError, HostSetup, SignatureBytes, WirePublicKey};
+use crate::wire::{HostSetup, SignatureBytes, WirePublicKey};
 pub use estafette_trace::HOST_SETUP_VARIABLE;
 use estafette_trace::SETUP_LINE_PREFIX;
 
@@ -388,16 +388,10 @@ impl SetupLineRefused {
     /// What to do with the line that was refused, none where the reason says it.
     const fn act(&self) -> Option<&'static str> {
         match self {
-            Self::NotDecoded(InviteError::CutOrDamaged) => None,
-            Self::NotDecoded(InviteError::Codec(CodecError::UnsupportedVersion { .. })) => {
-                Some("Run the version of estafette that made it")
-            }
+            Self::NotDecoded(InviteError::CutOrDamaged | InviteError::OfAnotherVersion) => None,
             Self::NotSet
             | Self::NotDecoded(
-                InviteError::WrongPrefix { .. }
-                | InviteError::NoHost
-                | InviteError::Encode(_)
-                | InviteError::Codec(_),
+                InviteError::WrongPrefix { .. } | InviteError::NoHost | InviteError::Encode(_),
             )
             | Self::UnusableField(_)
             | Self::CertificateNotVerified => {

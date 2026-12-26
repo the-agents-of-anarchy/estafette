@@ -6,8 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError, configuration_of_invitation,
-    giving_a_network_up, invited_network, io_failure, write_new_network_file,
+    Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError,
+    OR_AN_INVITATION_OF_THIS_VERSION, configuration_of_invitation, giving_a_network_up,
+    invited_network, io_failure, write_new_network_file,
 };
 use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
@@ -15,8 +16,9 @@ use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
 use crate::dirs::{Directories, is_out_of_reach};
 use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
-use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
-use crate::wire::CodecError;
+use crate::invite::{
+    INVITATION_PREFIX, InviteError, USE_THE_VERSION_THAT_PRINTED_IT, parse_invitation,
+};
 use estafette_private_entry::is_unsafe_directory;
 use estafette_trace::Variable;
 
@@ -159,10 +161,8 @@ impl From<InviteError> for InvitationUnreadable {
         match refusal {
             InviteError::WrongPrefix { .. } => Self::WrongPrefix,
             InviteError::NoHost => Self::NoHost,
-            InviteError::Codec(CodecError::UnsupportedVersion { .. }) => Self::OfAnotherVersion,
-            InviteError::CutOrDamaged | InviteError::Codec(_) | InviteError::Encode(_) => {
-                Self::CutOrDamaged
-            }
+            InviteError::OfAnotherVersion => Self::OfAnotherVersion,
+            InviteError::CutOrDamaged | InviteError::Encode(_) => Self::CutOrDamaged,
         }
     }
 }
@@ -180,7 +180,7 @@ impl fmt::Display for InvitationUnreadable {
             ),
             Self::OfAnotherVersion => write!(
                 formatter,
-                "{INVITATION_VARIABLE} holds an invitation of another version of estafette: use the version that printed it, or an invitation that this one prints"
+                "{INVITATION_VARIABLE} holds an invitation of another version of estafette: {USE_THE_VERSION_THAT_PRINTED_IT}, {OR_AN_INVITATION_OF_THIS_VERSION}"
             ),
             Self::NoHost => write!(
                 formatter,
