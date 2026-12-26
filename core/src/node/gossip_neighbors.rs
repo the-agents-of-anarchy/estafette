@@ -17,6 +17,7 @@ enum Told {
 pub struct GossipNeighbors {
     told: BTreeMap<EndpointId, Told>,
     topic_lagged: bool,
+    is_cut_off: bool,
 }
 
 impl GossipNeighbors {
@@ -27,7 +28,13 @@ impl GossipNeighbors {
 
     /// Notes a neighbor that went down.
     pub fn down(&mut self, node: EndpointId) {
-        self.told.remove(&node);
+        let was_noted = self.told.remove(&node).is_some();
+        self.is_cut_off |= was_noted && self.told.is_empty();
+    }
+
+    /// Tells whether the last neighbor noted has gone since this was last asked, so that a neighbor that came up since brings a node back that heard nobody and that nobody heard.
+    pub(super) const fn take_cut_off(&mut self) -> bool {
+        std::mem::replace(&mut self.is_cut_off, false)
     }
 
     /// Notes that the topic lagged, so events were dropped, among them perhaps a neighbor's coming or the end of any noted one.
