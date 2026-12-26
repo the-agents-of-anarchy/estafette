@@ -1987,6 +1987,11 @@ pub(super) mod tests {
         frames
     }
 
+    /// An id that no byte shares with the one every message of these tests bears unless it is given another.
+    fn id_of_another_message() -> crate::wire::MessageId {
+        MESSAGE_ID.map(|byte| !byte)
+    }
+
     pub(in crate::node) fn message_to(seed: u8, handle: &str) -> Message {
         Message {
             v: Version::CURRENT,
@@ -4406,6 +4411,7 @@ pub(super) mod tests {
             .send_message(
                 first.endpoint.id(),
                 Message {
+                    id: id_of_another_message(),
                     body: LATER_MESSAGE_BODY.to_owned(),
                     ..message_to(FIRST_SEED, SECOND_HANDLE)
                 },
@@ -6746,7 +6752,7 @@ pub(super) mod tests {
         let another_sender = client_of_the_card_reaching(WITNESS_SEED, &first).await;
         let message = message_to(FIRST_SEED, SECOND_HANDLE);
         let sent_afterwards = Message {
-            id: MESSAGE_ID.map(|byte| !byte),
+            id: id_of_another_message(),
             body: SENT_AFTERWARDS.to_owned(),
             ..message.clone()
         };
