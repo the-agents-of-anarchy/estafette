@@ -3430,6 +3430,81 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn told_after_an_update_decision_11_a_host_that_reached_its_own_relay_in_time_says_nothing_of_it()
+     {
+        let told = told_by_a_host_at_its_relay("reached-at-its-start", async |host| {
+            host_gone_round_past_its_waits(&host.clock, &host.kept).await;
+        })
+        .await;
+
+        assert_eq!(told, []);
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn told_after_an_update_decision_11_a_host_says_once_that_it_reaches_its_own_relay_again_and_tells_of_the_next_loss_too()
+     {
+        let told = told_by_a_host_at_its_relay("relay-back", async |host| {
+            host.relay.go_away();
+            host.unreached_for_30_s().await;
+            host.told_times(1).await;
+            host.relay.answer();
+            host.told_times(2).await;
+            host_gone_round_past_its_waits(&host.clock, &host.kept).await;
+            host.relay.go_away();
+            host.unreached_for_30_s().await;
+            host.told_times(3).await;
+        })
+        .await;
+
+        let unreached = (OWN_RELAY_UNREACHED, Some(untrusted_certificate_line()));
+        assert_eq!(
+            told,
+            [
+                unreached.clone(),
+                (
+                    "transport.own_relay_reached",
+                    Some(format!(
+                        "this host now reaches itself at {DOMAIN}, and sessions meet through it"
+                    ))
+                ),
+                unreached,
+            ]
+        );
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn told_after_an_update_decision_11_a_loss_shorter_than_30_s_is_not_told_and_the_next_loss_waits_its_own_30_s()
+     {
+        let told = told_by_a_host_at_its_relay("relay-flaps", async |host| {
+            host.relay.go_away();
+            host.clock
+                .asked_to_wake(
+                    UNREACHED_WAITER,
+                    later_by(host.clock.now(), SPEC_UNREACHED_BEFORE_TOLD),
+                )
+                .await;
+            host.clock
+                .move_forward(SPEC_UNREACHED_BEFORE_TOLD.saturating_sub(Duration::from_millis(1)));
+            host.relay.answer();
+            own_relay_connected(&host.endpoint, true).await;
+            host_gone_round_past_its_waits(&host.clock, &host.kept).await;
+            assert_eq!(told_of_its_own_relay(&host.kept), []);
+            host.relay.go_away();
+            host.unreached_for_30_s().await;
+            host.told_times(1).await;
+        })
+        .await;
+
+        assert_eq!(
+            told,
+            [(OWN_RELAY_UNREACHED, Some(untrusted_certificate_line()))]
+        );
+    }
+
     #[tokio::test]
     async fn spec_3_3_a_network_with_no_configuration_file_here_is_refused_before_any_key_is_made()
     {

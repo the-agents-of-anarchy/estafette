@@ -264,7 +264,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 81] = [
+    const PINNED_EVENT_NAMES: [&str; 82] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
@@ -328,6 +328,7 @@ mod tests {
         "transport.path_events_missed",
         "transport.home_relay",
         "transport.own_relay_unreached",
+        "transport.own_relay_reached",
         "transport.relay_probed",
         "transport.relay_map_edited",
         "transport.known_host_skipped",

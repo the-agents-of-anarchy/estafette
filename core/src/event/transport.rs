@@ -49,6 +49,7 @@ super::event_names! {
         PathEventsMissed => "transport.path_events_missed",
         HomeRelay => "transport.home_relay",
         OwnRelayUnreached => "transport.own_relay_unreached",
+        OwnRelayReached => "transport.own_relay_reached",
         RelayProbed => "transport.relay_probed",
         RelayMapEdited => "transport.relay_map_edited",
         KnownHostSkipped => "transport.known_host_skipped",
@@ -105,6 +106,8 @@ pub enum TransportEvent {
         relay: RelayUrl,
         answer: Option<RelayAnswer>,
     },
+    /// This host reached its own relay after it had told that it did not.
+    OwnRelayReached { relay: RelayUrl },
     /// A rebind asked a known host's relay, which answered as a relay within the bound of a look or did not.
     RelayProbed { location: Location, answered: bool },
     /// The relay map this node dials through gained or lost a relay, naming the known host it belongs to when one has it, and where it is.
@@ -148,6 +151,7 @@ impl AreaEvent for TransportEvent {
             Self::PathEventsMissed { .. } => TransportEventName::PathEventsMissed,
             Self::HomeRelay { .. } => TransportEventName::HomeRelay,
             Self::OwnRelayUnreached { .. } => TransportEventName::OwnRelayUnreached,
+            Self::OwnRelayReached { .. } => TransportEventName::OwnRelayReached,
             Self::RelayProbed { .. } => TransportEventName::RelayProbed,
             Self::RelayMapEdited { .. } => TransportEventName::RelayMapEdited,
             Self::KnownHostSkipped(_) => TransportEventName::KnownHostSkipped,
@@ -177,6 +181,10 @@ impl AreaEvent for TransportEvent {
             Self::OwnRelayUnreached { relay, answer } => {
                 own_relay_unreached_line(relay, answer.as_ref())
             }
+            Self::OwnRelayReached { relay } => format!(
+                "this host now reaches itself at {}, and sessions meet through it",
+                domain_of(relay)
+            ),
             Self::RouterShutdownFailed(source) => format!(
                 "the old endpoint's listeners did not shut down cleanly before the rebind: {source}"
             ),
@@ -287,6 +295,7 @@ impl AreaEvent for TransportEvent {
             Self::OwnRelayUnreached { relay, answer } => {
                 own_relay_unreached_fields(relay, answer.as_ref())
             }
+            Self::OwnRelayReached { relay } => vec![domain_field(relay)],
             Self::KnownHostSkipped(skipped) => skipped_host_fields(*skipped),
             Self::RelayMapEdited {
                 edit,
@@ -757,6 +766,21 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn told_after_an_update_decision_11_an_own_relay_reached_at_last_writes_its_domain_alone() {
+        let event: crate::event::Event = TransportEvent::OwnRelayReached {
+            relay: "https://relay.example/".parse().unwrap(),
+        }
+        .into();
+
+        assert_eq!(event.name(), "transport.own_relay_reached");
+        assert_eq!(event.fields(), [("domain", Value::from("relay.example"))]);
+        assert_eq!(
+            run_record_of(&event),
+            "this host now reaches itself at relay.example, and sessions meet through it\n"
+        );
     }
 
     #[test]

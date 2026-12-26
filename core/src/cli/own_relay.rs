@@ -95,13 +95,15 @@ impl OwnRelay {
         }
     }
 
-    /// Waits until there is something to tell: that the host has gone without its own relay for too long.
+    /// Waits until there is something to tell: that the host has gone without its own relay for too long, or that such a time has ended.
     pub(super) async fn next_told(&mut self) -> TransportEvent {
         loop {
             tokio::select! {
                 biased;
                 Some(statuses) = self.statuses.next() => {
-                    self.take(statuses.iter().any(RelayStatus::is_connected));
+                    if let Some(told) = self.take(statuses.iter().any(RelayStatus::is_connected)) {
+                        return told;
+                    }
                 }
                 answer = self.reach.answer_once_due() => {
                     self.reach = Reach::ToldUnreached;
@@ -114,14 +116,24 @@ impl OwnRelay {
         }
     }
 
-    /// Takes whether the endpoint is connected to the relay, a loss beginning a wait of its own.
-    fn take(&mut self, connected: bool) {
+    /// Takes whether the endpoint is connected to the relay, a loss beginning a wait of its own, and returns what this tells: the end of a time the host has told of.
+    fn take(&mut self, connected: bool) -> Option<TransportEvent> {
         match (&self.reach, connected) {
-            (_, true) => self.reach = Reach::Reached,
+            (Reach::ToldUnreached, true) => {
+                self.reach = Reach::Reached;
+                Some(TransportEvent::OwnRelayReached {
+                    relay: self.question.relay.clone(),
+                })
+            }
+            (Reach::Reached | Reach::Unreached(_), true) => {
+                self.reach = Reach::Reached;
+                None
+            }
             (Reach::Reached, false) => {
                 self.reach = Reach::Unreached(self.question.answered_once_due());
+                None
             }
-            (Reach::Unreached(_) | Reach::ToldUnreached, false) => {}
+            (Reach::Unreached(_) | Reach::ToldUnreached, false) => None,
         }
     }
 }
