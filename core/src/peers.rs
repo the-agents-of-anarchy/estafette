@@ -2485,6 +2485,72 @@ mod tests {
     }
 
     #[test]
+    fn spec_3_8_an_introduce_ack_is_a_direct_contact_alone_exactly_when_a_presence_above_the_seq_held_at_its_send_was_taken()
+     {
+        for case in 0..OPERATION_CASES {
+            let mut draws = Draws::seeded(case);
+            let mut table = PeerTable::new(OWN_CARD);
+            let take_presence_at = |table: &mut PeerTable, seq| {
+                let announced = Presence {
+                    attached: false,
+                    ..presence(PEER_CARD, PEER_HANDLE, seq)
+                };
+                accept_presence(table, &announced, NOW_MS);
+            };
+            let first_seq = FIRST_SEQ + draws.below(SEQ_SPREAD_MS);
+            let known_at_send = draws.pick(&[true, false]);
+            if known_at_send {
+                take_presence_at(&mut table, first_seq);
+            }
+            let held_at_send = table.seq_held(PEER_CARD, NOW_MS);
+            let overtaken = draws.pick(&[true, false]);
+            if overtaken {
+                take_presence_at(&mut table, first_seq + 1 + draws.below(SEQ_SPREAD_MS));
+            }
+            if draws.pick(&[true, false]) {
+                let _reported =
+                    table.direct_contact_failed(PEER_CARD, NOW_MS, FailedContactKind::Probe);
+            }
+
+            let effects = table
+                .receive_introduce_ack(
+                    PEER_CARD,
+                    &introduce_ack(Some(PEER_HANDLE)),
+                    held_at_send,
+                    LATER_MS,
+                )
+                .value;
+
+            let (expected_effects, public, addr) = if overtaken {
+                (Vec::new(), FIRST_PUBLIC, first_addr())
+            } else if known_at_send {
+                (lookup_only(PEER_CARD), SECOND_PUBLIC, second_addr())
+            } else {
+                (
+                    introduction_effects(PEER_CARD),
+                    SECOND_PUBLIC,
+                    second_addr(),
+                )
+            };
+            assert_eq!(effects, expected_effects, "case {case}");
+            let peer = only_peer(&table, LATER_MS);
+            assert_eq!(
+                carried(&peer),
+                Carried {
+                    handle: PEER_HANDLE,
+                    public: Some(public),
+                    attached: !overtaken,
+                    addr: Some(&addr),
+                    status: Status::Online,
+                    last_seen: LATER_MS,
+                },
+                "case {case}"
+            );
+            assert_eq!(peer.last_direct_contact_ms, Some(LATER_MS), "case {case}");
+        }
+    }
+
+    #[test]
     fn observability_decision_9_the_changes_of_every_operation_replay_into_the_table_it_leaves() {
         for case in 0..OPERATION_CASES {
             let mut draws = Draws::seeded(case);
