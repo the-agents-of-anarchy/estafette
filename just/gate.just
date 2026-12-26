@@ -46,10 +46,11 @@ clippy:
 clippy-relay:
     cargo clippy --all-targets --features relay -- -D warnings
 
-[doc("Clippy over every library and binary without its tests, every feature on, refusing each method that clippy.toml disallows: a read of an environment variable past estafette_trace::process_variable, by the standard library or by a method of a library that reads one")]
+[doc("Clippy over every library and binary without its tests, without the relay feature and then with it, as the programs ship, refusing each method that clippy.toml disallows: a read of an environment variable past estafette_trace::process_variable, by the standard library or by a method of a library that reads one")]
 [group('verify')]
 clippy-environment:
-    cargo clippy --lib --bins --all-features -- -D warnings -D clippy::disallowed_methods
+    cargo clippy --lib --bins -- -D warnings -D clippy::disallowed_methods
+    cargo clippy --lib --bins --features relay -- -D warnings -D clippy::disallowed_methods
 
 [doc("Fail on any RustSec advisory against Cargo.lock, with cargo-audit held at its pinned version")]
 [group('verify')]

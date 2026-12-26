@@ -12,5 +12,7 @@ disallowed-methods = [
     { path = "std::env::home_dir", reason = "a program asks its environment through estafette_trace::process_variable alone, whose Variable holds the one list" },
     { path = "iroh::endpoint::Builder::proxy_from_env", reason = "it reads the proxy variables past the one list; estafette::net::way_to_relays chooses the proxy" },
     { path = "iroh::endpoint::Builder::keylog", reason = "it reads SSLKEYLOGFILE, which the one list lacks" },
+    { path = "iroh::endpoint::force_staging_infra", reason = "it reads IROH_FORCE_STAGING_RELAYS, which the one list lacks" },
+    { path = "iroh::endpoint::default_relay_mode", reason = "it reads IROH_FORCE_STAGING_RELAYS, which the one list lacks" },
     { path = "rustls::KeyLogFile::new", reason = "it reads SSLKEYLOGFILE, which the one list lacks" },
 ]
