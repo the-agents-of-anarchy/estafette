@@ -461,7 +461,7 @@ After the names of its debug files it prints five lines, each with `pass` or `fa
 |---|---|
 | `config` | The configuration is missing, or others can read it: `chmod 600` the file it names. |
 | `cards` | A card file cannot be read, has a name that no card can have, is no valid card, or cannot be used here, because it is for another network or its handle or public key is refused. Or the cards directory cannot be read. Or no valid card stands and none can be made. The line names the file or the directory. |
-| `sidecars` | A card's key file is missing, damaged, or readable by others: `chmod 600` the key file it names. |
+| `sidecars` | A card's key file is missing, damaged, readable by others, or the key of another card. The line names the file and says, for each of these, what to do. |
 | `relays` | A host does not serve. The reason tells whether its port does not answer, its certificate is not valid for the name, it holds no certificate yet, or something other than a host answers. The line ends with the way it was tried: directly, or through the [web proxy](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#go-out-through-a-web-proxy) that the environment names. |
 | `peers` | No member was seen. Hosts do not count, so this fails while no agent has joined. |
 
