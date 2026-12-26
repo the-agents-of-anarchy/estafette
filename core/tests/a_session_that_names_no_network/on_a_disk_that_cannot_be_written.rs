@@ -609,12 +609,14 @@ fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decisi
                 .unwrap();
             let act = format!("; {}", act_for(state.closed_above(&named, home).as_deref()));
             let cause = why.strip_suffix(&act).unwrap_or(why);
+            let names_a_chmod = why.contains(": run `chmod 700 '");
             let expected = if state.leaves_its_card_to_be_taken() {
                 "cards\tpass\tcards valid: 1".to_owned()
             } else {
-                format!("cards\tfail\tno card can be made here: {cause}; give the cards another directory through ESTAFETTE_CARDS_DIR")
+                let or = if names_a_chmod { "or " } else { "" };
+                format!("cards\tfail\tno card can be made here: {cause}; {or}give the cards another directory through ESTAFETTE_CARDS_DIR")
             };
-            let says_what_to_do = cause != why || why.contains(": run `chmod 700 '");
+            let says_what_to_do = cause != why || names_a_chmod;
             let agreed = line == expected && says_what_to_do;
             (!agreed).then(|| format!("{}\n  doctor: {line}\n  create_card: {refused}", state.told()))
         })

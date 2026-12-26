@@ -417,7 +417,8 @@ fn cards_verdict(
     };
     let no_card_can_be_made = makeable.as_ref().err().map(|failure| {
         format!(
-            "no card can be made here: {failure}; {}",
+            "no card can be made here: {failure}; {}{}",
+            if failure.names_a_chmod() { "or " } else { "" },
             have_cards_elsewhere()
         )
     });
