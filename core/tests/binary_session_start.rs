@@ -1072,6 +1072,38 @@ mod a_session_that_names_no_network {
         );
     }
 
+    /// Runs in a shell the one `chmod` the text quotes, which must succeed.
+    #[track_caller]
+    fn run_the_chmod_in(text: &str) {
+        let chmod = text
+            .split('`')
+            .find(|quoted| quoted.starts_with("chmod "))
+            .unwrap_or_else(|| panic!("no chmod in: {text}"));
+        let changed = Command::new("/bin/sh")
+            .args(["-c", chmod])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert!(changed.status.success(), "{changed:?}");
+    }
+
+    #[test]
+    fn the_doctor_fails_a_network_s_file_that_others_can_read_with_the_command_after_which_it_passes()
+     {
+        let home = Home::empty("ana's file");
+        home.create_network_told_by_its_card(LOCAL);
+        fs::set_permissions(home.network_file(LOCAL), Permissions::from_mode(0o644)).unwrap();
+
+        let (_, failed) = home.diagnosed(&[]);
+        assert!(failed.starts_with("config\tfail\t"), "{failed}");
+        run_the_chmod_in(failed.lines().next().unwrap());
+
+        let (_, mended) = home.diagnosed(&[]);
+        assert!(
+            mended.starts_with(&home.passed_configuration_of(LOCAL)),
+            "{mended}"
+        );
+    }
+
     /// How a session is given a cards directory of its own.
     #[derive(Clone, Copy, Debug)]
     enum CardsGiven {

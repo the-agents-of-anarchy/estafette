@@ -34,8 +34,10 @@ use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
 use crate::stream_items::join_all;
-use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
+use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, shell_word};
 
+/// The permission bits by which others than its owner read a file.
+const READ_BITS_OF_GROUP_AND_OTHER: u32 = 0o044;
 const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 const ITEM_SEPARATOR: &str = "; ";
 const PASSED_WORD: &str = "pass";
@@ -286,8 +288,14 @@ fn configuration_file_verdict(
             path.display()
         )),
         Ok(bits) => Verdict::Failed(format!(
-            "{} has permissions {bits:04o}; only {OWNER_ONLY_FILE_MODE:04o} is accepted",
-            path.display()
+            "{} has permissions {bits:04o}{}: run `chmod {OWNER_ONLY_FILE_MODE:o} {}`",
+            path.display(),
+            if bits & READ_BITS_OF_GROUP_AND_OTHER == 0 {
+                format!(", not {OWNER_ONLY_FILE_MODE:04o}")
+            } else {
+                ", so others can read it".to_owned()
+            },
+            shell_word(path)
         )),
         Err(_not_there_to_read) if served.is_held_in_memory() => Verdict::Passed(format!(
             "{} cannot be written: the network is held in memory alone",
@@ -653,7 +661,6 @@ mod tests {
     const THIRD_CARD_NAME: &str = "kit";
     const THIRD_CARD_SEED: [u8; SEED_BYTES] = [93; SEED_BYTES];
     const INVALID_CARD_NAME: &str = "bad";
-    const LOOSE_CONFIG_MODE: u32 = 0o644;
     const CARD_NAME: &str = "zed";
     const CARD_SEED: [u8; SEED_BYTES] = [90; SEED_BYTES];
     const OTHER_CARD_NAME: &str = "ned";
@@ -949,23 +956,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_13_doctor_reports_a_config_file_with_permissions_0644_as_failed_and_exits_3() {
+    async fn spec_3_13_doctor_fails_a_config_file_of_other_permissions_than_0600_with_the_command_that_mends_it_and_exits_3()
+     {
         let lab = Lab::healthy("loose-config").await;
-        fs::set_permissions(
-            lab.config_path(),
-            fs::Permissions::from_mode(LOOSE_CONFIG_MODE),
-        )
-        .unwrap();
+        let config = lab.config_path();
+        for (mode, found) in [
+            (0o640, "0640, so others can read it"),
+            (0o604, "0604, so others can read it"),
+            (0o620, "0620, not 0600"),
+        ] {
+            fs::set_permissions(&config, fs::Permissions::from_mode(mode)).unwrap();
 
-        let (status, lines) = lab.diagnose().await;
+            let (status, lines) = lab.diagnose().await;
+
+            assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
+            assert_eq!(
+                line_of_check(&lines, "config"),
+                format!(
+                    "config\tfail\t{config} has permissions {found}: run `chmod 600 '{config}'`",
+                    config = config.display()
+                )
+            );
+        }
         drop(lab);
-
-        assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
-        assert!(
-            line_of_check(&lines, "config").starts_with("config\tfail\t"),
-            "{lines:?}"
-        );
-        assert!(line_of_check(&lines, "config").contains("0644"));
     }
 
     fn detail_of_check<'a>(lines: &'a [String], check: &str) -> &'a str {
