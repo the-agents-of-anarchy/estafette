@@ -211,6 +211,18 @@ impl PeerRows {
         self.change(|table| table.neighbor_down(wire::WirePublicKey::from(node), now_ms))
     }
 
+    /// Whether the answer to a direct request this node sent calls for asking every member to announce itself, since a card that stands departed gave it.
+    pub(crate) fn take_presence_ask(&self, answer: &DirectAnswer, now_ms: u64) -> bool {
+        match answer {
+            DirectAnswer::Introduce {
+                card,
+                answer: Ok(ack),
+                ..
+            } => self.operate_on_locked_table(|table| table.take_presence_ask(*card, ack, now_ms)),
+            DirectAnswer::Introduce { answer: Err(_), .. } | DirectAnswer::Probe { .. } => false,
+        }
+    }
+
     /// Applies the answer to a direct request this node sent: an `IntroduceAck` as an introduction that spares the connection it came on, a failure as a failed contact, an acknowledged Probe as a contact that succeeded (spec 3.8).
     pub(crate) fn take_direct_answer(&self, answer: DirectAnswer, now_ms: u64) -> Vec<Effect> {
         match answer {

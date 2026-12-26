@@ -324,21 +324,22 @@ mod tests {
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
-        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
-        MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, PEER, SECOND_HANDLE,
-        SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness,
-        idle_presence_loop, infrastructure_of, keys, spawn_member, start_members,
-        start_members_reaching, unreachable_about,
+        DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY,
+        HOST_SEED, KIND, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP,
+        PAYLOAD_BROADCAST, PEER, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED,
+        SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, idle_presence_loop, infrastructure_of,
+        keys, spawn_member, start_members, start_members_reaching, unreachable_about,
     };
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::{
-        OrFailTheTest, RecordedEvent, TOPIC_FAILED, answered_within, events_kept, found_within,
-        next_recorded, next_recorded_among, next_recorded_meeting, next_recorded_within,
-        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
+        OrFailTheTest, RecordedEvent, TOPIC_FAILED, WaitMissed, answered_within, events_kept,
+        found_within, next_recorded, next_recorded_among, next_recorded_meeting,
+        next_recorded_within, recorded_events, recorded_until, secret_key, short_id_field,
+        wall_clock_ms,
     };
-    use crate::wire::{Addr, Payload, Presence, Unreachable, Version};
+    use crate::wire::{Addr, Departure, Payload, Presence, Unreachable, Version};
 
     const DIAL_WAIT: Duration = Duration::from_secs(10);
     /// The place in a QUIC packet with a long header of the byte that counts its destination connection id's bytes, which follow it (RFC 8999, section 5.1).
@@ -590,6 +591,16 @@ mod tests {
         })
         .await
         .or_fail_the_test();
+    }
+
+    /// Waits until the member made that many Introduces to the card and applied the answer to each.
+    async fn introduced_and_answered(member: &Member, card: EndpointId, times: usize) {
+        introduced_as_often_as(member, card, times).await;
+        member
+            .node
+            .rows()
+            .settled_direct_answers(card.into(), DirectContact::Introduce)
+            .await;
     }
 
     #[tokio::test]
@@ -855,11 +866,11 @@ mod tests {
     /// The longest a payload a neighbor broadcasts takes to be read, or a node to introduce itself to a neighbor and be answered.
     const PAYLOAD_WAIT: Duration = Duration::from_secs(10);
 
-    /// The Presence of the card's session, announced now at the ports of the silent card.
-    fn presence_where_nobody_answers(
+    /// The Presence of the card's session, announced now at the ports of the other card.
+    fn presence_at_the_ports_of(
         card: &SecretKey,
         handle: &str,
-        silent: EndpointId,
+        port_holder: EndpointId,
     ) -> Payload {
         Payload::Presence(Presence {
             v: Version::CURRENT,
@@ -867,8 +878,23 @@ mod tests {
             handle: handle.to_owned(),
             public: FIRST_PUBLIC.to_vec(),
             attached: false,
-            addr: Addr::from_endpoint_report([], loopback_address_of(silent).ip_addrs().copied()),
+            addr: Addr::from_endpoint_report(
+                [],
+                loopback_address_of(port_holder).ip_addrs().copied(),
+            ),
             seq: wall_clock_ms(),
+            mac: ZERO_MAC,
+            sig: ZERO_SIGNATURE,
+        })
+    }
+
+    /// The marker's report that the card is unreachable, observed now and after all that was said of it before.
+    fn unreachable_told_now(card: EndpointId) -> Payload {
+        Payload::Unreachable(Unreachable {
+            v: Version::CURRENT,
+            card: card.into(),
+            reporter: secret_key(MARKER_SEED).public().into(),
+            ts: wall_clock_ms().saturating_add(1),
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
         })
@@ -882,7 +908,7 @@ mod tests {
         events: &mut UnboundedReceiver<RecordedEvent>,
     ) {
         neighbor
-            .broadcast_signed_by(card, presence_where_nobody_answers(card, handle, silent))
+            .broadcast_signed_by(card, presence_at_the_ports_of(card, handle, silent))
             .await;
         next_recorded_within(events, PAYLOAD_ACCEPTED, PAYLOAD_WAIT)
             .await
@@ -914,17 +940,7 @@ mod tests {
         )
         .await;
         neighbor
-            .broadcast_as(
-                WITNESS_SEED,
-                Payload::Unreachable(Unreachable {
-                    v: Version::CURRENT,
-                    card: unreachable.public().into(),
-                    reporter: secret_key(WITNESS_SEED).public().into(),
-                    ts: wall_clock_ms() + 1,
-                    mac: ZERO_MAC,
-                    sig: ZERO_SIGNATURE,
-                }),
-            )
+            .broadcast_as(MARKER_SEED, unreachable_told_now(unreachable.public()))
             .await;
         next_recorded_within(&mut events, PAYLOAD_ACCEPTED, PAYLOAD_WAIT)
             .await
@@ -1071,7 +1087,7 @@ mod tests {
         neighbor_of_the_second
             .broadcast_signed_by(
                 &first_card,
-                presence_where_nobody_answers(&first_card, FIRST_HANDLE, elsewhere),
+                presence_at_the_ports_of(&first_card, FIRST_HANDLE, elsewhere),
             )
             .await;
         found_within(
@@ -1095,6 +1111,226 @@ mod tests {
         .or_fail_the_test();
         assert_eq!(listed, Status::Online);
         assert_eq!(status_listed(&second, FIRST_HANDLE), Some(Status::Online));
+        drop(scratch);
+    }
+
+    const ONLINE: &str = "online";
+    const GONE: &str = "gone";
+    const UNREACHABLE: &str = "unreachable";
+
+    /// The Departure of the card's session, sent now.
+    fn departure_told_now(card: &SecretKey) -> Payload {
+        Payload::Departure(Departure {
+            v: Version::CURRENT,
+            card: card.public().into(),
+            seq: wall_clock_ms(),
+            mac: ZERO_MAC,
+            sig: ZERO_SIGNATURE,
+        })
+    }
+
+    /// Waits until the member lists the peer of the handle under the status word.
+    async fn listed_as(member: &Member, handle: &str, word: &str) -> Result<Status, WaitMissed> {
+        found_within(
+            PAYLOAD_WAIT,
+            &format!("{handle} listed {word}"),
+            async || status_listed(member, handle).filter(|status| status.wire_word() == word),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_session_that_is_here_and_stands_as_gone_is_listed_online_once_it_answers_an_introduce()
+     {
+        let scratch = Scratch::new("here-yet-gone").await;
+        let second_card = card_with_ports_of_its_own(132);
+        let registry = ScriptedRegistry::of(vec![second_card.public()]);
+        let nobody = ScriptedRegistry::of(Vec::new());
+        let clock = StandingClock::standing_an_hour_ahead();
+        let clock_of_the_second = StandingClock::standing_an_hour_ahead();
+        let (_second, neighbor_of_the_second) = session_beside_a_neighbor(
+            &scratch,
+            (
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .placed(EndpointPlacement::OnLoopbackAlone)
+                    .with_registry(nobody.reader())
+                    .with_monotonic(clock_of_the_second.monotonic())
+                    .holding(second_card.clone()),
+                &clock_of_the_second,
+            ),
+            MARKER_SEED,
+        )
+        .await;
+        let (record, mut events) = recorded_events();
+        let (_endpoint, starting) = spawn_member(
+            &scratch,
+            member_beside(&registry, &clock).with_report(record),
+        )
+        .await;
+        next_recorded_within(&mut events, NEIGHBOR_UP, NEIGHBOR_WAIT)
+            .await
+            .or_fail_the_test();
+        clock
+            .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+            .await;
+        let first = starting.await.unwrap();
+        listed_as(&first, SECOND_HANDLE, ONLINE)
+            .await
+            .or_fail_the_test();
+        neighbor_of_the_second
+            .broadcast_signed_by(&second_card, departure_told_now(&second_card))
+            .await;
+        listed_as(&first, SECOND_HANDLE, GONE)
+            .await
+            .or_fail_the_test();
+
+        clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+
+        listed_as(&first, SECOND_HANDLE, ONLINE)
+            .await
+            .or_fail_the_test();
+        drop(scratch);
+    }
+
+    /// A member beside a witness that answers direct requests and announces nothing, whose Departure the member took, on the clock that brings its rounds.
+    struct BesideADepartedWitness {
+        member: Member,
+        witness: Witness,
+        witness_key: EndpointId,
+        clock: StandingClock,
+        events: UnboundedReceiver<RecordedEvent>,
+    }
+
+    impl BesideADepartedWitness {
+        /// The member that met the witness of the card, answering under the handle, and then took its Departure.
+        async fn started(
+            scratch: &Scratch,
+            witness_card: SecretKey,
+            handle: Option<&'static str>,
+        ) -> Self {
+            let clock = StandingClock::standing_an_hour_ahead();
+            let witness_key = witness_card.public();
+            let registry = ScriptedRegistry::of(Vec::new());
+            let (record, mut events) = recorded_events();
+            let (endpoint, starting) = spawn_member(
+                scratch,
+                member_beside(&registry, &clock).with_report(record),
+            )
+            .await;
+            let witness =
+                Witness::joined_on_loopback(witness_card.clone(), handle, &endpoint).await;
+            clock
+                .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+                .await;
+            let member = starting.await.unwrap();
+            introduced_and_answered(&member, witness_key, 1).await;
+            witness
+                .broadcast_signed_by(&witness_card, departure_told_now(&witness_card))
+                .await;
+            next_recorded_meeting(
+                &mut events,
+                PAYLOAD_ACCEPTED,
+                |fields| fields.contains(&(KIND, DEPARTURE_KIND.into())),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            registry.add(witness_key);
+            Self {
+                member,
+                witness,
+                witness_key,
+                clock,
+                events,
+            }
+        }
+
+        /// How many presence requests the member sent in its next round, in which the witness answered one Introduce.
+        async fn presence_requests_of_the_next_round(&mut self) -> usize {
+            let introduced = introduces_made_to(&self.member, self.witness_key);
+            self.clock
+                .move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+            introduced_and_answered(&self.member, self.witness_key, introduced.saturating_add(1))
+                .await;
+            std::iter::from_fn(|| self.events.try_recv().ok())
+                .filter(|(name, fields)| {
+                    *name == PAYLOAD_BROADCAST
+                        && fields.contains(&(KIND, PRESENCE_REQUEST_KIND.into()))
+                })
+                .count()
+        }
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_card_that_answers_and_announces_nothing_stays_gone_and_is_asked_for_in_three_rounds_and_no_more()
+     {
+        let scratch = Scratch::new("asked-thrice").await;
+        let mut beside = BesideADepartedWitness::started(
+            &scratch,
+            card_with_ports_of_its_own(133),
+            Some(SECOND_HANDLE),
+        )
+        .await;
+
+        let mut asked = Vec::new();
+        for _round in 0..5 {
+            asked.push(beside.presence_requests_of_the_next_round().await);
+        }
+
+        assert_eq!(asked, [1, 1, 1, 0, 0]);
+        listed_as(&beside.member, SECOND_HANDLE, GONE)
+            .await
+            .or_fail_the_test();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_departed_card_that_answers_before_it_has_its_handle_is_asked_for_only_once_it_has_it()
+     {
+        let scratch = Scratch::new("asked-by-handle").await;
+        let mut beside =
+            BesideADepartedWitness::started(&scratch, card_with_ports_of_its_own(134), None).await;
+
+        let before_the_handle = beside.presence_requests_of_the_next_round().await;
+        beside.witness.takes_the_handle(SECOND_HANDLE);
+        let under_the_handle = beside.presence_requests_of_the_next_round().await;
+
+        assert_eq!((before_the_handle, under_the_handle), (0, 1));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_departed_card_that_came_back_is_asked_for_no_more()
+    {
+        let scratch = Scratch::new("asked-no-more").await;
+        let witness_card = card_with_ports_of_its_own(135);
+        let mut beside =
+            BesideADepartedWitness::started(&scratch, witness_card.clone(), Some(SECOND_HANDLE))
+                .await;
+        beside
+            .witness
+            .broadcast_signed_by(
+                &witness_card,
+                presence_at_the_ports_of(&witness_card, SECOND_HANDLE, beside.witness_key),
+            )
+            .await;
+        listed_as(&beside.member, SECOND_HANDLE, ONLINE)
+            .await
+            .or_fail_the_test();
+        beside
+            .witness
+            .broadcast_as(MARKER_SEED, unreachable_told_now(beside.witness_key))
+            .await;
+        listed_as(&beside.member, SECOND_HANDLE, UNREACHABLE)
+            .await
+            .or_fail_the_test();
+
+        let asked = beside.presence_requests_of_the_next_round().await;
+
+        assert_eq!(asked, 0);
+        listed_as(&beside.member, SECOND_HANDLE, ONLINE)
+            .await
+            .or_fail_the_test();
         drop(scratch);
     }
 
