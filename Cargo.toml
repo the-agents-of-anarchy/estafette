@@ -3,7 +3,7 @@ members = ["core", "core/private-entry", "core/trace", "core/trace-reader", "bri
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
 notify = { version = "=8.2.2", default-features = false, features = ["macos_kqueue"] }
