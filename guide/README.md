@@ -482,7 +482,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
 - `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
 - `is here already and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
-- `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers`: mend what `estafette doctor local` names, and the session meets the others by itself. `estafette show-peers local` lists the handles. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
+- `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers this session`: mend what `estafette doctor local` names, and the session meets the others by itself. `estafette show-peers local` lists the handles. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
 - `Another running session holds that card.`: take another name, or end that session if you no longer need it.
 - `/mcp` in Claude Code shows estafette as `failed`, with `Connection closed`: run `~/.local/bin/estafette doctor local` where the session runs. It says why, as when the invitation was cut short.
 
@@ -503,7 +503,7 @@ Paste these three lines into it, and press Enter:
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"card":"benjamin"}}}
 ```
 
-Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached: then it holds `reach`, with `no host of this network answers`.
+Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached: then it holds `reach`, with `no host of this network answers this session`.
 
 In a second terminal, look and send:
 
