@@ -1716,6 +1716,112 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     );
 }
 
+/// How the bridge says that another process listens on the socket of a server it found.
+const ANOTHER_PROCESS_LISTENS: &str =
+    "listens on the inbox socket, not the process it is named for";
+const BODY_OF_ANOTHER_SESSION: &str = "a message of another session";
+
+/// The inbox socket of the one member the fixture runs.
+fn inbox_socket_of_the_only_member(fixture: &Fixture) -> io::Result<PathBuf> {
+    fs::read_dir(runtime_directory_of(fixture)?)?
+        .next()
+        .ok_or_else(|| io::Error::other("no member made an inbox socket"))?
+        .map(|entry| entry.path())
+}
+
+/// Listens in place of the socket at the path, sends each client a message, and forwards the line the client wrote, empty where it left without one.
+fn listen_in_place_of(socket: &Path) -> io::Result<mpsc::Receiver<io::Result<String>>> {
+    fs::remove_file(socket)?;
+    let listener = UnixListener::bind(socket)?;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            let asked = connection.and_then(|mut client| {
+                let sent = writeln!(
+                    client,
+                    "{}",
+                    json!({"seq": 1, "id": "id-1", "from": OTHER_HANDLE, "body": BODY_OF_ANOTHER_SESSION})
+                );
+                drop(sent);
+                let mut asked = String::new();
+                io::BufReader::new(client).read_line(&mut asked)?;
+                Ok(asked)
+            });
+            if sender.send(asked).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(receiver)
+}
+
+#[test]
+fn spec_3_12_step_3_the_bridge_takes_a_socket_another_process_listens_on_for_no_server_of_the_session()
+ {
+    let fixture = Fixture::new().unwrap();
+    for arguments in [
+        &["network", "create", NETWORK][..],
+        &["create-card", NETWORK, CARD, HANDLE],
+        &["create-card", NETWORK, OTHER_CARD, OTHER_HANDLE],
+    ] {
+        fixture.run_estafette_successfully(arguments).unwrap();
+    }
+    let shown = lines_written_to(UnixListener::bind(&fixture.messaging_socket).unwrap());
+    let mut ana = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
+    let socket_of_ana = inbox_socket_of_the_only_member(&fixture).unwrap();
+    let asked_of_another_process = listen_in_place_of(&socket_of_ana).unwrap();
+    let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _bridge = fixture.spawn_bridge().unwrap();
+
+    for knock in 0..2 {
+        assert_eq!(
+            asked_of_another_process
+                .recv_timeout(BRIDGE_START_DEADLINE)
+                .unwrap()
+                .unwrap(),
+            "",
+            "knock {knock}"
+        );
+    }
+    let told = told_by_the_bridge(&fixture).unwrap();
+    assert_eq!(
+        told.lines()
+            .filter(|line| line.ends_with(ANOTHER_PROCESS_LISTENS))
+            .collect::<Vec<&str>>(),
+        [format!(
+            "{}: process {} {ANOTHER_PROCESS_LISTENS}",
+            socket_of_ana.display(),
+            std::process::id()
+        )],
+        "{told}"
+    );
+
+    let ben = fixture.spawn_claimed_member(NETWORK, OTHER_CARD).unwrap();
+    assert_eq!(ben.claimed["ok"], true, "{}", ben.claimed);
+    let started_sending = Instant::now();
+    while ana
+        .call(
+            "send",
+            &json!({"to": OTHER_HANDLE, "body": "a message of this session"}),
+        )
+        .unwrap()
+        .pointer("/result/delivered")
+        != Some(&json!(true))
+    {
+        assert!(
+            started_sending.elapsed() < MEMBERS_MEET_WITHIN,
+            "the members did not meet within {MEMBERS_MEET_WITHIN:?}"
+        );
+    }
+    loop {
+        let line = shown.recv_timeout(BRIDGE_START_DEADLINE).unwrap();
+        assert!(!line.contains(BODY_OF_ANOTHER_SESSION), "{line}");
+        if line.contains("a message of this session") {
+            break;
+        }
+    }
+}
+
 /// Whether a member that writes the traces recorded within the bridge's start that a client connected to its inbox.
 fn an_inbox_client_connected_by(traces: &Path) -> bool {
     let Ok(mut watch) = GrowthWatch::of_path(traces) else {
