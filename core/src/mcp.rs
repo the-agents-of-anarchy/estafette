@@ -29,7 +29,7 @@ use crate::cli::cards::{
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{Directories, TrialFilesystem, tells_of_a_closed_directory};
+use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
 use crate::errors::{DoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -133,8 +133,8 @@ impl RegistryFailure {
         }
     }
 
-    /// Whether the cards are out of the user's reach, where a session has none.
-    fn is_out_of_reach(&self) -> bool {
+    /// Whether the user may not list or enter the cards directory or one on the way to it, where a session has no card to take.
+    fn is_of_a_closed_directory(&self) -> bool {
         tells_of_a_closed_directory(&self.source)
     }
 }
@@ -424,7 +424,7 @@ impl Server {
             self.effects.registry.as_ref(),
         )
         .err()
-        .filter(RegistryFailure::is_out_of_reach)
+        .filter(RegistryFailure::is_of_a_closed_directory)
         .map(|closed| ErrorCode::CardsOutOfReach {
             reason: closed.to_string(),
         })
@@ -535,7 +535,7 @@ impl Server {
         .await;
         match listing {
             Ok(Ok(cards)) => Ok(ToolResult::Cards { cards }),
-            Ok(Err(closed)) if closed.is_out_of_reach() => {
+            Ok(Err(closed)) if closed.is_of_a_closed_directory() => {
                 (self.effects.node.report)(InboxEvent::CardsOutOfReach(closed).into());
                 Ok(ToolResult::Cards { cards: Vec::new() })
             }
@@ -698,7 +698,7 @@ pub fn registry_keys(
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<PublicKey>, RegistryFailure> {
     let cards = match registry_cards(directories, network, registry) {
-        Err(failure) if failure.is_out_of_reach() => Vec::new(),
+        Err(_) if is_out_of_reach(&directories.cards_directory(network), registry) => Vec::new(),
         read => read?,
     };
     Ok(cards
