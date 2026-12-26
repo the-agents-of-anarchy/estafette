@@ -40,7 +40,9 @@ use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::inbox::buffer::ReceivedMessage;
 use crate::inbox::socket::{Attached, InboxSocket};
 use crate::keys::{parse_network_secret, parse_public_key};
-use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer, HeldConnections};
+use crate::net::direct::{
+    ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, HeldConnections,
+};
 use crate::net::endpoint::{
     BoundEndpoint, CounterSnapshot, DIRECT_ALPN, LocationKind, NodeEndpoint, RebindCause,
     SnapshotMoment, StartedRouter,
@@ -449,12 +451,17 @@ impl NodeState {
             .change(|table| table.direct_contact_succeeded(card, now_ms, ContactSucceeded::Send));
     }
 
+    /// Whether the stop ended the request, its dial cut or the connection in hand closed before the request left whole, which tells nothing of the peer.
+    pub(super) fn was_ended_by_the_stop(&self, failure: &DirectError) -> bool {
+        *failure == DirectError::Unreachable && self.stop.get().is_some()
+    }
+
     /// The full current address of this node's endpoint, or its last while a rebind has bound no fresh one, within the caps of spec 3.6.
     fn own_addr(&self) -> Addr {
         self.client.own_address()
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every send for a connection, and hands the Departure to the presence loop.
+    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every request for a connection, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
         drop(self.stop.set(Stop::just_begun()));
         self.client.wind_down();
@@ -568,7 +575,7 @@ impl NodeState {
     }
 }
 
-/// The node's requester for the requests of one wake of its loop, handing each answer back to the loop.
+/// The node's requester for the requests of one wake of its loop, handing each answer back to the loop but for a request the stop ended.
 struct LoopRequests {
     state: Arc<NodeState>,
 }
@@ -587,7 +594,12 @@ impl DirectRequester for LoopRequests {
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {
-        self.state.hand_to_loop(LoopEvent::Answered { answer });
+        if !answer
+            .failure()
+            .is_some_and(|failure| self.state.was_ended_by_the_stop(failure))
+        {
+            self.state.hand_to_loop(LoopEvent::Answered { answer });
+        }
     }
 }
 
@@ -1295,10 +1307,10 @@ pub(super) mod tests {
     use crate::net::direct::tests::local_relay;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT,
-        SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
+        SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
         closed_within_the_documented_latency, recorded_until_introduce_sent_to, was_taken_at,
     };
-    use crate::net::direct::{DirectError, GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
+    use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::EndpointPlacement;
@@ -1388,6 +1400,8 @@ pub(super) mod tests {
     const STALE_RUMOR_TS: u64 = CLOCK_AFTER_MAX_AGE_MS - SPEC_ANNOUNCEMENT_MAX_AGE_MS - 1;
     const FRESH_RUMOR_TS: u64 = CLOCK_AFTER_MAX_AGE_MS - SPEC_ANNOUNCEMENT_MAX_AGE_MS;
     pub(in crate::node) const WITNESS_HANDLE: &str = "xen";
+    /// How far a test moves a clock so that no deadline asked of it from then on is one asked before.
+    const APART_FROM_EVERY_EARLIER_DEADLINE: Duration = Duration::from_millis(1);
     const SPEC_NEIGHBOR_DOWN_AND_PROBE_TIMEOUT: Duration = Duration::from_millis(5000);
     const TWO_UNREACHABLE_INTRODUCES_FAIL_WITHIN: Duration = SPEC_NEIGHBOR_DOWN_AND_PROBE_TIMEOUT
         .saturating_add(SPEC_NEIGHBOR_DOWN_AND_PROBE_TIMEOUT)
@@ -1934,7 +1948,7 @@ pub(super) mod tests {
         pub(in crate::node) member: Member,
         pub(in crate::node) witness: Witness,
         pub(in crate::node) clock: StandingClock,
-        _never_answers: tokio::net::UdpSocket,
+        never_answers: tokio::net::UdpSocket,
     }
 
     impl DialingASilentPeer {
@@ -1949,17 +1963,41 @@ pub(super) mod tests {
                 MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                     .with_register(HeldConnections::new(
                         clock.monotonic(),
-                        crate::net::direct::tests::dropping_transport(),
+                        TransportRecord::new(
+                            Arc::clone(&report),
+                            crate::net::direct::tests::test_salt(),
+                        ),
                     ))
                     .with_report(report),
                 None,
             )
             .await;
-            witness
+            let dialing = Self {
+                member,
+                witness,
+                clock,
+                never_answers,
+            };
+            dialing.announce_the_silent_card().await;
+            answered_within(
+                PAYLOAD_WAIT,
+                "first packet of the Introduce to the silent card",
+                dialing.never_answers.recv_from(&mut [0]),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            dialing
+        }
+
+        /// Has the witness broadcast the silent card's Presence of now, with the address that answers nothing.
+        async fn announce_the_silent_card(&self) {
+            let silent_address = self.never_answers.local_addr().unwrap();
+            self.witness
                 .broadcast_as(
                     MARKER_SEED,
                     Payload::Presence(Presence {
-                        addr: Addr::from_endpoint_report([], [never_answers.local_addr().unwrap()]),
+                        addr: Addr::from_endpoint_report([], [silent_address]),
                         ..unattached_presence_of(
                             MARKER_SEED,
                             MARKER_HANDLE,
@@ -1969,20 +2007,6 @@ pub(super) mod tests {
                     }),
                 )
                 .await;
-            answered_within(
-                PAYLOAD_WAIT,
-                "first packet of the Introduce to the silent card",
-                never_answers.recv_from(&mut [0]),
-            )
-            .await
-            .or_fail_the_test()
-            .unwrap();
-            Self {
-                member,
-                witness,
-                clock,
-                _never_answers: never_answers,
-            }
         }
 
         /// Moves the clock through the connect timeout of the Introduce, and returns once the member holds the silent card Unreachable and dials it no more.
@@ -1998,6 +2022,35 @@ pub(super) mod tests {
             .await
             .or_fail_the_test();
             self
+        }
+
+        /// Has the member, once its Introduce has failed, hold the silent card Online by a later Presence and probe it, as at the loss of that neighbor, and returns once the Probe waits for its dial.
+        pub(in crate::node) async fn probing_it(self) -> Self {
+            let probing = self.past_its_introduce().await;
+            probing.announce_the_silent_card().await;
+            status_within(
+                &probing.member,
+                MARKER_SEED,
+                "silent card held online again",
+                |status| status == Status::Online,
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            probing
+                .clock
+                .move_forward(APART_FROM_EVERY_EARLIER_DEADLINE);
+            probing.member.node.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![Effect::SendProbe(card(MARKER_SEED))],
+            });
+            probing
+                .clock
+                .asked_to_wake(
+                    "the timeout of the Probe to the silent card",
+                    later_by(probing.clock.now(), SPEC_PROBE_TIMEOUT),
+                )
+                .await;
+            probing
         }
     }
 

@@ -340,7 +340,7 @@ mod tests {
     use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::event::{Event, RunRecord};
-    use crate::net::direct::tests::SPEC_DEAF_TIMEOUT;
+    use crate::net::direct::tests::{REQUEST_SENT, SPEC_DEAF_TIMEOUT};
     use crate::net::direct::{ClientTimeouts, DirectClient, GONE_PROCESS_SILENCE, HeldConnections};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, TransportRecord};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
@@ -2196,6 +2196,8 @@ mod tests {
         drop(scratch);
     }
 
+    const INTRODUCE_KIND: &str = "introduce";
+    const PROBE_KIND: &str = "probe";
     const SENT_TO_A_SILENT_PEER: &str = "a send to a member that answers nothing";
 
     #[tokio::test]
@@ -2250,39 +2252,47 @@ mod tests {
             [Err(ErrorCode::Unreachable), Err(ErrorCode::Unreachable)]
         );
         assert_eq!(exit, Exit::Stopped);
-        let told_after_the_stop: Vec<_> = recorded_so_far(&mut recorded)
-            .into_iter()
-            .skip_while(|(name, _fields)| *name != DEPARTURE_HANDED_OVER)
-            .filter(|(name, _fields)| *name == PAYLOAD_BROADCAST)
-            .filter_map(|(_name, fields)| {
-                crate::net::direct::tests::field(&fields, KIND_FIELD).cloned()
-            })
-            .collect();
-        assert_eq!(told_after_the_stop, [DEPARTURE_KIND]);
+        assert_eq!(
+            kinds_broadcast_after_the_stop(recorded_so_far(&mut recorded)),
+            [DEPARTURE_KIND]
+        );
         drop(scratch);
     }
 
-    #[tokio::test]
-    async fn spec_3_8_a_stop_waits_for_no_introduce_to_a_member_that_answers_nothing() {
-        let scratch = Scratch::new("stop-introducing").await;
-        let introducing =
-            DialingASilentPeer::started(&scratch, record_dropping_every_event()).await;
+    /// Stops the first member while it dials the silent card for a request of the kind, and requires the stop to end that dial, to take its departure wait at once, and to tell nothing of that card, neither to others nor in the member's own table.
+    async fn a_stop_ends_the_dial_and_tells_nothing_of_its_member(
+        scratch: &Scratch,
+        (record, mut recorded): (RunRecord, mpsc::UnboundedReceiver<RecordedEvent>),
+        (member, mut witness): (Member, Witness),
+        request_kind: &str,
+    ) {
         let session_clock = StandingClock::standing_now();
-        let session = Arc::new(Session::new(
-            record_dropping_every_event(),
-            session_clock.monotonic(),
-        ));
+        let session = Arc::new(Session::new(record, session_clock.monotonic()));
         let (_, lock) = scratch.locked_card(FIRST_SEED).await;
-        session
-            .claim(card_named(FIRST_CARD), introducing.member.node, lock)
+        let node = session
+            .claim(card_named(FIRST_CARD), member.node, lock)
             .unwrap();
-
         let stopping = run(&session, DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
 
+        let (mut told, _request) = recorded_until(
+            &mut recorded,
+            REQUEST_SENT,
+            |fields| {
+                fields.contains(&(KIND_FIELD, serde_json::Value::from(request_kind)))
+                    && fields.contains(&(PEER_FIELD, short_peer_id(MARKER_SEED)))
+            },
+            ANSWERED_AT_THE_STOP_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        witness
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
+            .await
+            .or_fail_the_test();
         answered_within(
             ANSWERED_AT_THE_STOP_WITHIN,
-            "departure wait of a session that dials to introduce itself",
+            "departure wait of a session that dialed at its stop",
             pass_the_departure_wait(&session_clock, DEPARTURE_WAIT),
         )
         .await
@@ -2291,8 +2301,73 @@ mod tests {
             .await
             .or_fail_the_test()
             .unwrap();
+
         assert_eq!(exit, Exit::Stopped);
+        told.extend(recorded_so_far(&mut recorded));
+        assert_eq!(kinds_broadcast_after_the_stop(told), [DEPARTURE_KIND]);
+        let listed = node
+            .peers()
+            .into_iter()
+            .find(|peer| peer.card == card(MARKER_SEED))
+            .unwrap();
+        assert_eq!(listed.status, Status::Online);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_ends_the_dial_of_an_introduce_and_tells_nothing_of_its_member() {
+        let scratch = Scratch::new("stop-introducing").await;
+        let (record, recorded) = recorded_events();
+        let DialingASilentPeer {
+            member,
+            witness,
+            clock: _direct_clock,
+            ..
+        } = DialingASilentPeer::started(&scratch, Arc::clone(&record)).await;
+
+        a_stop_ends_the_dial_and_tells_nothing_of_its_member(
+            &scratch,
+            (record, recorded),
+            (member, witness),
+            INTRODUCE_KIND,
+        )
+        .await;
         drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_ends_the_dial_of_a_probe_and_tells_nothing_of_its_member() {
+        let scratch = Scratch::new("stop-probing").await;
+        let (record, recorded) = recorded_events();
+        let DialingASilentPeer {
+            member,
+            witness,
+            clock: _direct_clock,
+            ..
+        } = DialingASilentPeer::started(&scratch, Arc::clone(&record))
+            .await
+            .probing_it()
+            .await;
+
+        a_stop_ends_the_dial_and_tells_nothing_of_its_member(
+            &scratch,
+            (record, recorded),
+            (member, witness),
+            PROBE_KIND,
+        )
+        .await;
+        drop(scratch);
+    }
+
+    /// The kind of each payload the events say was broadcast once the stop had handed its Departure over, in order.
+    fn kinds_broadcast_after_the_stop(events: Vec<RecordedEvent>) -> Vec<serde_json::Value> {
+        events
+            .into_iter()
+            .skip_while(|(name, _fields)| *name != DEPARTURE_HANDED_OVER)
+            .filter(|(name, _fields)| *name == PAYLOAD_BROADCAST)
+            .filter_map(|(_name, fields)| {
+                crate::net::direct::tests::field(&fields, KIND_FIELD).cloned()
+            })
+            .collect()
     }
 
     /// How many broadcasts of a Departure the events hold.

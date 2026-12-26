@@ -1240,7 +1240,7 @@ impl DirectClient {
         });
     }
 
-    /// Ends every Message's dial and its wait for another's or for a rebind's fresh endpoint, and keeps no connection dialed, from now on, for a node that is stopping or whose rebind bound none.
+    /// Ends every request's dial and its wait for another's or for a rebind's fresh endpoint, and keeps no connection dialed, from now on, for a node that is stopping or whose rebind bound none.
     pub(crate) fn wind_down(&self) {
         drop(self.winding_down.set(()));
     }
@@ -1412,7 +1412,7 @@ impl DirectClient {
                 let connected = self
                     .in_hand_by(
                         connection_due,
-                        self.connection_for_a_message(to, &mut endpoint),
+                        Box::pin(self.connection_across_rebinds(to, &mut endpoint)),
                     )
                     .await?;
                 let ack_due = ack_due();
@@ -1484,7 +1484,10 @@ impl DirectClient {
             .checked_add(self.timeouts.connect);
         let connection_due = ack_due.into_iter().chain(connect_due).min();
         let Ok(connected) = self
-            .in_hand_by(connection_due, self.connection_for_a_message(to, endpoint))
+            .in_hand_by(
+                connection_due,
+                Box::pin(self.connection_across_rebinds(to, endpoint)),
+            )
             .await
         else {
             return first;
@@ -1520,26 +1523,17 @@ impl DirectClient {
         open_response(&self.keys, &response_bytes).map_err(DirectError::InvalidAck)
     }
 
-    /// What the connecting puts in hand, unreachable when it has put nothing there before the register's clock reads the connection's due instant.
+    /// What the connecting puts in hand, unreachable when it has put nothing there before the register's clock reads the connection's due instant or the client winds down.
     async fn in_hand_by(
         &self,
         connection_due: Option<Instant>,
         connecting: impl Future<Output = Result<InHand, DirectError>>,
     ) -> Result<InHand, DirectError> {
-        before_deadline(&*self.register.monotonic, connection_due, connecting)
-            .await
-            .ok_or(DirectError::Unreachable)?
-    }
-
-    /// The connection held for the peer or a new one, unreachable once the client winds down.
-    async fn connection_for_a_message(
-        &self,
-        to: EndpointId,
-        endpoint: &mut watch::Receiver<ClientEndpoint>,
-    ) -> Result<InHand, DirectError> {
         tokio::select! {
             biased;
-            connected = Box::pin(self.connection_across_rebinds(to, endpoint)) => connected,
+            connected = before_deadline(&*self.register.monotonic, connection_due, connecting) => {
+                connected.ok_or(DirectError::Unreachable)?
+            }
             _begun = self.winding_down.wait() => Err(DirectError::Unreachable),
         }
     }
@@ -2392,7 +2386,7 @@ pub(crate) mod tests {
         bytes
     }
     const SENDER_DIRECT_ADDRESS: &str = "127.0.0.1:4000";
-    const SPEC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+    pub const SPEC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
     const SPEC_ACK_TIMEOUT: Duration = Duration::from_secs(10);
     pub const SPEC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
     const TIMEOUT_SLACK: Duration = Duration::from_secs(1);
@@ -5794,20 +5788,19 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_dial_that_ends_after_a_stop_has_dropped_every_connection_leaves_none_held()
-    {
+    async fn spec_3_8_a_dial_that_ends_as_a_stop_drops_every_connection_leaves_none_held() {
         let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
-        let mut dialing = Box::pin(link.client.probe(peer, PROBE_NONCE));
+        let slot = link.client.slot_of(peer);
+        let mut dialing = Box::pin(link.client.dialed_into(&slot, peer));
         begun_and_waiting(&mut dialing).await;
 
         link.client.wind_down();
         link.client.drop_all_held_connections();
         dialing.await.unwrap();
-        link.client.probe(peer, PROBE_NONCE).await.unwrap();
 
-        assert_eq!(server.connections(), 2);
+        assert!(slot.held().is_none());
     }
 
     const CLOSE_KNOWN_WAIT: Duration = Duration::from_secs(5);

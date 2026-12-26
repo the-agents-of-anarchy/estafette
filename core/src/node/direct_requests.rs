@@ -106,6 +106,14 @@ impl DirectAnswer {
         }
     }
 
+    /// Why the request got no valid acknowledgement, none when it got one.
+    pub(super) fn failure(&self) -> Option<&DirectError> {
+        match self {
+            Self::Introduce { answer, .. } => answer.as_ref().err(),
+            Self::Probe { answer, .. } => answer.as_ref().err(),
+        }
+    }
+
     /// The event of a request that got no valid acknowledgement, naming the node it went to and why.
     pub(super) fn failure_record(&self) -> Option<Event> {
         match self {
