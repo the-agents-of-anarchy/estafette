@@ -150,11 +150,14 @@ pub(super) struct MemberMeeting {
 }
 
 impl MemberMeeting {
-    /// What a member that has met nobody yet keeps beside the rounds, the first of which is due at the instant.
-    pub(super) fn starting_at(first_round: Instant, rounds: RegistryMeeting) -> Self {
+    /// What a member that has met nobody yet keeps beside rounds not yet begun.
+    pub(super) fn starting_with(rounds: RegistryMeeting) -> Self {
         Self {
+            next_round_beside_a_neighbor: later_by(
+                rounds.next_round,
+                ROUND_INTERVAL_BESIDE_A_NEIGHBOR,
+            ),
             rounds,
-            next_round_beside_a_neighbor: later_by(first_round, ROUND_INTERVAL_BESIDE_A_NEIGHBOR),
             met_since_the_round_began: BTreeSet::new(),
         }
     }
