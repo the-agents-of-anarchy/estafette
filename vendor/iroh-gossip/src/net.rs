@@ -539,17 +539,21 @@ impl Actor {
         };
 
         let max_message_size = self.state.max_message_size();
-        let in_event_tx = self.in_event_tx.clone();
+        let recv_loop = RecvLoop::new(
+            peer_id,
+            conn.clone(),
+            self.in_event_tx.clone(),
+            max_message_size,
+        );
 
         // Spawn a task for this connection
         self.connection_tasks.spawn(
             async move {
                 let res = connection_loop(
-                    peer_id,
                     conn.clone(),
                     origin,
+                    recv_loop,
                     send_rx,
-                    in_event_tx,
                     max_message_size,
                     queue,
                 )
@@ -878,21 +882,29 @@ impl<T> From<mpsc::error::SendError<T>> for ConnectionLoopError {
 }
 
 async fn connection_loop(
-    from: PublicKey,
     conn: Connection,
     origin: ConnOrigin,
+    mut recv_loop: RecvLoop,
     send_rx: mpsc::Receiver<ProtoMessage>,
-    in_event_tx: mpsc::Sender<InEvent>,
     max_message_size: usize,
     queue: Vec<ProtoMessage>,
 ) -> Result<(), ConnectionLoopError> {
     debug!(?origin, "connection established");
 
-    let send_loop = SendLoop::new(conn.clone(), send_rx, max_message_size);
-    let mut recv_loop = RecvLoop::new(from, conn, in_event_tx, max_message_size);
+    let send_loop = SendLoop::new(conn, send_rx, max_message_size);
 
-    let send_fut = send_loop.run(queue).instrument(error_span!("send"));
-    let recv_fut = recv_loop.run().instrument(error_span!("recv"));
+    let (sending, our_sending_ended) = oneshot::channel::<()>();
+    let send_fut = async move {
+        let sent = send_loop.run(queue).await;
+        drop(sending);
+        sent
+    }
+    .instrument(error_span!("send"));
+    let recv_fut = recv_loop
+        .run(async {
+            our_sending_ended.await.ok();
+        })
+        .instrument(error_span!("recv"));
 
     let (send_res, recv_res) = tokio::join!(send_fut, recv_fut);
     send_res?;
@@ -1074,7 +1086,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use futures_concurrency::future::TryJoin;
+    use futures_concurrency::future::{Join, TryJoin};
     use iroh::{
         address_lookup::memory::MemoryLookup,
         endpoint::{presets, BindError},
@@ -2299,7 +2311,7 @@ pub(crate) mod tests {
             neighbor_events_tx,
             max_message_size,
         );
-        tokio::spawn(async move { neighbor_recv_loop.run().await });
+        tokio::spawn(async move { neighbor_recv_loop.run(std::future::pending()).await });
         let delivered = async {
             let mut data_messages_read = 0;
             while data_messages_read < broadcasts {
@@ -2322,5 +2334,513 @@ pub(crate) mod tests {
         );
         delivery.expect("not every broadcast reached the neighbor once it read");
         waited_step.expect("the actor's waiting step did not finish once the neighbor read");
+    }
+
+    const CLOSE_BOUND: Duration = Duration::from_secs(30);
+    const MEMBERS_SENDING_WHILE_REPLACED: usize = 10;
+    const ROUNDS_OF_REPLACED_CONNECTIONS: usize = 5;
+    const A_SETTLED_ROUND_ENDS_WITHIN: Duration = Duration::from_secs(5);
+    const BROADCASTS_OF_A_ROUND: usize = 4;
+    const SEED_OF_THE_REPLACED_CONNECTION_TEST: u64 = 4;
+    const SEED_OF_THE_FORGOTTEN_PEER_TEST: u64 = 5;
+    const SEED_OF_THE_STREAM_UNDER_WAY_TEST: u64 = 6;
+    const SEED_OF_THE_SENDING_MEMBERS_TEST: u64 = 7;
+    const SEED_OF_THE_CLOSED_CONNECTION_TEST: u64 = 9;
+    const SEED_OF_THE_SLOW_PEER_TEST: u64 = 10;
+    const SEED_OF_THE_CONNECTION_IN_USE_TEST: u64 = 11;
+    const SEED_OF_THE_SILENT_PEER_TEST: u64 = 12;
+    const STREAMS_BEFORE_THE_CLOSE: u8 = 16;
+    const A_SLOW_PEER_TAKES_NOTHING_FOR: Duration = Duration::from_secs(20);
+
+    /// A gossip instance with its actor running and its endpoint accepting.
+    struct RunningMember {
+        gossip: Gossip,
+        endpoint: Endpoint,
+        _runs: (EndpointHandle, Box<dyn std::any::Any + Send>),
+    }
+
+    impl RunningMember {
+        async fn start(rng: &mut rand::rngs::ChaCha12Rng, relay_map: RelayMap) -> Self {
+            let (gossip, endpoint, accepting, acting) = Gossip::t_new(
+                rng,
+                Default::default(),
+                relay_map,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            Self {
+                gossip,
+                endpoint,
+                _runs: (accepting, Box::new(acting)),
+            }
+        }
+
+        /// A new connection to the member, handed to both gossip instances, which send on it from then on.
+        async fn connected_anew(&self, to: &Self) -> Connection {
+            let connection = connected(&self.endpoint, &to.endpoint).await;
+            self.gossip
+                .handle_connection(connection.clone())
+                .await
+                .unwrap();
+            connection
+        }
+    }
+
+    async fn connected(from: &Endpoint, to: &Endpoint) -> Connection {
+        timeout(CLOSE_BOUND, from.connect(to.addr(), GOSSIP_ALPN))
+            .await
+            .expect("no connection was made")
+            .unwrap()
+    }
+
+    async fn closed_within_the_bound(name: &str, connection: &Connection) {
+        timeout(CLOSE_BOUND, connection.closed())
+            .await
+            .unwrap_or_else(|_| panic!("still open after {CLOSE_BOUND:?}: {name}"));
+    }
+
+    async fn heard_within_the_bound(name: &str, receiver: &mut GossipReceiver, content: &[u8]) {
+        let heard = async {
+            while let Some(event) = receiver.next().await {
+                if matches!(event, Ok(Event::Received(message)) if message.content == content) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(
+            timeout(CLOSE_BOUND, heard)
+                .await
+                .unwrap_or_else(|_| panic!("not heard within {CLOSE_BOUND:?}: {name}")),
+            "the topic ended before it was heard: {name}"
+        );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn replaced_connection_closes_and_the_two_stay_neighbors_on_the_new_one() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_REPLACED_CONNECTION_TEST);
+        let topic: TopicId = blake3::hash(b"replaced_connection").into();
+        let first = RunningMember::start(rng, relay_map.clone()).await;
+        let second = RunningMember::start(rng, relay_map).await;
+        let replaced = first.connected_anew(&second).await;
+        let [first_topic, second_topic] = [
+            first
+                .gossip
+                .subscribe_and_join(topic, vec![second.endpoint.id()]),
+            second.gossip.subscribe_and_join(topic, vec![]),
+        ]
+        .try_join()
+        .await
+        .unwrap();
+        let (sender, _first_receiver) = first_topic.split();
+        let (_second_sender, mut receiver) = second_topic.split();
+
+        let newer = first.connected_anew(&second).await;
+        closed_within_the_bound("the replaced connection", &replaced).await;
+
+        assert_eq!(newer.close_reason(), None);
+        sender
+            .broadcast(Bytes::from_static(b"after"))
+            .await
+            .unwrap();
+        heard_within_the_bound("a broadcast on the new connection", &mut receiver, b"after").await;
+        assert_eq!(
+            receiver.neighbors().collect::<Vec<_>>(),
+            vec![first.endpoint.id()]
+        );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn connection_to_a_peer_that_left_the_topic_closes_with_no_new_one_in_its_place() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_FORGOTTEN_PEER_TEST);
+        let topic: TopicId = blake3::hash(b"forgotten_peer").into();
+        let stays = RunningMember::start(rng, relay_map.clone()).await;
+        let leaves = RunningMember::start(rng, relay_map).await;
+        let connection = leaves.connected_anew(&stays).await;
+        let [stayed, left] = [
+            stays.gossip.subscribe_and_join(topic, vec![]),
+            leaves
+                .gossip
+                .subscribe_and_join(topic, vec![stays.endpoint.id()]),
+        ]
+        .try_join()
+        .await
+        .unwrap();
+        assert_eq!(connection.close_reason(), None);
+
+        drop(left);
+
+        closed_within_the_bound("the connection of the member that left", &connection).await;
+        drop(stayed);
+    }
+
+    /// A gossip stream the test writes itself, holding the half of a join request it has yet to send.
+    struct StreamUnderWay {
+        stream: iroh::endpoint::SendStream,
+        rest: Vec<u8>,
+    }
+
+    impl StreamUnderWay {
+        /// Opens a stream for the topic and sends its header and the first half of the peer's join request.
+        async fn begin(
+            connection: &Connection,
+            peer: EndpointId,
+            member: EndpointId,
+            topic: TopicId,
+        ) -> Self {
+            let mut stream = stream_begun(connection, topic).await;
+            let request = join_request_of(peer, member, topic).message;
+            let body = postcard::to_stdvec(&request).unwrap();
+            let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+            frame.extend(body);
+            let rest = frame.split_off(frame.len() / 2);
+            stream.write_all(&frame).await.unwrap();
+            Self { stream, rest }
+        }
+
+        async fn send_the_rest(&mut self) {
+            let rest = std::mem::take(&mut self.rest);
+            self.stream.write_all(&rest).await.unwrap();
+        }
+    }
+
+    /// A stream for the topic that has carried its header alone.
+    async fn stream_begun(connection: &Connection, topic: TopicId) -> iroh::endpoint::SendStream {
+        let mut stream = connection.open_uni().await.unwrap();
+        let largest = proto::Config::default().max_message_size;
+        util::StreamHeader { topic_id: topic }
+            .write(&mut stream, &mut Vec::new(), largest)
+            .await
+            .unwrap();
+        stream
+    }
+
+    /// Lets the member close whatever it is about to, by waiting until it closes a replaced and unused connection of the peer.
+    async fn an_unused_connection_closes(peer: &Endpoint, member: &RunningMember, topic: TopicId) {
+        let unused = connected(peer, &member.endpoint).await;
+        stream_begun(&unused, topic).await.finish().unwrap();
+        let _newer = connected(peer, &member.endpoint).await;
+        closed_within_the_bound("a replaced connection with every stream ended", &unused).await;
+    }
+
+    /// Waits for neighbor-up of the peer on the topic.
+    async fn neighbor_up_within_the_bound(receiver: &mut GossipReceiver, peer: EndpointId) {
+        let up = async {
+            while let Some(event) = receiver.next().await {
+                if matches!(event, Ok(Event::NeighborUp(up)) if up == peer) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(
+            timeout(CLOSE_BOUND, up)
+                .await
+                .expect("the peer's join did not make it a neighbor"),
+            "the topic ended before the peer was a neighbor"
+        );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn replaced_connection_with_a_stream_under_way_stays_open_until_its_message_is_read() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_STREAM_UNDER_WAY_TEST);
+        let topic: TopicId = blake3::hash(b"stream_under_way").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let (_sender, mut receiver) = member
+            .gossip
+            .subscribe(topic, vec![])
+            .await
+            .unwrap()
+            .split();
+        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
+        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let replaced = connected(&peer, &member.endpoint).await;
+        let mut under_way =
+            StreamUnderWay::begin(&replaced, peer.id(), member.endpoint.id(), topic).await;
+
+        let _newer = connected(&peer, &member.endpoint).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(replaced.close_reason(), None);
+
+        under_way.send_the_rest().await;
+        neighbor_up_within_the_bound(&mut receiver, peer.id()).await;
+        under_way.stream.finish().unwrap();
+        closed_within_the_bound(
+            "the replaced connection once its message was read",
+            &replaced,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn replaced_connection_the_peer_never_sent_on_stays_open_for_its_first_message() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_SILENT_PEER_TEST);
+        let topic: TopicId = blake3::hash(b"silent_peer").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let (_sender, mut receiver) = member
+            .gossip
+            .subscribe(topic, vec![])
+            .await
+            .unwrap()
+            .split();
+        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
+        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+
+        let replaced = connected(&peer, &member.endpoint).await;
+        let _newer = connected(&peer, &member.endpoint).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(replaced.close_reason(), None);
+
+        let mut first =
+            StreamUnderWay::begin(&replaced, peer.id(), member.endpoint.id(), topic).await;
+        first.send_the_rest().await;
+        neighbor_up_within_the_bound(&mut receiver, peer.id()).await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn connection_in_use_is_read_on_after_every_stream_on_it_ended() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_CONNECTION_IN_USE_TEST);
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
+        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let connection = connected(&peer, &member.endpoint).await;
+
+        let mut held = Vec::new();
+        for topic in [b"ended_first", b"begun_later"] {
+            let topic: TopicId = blake3::hash(topic).into();
+            let (sender, mut receiver) = member
+                .gossip
+                .subscribe(topic, vec![])
+                .await
+                .unwrap()
+                .split();
+            let mut joining =
+                StreamUnderWay::begin(&connection, peer.id(), member.endpoint.id(), topic).await;
+            joining.send_the_rest().await;
+            joining.stream.finish().unwrap();
+            neighbor_up_within_the_bound(&mut receiver, peer.id()).await;
+            an_unused_connection_closes(&bystander, &member, topic).await;
+            assert_eq!(connection.close_reason(), None);
+            held.push((sender, receiver));
+        }
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn every_stream_that_arrived_before_a_close_is_read_after_it() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_CLOSED_CONNECTION_TEST);
+        let member = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
+        let peer = create_endpoint(rng, relay_map, None).await.unwrap();
+        let (dialed, accepted) = (connected(&peer, &member), async {
+            member.accept().await.unwrap().await.unwrap()
+        })
+            .join()
+            .await;
+        for topic in 0..STREAMS_BEFORE_THE_CLOSE {
+            let topic = TopicId::from_bytes([topic; 32]);
+            let mut carrying = StreamUnderWay::begin(&dialed, peer.id(), member.id(), topic).await;
+            carrying.send_the_rest().await;
+            carrying.stream.finish().unwrap();
+            carrying.stream.stopped().await.unwrap();
+        }
+        dialed.close(NEIGHBOR_CLOSE_CODE.into(), b"every stream has arrived");
+        closed_within_the_bound("the peer's connection", &accepted).await;
+
+        let (in_events, mut read) = mpsc::channel(IN_EVENT_CAP);
+        RecvLoop::new(
+            peer.id(),
+            accepted,
+            in_events,
+            proto::Config::default().max_message_size,
+        )
+        .run(std::future::pending())
+        .await
+        .unwrap();
+
+        let mut messages = 0;
+        while read.recv().await.is_some() {
+            messages += 1;
+        }
+        assert_eq!(messages, usize::from(STREAMS_BEFORE_THE_CLOSE));
+    }
+
+    /// Moves the clock the gossip runs on forward by the span; iroh's connections run on the system's clock and do not notice.
+    async fn time_passes(span: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(span).await;
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn replaced_connection_stays_open_until_a_slow_peer_took_the_last_broadcast() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_SLOW_PEER_TEST);
+        let topic: TopicId = blake3::hash(b"slow_peer").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let (sender, mut receiver) = member
+            .gossip
+            .subscribe(topic, vec![])
+            .await
+            .unwrap()
+            .split();
+        let peer =
+            create_neighbor_endpoint_with_small_receive_windows(rng, relay_map.clone()).await;
+        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let replaced = connected(&peer, &member.endpoint).await;
+        let mut joining =
+            StreamUnderWay::begin(&replaced, peer.id(), member.endpoint.id(), topic).await;
+        joining.send_the_rest().await;
+        joining.stream.finish().unwrap();
+        neighbor_up_within_the_bound(&mut receiver, peer.id()).await;
+        let past_the_peers_window =
+            Bytes::from(vec![7; 4 * NEIGHBOR_STREAM_RECEIVE_WINDOW_BYTES as usize]);
+        sender
+            .broadcast(past_the_peers_window.clone())
+            .await
+            .unwrap();
+        yield_until("the broadcast is sent to the peer", || {
+            member.gossip.metrics().msgs_data_sent.get() == 1
+        })
+        .await;
+
+        let _newer = connected(&peer, &member.endpoint).await;
+        time_passes(A_SLOW_PEER_TAKES_NOTHING_FOR).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(replaced.close_reason(), None);
+
+        let taken = timeout(CLOSE_BOUND, async {
+            let mut stream = replaced.accept_uni().await.unwrap();
+            stream
+                .read_to_end(8 * past_the_peers_window.len())
+                .await
+                .unwrap()
+        })
+        .await
+        .expect("the member did not end its stream");
+        assert!(taken
+            .windows(past_the_peers_window.len())
+            .any(|window| window == past_the_peers_window));
+        closed_within_the_bound("the replaced connection once all was taken", &replaced).await;
+    }
+
+    /// The payload the member of the number broadcasts at the place among its broadcasts of the round.
+    fn payload_of(member: usize, round: usize, place: usize) -> Bytes {
+        Bytes::from(format!("{place} of member {member} in round {round}"))
+    }
+
+    /// Broadcasts the member's payloads of the round, and tells which of the others' payloads of the round it did not hear within the bound.
+    async fn unheard_in_the_round(
+        topic: &mut crate::api::GossipTopic,
+        number: usize,
+        round: usize,
+        within: Duration,
+    ) -> BTreeSet<Bytes> {
+        for place in 0..BROADCASTS_OF_A_ROUND {
+            topic
+                .broadcast(payload_of(number, round, place))
+                .await
+                .unwrap();
+        }
+        let mut unheard: BTreeSet<Bytes> = (0..MEMBERS_SENDING_WHILE_REPLACED)
+            .filter(|other| *other != number)
+            .flat_map(|other| {
+                (0..BROADCASTS_OF_A_ROUND).map(move |place| payload_of(other, round, place))
+            })
+            .collect();
+        let hearing = async {
+            while !unheard.is_empty() {
+                if let Event::Received(message) = topic.next().await.unwrap().unwrap() {
+                    unheard.remove(&message.content);
+                }
+            }
+        };
+        let _all_heard_or_the_bound = timeout(within, hearing).await;
+        unheard
+    }
+
+    #[tokio::test]
+    async fn ten_members_hear_every_broadcast_while_their_connections_are_replaced_and_closed() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_SENDING_MEMBERS_TEST);
+        let topic: TopicId = blake3::hash(b"sending_members").into();
+        let mut members = Vec::new();
+        for _ in 0..MEMBERS_SENDING_WHILE_REPLACED {
+            members.push(RunningMember::start(rng, relay_map.clone()).await);
+        }
+        let connect_every_pair = || async {
+            let mut made = Vec::new();
+            for to in 0..members.len() {
+                for from in 0..to {
+                    made.push(members[from].connected_anew(&members[to]).await);
+                }
+            }
+            made
+        };
+        let mut made = connect_every_pair().await;
+        let mut topics = Vec::new();
+        for member in &members {
+            let others = members
+                .iter()
+                .map(|other| other.endpoint.id())
+                .filter(|other| *other != member.endpoint.id())
+                .collect();
+            topics.push(member.gossip.subscribe(topic, others).await.unwrap());
+        }
+        let mut round = 0;
+        let settling = async {
+            loop {
+                round += 1;
+                let hearing: Vec<_> = topics
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(number, topic)| {
+                        unheard_in_the_round(topic, number, round, A_SETTLED_ROUND_ENDS_WITHIN)
+                    })
+                    .collect();
+                if hearing.join().await.iter().all(BTreeSet::is_empty) {
+                    break;
+                }
+            }
+        };
+        timeout(CLOSE_BOUND, settling)
+            .await
+            .expect("the ten members never heard a whole round before a connection was replaced");
+
+        let first_replaced_round = round + 1;
+        for round in first_replaced_round..first_replaced_round + ROUNDS_OF_REPLACED_CONNECTIONS {
+            let hearing: Vec<_> = topics
+                .iter_mut()
+                .enumerate()
+                .map(|(number, topic)| unheard_in_the_round(topic, number, round, CLOSE_BOUND))
+                .collect();
+            let (newer, unheard) = (connect_every_pair(), hearing.join()).join().await;
+            for (number, unheard) in unheard.iter().enumerate() {
+                assert!(
+                    unheard.is_empty(),
+                    "member {number} never heard {unheard:?}"
+                );
+            }
+            let replaced = std::mem::replace(&mut made, newer);
+            let carried_a_message = |connection: &&Connection| {
+                let stats = connection.stats();
+                stats.frame_tx.stream + stats.frame_rx.stream > 0
+            };
+            for connection in replaced.iter().filter(carried_a_message) {
+                closed_within_the_bound("a connection replaced in a round", connection).await;
+            }
+        }
     }
 }
