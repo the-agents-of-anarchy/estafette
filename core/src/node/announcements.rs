@@ -39,7 +39,7 @@ struct Announced {
     at: Instant,
 }
 
-/// What a change of this node's address calls for.
+/// What a change of this node's address or a Presence owed calls for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReannounceStep {
     Unchanged,
@@ -47,10 +47,11 @@ pub(super) enum ReannounceStep {
     AnnounceAt(Instant),
 }
 
-/// The seq and address of this node's announcements, and the instant a put-off announcement falls due.
+/// The seq and address of this node's announcements, whether a Presence is owed though the address stands, and the instant a put-off announcement falls due.
 #[derive(Default)]
 pub(super) struct Announcer {
     last: Option<Announced>,
+    is_owed: bool,
     put_off_until: Option<Instant>,
 }
 
@@ -65,9 +66,15 @@ impl Announcer {
         self.last.as_ref().map(|last| last.seq)
     }
 
-    /// Remembers the Presence just sent as the last one, which ends any put-off announcement.
+    /// Notes that a card lost sight of this node, which owes it a Presence though its address stands.
+    pub(super) const fn owe_presence(&mut self) {
+        self.is_owed = true;
+    }
+
+    /// Remembers the Presence just sent as the last one, which settles a Presence owed and ends any put-off announcement.
     pub(super) fn record(&mut self, seq: u64, addr: Addr, at: Instant) {
         self.last = Some(Announced { seq, addr, at });
+        self.is_owed = false;
         self.put_off_until = None;
     }
 
@@ -88,12 +95,12 @@ impl Announcer {
         self.put_off_until = None;
     }
 
-    /// Whether the current address differs from the last announced one, and when it may be announced.
+    /// Whether a Presence is owed or the current address differs from the last announced one, and when it may be announced.
     pub(super) fn reannounce_step(&self, current: &Addr, now: Instant) -> ReannounceStep {
         let Some(last) = &self.last else {
             return ReannounceStep::Unchanged;
         };
-        if last.addr == *current {
+        if last.addr == *current && !self.is_owed {
             return ReannounceStep::Unchanged;
         }
         let earliest = later_by(last.at, REANNOUNCE_INTERVAL);
