@@ -48,6 +48,9 @@ const MEMBER_JOIN_TRIES: u32 = 10;
 /// How long a rebind waits before it tries again to bind the port chosen for the member, still held (`spec/member-wishes.md` decision 8).
 const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(1000);
 
+/// The longest a rebind waits for the router of its old endpoint: past the 3 s an unanswered dial keeps one, after which the old ports are free again, and short of the 5 s a send may take to connect, so one called at a wake still finds time to dial.
+const OLD_ROUTER_WAIT: Duration = Duration::from_millis(3200);
+
 /// When this member is due to rebind: after the deaf timeout of silence or at a join that gained no neighbor, never sooner than the rebind interval after the last rebind (spec 3.8, D46).
 struct RebindSchedule {
     silent_since: Instant,
@@ -450,7 +453,11 @@ impl PresenceLoop {
 
     /// Closes the endpoint with the direct listener and the gossip instance on it, and with them every connection, recording a shutdown that failed or ran past its bound.
     async fn close_endpoint(&self) {
-        if let Err(failure) = self.router.shut_down_within_bound().await {
+        if let Err(failure) = self
+            .router
+            .shut_down_within(OLD_ROUTER_WAIT, &*self.monotonic)
+            .await
+        {
             (self.report)(TransportEvent::RouterShutdownFailed(failure).into());
         }
     }
@@ -1581,11 +1588,15 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// How long the machine slept whose member has a connection still open that its peer has forgotten.
+    const SLEPT: Duration = Duration::from_secs(30);
+    /// The longest a rebind waits for its old router, which leaves a send called at the wake time to dial.
+    const SPEC_OLD_ROUTER_WAIT: Duration = Duration::from_millis(3200);
     /// Past the shutdown bound on the paused clock, by which a rebind whose old router never shuts down must have ended.
     const REBIND_ENDS_WITHIN: Duration = SHUTDOWN_BOUND.saturating_add(REBIND_SLACK);
 
     #[tokio::test]
-    async fn spec_3_8_a_rebind_whose_old_router_never_shuts_down_gives_it_up_at_the_bound_and_goes_on_to_its_fresh_endpoint()
+    async fn spec_3_8_a_rebind_whose_old_router_never_shuts_down_gives_it_up_and_is_on_its_fresh_endpoint_while_a_send_may_still_connect()
      {
         let scratch = Scratch::new("rb-hung-router").await;
         let (report, kept) = events_kept();
@@ -1595,14 +1606,18 @@ pub(super) mod tests {
         )
         .await;
         presence_loop.router = router_whose_shutdown_never_ends(presence_loop.endpoint.endpoint());
+        let slept =
+            UnansweredDial::begun_over_a_sleep_from(presence_loop.endpoint.endpoint(), SLEPT).await;
         let peer = QuietNode::answering(PEER_SEED, &KNOWN_HOST_RELAYS).await;
         tokio::time::pause();
+        let began = tokio::time::Instant::now();
 
         let flow = timeout(REBIND_ENDS_WITHIN, presence_loop.rebind(RebindCause::Deaf))
             .await
             .unwrap_or_else(|_elapsed| {
                 panic!("no end of the rebind within {REBIND_ENDS_WITHIN:?}")
             });
+        let took = began.elapsed();
         tokio::time::resume();
 
         let ControlFlow::Continue(presence_loop) = flow else {
@@ -1625,11 +1640,16 @@ pub(super) mod tests {
             vec![(
                 ROUTER_SHUTDOWN_FAILED_EVENT,
                 Vec::new(),
-                Some(router_shutdown_left_at_its_bound_line())
+                Some(router_shutdown_left_at_its_bound_line(SPEC_OLD_ROUTER_WAIT))
             )]
         );
         assert!(counters_at_rebound, "no counters at moment rebound");
+        assert!(
+            (SPEC_OLD_ROUTER_WAIT..ClientTimeouts::SPEC.connect).contains(&took),
+            "the rebind took {took:?}"
+        );
         peer.introduce_to(presence_loop.endpoint.endpoint()).await;
+        drop(slept);
         drop(scratch);
     }
 
@@ -2763,6 +2783,7 @@ pub(super) mod tests {
             later_by(started, SPEC_DEAF_TIMEOUT),
             later_by(started, SPEC_STATE_SNAPSHOT_INTERVAL),
             later_by(rebound_at, SPEC_LOOK_BOUND),
+            later_by(rebound_at, SPEC_OLD_ROUTER_WAIT),
             first_ask_due,
             later_by(rebound_at, SPEC_JOIN_TIMEOUT),
             later_by(rebound_at, SPEC_REBIND_INTERVAL),
@@ -2931,6 +2952,26 @@ pub(super) mod tests {
             .await
             .or_fail_the_test()
             .0
+        }
+
+        /// What a send to the handle ends with when the member's clock moves once, by as long as its rebind waits for its old router.
+        async fn sends_until_the_old_router_is_given_up(
+            &self,
+            to: &str,
+        ) -> Result<crate::node::send::Delivery, crate::node::send::Undelivered> {
+            tokio::select! {
+                biased;
+                sent = self.member.node.send(to, SENT_BODY) => sent,
+                () = async {
+                    self.clock
+                        .moved_by_the_span_a_waiter_waits(
+                            "the end of the rebind's old router",
+                            SPEC_OLD_ROUTER_WAIT,
+                        )
+                        .await;
+                    std::future::pending::<()>().await;
+                } => panic!("the clock stopped moving"),
+            }
         }
 
         /// Whether the next relay the member records probed answered.
@@ -3224,6 +3265,26 @@ pub(super) mod tests {
         assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(inbox_frames(&second.member, 1).await[0]["body"], SENT_BODY);
         drop(unanswered);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_send_called_at_a_wake_arrives_though_a_connection_that_slept_keeps_the_old_router_waiting()
+     {
+        let scratch = Scratch::new("send-at-wake").await;
+        let (mut first, second) =
+            two_members_whose_only_host_has_gone(&scratch, &answering_only(DEAD_RELAY)).await;
+        let slept = UnansweredDial::begun_over_a_sleep_from(&first.member.endpoint, SLEPT).await;
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        first.rebinds_deaf().await;
+
+        let sent = first
+            .sends_until_the_old_router_is_given_up(SECOND_HANDLE)
+            .await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(inbox_frames(&second.member, 1).await[0]["body"], SENT_BODY);
+        drop(slept);
         drop(scratch);
     }
 

@@ -48,6 +48,8 @@ pub const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_millis(
 const LOCATION_HASH_BYTES: usize = 8;
 /// The longest a router's shutdown or an endpoint's close is awaited, which is also the departure wait: the longest wait at exit the limits table names.
 pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
+/// The longest the close of an endpoint being let go is awaited, its router having closed it already or been given up: time for the peers that still answer.
+const LAST_CLOSE_WAIT: Duration = Duration::from_millis(500);
 
 /// How long the first dial that another key answered is followed by none, each later one twice as long as the one before.
 const FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
@@ -112,7 +114,7 @@ impl NodeEndpoint {
         .await
     }
 
-    /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and lets its sockets go once no one else holds it, keeping what the next one is bound with (spec 3.8, Rebind).
+    /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the last close wait, and lets its sockets go once no one else holds it, keeping what the next one is bound with (spec 3.8, Rebind).
     pub(crate) async fn released(self) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
         let_go(self.endpoint.iroh).await;
@@ -414,16 +416,40 @@ impl StartedRouter {
     /// # Errors
     /// `RouterShutdownFailure` when the router's task failed or the shutdown was still running at the bound.
     pub async fn shut_down_within_bound(&self) -> Result<(), RouterShutdownFailure> {
-        within_the_bound(ending_the_look(
-            self.session_finder.as_ref(),
-            self.router.shutdown(),
-        ))
-        .await
-        .map_or_else(
-            || Err(RouterShutdownFailure::left_at_its_bound()),
-            |finished| finished.map_err(RouterShutdownFailure::TaskFailed),
+        finished_or_left_at(SHUTDOWN_BOUND, within_the_bound(self.shut_down()).await)
+    }
+
+    /// Shuts the router down, waiting for the shutdown to finish until the clock reads the bound past its reading now and ending the router's task then.
+    ///
+    /// # Errors
+    /// `RouterShutdownFailure` when the router's task failed or the shutdown was still running at the bound.
+    pub(crate) async fn shut_down_within(
+        &self,
+        bound: Duration,
+        clock: &dyn MonotonicTime,
+    ) -> Result<(), RouterShutdownFailure> {
+        let deadline = later_by(clock.now(), bound);
+        finished_or_left_at(
+            bound,
+            before_deadline(clock, Some(deadline), self.shut_down()).await,
         )
     }
+
+    /// Shuts the router down, waiting for as long as it takes.
+    async fn shut_down(&self) -> Result<(), JoinError> {
+        ending_the_look(self.session_finder.as_ref(), self.router.shutdown()).await
+    }
+}
+
+/// How a router's shutdown awaited no longer than the bound ended, none being one that ran past it.
+fn finished_or_left_at(
+    bound: Duration,
+    ended: Option<Result<(), JoinError>>,
+) -> Result<(), RouterShutdownFailure> {
+    ended.map_or(
+        Err(RouterShutdownFailure::LeftAtItsBound { bound }),
+        |finished| finished.map_err(RouterShutdownFailure::TaskFailed),
+    )
 }
 
 /// Awaits the end of an endpoint while what finds the sessions of this machine for it, if anything does, closes on a task of its own, which nobody waits for, since its dials carry nothing a peer needs and drain for seconds where nobody answers.
@@ -456,9 +482,9 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Closes the endpoint and lets its sockets go once no one else holds it, awaiting its close and then its drop, each no longer than the shutdown bound.
+/// Closes the endpoint and lets its sockets go once no one else holds it, awaiting its close no longer than the last close wait and then its drop no longer than the shutdown bound.
 async fn let_go(endpoint: Endpoint) {
-    within_the_bound(endpoint.close()).await;
+    drop(tokio::time::timeout(LAST_CLOSE_WAIT, endpoint.close()).await);
     dropped_off_the_runtime(endpoint).await;
 }
 
@@ -964,8 +990,8 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use iroh::endpoint::{
-        ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
-        EndpointHooks, ReadExactError, WriteError,
+        ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError, Connection,
+        ConnectionError, EndpointHooks, ReadExactError, WriteError,
     };
     use iroh::protocol::{AcceptError, ProtocolHandler};
     use iroh::{EndpointId, TransportAddr};
@@ -1074,6 +1100,23 @@ pub(crate) mod tests {
             self.iroh.insert_relay(relay, entry).await
         }
 
+        /// Dials the address on a connection that takes a packet to its peer and back to last the round trip, as one does whose last answer lay unread while its machine slept.
+        pub(crate) async fn connect_over_a_round_trip_of(
+            &self,
+            round_trip: Duration,
+            target: EndpointAddr,
+        ) -> Result<Connection, ConnectError> {
+            let slow = QuicTransportConfig::builder()
+                .initial_rtt(round_trip)
+                .build();
+            let options = ConnectOptions::new().with_transport_config(slow);
+            Ok(self
+                .iroh
+                .connect_with_opts(target, DIRECT_ALPN, options)
+                .await?
+                .await?)
+        }
+
         /// Takes the relay out of the endpoint's map past the guard, returning its entry if the map held it.
         pub(crate) async fn remove_relay_past_the_guard(
             &self,
@@ -1168,11 +1211,11 @@ pub(crate) mod tests {
     /// The name of the event a rebind or a host's stop records for a router shutdown that failed.
     pub const ROUTER_SHUTDOWN_FAILED_EVENT: &str = "transport.router_shutdown_failed";
 
-    /// The standard error line of a router shutdown still running at its bound, which a rebind or a host's stop records.
-    pub fn router_shutdown_left_at_its_bound_line() -> String {
+    /// The standard error line of a router shutdown still running at the bound, which a rebind or a host's stop records.
+    pub fn router_shutdown_left_at_its_bound_line(bound: Duration) -> String {
         format!(
             "the old endpoint's listeners did not shut down cleanly before the rebind: the shutdown was still running at its bound of {} ms",
-            SHUTDOWN_BOUND.as_millis()
+            bound.as_millis()
         )
     }
 

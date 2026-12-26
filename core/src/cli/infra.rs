@@ -3083,7 +3083,7 @@ mod tests {
             vec![(
                 ROUTER_SHUTDOWN_FAILED_EVENT,
                 Vec::new(),
-                Some(router_shutdown_left_at_its_bound_line())
+                Some(router_shutdown_left_at_its_bound_line(SHUTDOWN_BOUND))
             )]
         );
     }

@@ -1920,6 +1920,28 @@ pub(super) mod tests {
     impl UnansweredDial {
         /// Dials from the endpoint and returns once the dial's first packet has gone out.
         pub(in crate::node) async fn begun_from(endpoint: &BoundEndpoint) -> Self {
+            Self::begun_by(endpoint.clone(), |dialing, nobody| async move {
+                drop(dialing.connect(nobody, DIRECT_ALPN).await);
+            })
+            .await
+        }
+
+        /// Dials from the endpoint, whose close it holds open for minutes, over a round trip as long as the sleep of the machine, and returns once the dial's first packet has gone out.
+        pub(in crate::node) async fn begun_over_a_sleep_from(
+            endpoint: &BoundEndpoint,
+            slept: Duration,
+        ) -> Self {
+            Self::begun_by(endpoint.clone(), move |dialing, nobody| async move {
+                drop(dialing.connect_over_a_round_trip_of(slept, nobody).await);
+            })
+            .await
+        }
+
+        /// Has the closure dial an address that never answers and returns once the dial's first packet has gone out.
+        async fn begun_by<Dialing: Future<Output = ()> + Send + 'static>(
+            endpoint: BoundEndpoint,
+            dial: impl FnOnce(BoundEndpoint, EndpointAddr) -> Dialing,
+        ) -> Self {
             let never_answers = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
                 .await
                 .unwrap();
@@ -1927,10 +1949,7 @@ pub(super) mod tests {
                 secret_key(MARKER_SEED).public(),
                 [iroh::TransportAddr::Ip(never_answers.local_addr().unwrap())],
             );
-            let dialing = endpoint.clone();
-            let dial = tokio::spawn(async move {
-                drop(dialing.connect(nobody, DIRECT_ALPN).await);
-            });
+            let dial = tokio::spawn(dial(endpoint, nobody));
             answered_within(
                 PAYLOAD_WAIT,
                 "first packet of the dial nobody answers",
