@@ -214,6 +214,7 @@ mod tests {
 
     use tokio::task::JoinHandle;
 
+    use crate::clock::{MonotonicTime, later_by};
     use crate::crypto::CryptoError;
     use crate::errors::CardsKeptAway;
     use crate::errors::tests::doctor_of_the_default_cards;
@@ -225,12 +226,12 @@ mod tests {
     use crate::node::presence::tests::{
         DUPLICATE_KEY_PUBLIC, DialingASilentPeer, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED,
         INTEGER_PAST_64_BITS_PUBLIC, INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, MARKER_HANDLE, Member,
-        MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED,
-        SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED,
-        Witness, attached_client, bind, card, client_asking_for_every_frame, direct_answer_after,
-        inbox_frames, keys, listed_within, lookup_entry, message_to, settled_direct_answers,
-        short_peer_id, start_members, start_members_reaching, start_pair,
-        start_third_through_second, status_within,
+        MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER, ReplacedByAStranger, SECOND_HANDLE,
+        SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_SEED,
+        WITNESS_HANDLE, WITNESS_SEED, Witness, attached_client, bind, card,
+        client_asking_for_every_frame, direct_answer_after, inbox_frames, keys, listed_within,
+        lookup_entry, message_to, settled_direct_answers, short_peer_id, start_members,
+        start_members_reaching, start_pair, start_third_through_second, status_within,
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
@@ -833,6 +834,53 @@ mod tests {
         assert_eq!(first.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
         assert!(!second_ended_with_the_first);
         assert_eq!(second.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
+        drop(scratch);
+    }
+
+    /// Calls a send to the second's card and leaves it to a task of its own.
+    fn sending_to_the_second(node: &Arc<Node>) -> JoinHandle<Result<Delivery, Undelivered>> {
+        let sender = Arc::clone(node);
+        tokio::spawn(async move { sender.send(SECOND_HANDLE, BODY).await })
+    }
+
+    #[tokio::test]
+    async fn spec_3_14_a_send_past_a_stranger_is_unreachable_at_its_connect_timeout_though_a_later_send_still_goes_on_past_it()
+     {
+        let scratch = Scratch::new("send-two-stranger").await;
+        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        replaced.silent_process_gone().await;
+        let node = Arc::new(member.node);
+        let first_due = later_by(replaced.clock.now(), SPEC_CONNECT_TIMEOUT);
+        let first = sending_to_the_second(&node);
+        replaced.dial_pausing_after_the_stranger().await;
+        replaced.clock.move_forward(CALLED_LATER_BY);
+        let later = sending_to_the_second(&node);
+        let later_due = later_by(replaced.clock.now(), SPEC_CONNECT_TIMEOUT);
+        replaced
+            .clock
+            .asked_to_wake("the connect timeout of the later send", later_due)
+            .await;
+
+        replaced
+            .clock
+            .move_forward(first_due.saturating_duration_since(replaced.clock.now()));
+        let first = answered_within(ANSWERED_ONCE_DUE_WITHIN, "answer of the first send", first)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+        replaced.dial_pausing_after_the_stranger().await;
+        let later_ended_early = later.is_finished();
+        replaced
+            .clock
+            .move_forward(later_due.saturating_duration_since(replaced.clock.now()));
+        let later = answered_within(ANSWERED_ONCE_DUE_WITHIN, "answer of the later send", later)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+        assert_eq!(first.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
+        assert!(!later_ended_early);
+        assert_eq!(later.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
         drop(scratch);
     }
 
