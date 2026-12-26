@@ -30,6 +30,7 @@ const OPTION_FLAG_PREFIX: char = '-';
 const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on Claude Code's command line";
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
 const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
+const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so open a new one";
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
 const NOHUP_PROGRAM: &str = "nohup";
@@ -172,6 +173,8 @@ pub struct DoctorInputs {
     pub claude_config_directory: Option<PathBuf>,
     pub project_directory: PathBuf,
     pub runtime_inputs: RuntimeDirectoryInputs,
+    /// The words with which a bridge started now would refuse one of its directories.
+    pub bridge_refusal: Option<String>,
 }
 
 /// Names a state file of the bridge of one harness process, by its suffix, inside the temporary directory.
@@ -216,7 +219,7 @@ pub fn run_doctor(
     DoctorReport {
         hook_installed: judge_hook_installed(inputs, harness_pid, &command_line, read_text_file),
         bridge_running: match &listing {
-            Ok(_) => judge_bridge_running(harness_pid),
+            Ok(_) => judge_bridge_running(harness_pid, inputs.bridge_refusal.as_deref()),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
         socket_path_exists: judge_socket_path_exists(&inputs.messaging_socket),
@@ -496,14 +499,14 @@ fn judge_inbox_listeners(
     }
 }
 
-/// Judges whether a bridge runs for an ancestor of the doctor.
-fn judge_bridge_running(harness_pid: Option<Pid>) -> Verdict {
+/// Judges whether a bridge runs for an ancestor of the doctor, saying where none does with what words a new one would refuse to start.
+fn judge_bridge_running(harness_pid: Option<Pid>, bridge_refusal: Option<&str>) -> Verdict {
     match harness_pid {
         Some(_) => Verdict::Passed,
-        None => Verdict::Failed(
-            "no bridge runs for this session: a bridge starts only with a session, so open a new one"
-                .to_owned(),
-        ),
+        None => Verdict::Failed(format!(
+            "no bridge runs for this session: {}",
+            bridge_refusal.unwrap_or(OPEN_A_NEW_SESSION_ADVICE)
+        )),
     }
 }
 
@@ -976,6 +979,7 @@ mod tests {
                 temporary_dir: PathBuf::from(TEST_TEMPORARY_DIR),
                 user_id: 1000,
             },
+            bridge_refusal: None,
         }
     }
 

@@ -25,6 +25,23 @@ pub struct TraceInputs<'inputs> {
     pub bounds: TraceBounds,
 }
 
+/// Names the trace directory from the environment, creating nothing.
+fn trace_directory(
+    environment: &dyn Fn(Variable) -> Option<OsString>,
+) -> Result<TraceDirectory, CommandError> {
+    TraceDirectory::resolve(&environment).map_err(CommandError::DataDirectoryUnresolvable)
+}
+
+/// Judges the directories a trace under `--debug` needs as its start does, each by `refuse_unsafe_directory`.
+pub fn judge_trace_directories(
+    environment: &dyn Fn(Variable) -> Option<OsString>,
+    refuse_unsafe_directory: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), CommandError> {
+    trace_directory(environment)?
+        .prepare(refuse_unsafe_directory)
+        .map_err(CommandError::TraceRefused)
+}
+
 /// The debug trace of one bridge run: its events file, the only trace file a bridge writes, and the writer of it.
 pub struct DebugTrace {
     events_file: PathBuf,
@@ -38,8 +55,7 @@ impl DebugTrace {
         match tracing {
             Tracing::NoDebug => Ok(None),
             Tracing::Debug => {
-                let directory = TraceDirectory::resolve(&inputs.environment)
-                    .map_err(CommandError::DataDirectoryUnresolvable)?;
+                let directory = trace_directory(inputs.environment)?;
                 let run_id = (inputs.draw_run_id)().map_err(CommandError::RunIdUnreadable)?;
                 let run = BridgeRun::begin(
                     &directory,

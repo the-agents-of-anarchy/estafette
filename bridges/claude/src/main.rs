@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -25,7 +26,7 @@ use estafette_bridge_claude::inbox_client::{
 use estafette_bridge_claude::inject::SessionNotifier;
 use estafette_bridge_claude::owned_entry::{
     RuntimeDirectoryProblem, check_runtime_directory, create_private_directory, read_state_file,
-    write_state_file,
+    refuse_unsafe_standing_directory, write_state_file,
 };
 use estafette_bridge_claude::peer_process::PeerProcess;
 use estafette_bridge_claude::permission_class::PermissionClass;
@@ -46,7 +47,7 @@ use estafette_trace::{
     run_name_pattern, xdg_base_directory,
 };
 
-use crate::debug_trace::{DebugTrace, TraceInputs};
+use crate::debug_trace::{DebugTrace, TraceInputs, judge_trace_directories};
 use crate::event::{BridgeEvent, FrameIds};
 
 #[cfg(test)]
@@ -190,6 +191,12 @@ impl Environment {
         claude_config_directory(self.claude_config_dir.as_deref(), self.home.as_deref())
     }
 
+    /// Names Claude Code's directory, or the variable without which a bridge cannot.
+    fn required_claude_config_directory(&self) -> Result<PathBuf, CommandError> {
+        self.claude_config_directory()
+            .ok_or(CommandError::MissingVariable(HOME_VARIABLE))
+    }
+
     /// Names the runtime directory inputs from the variables that place it and the user the process runs as.
     fn runtime_inputs(&self, user_id: u32) -> RuntimeDirectoryInputs {
         runtime_inputs(
@@ -289,6 +296,8 @@ trait Files {
     fn exists(&self, path: &Path) -> bool;
     /// Creates the directory with the private mode and its missing parents, refusing an existing directory that is not a private directory of the user.
     fn create_private_directory(&self, path: &Path) -> io::Result<()>;
+    /// Refuses the directory where `create_private_directory` refuses it as unsafe, creating and changing nothing.
+    fn refuse_unsafe_directory(&self, path: &Path) -> io::Result<()>;
     /// Gives the numeric id of the user this process runs as, learned once at the entry.
     fn user_id(&self) -> u32;
     /// Reads the facts of the entry at the path without following a symbolic link there.
@@ -342,6 +351,10 @@ impl Files for OperatingSystemFiles {
         create_private_directory(self.user_id, path)
     }
 
+    fn refuse_unsafe_directory(&self, path: &Path) -> io::Result<()> {
+        refuse_unsafe_standing_directory(self.user_id, path)
+    }
+
     fn user_id(&self) -> u32 {
         self.user_id
     }
@@ -377,14 +390,14 @@ fn core_config_directory(
     .map_err(CommandError::ConfigBaseUnresolvable)
 }
 
-/// Creates the config directory as core does, so a bridge started before core's first run finds it.
-fn create_config_directory(
+/// Hands the config directory to `prepare_private_directory`, which creates it for a bridge as core does, so one started before core's first run finds it, and only judges it for the doctor.
+fn prepare_config_directory(
     xdg_config_home: Option<&Path>,
     home: Option<&Path>,
-    create_private_directory: impl FnOnce(&Path) -> io::Result<()>,
+    prepare_private_directory: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<(), CommandError> {
     let config_directory = core_config_directory(xdg_config_home, home)?;
-    create_private_directory(&config_directory).map_err(|source| {
+    prepare_private_directory(&config_directory).map_err(|source| {
         CommandError::ConfigDirectoryCreationFailed {
             path: config_directory,
             source,
@@ -804,10 +817,8 @@ fn bridge_effects<F: Files>(
         .messaging_token
         .clone()
         .ok_or(CommandError::MissingVariable(MESSAGING_TOKEN_VARIABLE))?;
-    let claude_config_directory = environment
-        .claude_config_directory()
-        .ok_or(CommandError::MissingVariable(HOME_VARIABLE))?;
-    match create_config_directory(
+    let claude_config_directory = environment.required_claude_config_directory()?;
+    match prepare_config_directory(
         environment.xdg_config_home.as_deref(),
         environment.home.as_deref(),
         |directory| files.create_private_directory(directory),
@@ -1108,9 +1119,30 @@ fn messaging_socket_state(
     }
 }
 
+/// Makes the checks of its directories that a bridge makes before it serves, in its order and with its functions, creating and changing nothing.
+fn judge_directories_of_a_bridge(
+    environment: &Environment,
+    read_variable: &impl Fn(Variable) -> Option<OsString>,
+    files: &impl Files,
+) -> Result<(), CommandError> {
+    judge_trace_directories(read_variable, &|directory| {
+        files.refuse_unsafe_directory(directory)
+    })?;
+    environment.required_claude_config_directory()?;
+    prepare_config_directory(
+        environment.xdg_config_home.as_deref(),
+        environment.home.as_deref(),
+        |directory| files.refuse_unsafe_directory(directory),
+    )?;
+    require_usable_runtime_directory(&environment.runtime_inputs(files.user_id()), |directory| {
+        files.entry_facts(directory)
+    })
+}
+
 /// Gathers the doctor inputs, writes the report to the output and tells whether every check passed.
 fn run_doctor_command(
     environment: &Environment,
+    read_variable: &impl Fn(Variable) -> Option<OsString>,
     working_dir: &Path,
     files: &impl Files,
     processes: &impl ProcessTable,
@@ -1138,6 +1170,9 @@ fn run_doctor_command(
         claude_config_directory: environment.claude_config_directory(),
         project_directory: working_dir.to_path_buf(),
         runtime_inputs: environment.runtime_inputs(files.user_id()),
+        bridge_refusal: judge_directories_of_a_bridge(environment, read_variable, files)
+            .err()
+            .map(|refusal| refusal.to_string()),
     };
     let report = run_doctor(
         &inputs,
@@ -1306,6 +1341,7 @@ fn main() -> ExitCode {
                     std::env::current_dir().map_err(CommandError::WorkingDirectoryUnreadable)?;
                 run_doctor_command(
                     &environment,
+                    &process_variable,
                     &working_dir,
                     &files,
                     &SystemProcessTable,
@@ -1335,7 +1371,6 @@ mod tests {
     use estafette_trace_reader::{TraceLine, stopped_trace_lines_of};
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
-    use std::ffi::OsString;
     use std::ops::Range;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
@@ -3261,6 +3296,10 @@ mod tests {
             Ok(())
         }
 
+        fn refuse_unsafe_directory(&self, _path: &Path) -> io::Result<()> {
+            Ok(())
+        }
+
         fn user_id(&self) -> u32 {
             self.user.unwrap_or(USER_OF_WIRING)
         }
@@ -3298,10 +3337,15 @@ mod tests {
         }
     }
 
+    const fn no_variable(_variable: Variable) -> Option<OsString> {
+        None
+    }
+
     fn doctor_output_with(files: &StandInFiles) -> (Result<bool, CommandError>, String) {
         let mut output = Vec::new();
         let outcome = run_doctor_command(
             &doctor_environment(),
+            &no_variable,
             Path::new(TEST_WORKING_DIR),
             files,
             &FixedProcessTable(Vec::new()),
@@ -3349,6 +3393,7 @@ mod tests {
     fn spec_3_12_a_doctor_report_that_cannot_be_written_ends_the_doctor_with_the_write_error() {
         let outcome = run_doctor_command(
             &doctor_environment(),
+            &no_variable,
             Path::new(TEST_WORKING_DIR),
             &StandInFiles::default(),
             &FixedProcessTable(Vec::new()),
@@ -3364,6 +3409,200 @@ mod tests {
         let (outcome, _report) = doctor_output_with(&files);
         outcome.expect("doctor ran");
         assert_eq!(*lock(&files.created), Vec::<PathBuf>::new());
+    }
+
+    const NO_BRIDGE_RUNS: &str =
+        "FAIL  bridge process runs for this session: no bridge runs for this session: ";
+
+    /// A session without a bridge, whose every directory stands under one scratch root on the disk.
+    struct ScratchSession {
+        root: PathBuf,
+        home: Option<PathBuf>,
+        files: OperatingSystemFiles,
+    }
+
+    impl ScratchSession {
+        fn new() -> Self {
+            let root = crate::this_process_directory::fresh_directory_of_this_process_in(
+                &std::env::temp_dir(),
+                "estafette-bridge-claude-refusal",
+            )
+            .unwrap();
+            Self {
+                home: Some(root.join("home")),
+                root,
+                files: OperatingSystemFiles::of_this_process().unwrap(),
+            }
+        }
+
+        fn environment(&self) -> Environment {
+            Environment {
+                messaging_socket: Some(self.root.join("session.sock")),
+                messaging_token: Some("token".to_owned()),
+                home: self.home.clone(),
+                xdg_config_home: Some(self.root.join("config")),
+                xdg_runtime_dir: Some(self.root.join("run")),
+                ..bare_environment()
+            }
+        }
+
+        fn variable(&self, variable: Variable) -> Option<OsString> {
+            (variable.name() == DATA_HOME_VARIABLE).then(|| self.root.join("data").into_os_string())
+        }
+
+        fn directories_a_bridge_checks(&self) -> [PathBuf; 4] {
+            let data = self.root.join("data/estafette");
+            [
+                data.clone(),
+                data.join("traces"),
+                self.root.join("config/estafette"),
+                self.root
+                    .join(format!("run/estafette-{}", self.files.user_id())),
+            ]
+        }
+
+        /// The last line a bridge started for this session writes on standard error.
+        fn last_words_of_a_bridge(&self) -> String {
+            let errors: Arc<Mutex<Vec<u8>>> = Arc::default();
+            run_command(
+                HARNESS_PID,
+                Tracing::Debug,
+                &TraceInputs {
+                    environment: &|variable| self.variable(variable),
+                    draw_run_id: &|| Ok(RUN_BYTES),
+                    create_private_directory: &|path| self.files.create_private_directory(path),
+                    effects: TraceEffects::of_the_operating_system(frozen_trace_clocks()),
+                    bounds: TraceBounds::SPEC,
+                },
+                Arc::clone(&errors),
+                |record| bridge_effects(&self.environment(), self.files, record),
+                &FixedProcessTable(Vec::new()),
+            );
+            let written = String::from_utf8(lock(&errors).clone()).unwrap();
+            written.lines().last().unwrap().to_owned()
+        }
+
+        /// What the doctor says after telling that no bridge runs for this session.
+        fn doctor_on_the_missing_bridge(&self) -> String {
+            let mut report = Vec::new();
+            run_doctor_command(
+                &self.environment(),
+                &|variable| self.variable(variable),
+                &self.root,
+                &self.files,
+                &FixedProcessTable(Vec::new()),
+                &|_| Ok(()),
+                &mut report,
+            )
+            .unwrap();
+            String::from_utf8(report)
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix(NO_BRIDGE_RUNS))
+                .unwrap()
+                .to_owned()
+        }
+
+        /// Every entry under the root with its mode, a symbolic link not followed.
+        fn entries_on_the_disk(&self) -> BTreeMap<PathBuf, u32> {
+            let mut entries = BTreeMap::new();
+            let mut unread = vec![self.root.clone()];
+            while let Some(path) = unread.pop() {
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                if metadata.is_dir() {
+                    unread.extend(self.files.list_directory(&path).unwrap());
+                }
+                entries.insert(path, metadata.mode());
+            }
+            entries
+        }
+    }
+
+    impl Drop for ScratchSession {
+        fn drop(&mut self) {
+            crate::scratch_removal::remove_when_the_test_ends(&self.root);
+        }
+    }
+
+    fn open_to_others(directory: &Path) {
+        fs::create_dir(directory).unwrap();
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn a_symbolic_link(directory: &Path) {
+        std::os::unix::fs::symlink("elsewhere", directory).unwrap();
+    }
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_gives_the_words_of_a_bridge_that_would_refuse_a_directory_and_changes_nothing()
+     {
+        for stand_unsafe in [open_to_others, a_symbolic_link] {
+            for refused in 0..ScratchSession::new().directories_a_bridge_checks().len() {
+                let session = ScratchSession::new();
+                let directory = &session.directories_a_bridge_checks()[refused];
+                session
+                    .files
+                    .create_private_directory(directory.parent().unwrap())
+                    .unwrap();
+                stand_unsafe(directory);
+                let before = session.entries_on_the_disk();
+
+                let told = session.doctor_on_the_missing_bridge();
+
+                assert_eq!(session.entries_on_the_disk(), before);
+                let words = session.last_words_of_a_bridge();
+                assert!(
+                    words.contains(&format!("{} already exists and is", directory.display())),
+                    "{words}"
+                );
+                assert_eq!(told, words);
+            }
+        }
+    }
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_gives_the_words_of_a_bridge_that_has_no_home() {
+        let mut session = ScratchSession::new();
+        session.home = None;
+
+        let told = session.doctor_on_the_missing_bridge();
+
+        assert_eq!(told, "HOME is not set");
+        assert_eq!(told, session.last_words_of_a_bridge());
+    }
+
+    const OPEN_A_NEW_SESSION: &str = "a bridge starts only with a session, so open a new one";
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_says_to_open_a_new_session_where_every_directory_is_missing_or_private_and_makes_none()
+     {
+        let session = ScratchSession::new();
+        for private_directory in session.directories_a_bridge_checks() {
+            let before = session.entries_on_the_disk();
+
+            assert_eq!(session.doctor_on_the_missing_bridge(), OPEN_A_NEW_SESSION);
+
+            assert_eq!(session.entries_on_the_disk(), before);
+            session
+                .files
+                .create_private_directory(&private_directory)
+                .unwrap();
+        }
+        assert_eq!(session.doctor_on_the_missing_bridge(), OPEN_A_NEW_SESSION);
+    }
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_says_to_open_a_new_session_where_a_bridge_would_serve_without_a_trace()
+     {
+        let session = ScratchSession::new();
+        let [data, ..] = session.directories_a_bridge_checks();
+        session.files.create_private_directory(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o400)).unwrap();
+
+        let told = session.doctor_on_the_missing_bridge();
+
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(told, OPEN_A_NEW_SESSION);
     }
 
     #[test]
@@ -5108,6 +5347,7 @@ mod tests {
         let mut output = Vec::new();
         run_doctor_command(
             &environment,
+            &no_variable,
             Path::new(TEST_WORKING_DIR),
             &files,
             &FixedProcessTable(vec![

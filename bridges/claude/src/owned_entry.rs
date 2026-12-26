@@ -8,7 +8,7 @@ use estafette_private_entry::{
     create_unique_temporary_file, require_private_directory, same_entry,
 };
 
-pub use estafette_private_entry::create_private_directory;
+pub use estafette_private_entry::{create_private_directory, refuse_unsafe_standing_directory};
 
 /// What stops the runtime directory from being used: it cannot be inspected, or it exists and is refused.
 #[derive(Debug)]

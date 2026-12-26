@@ -180,6 +180,18 @@ pub fn create_private_directory(user_id: u32, path: &Path) -> io::Result<()> {
     }
 }
 
+/// Refuses what stands at the path where `create_private_directory` refuses it as unsafe, and changes nothing on the disk: a missing directory passes, and so does one that the disk alone withholds.
+///
+/// # Errors
+///
+/// An `ExistingDirectoryRefused` inside the error, for which `is_unsafe_directory` holds.
+pub fn refuse_unsafe_standing_directory(user_id: u32, path: &Path) -> io::Result<()> {
+    match require_standing_private_directory(user_id, path) {
+        Err(failure) if is_unsafe_directory(&failure) => Err(failure),
+        Err(_) | Ok(()) => Ok(()),
+    }
+}
+
 /// Refuses the entry that stands at the path unless it is a private directory that the user may enter, telling another user's directory that the user may not enter from one that is open to it.
 fn require_standing_private_directory(user_id: u32, path: &Path) -> io::Result<()> {
     let found = match directory_finding(EntryFacts::at(path)?, user_id) {
