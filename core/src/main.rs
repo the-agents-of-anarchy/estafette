@@ -543,7 +543,7 @@ impl TracedCommand {
     }
 }
 
-/// Starts the trace the tracing choice calls for, or, when it cannot start, says so on standard error and gives no trace to a command that does without it and to any other the status the process ends with.
+/// Starts the trace the tracing choice calls for, or, when it cannot start, says so on standard error and gives no trace to a command that does without it, or the status the process ends with to any other and wherever a directory of the trace stands and is not private.
 fn started_trace<StandardError: Write + Send + 'static>(
     tracing: Tracing,
     environment: &impl Fn(&str) -> Option<OsString>,
@@ -556,7 +556,9 @@ fn started_trace<StandardError: Write + Send + 'static>(
     let standard_error = run_record_on(stderr, None);
     start_trace(tracing, environment, filesystem, effects, bounds).or_else(|failure| {
         match (unwritable_data, failure) {
-            (UnwritableBase::IsDoneWithout, CommandLineFailure::Trace(refused)) => {
+            (UnwritableBase::IsDoneWithout, CommandLineFailure::Trace(refused))
+                if !refused.names_an_unsafe_directory() =>
+            {
                 standard_error(ProcessEvent::TraceNotStarted(refused).into());
                 Ok(None)
             }

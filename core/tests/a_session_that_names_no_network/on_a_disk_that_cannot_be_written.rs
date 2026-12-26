@@ -69,6 +69,69 @@ fn has_every_other_command_end_without_its_debug_trace_as_before_decision_3() {
     }
 }
 
+/// Refuses the commands that do without a trace where the disk cannot take one, as the bridge is refused, once the change made a directory of the trace unsafe.
+#[track_caller]
+fn assert_refused_for_an_unsafe_trace_directory(
+    unsafe_directory: &str,
+    change: impl Fn(&Path),
+    found: &str,
+) {
+    let home = Home::empty("unsafe-trace");
+    home.create_network_told_by_its_card(LOCAL);
+    let traces = home.data_directory().join("traces");
+    let refused_directory = home.data_directory().join(unsafe_directory);
+    change(&refused_directory);
+    let refused_directory = refused_directory.components().collect::<PathBuf>();
+
+    for command in ["mcp", "doctor"] {
+        let refused = home.run(&[command]);
+
+        assert_eq!(
+            refused.status.code(),
+            Some(FAILURE_CODE),
+            "{command}: {refused:?}"
+        );
+        assert!(refused.stdout.is_empty(), "{command}: {refused:?}");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            format!(
+                "cannot create the trace directory {path}: {path} already exists and is {found}; it must be a directory of yours with no access for group or other; run with --no-debug to write no trace\n",
+                path = refused_directory.display()
+            ),
+            "{command}"
+        );
+    }
+    assert!(
+        fs::read_dir(traces).map_or(true, |mut files| files.next().is_none()),
+        "a trace was written"
+    );
+}
+
+#[test]
+fn is_refused_a_trace_directory_that_is_not_private_as_the_bridge_is_decision_3() {
+    let loosen = |directory: &Path| {
+        fs::create_dir_all(directory).unwrap();
+        fs::set_permissions(directory, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
+    };
+    let loose = "mode 0755, which grants access to group or other";
+    assert_refused_for_an_unsafe_trace_directory("traces", loosen, loose);
+    assert_refused_for_an_unsafe_trace_directory("", loosen, loose);
+    assert_refused_for_an_unsafe_trace_directory(
+        "traces",
+        |directory| {
+            let elsewhere = directory.with_file_name("elsewhere");
+            fs::create_dir(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(elsewhere, directory).unwrap();
+        },
+        "a symbolic link",
+    );
+    assert_refused_for_an_unsafe_trace_directory(
+        "traces",
+        |path| fs::write(path, "").unwrap(),
+        "not a directory",
+    );
+}
+
 /// Each check of the doctor's report with its verdict, in order.
 fn verdicts_of(diagnosed: &Output) -> Vec<(&str, &str)> {
     std::str::from_utf8(&diagnosed.stdout)
