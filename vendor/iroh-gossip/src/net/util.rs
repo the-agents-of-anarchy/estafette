@@ -3,6 +3,7 @@
 use std::{
     collections::{hash_map, HashMap},
     io,
+    time::Duration,
 };
 
 use bytes::{Bytes, BytesMut};
@@ -19,7 +20,7 @@ use n0_future::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, watch},
 };
 use tracing::{debug, trace, Instrument};
 
@@ -87,9 +88,42 @@ impl StreamHeader {
     }
 }
 
+/// The span after which nothing either side sent before is under way on a connection.
+const NOTHING_UNDER_WAY_AFTER: Duration = Duration::from_secs(30);
+
+/// When a connection was made, beside when the latest one with the same remote was.
+pub(crate) struct Made {
+    at: Instant,
+    latest: watch::Receiver<Instant>,
+}
+
+impl Made {
+    /// The making of the connection that is the latest one now.
+    pub(crate) fn just_now(latest: &watch::Sender<Instant>) -> Self {
+        let at = Instant::now();
+        latest.send_replace(at);
+        Self {
+            at,
+            latest: latest.subscribe(),
+        }
+    }
+
+    /// Waits until both sides left the connection for one made long after it, and nothing was read on it for long since.
+    async fn left_by_both_sides(&mut self, last_read_at: Instant) {
+        let made_long_after =
+            |latest: &Instant| latest.duration_since(self.at) >= NOTHING_UNDER_WAY_AFTER;
+        let later_made_at = self.latest.wait_for(made_long_after).await.map(|at| *at);
+        let Ok(later_made_at) = later_made_at else {
+            return std::future::pending().await;
+        };
+        sleep_until(later_made_at.max(last_read_at) + NOTHING_UNDER_WAY_AFTER).await;
+    }
+}
+
 pub(crate) struct RecvLoop {
     remote_endpoint_id: EndpointId,
     conn: Connection,
+    made: Made,
     max_message_size: usize,
     in_event_tx: mpsc::Sender<InEvent>,
 }
@@ -98,18 +132,20 @@ impl RecvLoop {
     pub(crate) fn new(
         remote_endpoint_id: EndpointId,
         conn: Connection,
+        made: Made,
         in_event_tx: mpsc::Sender<InEvent>,
         max_message_size: usize,
     ) -> Self {
         Self {
             remote_endpoint_id,
             conn,
+            made,
             max_message_size,
             in_event_tx,
         }
     }
 
-    /// Reads the peer's streams until the connection closes, or until neither side sends on it any more: ours has ended, and the peer finished every stream it opened, at least one.
+    /// Reads the peer's streams until the connection closes, or until neither side sends on it any more: ours has ended, and the peer finished every stream it opened, at least one, or left the connection for a later one.
     pub(crate) async fn run(
         &mut self,
         our_sending_ended: impl std::future::Future<Output = ()>,
@@ -118,11 +154,16 @@ impl RecvLoop {
         let mut conn_is_closed = false;
         let mut we_send = true;
         let mut peer_opened_a_stream = false;
+        let mut last_read_at = self.made.at;
         tokio::pin!(our_sending_ended);
         while !read_futures.is_empty() || !conn_is_closed && (we_send || !peer_opened_a_stream) {
             tokio::select! {
                 () = &mut our_sending_ended, if we_send => {
                     we_send = false;
+                }
+                () = self.made.left_by_both_sides(last_read_at), if !conn_is_closed => {
+                    debug!("both sides left the connection for a later one");
+                    break;
                 }
                 stream = self.conn.accept_uni(), if !conn_is_closed => {
                     let stream = match stream {
@@ -148,6 +189,7 @@ impl RecvLoop {
                     match msg {
                         None => debug!(topic=%state.header.topic_id.fmt_short(), "stream closed"),
                         Some(msg) => {
+                            last_read_at = Instant::now();
                             if self.in_event_tx.send(InEvent::RecvMessage(self.remote_endpoint_id, msg)).await.is_err() {
                                 debug!("stop recv loop: actor closed");
                                 break;
