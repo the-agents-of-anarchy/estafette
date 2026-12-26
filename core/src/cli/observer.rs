@@ -212,7 +212,10 @@ enum Failure {
         path: PathBuf,
         source: io::Error,
     },
-    KeyFile(String),
+    KeyFile {
+        path: PathBuf,
+        refusal: String,
+    },
     Card(CardFailure),
     Session(ErrorCode),
     NoPresentMember {
@@ -239,7 +242,7 @@ impl fmt::Display for Failure {
             Self::Topic(source) => write!(formatter, "the gossip topic failed: {source}"),
             Self::Inbox(source) => write!(formatter, "{source}"),
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
-            Self::KeyFile(refusal) => formatter.write_str(refusal),
+            Self::KeyFile { path, refusal } => write!(formatter, "{}: {refusal}", path.display()),
             Self::Card(source) => write!(formatter, "{source}"),
             Self::Session(code) => write!(formatter, "the session did not take the node: {code}"),
             Self::TopicClosed => formatter.write_str("the gossip topic closed"),
@@ -291,7 +294,7 @@ impl ObserverCommandError {
             | Failure::Topic(_)
             | Failure::Inbox(_)
             | Failure::Io { .. }
-            | Failure::KeyFile(_)
+            | Failure::KeyFile { .. }
             | Failure::Card(_)
             | Failure::Session(_)
             | Failure::NoPresentMember { .. }
@@ -553,14 +556,15 @@ async fn claim_operator_card(
     let (card, usable) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;
     let held = claim(&sidecar_file, usable.public_key.as_bytes(), clock)
         .await
-        .map_err(|problem| {
-            Failure::KeyFile(key_file_refusal(
+        .map_err(|problem| Failure::KeyFile {
+            refusal: key_file_refusal(
                 &problem,
                 directories,
                 network,
                 &name,
                 &usable.requested_handle,
-            ))
+            ),
+            path: sidecar_file,
         })?;
     Ok(OperatorCard {
         name,
@@ -2192,7 +2196,10 @@ pub(crate) mod tests {
 
         assert_eq!(
             refusal.to_string(),
-            "another running session or `estafette test-send` holds this card: run this again once it has ended"
+            format!(
+                "{}: another running session or `estafette test-send` holds this card: run this again once it has ended",
+                sidecar_file.display()
+            )
         );
         assert_eq!(String::from_utf8(output).unwrap(), "");
         drop(lab);
