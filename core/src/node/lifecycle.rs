@@ -193,7 +193,7 @@ impl Session {
         claimed.node.rewrite_configuration_if_newer();
         claimed.node.drop_held_connections().await;
         self.record(ProcessEvent::HeldConnectionsDropped);
-        let waited = self.wait_to_depart(departure_wait, released.ok()).await;
+        let waited = self.wait_to_depart(departure_wait, released).await;
         claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver { waited });
         claimed.node.close_connections().await;
@@ -203,7 +203,7 @@ impl Session {
     async fn wait_to_depart(
         &self,
         departure_wait: Duration,
-        released: Option<ReleasedSidecar>,
+        released: io::Result<ReleasedSidecar>,
     ) -> Duration {
         let began = self.monotonic.now();
         tokio::select! {
@@ -233,11 +233,14 @@ impl Session {
     }
 }
 
-/// Waits until another process has claimed the card of the released sidecar, for ever when none was kept to look at.
-async fn claimed_again(released: Option<ReleasedSidecar>, clock: &dyn MonotonicTime) {
-    match released {
-        Some(released) => released.claimed_again(clock).await,
-        None => std::future::pending().await,
+/// Waits until another process has claimed the card of the released sidecar, for ever once a failed release or a failed look leaves none to look at, since only a claim that was seen ends a departure wait early.
+async fn claimed_again(released: io::Result<ReleasedSidecar>, clock: &dyn MonotonicTime) {
+    let claimed = match released {
+        Ok(released) => released.claimed_again(clock).await,
+        Err(not_released) => Err(not_released),
+    };
+    if claimed.is_err() {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -2211,6 +2214,22 @@ mod tests {
         pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
         stopped.exit.await.unwrap();
         drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_wait_runs_whole_when_the_lock_could_not_be_let_go_to_look_at() {
+        let clock = StandingClock::standing_now();
+        let session = Session::new(record_dropping_every_event(), clock.monotonic());
+
+        let (waited, ()) = tokio::join!(
+            session.wait_to_depart(
+                TEST_DEPARTURE_WAIT,
+                Err(io::Error::other("the lock was not let go")),
+            ),
+            pass_the_departure_wait(&clock, TEST_DEPARTURE_WAIT),
+        );
+
+        assert_eq!(waited, TEST_DEPARTURE_WAIT);
     }
 
     #[tokio::test]

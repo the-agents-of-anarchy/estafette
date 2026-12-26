@@ -182,28 +182,41 @@ pub(crate) struct ReleasedSidecar {
 
 impl ReleasedSidecar {
     /// Waits until another process has claimed the card, seen at so many looks in a row that no command which tries the lock and lets it go passes for one, pausing between looks on the clock.
-    pub(crate) async fn claimed_again(&self, clock: &dyn MonotonicTime) {
+    ///
+    /// # Errors
+    /// The failure of a look, which closes the sidecar, so a lock the look could not let go stands in no other process's way.
+    pub(crate) async fn claimed_again(self, clock: &dyn MonotonicTime) -> io::Result<()> {
+        self.claimed_by_looks(clock, is_locked_by_another).await
+    }
+
+    /// Waits as `claimed_again` does, by the given look at the file.
+    async fn claimed_by_looks(
+        self,
+        clock: &dyn MonotonicTime,
+        is_locked_by_another: impl Fn(&File) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let mut looks_that_found_it_locked = 0;
         while looks_that_found_it_locked < LOOKS_THAT_TELL_A_CLAIM {
             paused_for(clock, CLAIM_LOOK_INTERVAL).await;
-            looks_that_found_it_locked = if self.is_locked_by_another() {
+            looks_that_found_it_locked = if is_locked_by_another(&self.unlocked_file)? {
                 looks_that_found_it_locked.saturating_add(1)
             } else {
                 0
             };
         }
+        Ok(())
     }
+}
 
-    /// Whether another holder keeps the lock now, by a shared try let go at once, which two processes that look at the same time do not take for each other's claim.
-    fn is_locked_by_another(&self) -> bool {
-        match self.unlocked_file.try_lock_shared() {
-            Err(TryLockError::WouldBlock) => true,
-            Ok(()) => {
-                drop(self.unlocked_file.unlock());
-                false
-            }
-            Err(TryLockError::Error(_)) => false,
-        }
+/// Whether another holder keeps the lock of the file now, by a shared try let go at once, which two processes that look at the same time do not take for each other's claim.
+///
+/// # Errors
+/// The failure to try the lock or to let it go.
+fn is_locked_by_another(file: &File) -> io::Result<bool> {
+    match file.try_lock_shared() {
+        Ok(()) => file.unlock().map(|()| false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(failure)) => Err(failure),
     }
 }
 
@@ -531,8 +544,8 @@ mod tests {
     use crate::test_clocks::{CLAIM_LOOK_WAITER, CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_waits::{
         BUILT_CLAIM_LOOK_INTERVAL, BUILT_LOCK_RETRY_INTERVAL, BUILT_LOOKS_THAT_TELL_A_CLAIM,
-        FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter, ended_on_a_thread_within,
-        kept_apart_from_child_spawns,
+        FIFO_WORK_ENDS_WITHIN, FifoWithNoWriter, OrFailTheTest, answered_within,
+        ended_on_a_thread_within, kept_apart_from_child_spawns,
     };
     use data_encoding::HEXLOWER;
     use std::cell::RefCell;
@@ -899,7 +912,7 @@ mod tests {
             let clock = StandingClock::standing_now();
             let looking = tokio::spawn({
                 let clock = clock.clone();
-                async move { released.claimed_again(&clock).await }
+                async move { released.claimed_again(&clock).await.unwrap() }
             });
             work(sidecar.clone(), clock, looking).await;
         });
@@ -935,6 +948,48 @@ mod tests {
             next_process.try_lock().unwrap();
             clock.moved_through_the_looks_that_tell_a_claim().await;
             settled(looking, "the look that found the card claimed").await;
+        });
+    }
+
+    #[test]
+    fn a_look_that_cannot_let_its_lock_go_ends_the_looking_with_the_failure_and_the_card_free_spec_3_8()
+     {
+        let directory = fresh_directory("look_keeps_lock");
+        let seed = seed_of(23);
+        let public_key = public_key_of(&seed);
+        let sidecar = sidecar_of(&directory, "z.key", &seed);
+        block_on_apart_from_child_spawns(async {
+            let released = claim(&sidecar, &public_key, &unmoved_clock())
+                .await
+                .unwrap()
+                .release()
+                .unwrap();
+            let clock = StandingClock::standing_now();
+            let looking = released.claimed_by_looks(&clock, |file| {
+                file.try_lock_shared().unwrap();
+                Err(io::Error::other("the lock was not let go"))
+            });
+            let looked = answered_within(
+                CLAIM_SETTLED_WITHIN,
+                "end of the looking that failed",
+                async {
+                    tokio::join!(
+                        looking,
+                        clock.moved_by_the_span_a_waiter_waits(
+                            CLAIM_LOOK_WAITER,
+                            BUILT_CLAIM_LOOK_INTERVAL
+                        ),
+                    )
+                    .0
+                },
+            )
+            .await
+            .or_fail_the_test();
+
+            assert_eq!(looked.unwrap_err().to_string(), "the lock was not let go");
+            claim(&sidecar, &public_key, &unmoved_clock())
+                .await
+                .unwrap();
         });
     }
 
