@@ -2391,7 +2391,12 @@ pub(super) mod tests {
     }
 
     fn presence_of(seed: u8, handle: &str, public: &[u8], seq: u64) -> Payload {
-        Payload::Presence(Presence {
+        Payload::Presence(unattached_presence_of(seed, handle, public, seq))
+    }
+
+    /// The Presence of the seed's card while no client is attached to its inbox.
+    fn unattached_presence_of(seed: u8, handle: &str, public: &[u8], seq: u64) -> Presence {
+        Presence {
             v: Version::CURRENT,
             card: card(seed),
             handle: handle.to_owned(),
@@ -2401,7 +2406,7 @@ pub(super) mod tests {
             seq,
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
-        })
+        }
     }
 
     async fn marker_reaches(member: &Member, witness: &Witness, marker_seed: u8) {
@@ -6442,6 +6447,82 @@ pub(super) mod tests {
                 .map(|message| message.body.clone())
                 .collect()
         }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_message_sent_before_the_last_word_on_its_senders_inbox_leaves_the_attached_flag_and_a_later_one_sets_it()
+     {
+        let scratch = Scratch::new("late-message").await;
+        let (first, witness) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            None,
+        )
+        .await;
+        let second = SpeakingDirectlyAsTheSecond::knowing(&first.endpoint.addr()).await;
+        second.introduce_itself_to(first.endpoint.id()).await;
+        found_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "answer to the first's Introduce to the second applied",
+            async || {
+                let (_made, answered) = first
+                    .node
+                    .rows()
+                    .exchanges_with(card(SECOND_SEED), DirectContact::Introduce);
+                (answered == [DirectOutcome::Acknowledged]).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+        let attached_at = wall_clock_ms();
+        witness
+            .broadcast_as(
+                SECOND_SEED,
+                Payload::Presence(Presence {
+                    attached: true,
+                    ..unattached_presence_of(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC, attached_at)
+                }),
+            )
+            .await;
+        entry_meeting_within(
+            &first,
+            SECOND_SEED,
+            "second listed as attached by the first",
+            |peer| peer.attached,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+
+        let mut listed_attached = Vec::new();
+        for (sent_at, attached) in [
+            (attached_at - 1, false),
+            (attached_at, false),
+            (attached_at + 2, true),
+            (attached_at + 1, false),
+            (attached_at + 3, false),
+        ] {
+            let message = Message {
+                attached,
+                sent_at,
+                ..message_to(FIRST_SEED, SECOND_HANDLE)
+            };
+            let ack = second
+                .client
+                .send_message(first.endpoint.id(), message)
+                .await
+                .unwrap();
+            assert!(ack.accepted);
+            listed_attached.push(
+                listed_within(&first, SECOND_SEED, Duration::ZERO)
+                    .await
+                    .or_fail_the_test()
+                    .attached,
+            );
+        }
+
+        assert_eq!(listed_attached, [true, false, true, true, false]);
+        drop(scratch);
     }
 
     /// A register on the runtime's clock whose transport events reach the record.
