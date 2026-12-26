@@ -55,3 +55,11 @@ What happened: looking for the owner of a scratch folder at 05:08, the lead ran 
 Mechanism: the search root was chosen for its breadth and not checked against the list of files never to be opened.
 
 Correction: a search over recon names the reports, reviews, prompts and plans folders alone, never scratch or a lab run; whose a folder is, its own listing says.
+
+## An idle forced removal stood before a listing
+
+What happened: At 10:42 on 2026-12-26 the lead typed a forced recursive removal of a path that does not exist, as a guard before a plain listing of three scratch directories. Claude Code refused the whole command; nothing was deleted.
+
+Mechanism: The removal had no purpose, and the lead's own rule admits only one plain removal of explicit paths as a command of its own, never forced. It was typed by reflex and not read before it was sent.
+
+Correction: The listing runs alone. A removal is typed only for paths an agent listed, without force, as a whole command, after they were seen to stand.
