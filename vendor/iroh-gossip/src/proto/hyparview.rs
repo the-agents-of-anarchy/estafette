@@ -16,6 +16,14 @@ use tracing::debug;
 
 use super::{util::IndexSet, PeerData, PeerIdentity, PeerInfo, IO};
 
+/// The wait before the peers that refused us are asked again, doubled after each wait that brought no neighbor.
+///
+/// It is longer than [`Config::neighbor_request_timeout`], so the timers of the requests before the wait have run out by its end.
+const FIRST_WAIT_AFTER_REFUSALS: Duration = Duration::from_secs(1);
+
+/// The longest wait before the peers that refused us are asked again.
+const LONGEST_WAIT_AFTER_REFUSALS: Duration = Duration::from_secs(60);
+
 /// Input event for HyParView
 #[derive(Debug)]
 pub enum InEvent<PI> {
@@ -62,6 +70,7 @@ pub enum Event<PI> {
 pub enum Timer<PI> {
     DoShuffle,
     PendingNeighborRequest(PI),
+    AskRefusedPeersAgain,
 }
 
 /// Messages that we can send and receive from peers within the topic.
@@ -250,6 +259,12 @@ pub struct State<PI, RG = ThreadRng> {
     peer_data: HashMap<PI, PeerData>,
     /// List of peers that are disconnecting, but which we want to keep in the passive set once the connection closes
     alive_disconnect_peers: HashSet<PI>,
+    /// The peers whose active view was full when we asked them, which no request of low priority goes to until all are asked again
+    refused: HashSet<PI>,
+    /// Whether the timer that has the refused peers asked again is scheduled
+    asks_refused_peers_again: bool,
+    /// The wait before the refused peers are next asked again
+    wait_after_refusals: Duration,
 }
 
 impl<PI, RG> State<PI, RG>
@@ -270,6 +285,9 @@ where
             pending_neighbor_requests: Default::default(),
             peer_data: Default::default(),
             alive_disconnect_peers: Default::default(),
+            refused: Default::default(),
+            asks_refused_peers_again: false,
+            wait_after_refusals: FIRST_WAIT_AFTER_REFUSALS,
         }
     }
 
@@ -279,6 +297,7 @@ where
             InEvent::TimerExpired(timer) => match timer {
                 Timer::DoShuffle => self.handle_shuffle_timer(io),
                 Timer::PendingNeighborRequest(peer) => self.handle_pending_neighbor_timer(peer, io),
+                Timer::AskRefusedPeersAgain => self.ask_refused_peers_again(io),
             },
             InEvent::PeerDisconnected(peer) => self.handle_connection_closed(peer, io),
             InEvent::RequestJoin(peer) => self.handle_join(peer, io),
@@ -328,7 +347,7 @@ where
 
     /// We received a disconnect message.
     fn on_disconnect(&mut self, peer: PI, details: Disconnect, io: &mut impl IO<PI>) {
-        self.pending_neighbor_requests.remove(&peer);
+        let asked = self.pending_neighbor_requests.remove(&peer);
         if self.active_view.contains(&peer) {
             self.remove_active(
                 &peer,
@@ -339,6 +358,9 @@ where
             );
         } else if details.alive && self.passive_view.contains(&peer) {
             self.alive_disconnect_peers.insert(peer);
+            if asked {
+                self.refused.insert(peer);
+            }
         }
     }
 
@@ -592,6 +614,7 @@ where
     fn remove_active(&mut self, peer: &PI, reason: RemovalReason, io: &mut impl IO<PI>) {
         if let Some(idx) = self.active_view.get_index_of(peer) {
             let removed_peer = self.remove_active_by_index(idx, reason, io).unwrap();
+            self.refused.clear();
             self.refill_active_from_passive(&[&removed_peer], io);
         }
     }
@@ -610,16 +633,19 @@ where
         // with success." (p7)
         let mut skip_peers = skip_peers.to_vec();
         skip_peers.extend(self.pending_neighbor_requests.iter());
+        let priority = match self.active_view.is_empty() {
+            true => Priority::High,
+            false => Priority::Low,
+        };
+        if priority == Priority::Low {
+            skip_peers.extend(self.refused.iter());
+        }
 
         if let Some(node) = self
             .passive_view
             .pick_random_without(&skip_peers, &mut self.rng)
             .copied()
         {
-            let priority = match self.active_view.is_empty() {
-                true => Priority::High,
-                false => Priority::Low,
-            };
             self.send_neighbor(node, priority, io);
             // schedule a timer that checks if the node replied with a neighbor message,
             // otherwise try again with another passive node.
@@ -627,7 +653,22 @@ where
                 self.config.neighbor_request_timeout,
                 Timer::PendingNeighborRequest(node),
             ));
-        };
+        } else if !self.refused.is_empty() && !self.asks_refused_peers_again {
+            self.asks_refused_peers_again = true;
+            io.push(OutEvent::ScheduleTimer(
+                self.wait_after_refusals,
+                Timer::AskRefusedPeersAgain,
+            ));
+            self.wait_after_refusals =
+                (self.wait_after_refusals * 2).min(LONGEST_WAIT_AFTER_REFUSALS);
+        }
+    }
+
+    /// Asks the passive peers anew, those that refused us included.
+    fn ask_refused_peers_again(&mut self, io: &mut impl IO<PI>) {
+        self.asks_refused_peers_again = false;
+        self.refused.clear();
+        self.refill_active_from_passive(&[], io);
     }
 
     fn handle_pending_neighbor_timer(&mut self, peer: PI, io: &mut impl IO<PI>) {
@@ -735,6 +776,7 @@ where
     ) {
         self.passive_view.remove(&peer);
         if self.active_view.insert(peer) {
+            self.wait_after_refusals = FIRST_WAIT_AFTER_REFUSALS;
             debug!(other = ?peer, "add to active view");
             io.push(OutEvent::EmitEvent(Event::NeighborUp(peer)));
             if reply {
@@ -762,4 +804,261 @@ enum RemovalReason {
     DisconnectReceived { is_alive: bool },
     /// A peer is removed after random selection to make room for a newly joined peer.
     Random,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+
+    use rand::{rngs::ChaCha12Rng, SeedableRng};
+
+    use super::*;
+    use crate::proto::topic;
+
+    const ASKER: u32 = 0;
+    const SEEDS: u64 = 50;
+    const MESSAGE_TAKES: Duration = Duration::from_millis(15);
+    const MOST_ASKS_OF_ONE_PEER_IN_THE_FIRST_MINUTE: usize = 7;
+
+    /// A member of a swarm whose other members are full, on a clock that moves from event to event.
+    struct ShortMember {
+        state: State<u32, ChaCha12Rng>,
+        due: BTreeMap<(Duration, usize), InEvent<u32>>,
+        events: usize,
+        now: Duration,
+        full: std::ops::Range<u32>,
+        /// The passive peers that have room for the member.
+        with_room: HashSet<u32>,
+        /// The passive peers that answer nothing.
+        silent: HashSet<u32>,
+        asked: Vec<(Duration, u32, Priority)>,
+    }
+
+    impl ShortMember {
+        /// A member that has the neighbors and knows the full peers besides them.
+        fn new(seed: u64, neighbors: std::ops::Range<u32>, full: std::ops::Range<u32>) -> Self {
+            let rng = ChaCha12Rng::seed_from_u64(seed);
+            let mut state = State::new(ASKER, None, Config::default(), rng);
+            for neighbor in neighbors {
+                state.active_view.insert(neighbor);
+            }
+            for peer in full.clone() {
+                state.passive_view.insert(peer);
+            }
+            Self {
+                state,
+                due: BTreeMap::new(),
+                events: 0,
+                now: Duration::ZERO,
+                full,
+                with_room: HashSet::new(),
+                silent: HashSet::new(),
+                asked: Vec::new(),
+            }
+        }
+
+        /// Has the member take in the event at that time.
+        fn at(&mut self, due: Duration, event: InEvent<u32>) {
+            self.events += 1;
+            self.due.insert((due, self.events), event);
+        }
+
+        /// Takes in the event now, and has every peer answer what the member sends.
+        fn takes(&mut self, event: InEvent<u32>) {
+            let mut out = VecDeque::new();
+            self.state.handle(event, &mut out);
+            for event in out {
+                match event {
+                    topic::OutEvent::SendMessage(peer, topic::Message::Swarm(message)) => {
+                        self.peer_answers(peer, message)
+                    }
+                    topic::OutEvent::ScheduleTimer(delay, topic::Timer::Swarm(timer)) => {
+                        self.at(self.now + delay, InEvent::TimerExpired(timer))
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        /// Answers a request as a peer that is full does, naming the others, or as one that has room.
+        fn peer_answers(&mut self, peer: u32, message: Message<u32>) {
+            let Message::Neighbor(Neighbor { priority, .. }) = message else {
+                return;
+            };
+            self.asked.push((self.now, peer, priority.clone()));
+            if self.silent.contains(&peer) {
+                return;
+            }
+            let back = self.now + MESSAGE_TAKES * 2;
+            if priority == Priority::High || self.with_room.contains(&peer) {
+                let accepts = Message::Neighbor(Neighbor {
+                    priority,
+                    data: None,
+                });
+                self.at(back, InEvent::RecvMessage(peer, accepts));
+                return;
+            }
+            let others = self.full.clone().filter(|other| *other != peer);
+            let nodes = others.map(|id| PeerInfo { id, data: None }).collect();
+            for message in [
+                Message::ShuffleReply(ShuffleReply { nodes }),
+                Message::Disconnect(Disconnect {
+                    alive: true,
+                    _respond: false,
+                }),
+            ] {
+                self.at(back, InEvent::RecvMessage(peer, message));
+            }
+        }
+
+        /// Runs every event due up to the time.
+        fn runs_until(&mut self, end: Duration) {
+            while let Some(first) = self.due.first_entry().filter(|due| due.key().0 <= end) {
+                let ((now, _), event) = first.remove_entry();
+                self.now = now;
+                self.takes(event);
+            }
+            self.now = end;
+        }
+
+        /// Loses the neighbor, whose connection closed.
+        fn loses(&mut self, neighbor: u32) {
+            self.takes(InEvent::PeerDisconnected(neighbor));
+        }
+    }
+
+    #[test]
+    fn a_short_member_asks_full_peers_a_few_times_a_minute() {
+        for seed in 0..SEEDS {
+            for full in 1..=6 {
+                let mut member = ShortMember::new(seed, 1..5, 5..5 + full);
+                member.loses(1);
+
+                member.runs_until(Duration::from_secs(60));
+
+                for peer in 5..5 + full {
+                    let asks = member.asked.iter().filter(|(_, to, _)| *to == peer).count();
+                    assert!(
+                        asks <= MOST_ASKS_OF_ONE_PEER_IN_THE_FIRST_MINUTE,
+                        "peer {peer} of {full} full ones was asked {asks} times in a minute"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_member_asks_every_full_peer_before_it_waits() {
+        for seed in 0..SEEDS {
+            let mut member = ShortMember::new(seed, 1..5, 5..10);
+            member.loses(1);
+
+            member.runs_until(FIRST_WAIT_AFTER_REFUSALS);
+
+            let asked: HashSet<u32> = member.asked.iter().map(|(_, to, _)| *to).collect();
+            assert_eq!(asked, HashSet::from_iter(5..10));
+        }
+    }
+
+    #[test]
+    fn a_short_member_finds_the_peer_that_got_room_with_its_next_asking() {
+        for seed in 0..SEEDS {
+            for room_after in [1500, 5000, 30_000].map(Duration::from_millis) {
+                let mut member = ShortMember::new(seed, 1..5, 5..10);
+                member.loses(1);
+                member.runs_until(room_after);
+                member.with_room.insert(7);
+
+                member.runs_until(room_after * 2 + FIRST_WAIT_AFTER_REFUSALS * 2);
+
+                assert!(
+                    member.state.active_view.contains(&7),
+                    "room after {room_after:?} was not found"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn news_of_members_brings_a_short_member_that_waits_no_more_askings() {
+        for seed in 0..SEEDS {
+            let mut member = ShortMember::new(seed, 1..5, 5..10);
+            member.loses(1);
+            member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+            for _ in 0..50 {
+                let news = Message::ShuffleReply(ShuffleReply { nodes: Vec::new() });
+                member.takes(InEvent::RecvMessage(2, news));
+            }
+
+            member.runs_until(LONGEST_WAIT_AFTER_REFUSALS * 10);
+
+            let askings = member.asked.len() / 5;
+            assert!(
+                askings <= MOST_ASKS_OF_ONE_PEER_IN_THE_FIRST_MINUTE + 10,
+                "the full peers were asked {askings} times in ten minutes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_short_again_after_it_gained_a_neighbor_waits_as_short_as_at_first() {
+        for seed in 0..SEEDS {
+            let mut member = ShortMember::new(seed, 1..5, 5..10);
+            member.loses(1);
+            member.runs_until(LONGEST_WAIT_AFTER_REFUSALS * 3);
+            member.with_room.insert(7);
+            member.runs_until(LONGEST_WAIT_AFTER_REFUSALS * 5);
+            assert!(member.state.active_view.contains(&7));
+
+            member.loses(2);
+            let lost_at = member.now;
+            member.runs_until(lost_at + FIRST_WAIT_AFTER_REFUSALS * 2);
+
+            let last_asked = member.asked.last().unwrap().0;
+            assert!(last_asked >= lost_at + FIRST_WAIT_AFTER_REFUSALS);
+        }
+    }
+
+    #[test]
+    fn a_short_member_that_waits_takes_a_peer_that_asks_it() {
+        let mut member = ShortMember::new(0, 1..5, 5..10);
+        member.loses(1);
+        member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+
+        let asks = Message::Neighbor(Neighbor {
+            priority: Priority::Low,
+            data: None,
+        });
+        member.takes(InEvent::RecvMessage(7, asks));
+
+        assert!(member.state.active_view.contains(&7));
+    }
+
+    #[test]
+    fn a_member_that_loses_a_neighbor_asks_those_that_refused_at_once() {
+        for seed in 0..SEEDS {
+            let mut member = ShortMember::new(seed, 1..5, 5..10);
+            member.loses(1);
+            member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+            member.asked.clear();
+
+            member.loses(2);
+
+            assert_eq!(member.asked.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_member_alone_asks_the_one_that_refused_with_high_priority() {
+        for seed in 0..SEEDS {
+            let mut member = ShortMember::new(seed, 1..3, 5..7);
+            member.silent.insert(6);
+            member.loses(1);
+            member.loses(2);
+
+            member.runs_until(Config::default().neighbor_request_timeout + MESSAGE_TAKES * 2);
+
+            assert!(member.state.active_view.contains(&5), "seed {seed}");
+        }
+    }
 }
