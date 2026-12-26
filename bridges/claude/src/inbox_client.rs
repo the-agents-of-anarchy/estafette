@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::discover::Pid;
+use crate::peer_process::{PROCESS_OUT_OF_SIGHT, PeerProcess};
+
 const RECONNECT_PAUSE: Duration = Duration::from_millis(500);
 const FRAME_LINE_TERMINATOR_BYTE: u8 = b'\n';
 const WIRE_STRUCTURE_MAX_BYTES: u64 = 1_114_112;
@@ -38,9 +41,39 @@ struct ResumeRequest {
     since: u64,
 }
 
+/// Why a socket is not known to be listened on by the process it is named for.
+#[derive(Debug)]
+pub enum ForeignListener {
+    /// Another process listens.
+    Process(Pid),
+    /// A process this one cannot see listens, such as one of another container.
+    OutOfSight,
+    /// The system does not tell which process listens.
+    Untold(io::Error),
+}
+
+impl fmt::Display for ForeignListener {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Process(pid) => write!(
+                formatter,
+                "process {pid} listens on the inbox socket, not the process it is named for"
+            ),
+            Self::OutOfSight => formatter.write_str(
+                "a process out of sight, such as one of another container, listens on the inbox socket, not the process it is named for",
+            ),
+            Self::Untold(source) => write!(
+                formatter,
+                "cannot tell which process listens on the inbox socket: {source}"
+            ),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum InboxClientError {
     ConnectFailed(io::Error),
+    ForeignListener(ForeignListener),
     ResumeRequestFailed(io::Error),
     ReadFailed(io::Error),
     MalformedFrame(MalformedFrameFault),
@@ -53,6 +86,7 @@ impl fmt::Display for InboxClientError {
             Self::ConnectFailed(source) => {
                 write!(formatter, "cannot connect to the inbox socket: {source}")
             }
+            Self::ForeignListener(listener) => listener.fmt(formatter),
             Self::ResumeRequestFailed(source) => write!(
                 formatter,
                 "cannot send the since line to the inbox socket: {source}"
@@ -112,9 +146,12 @@ impl std::error::Error for InboxClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::ConnectFailed(source)
+            | Self::ForeignListener(ForeignListener::Untold(source))
             | Self::ResumeRequestFailed(source)
             | Self::ReadFailed(source) => Some(source),
-            Self::MalformedFrame(_) | Self::FrameLineTooLong => None,
+            Self::ForeignListener(ForeignListener::Process(_) | ForeignListener::OutOfSight)
+            | Self::MalformedFrame(_)
+            | Self::FrameLineTooLong => None,
         }
     }
 }
@@ -149,10 +186,30 @@ impl UnixStreamConnector for PathSocketConnector {
     }
 }
 
-/// Delivers each inbox frame above `since` once, in order, reconnecting with the last seq seen whenever the socket closes, and reports each connection opened and closed.
+/// Opens one connection to an inbox socket and keeps it only when the system names the process the socket was found by as the one that listens.
+/// # Errors
+/// Returns the `InboxClientError` of a failed connection, or of a listener not known to be that process.
+pub fn connect_to_inbox_of<C: UnixStreamConnector<Stream: PeerProcess>>(
+    found_process: Pid,
+    connector: &mut C,
+) -> Result<C::Stream, InboxClientError> {
+    let stream = connector
+        .connect()
+        .map_err(InboxClientError::ConnectFailed)?;
+    match stream.peer_pid() {
+        Ok(PROCESS_OUT_OF_SIGHT) => Err(ForeignListener::OutOfSight),
+        Ok(listening) if listening == found_process => Ok(stream),
+        Ok(listening) => Err(ForeignListener::Process(listening)),
+        Err(untold) => Err(ForeignListener::Untold(untold)),
+    }
+    .map_err(InboxClientError::ForeignListener)
+}
+
+/// Delivers each inbox frame of the found process above `since` once, in order, reconnecting with the last seq seen whenever the socket closes, and reports each connection opened and closed.
 /// # Errors
 /// Returns the `InboxClientError` that ended the following; a closed socket alone never ends it.
-pub fn follow_inbox<C: UnixStreamConnector>(
+pub fn follow_inbox<C: UnixStreamConnector<Stream: PeerProcess>>(
+    found_process: Pid,
     connector: &mut C,
     since: u64,
     wait_before_reconnect: &mut impl FnMut(Duration),
@@ -161,9 +218,7 @@ pub fn follow_inbox<C: UnixStreamConnector>(
 ) -> Result<Infallible, InboxClientError> {
     let mut last_seq = since;
     loop {
-        let stream = connector
-            .connect()
-            .map_err(InboxClientError::ConnectFailed)?;
+        let stream = connect_to_inbox_of(found_process, connector)?;
         report_connection(InboxConnection::Opened);
         last_seq = deliver_until_close(stream, last_seq, deliver_frame)?;
         report_connection(InboxConnection::Closed);
@@ -233,6 +288,21 @@ mod tests {
     use std::collections::VecDeque;
     use std::io::Cursor;
     use std::rc::Rc;
+
+    const FOUND_PROCESS: Pid = Pid(101);
+
+    /// Streams of scripted sockets, each of which the found process listens on.
+    macro_rules! listened_on_by_the_found_process {
+        ($($stream:ident),*) => {$(
+            impl PeerProcess for $stream {
+                fn peer_pid(&self) -> io::Result<Pid> {
+                    Ok(FOUND_PROCESS)
+                }
+            }
+        )*};
+    }
+
+    listened_on_by_the_found_process!(ScriptedStream, BrokenStream, EndlessLineStream);
 
     struct ScriptedStream {
         replies: Cursor<Vec<u8>>,
@@ -339,11 +409,12 @@ mod tests {
     }
 
     fn follow_until_it_ends(
-        connector: &mut impl UnixStreamConnector,
+        connector: &mut impl UnixStreamConnector<Stream: PeerProcess>,
     ) -> (Vec<InboxFrame>, Vec<Duration>, InboxClientError) {
         let mut delivered = Vec::new();
         let mut pauses = Vec::new();
         let ended_with = follow_inbox(
+            FOUND_PROCESS,
             connector,
             NO_FRAME_HANDLED_YET,
             &mut |pause| pauses.push(pause),
@@ -763,6 +834,7 @@ mod tests {
         let mut connector = PathSocketConnector::new(socket_path);
         let mut delivered = Vec::new();
         let ended_with = follow_inbox(
+            Pid(std::process::id()),
             &mut connector,
             NO_FRAME_HANDLED_YET,
             &mut |_| {},

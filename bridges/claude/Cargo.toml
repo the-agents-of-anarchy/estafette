@@ -18,6 +18,7 @@ estafette-private-entry = { path = "../../core/private-entry" }
 estafette-trace = { path = "../../core/trace" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["net", "rt"] }
 
 [dev-dependencies]
 estafette-trace-reader = { path = "../../core/trace-reader" }

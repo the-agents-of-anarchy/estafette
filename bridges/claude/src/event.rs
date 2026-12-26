@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use estafette_bridge_claude::discover::{BinarySocket, Pid};
-use estafette_bridge_claude::inbox_client::{InboxClientError, InboxFrame};
+use estafette_bridge_claude::inbox_client::{ForeignListener, InboxClientError, InboxFrame};
 use estafette_bridge_claude::inject::{InjectError, NoticeOutcome, RefusedSenderName};
 use estafette_bridge_claude::permission_class::PermissionClass;
 use estafette_trace::{FRAME_FIELD, MESSAGE_FIELD, TraceRefused, VERSION_FIELD};
@@ -60,6 +60,7 @@ bridge_event_names! {
     TraceLossUnreported => "process.trace_loss_unreported",
     InboxConnected => "inbox.connected",
     InboxClosed => "inbox.closed",
+    InboxForeign => "inbox.foreign",
     InboxLost => "inbox.lost",
     FrameReceived => "frame.received",
     FrameDroppedByRateLimit => "frame.dropped_by_rate_limit",
@@ -126,7 +127,7 @@ pub enum BridgeEvent {
     InboxConnected { binary_pid: Pid },
     /// The inbox socket closed the bridge's connection, which the bridge opens again.
     InboxClosed { binary_pid: Pid },
-    /// The following of one inbox socket ended on an error; the next poll that finds its process follows it again.
+    /// The following of one inbox socket ended, on an error or because another process listens on it; the next poll that finds its process tries it again.
     InboxLost {
         socket: BinarySocket,
         error: InboxClientError,
@@ -190,6 +191,10 @@ impl BridgeEvent {
             Self::TraceLossUnreported { .. } => BridgeEventName::TraceLossUnreported,
             Self::InboxConnected { .. } => BridgeEventName::InboxConnected,
             Self::InboxClosed { .. } => BridgeEventName::InboxClosed,
+            Self::InboxLost {
+                error: InboxClientError::ForeignListener(_),
+                ..
+            } => BridgeEventName::InboxForeign,
             Self::InboxLost { .. } => BridgeEventName::InboxLost,
             Self::FrameReceived { .. } => BridgeEventName::FrameReceived,
             Self::FrameDroppedByRateLimit { .. } => BridgeEventName::FrameDroppedByRateLimit,
@@ -337,6 +342,11 @@ fn binary_pid_field(binary_pid: Pid) -> (&'static str, Value) {
 const fn inbox_loss_reason(error: &InboxClientError) -> &'static str {
     match error {
         InboxClientError::ConnectFailed(_) => "connect_failed",
+        InboxClientError::ForeignListener(ForeignListener::Process(_)) => "another_process_listens",
+        InboxClientError::ForeignListener(ForeignListener::OutOfSight) => {
+            "process_out_of_sight_listens"
+        }
+        InboxClientError::ForeignListener(ForeignListener::Untold(_)) => "listener_untold",
         InboxClientError::ResumeRequestFailed(_) => "resume_request_failed",
         InboxClientError::ReadFailed(_) => "read_failed",
         InboxClientError::MalformedFrame(_) => "malformed_frame",
@@ -373,7 +383,7 @@ mod tests {
 
     const SPEC_FORMAT_VERSION: u64 = 2;
     const SPEC_DROPPED_LINE_NAME: &str = "dropped";
-    const PINNED_EVENT_NAMES: [&str; 24] = [
+    const PINNED_EVENT_NAMES: [&str; 25] = [
         "process.started",
         "process.alive",
         "process.usage_refused",
@@ -386,6 +396,7 @@ mod tests {
         "process.trace_loss_unreported",
         "inbox.connected",
         "inbox.closed",
+        "inbox.foreign",
         "inbox.lost",
         "frame.received",
         "frame.dropped_by_rate_limit",

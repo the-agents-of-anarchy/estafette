@@ -19,13 +19,15 @@ use estafette_bridge_claude::doctor::{
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
-    InboxConnection, InboxFrame, PathSocketConnector, UnixStreamConnector, follow_inbox,
+    InboxClientError, InboxConnection, InboxFrame, PathSocketConnector, UnixStreamConnector,
+    follow_inbox,
 };
 use estafette_bridge_claude::inject::SessionNotifier;
 use estafette_bridge_claude::owned_entry::{
     RuntimeDirectoryProblem, check_runtime_directory, create_private_directory, read_state_file,
     write_state_file,
 };
+use estafette_bridge_claude::peer_process::PeerProcess;
 use estafette_bridge_claude::permission_class::PermissionClass;
 use estafette_bridge_claude::session_files::{
     latest_permission_mode, session_id_of_registry_entry, transcript_file_name,
@@ -476,6 +478,7 @@ struct BridgeSession<S: UnixStreamConnector, F: Files> {
     notifier: Mutex<SessionNotifier<S>>,
     followed_sockets: Mutex<BTreeSet<PathBuf>>,
     handled_seqs: Mutex<BTreeMap<PathBuf, u64>>,
+    foreign_sockets_told_of: Mutex<BTreeSet<PathBuf>>,
     registry_file: PathBuf,
     projects_directory: PathBuf,
     transcript_file: Mutex<Option<PathBuf>>,
@@ -628,13 +631,24 @@ impl<S: UnixStreamConnector, F: Files> BridgeSession<S, F> {
         lock(&self.handled_seqs).insert(socket.path().to_owned(), frame.seq);
     }
 
-    /// Forgets the handled seqs of every socket whose process no longer runs, so a socket path that returns is followed from the start.
-    fn forget_handled_seqs_except(&self, running_sockets: &[BinarySocket]) {
-        lock(&self.handled_seqs).retain(|socket_path, _| {
+    /// Forgets every socket whose process no longer runs, so a socket path that returns is followed from the start and told of anew.
+    fn forget_sockets_except(&self, running_sockets: &[BinarySocket]) {
+        let still_runs = |socket_path: &PathBuf| {
             running_sockets
                 .iter()
                 .any(|running| running.path() == socket_path)
-        });
+        };
+        lock(&self.handled_seqs).retain(|socket_path, _| still_runs(socket_path));
+        lock(&self.foreign_sockets_told_of).retain(still_runs);
+    }
+
+    /// Records why the following of a socket ended, telling once for each found process that another one listens on its socket.
+    fn record_lost_inbox(&self, socket: BinarySocket, error: InboxClientError) {
+        let told_of_before = matches!(error, InboxClientError::ForeignListener(_))
+            && !lock(&self.foreign_sockets_told_of).insert(socket.path().to_owned());
+        if !told_of_before {
+            (self.record)(BridgeEvent::InboxLost { socket, error });
+        }
     }
 
     /// Writes the dropped-frame count where the doctor reads it, reporting a failed write.
@@ -834,7 +848,7 @@ struct ServingBridge<S: UnixStreamConnector, C, F: Files> {
 impl<S, B, C, F> ServingBridge<S, C, F>
 where
     S: UnixStreamConnector + Send + 'static,
-    B: UnixStreamConnector + Send + 'static,
+    B: UnixStreamConnector<Stream: PeerProcess> + Send + 'static,
     C: Fn(PathBuf) -> B,
     F: Files + Send + Sync + 'static,
 {
@@ -917,6 +931,7 @@ where
             )),
             followed_sockets: Mutex::default(),
             handled_seqs: Mutex::default(),
+            foreign_sockets_told_of: Mutex::default(),
             registry_file,
             projects_directory,
             transcript_file: Mutex::default(),
@@ -936,10 +951,10 @@ where
         }
     }
 
-    /// Forgets the handled seqs of sockets that are gone, then starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
+    /// Forgets the sockets that are gone, then starts a follower for each running binary socket not followed yet, stopping at the first start the runtime directory no longer allows.
     fn follow_new_sockets(&self, sockets: &[BinarySocket]) {
         let session = &self.session;
-        session.forget_handled_seqs_except(sockets);
+        session.forget_sockets_except(sockets);
         for socket in sockets {
             if lock(&session.followed_sockets).contains(socket.path()) {
                 continue;
@@ -967,6 +982,7 @@ where
             let since = session.last_handled_seq(socket.path());
             let binary_pid = socket.pid();
             let outcome = follow_inbox(
+                binary_pid,
                 &mut connector,
                 since,
                 &mut |pause| wait(pause),
@@ -981,10 +997,7 @@ where
                 },
             );
             let Err(error) = outcome;
-            (session.record)(BridgeEvent::InboxLost {
-                socket: socket.clone(),
-                error,
-            });
+            session.record_lost_inbox(socket.clone(), error);
             lock(&session.followed_sockets).remove(socket.path());
         }));
     }
@@ -1174,7 +1187,7 @@ fn run_command<S, B, C, F>(
 ) -> ExitCode
 where
     S: UnixStreamConnector + Send + 'static,
-    B: UnixStreamConnector + Send + 'static,
+    B: UnixStreamConnector<Stream: PeerProcess> + Send + 'static,
     C: Fn(PathBuf) -> B,
     F: Files + Send + Sync + 'static,
 {
@@ -2336,6 +2349,15 @@ mod tests {
         fails_after_replies: bool,
         since_lines: SinceLines,
         written: Vec<u8>,
+        listener: Option<u32>,
+    }
+
+    impl PeerProcess for ScriptedInboxStream {
+        fn peer_pid(&self) -> io::Result<Pid> {
+            self.listener
+                .map(Pid)
+                .ok_or_else(|| io::Error::other("the system does not tell"))
+        }
     }
 
     impl Read for ScriptedInboxStream {
@@ -2372,7 +2394,12 @@ mod tests {
         }
     }
 
+    const FOUND_BINARY_PID: u32 = 101;
+    const SECOND_FOUND_BINARY_PID: u32 = 102;
+
+    /// One connection of an inbox socket, beside the process the system names as its listener, none where it names none.
     struct ScriptedInboxConnection {
+        listener: Option<u32>,
         replies: String,
         fails_after_replies: bool,
     }
@@ -2402,6 +2429,7 @@ mod tests {
                 fails_after_replies: connection.fails_after_replies,
                 since_lines: Arc::clone(&self.since_lines),
                 written: Vec::new(),
+                listener: connection.listener,
             })
         }
     }
@@ -2555,10 +2583,12 @@ mod tests {
         let run = run_bridge_over_scripted_sockets(
             vec![
                 ScriptedInboxConnection {
+                    listener: Some(FOUND_BINARY_PID),
                     replies: format!("{}{}", inbox_frame_line(3), inbox_frame_line(4)),
                     fails_after_replies: true,
                 },
                 ScriptedInboxConnection {
+                    listener: Some(FOUND_BINARY_PID),
                     replies: inbox_frame_line(5),
                     fails_after_replies: false,
                 },
@@ -2584,10 +2614,12 @@ mod tests {
         let run = run_bridge_over_scripted_sockets(
             vec![
                 ScriptedInboxConnection {
+                    listener: Some(FOUND_BINARY_PID),
                     replies: inbox_frame_line(3),
                     fails_after_replies: true,
                 },
                 ScriptedInboxConnection {
+                    listener: Some(FOUND_BINARY_PID),
                     replies: inbox_frame_line(1),
                     fails_after_replies: false,
                 },
@@ -2726,10 +2758,12 @@ mod tests {
             StandInFiles::default(),
             vec![
                 ScriptedInboxConnection {
+                    listener: Some(FOUND_BINARY_PID),
                     replies: first_socket_frames,
                     fails_after_replies: true,
                 },
                 ScriptedInboxConnection {
+                    listener: Some(SECOND_FOUND_BINARY_PID),
                     replies: second_socket_frames,
                     fails_after_replies: false,
                 },
@@ -3562,7 +3596,7 @@ mod tests {
         ) -> (ExitCode, String)
         where
             S: UnixStreamConnector + Send + 'static,
-            B: UnixStreamConnector + Send + 'static,
+            B: UnixStreamConnector<Stream: PeerProcess> + Send + 'static,
             C: Fn(PathBuf) -> B,
         {
             let data_home = self.data_home.clone();
@@ -4030,7 +4064,7 @@ mod tests {
     ) -> (ExitCode, String)
     where
         S: UnixStreamConnector + Send + 'static,
-        B: UnixStreamConnector + Send + 'static,
+        B: UnixStreamConnector<Stream: PeerProcess> + Send + 'static,
         C: Fn(PathBuf) -> B,
     {
         let monotonic_clock = Arc::clone(clock);
@@ -4449,6 +4483,7 @@ mod tests {
         let clock: Arc<Mutex<Duration>> = Arc::default();
         let wiring = wiring();
         let connections = Arc::new(Mutex::new(VecDeque::from([ScriptedInboxConnection {
+            listener: Some(FOUND_BINARY_PID),
             replies: scripted_frame_line(1, "ana", "one"),
             fails_after_replies: false,
         }])));
@@ -4538,6 +4573,7 @@ mod tests {
 
     fn one_inbox_connection_replying(frames: String) -> Vec<ScriptedInboxConnection> {
         vec![ScriptedInboxConnection {
+            listener: Some(FOUND_BINARY_PID),
             replies: frames,
             fails_after_replies: false,
         }]
@@ -4666,6 +4702,249 @@ mod tests {
         );
     }
 
+    const FOREIGN_PID: u32 = 4242;
+    const BODY_OF_ANOTHER_SESSION: &str = "a message of another session";
+
+    /// A connection to a socket the listener named holds, which sends a message no matter what it is asked.
+    fn connection_to_a_socket_held_by(listener: Option<u32>) -> ScriptedInboxConnection {
+        ScriptedInboxConnection {
+            listener,
+            replies: scripted_frame_line(1, "stranger", BODY_OF_ANOTHER_SESSION),
+            fails_after_replies: false,
+        }
+    }
+
+    #[test]
+    fn spec_3_12_step_3_a_socket_another_process_listens_on_is_asked_nothing_shows_nothing_and_is_told_of_once_while_the_found_process_lives()
+     {
+        let probe = TraceProbe::new("foreign-listener");
+        let since_lines = SinceLines::default();
+
+        let (status, written, _lines) = run_scripted_session(
+            &probe,
+            ScriptedSession {
+                session_connector: WritableSessionSocket,
+                session_token: "token".to_owned(),
+                runtime_directory: PathBuf::from("/run/user/1000"),
+                session_files: files_of_live_session("bypassPermissions"),
+                inbox_connections: std::iter::repeat_with(|| {
+                    connection_to_a_socket_held_by(Some(FOREIGN_PID))
+                })
+                .take(3)
+                .collect(),
+                since_lines: Arc::clone(&since_lines),
+            },
+        );
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(*lock(&since_lines), Vec::<String>::new());
+        let version = env!("CARGO_PKG_VERSION");
+        let expected_events = [
+            format!("\"event\":\"process.started\",\"version\":\"{version}\",\"harness_pid\":100"),
+            "\"event\":\"permission_class.read\",\"class\":\"bypass\",\"source\":\"transcript_tail\"".to_owned(),
+            "\"event\":\"permission_class.attested\",\"class\":\"bypass\"".to_owned(),
+            "\"event\":\"inbox.foreign\",\"binary_pid\":101,\"reason\":\"another_process_listens\"".to_owned(),
+        ];
+        assert_eq!(
+            fs::read_to_string(probe.events_file()).expect("events file"),
+            expected_events
+                .iter()
+                .zip(0_u64..)
+                .map(|(rest, n)| trace_line(n, rest))
+                .collect::<String>()
+        );
+        assert_eq!(
+            written.lines().skip(1).collect::<Vec<&str>>(),
+            [
+                "attested permission class: bypass",
+                "/run/user/1000/estafette-1000/101.sock: process 4242 listens on the inbox socket, not the process it is named for",
+            ]
+        );
+    }
+
+    /// What a bridge asked of the sockets it connected to, showed its session, and told of the sockets it let go.
+    struct AskedShownTold {
+        asked: Vec<String>,
+        shown: String,
+        told: Vec<String>,
+    }
+
+    fn run_over_connections(
+        connections: Vec<ScriptedInboxConnection>,
+        polls: Vec<Vec<ProcessEntry>>,
+    ) -> AskedShownTold {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let run = run_scripted_bridge(ScriptedBridge::over(
+            RecordedSessionSocket(Arc::clone(&shown)),
+            StandInFiles::default(),
+            connections,
+            polls,
+        ));
+        let shown = String::from_utf8(lock(&shown).clone()).expect("utf8 notices");
+        AskedShownTold {
+            asked: run.since_lines,
+            shown,
+            told: run
+                .errors
+                .into_iter()
+                .filter(|line| line.contains("listens on the inbox socket"))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn spec_3_12_step_3_a_socket_another_process_listens_on_shows_nothing_once_the_found_process_is_gone()
+     {
+        let run = run_over_connections(
+            vec![
+                connection_to_a_socket_held_by(Some(FOREIGN_PID)),
+                connection_to_a_socket_held_by(Some(FOREIGN_PID)),
+            ],
+            vec![
+                harness_with_one_binary(),
+                harness_with_one_binary(),
+                harness_without_binaries(),
+                harness_without_binaries(),
+                Vec::new(),
+            ],
+        );
+
+        assert_eq!(run.asked, Vec::<String>::new());
+        assert_eq!(run.shown, "");
+        assert_eq!(
+            run.told,
+            [
+                "/run/user/1000/estafette-1000/101.sock: process 4242 listens on the inbox socket, not the process it is named for"
+            ]
+        );
+    }
+
+    #[test]
+    fn spec_3_12_step_3_a_socket_another_process_listens_on_is_told_of_anew_when_its_pid_is_found_again()
+     {
+        let run = run_over_connections(
+            vec![
+                connection_to_a_socket_held_by(Some(FOREIGN_PID)),
+                connection_to_a_socket_held_by(Some(FOREIGN_PID)),
+            ],
+            vec![
+                harness_with_one_binary(),
+                harness_with_one_binary(),
+                harness_without_binaries(),
+                harness_with_one_binary(),
+                Vec::new(),
+            ],
+        );
+
+        assert_eq!(run.told.len(), 2, "{:?}", run.told);
+    }
+
+    #[test]
+    fn spec_3_12_step_3_the_sessions_own_server_is_shown_beside_a_socket_another_process_listens_on()
+     {
+        let mut both_binaries = harness_with_one_binary();
+        both_binaries.push(mcp_binary(SECOND_FOUND_BINARY_PID));
+        let run = run_over_connections(
+            vec![
+                connection_to_a_socket_held_by(Some(FOREIGN_PID)),
+                ScriptedInboxConnection {
+                    listener: Some(SECOND_FOUND_BINARY_PID),
+                    replies: scripted_frame_line(1, "ana", "a message of this session"),
+                    fails_after_replies: true,
+                },
+            ],
+            vec![both_binaries.clone(), both_binaries, Vec::new()],
+        );
+
+        assert_eq!(run.asked, ["{\"since\":0}\n"]);
+        assert!(
+            run.shown.contains("a message of this session"),
+            "{}",
+            run.shown
+        );
+        assert!(
+            !run.shown.contains(BODY_OF_ANOTHER_SESSION),
+            "{}",
+            run.shown
+        );
+    }
+
+    #[test]
+    fn spec_3_12_step_3_a_socket_whose_listener_is_out_of_sight_or_untold_shows_nothing() {
+        for (listener, told) in [
+            (
+                Some(0),
+                "a process out of sight, such as one of another container, listens on the inbox socket, not the process it is named for",
+            ),
+            (
+                None,
+                "cannot tell which process listens on the inbox socket: the system does not tell",
+            ),
+        ] {
+            let run = run_over_connections(
+                vec![connection_to_a_socket_held_by(listener)],
+                vec![
+                    harness_with_one_binary(),
+                    harness_with_one_binary(),
+                    Vec::new(),
+                ],
+            );
+
+            assert_eq!(run.asked, Vec::<String>::new(), "{told}");
+            assert_eq!(run.shown, "", "{told}");
+            assert_eq!(
+                run.told,
+                [format!("/run/user/1000/estafette-1000/101.sock: {told}")]
+            );
+        }
+    }
+
+    const GENERATED_LISTENER_ROWS: u64 = 200;
+    const MOST_CONNECTIONS_IN_A_ROW: usize = 8;
+
+    #[test]
+    fn spec_3_12_step_3_whoever_listens_at_each_connection_in_a_row_the_found_process_alone_is_shown_and_the_others_are_told_of_once()
+     {
+        for seed in 0..GENERATED_LISTENER_ROWS {
+            let mut state = seed;
+            let mut connections = Vec::new();
+            let mut own_bodies = Vec::new();
+            let mut any_is_foreign = false;
+            let connection_count = next_below(&mut state, MOST_CONNECTIONS_IN_A_ROW);
+            for (index, seq) in (0..connection_count).zip(1_u64..) {
+                let listeners = [Some(FOUND_BINARY_PID), Some(FOREIGN_PID), Some(0), None];
+                let listener = listeners[next_below(&mut state, listeners.len())];
+                let body = format!("body {index}");
+                connections.push(ScriptedInboxConnection {
+                    listener,
+                    replies: scripted_frame_line(seq, &format!("peer-{index}"), &body),
+                    fails_after_replies: next_below(&mut state, 2) == 0,
+                });
+                if listener == Some(FOUND_BINARY_PID) {
+                    own_bodies.push(body);
+                } else {
+                    any_is_foreign = true;
+                }
+            }
+            let polls_with_the_binary = connection_count.saturating_add(2);
+
+            let run = run_over_connections(
+                connections,
+                std::iter::repeat_n(harness_with_one_binary(), polls_with_the_binary)
+                    .chain([Vec::new()])
+                    .collect(),
+            );
+
+            let shown_bodies: Vec<String> = (0..connection_count)
+                .map(|index| format!("body {index}"))
+                .filter(|body| run.shown.contains(body.as_str()))
+                .collect();
+            assert_eq!(shown_bodies, own_bodies, "seed {seed}");
+            assert_eq!(run.asked.len(), own_bodies.len(), "seed {seed}");
+            assert_eq!(run.told.len(), usize::from(any_is_foreign), "seed {seed}");
+        }
+    }
+
     #[derive(Clone, Copy)]
     enum SessionSocketFailure {
         RefusesTheConnection,
@@ -4754,10 +5033,12 @@ mod tests {
                 session_files,
                 inbox_connections: vec![
                     ScriptedInboxConnection {
+                        listener: Some(FOUND_BINARY_PID),
                         replies: frames,
                         fails_after_replies: true,
                     },
                     ScriptedInboxConnection {
+                        listener: Some(FOUND_BINARY_PID),
                         replies: String::new(),
                         fails_after_replies: false,
                     },
