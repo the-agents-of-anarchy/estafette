@@ -1442,7 +1442,7 @@ pub(super) mod tests {
     pub(in crate::node) const PAYLOAD_BROADCAST: &str = "gossip.payload_broadcast";
     /// The span after a request or report that a test waits out to show that no answer comes.
     const ANSWER_WINDOW: Duration = Duration::from_millis(1000);
-    const UNREACHABLE_KIND: &str = "unreachable";
+    pub(in crate::node) const UNREACHABLE_KIND: &str = "unreachable";
     pub(in crate::node) const PEER: &str = "peer";
     pub(in crate::node) const SEQ: &str = "seq";
     pub(in crate::node) const TS: &str = "ts";
@@ -2072,15 +2072,19 @@ pub(super) mod tests {
     }
 
     impl ReplacedByAStranger {
-        /// Starts the member and the silent process, and returns once the member holds a connection to it, on which its own Introduce is under way.
-        pub(in crate::node) async fn beside_a_member(scratch: &Scratch) -> (Member, Self) {
+        /// Starts the member reporting to the record and the silent process, and returns once the member holds a connection to it, on which its own Introduce is under way.
+        pub(in crate::node) async fn beside_a_member(
+            scratch: &Scratch,
+            report: RunRecord,
+        ) -> (Member, Self) {
             let clock = StandingClock::standing_now();
             let members_register = register_on(clock.monotonic(), record_dropping_every_event());
             let member = start_members(
                 scratch,
                 vec![
                     MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                        .with_register(members_register.clone()),
+                        .with_register(members_register.clone())
+                        .with_report(report),
                 ],
             )
             .await

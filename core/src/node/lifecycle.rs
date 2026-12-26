@@ -352,11 +352,11 @@ mod tests {
         MOVED_HOST_RELAY, Member, MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT,
         PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX, ReplacedByAStranger, SECOND_HANDLE,
         SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
-        UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, bind_holding, card,
-        client_asking_for_every_frame, entry_held_now, host_saved_within, inbox_frames_at,
-        infrastructure_of, joined_and_asked_for_presence, keys, listed_within, member_reaching,
-        moved_to_the_next_try, saved_host, settable_clock, short_peer_id, start_members,
-        start_pair, start_witnessed, status_within,
+        UNREACHABLE_KIND, UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
+        bind_holding, card, client_asking_for_every_frame, entry_held_now, host_saved_within,
+        inbox_frames_at, infrastructure_of, joined_and_asked_for_presence, keys, listed_within,
+        member_reaching, moved_to_the_next_try, saved_host, settable_clock, short_peer_id,
+        start_members, start_pair, start_witnessed, status_within,
     };
     use crate::node::{Delivery, Undelivered};
     use crate::peers::{Peer, Status};
@@ -2262,6 +2262,17 @@ mod tests {
 
     const SENT_PAST_A_STRANGER: &str = "a send to a member whose address a stranger answers at";
 
+    /// Stops the session by the end of its input, and returns once its departure wait has begun on the clock.
+    async fn waiting_to_depart(session: &Arc<Session>, session_clock: &StandingClock) {
+        run(session, DEPARTURE_WAIT).input_ended.send(()).unwrap();
+        session_clock
+            .asked_to_wake(
+                "the departure wait",
+                later_by(session_clock.now(), DEPARTURE_WAIT),
+            )
+            .await;
+    }
+
     /// The first member's card claimed in a session that times its departure wait on a clock of its own, and a send of that member to the second's card, called and left to a task.
     struct SendingInASession {
         session: Arc<Session>,
@@ -2290,18 +2301,9 @@ mod tests {
             }
         }
 
-        /// Stops the session by the end of its input, and returns once its departure wait has begun.
+        /// Stops the session, and returns once its departure wait has begun.
         async fn stopped(&self) {
-            run(&self.session, DEPARTURE_WAIT)
-                .input_ended
-                .send(())
-                .unwrap();
-            self.session_clock
-                .asked_to_wake(
-                    "the departure wait",
-                    later_by(self.session_clock.now(), DEPARTURE_WAIT),
-                )
-                .await;
+            waiting_to_depart(&self.session, &self.session_clock).await;
         }
 
         /// The error the send ends with, which has to come at the stop.
@@ -2322,7 +2324,8 @@ mod tests {
     #[tokio::test]
     async fn spec_3_8_a_stop_ends_the_dial_of_a_send_that_pauses_after_a_stranger_answered_it() {
         let scratch = Scratch::new("stop-past-stranger").await;
-        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        let (member, replaced) =
+            ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
         replaced.silent_process_gone().await;
         let under_way = SendingInASession::begun_by(member, &scratch).await;
         replaced.dial_pausing_after_the_stranger().await;
@@ -2338,7 +2341,8 @@ mod tests {
     async fn spec_3_8_a_stop_ends_the_second_try_of_a_send_that_pauses_after_a_stranger_answered_it_and_tells_what_the_first_ended_with()
      {
         let scratch = Scratch::new("stop-second-try").await;
-        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        let (member, replaced) =
+            ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
         let under_way = SendingInASession::begun_by(member, &scratch).await;
         replaced.message_taken().await;
         replaced.silent_process_gone().await;
@@ -2354,7 +2358,8 @@ mod tests {
     #[tokio::test]
     async fn spec_3_8_a_send_whose_held_connection_ends_after_the_stop_is_tried_no_second_time() {
         let scratch = Scratch::new("stop-no-second-try").await;
-        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        let (member, replaced) =
+            ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
         let under_way = SendingInASession::begun_by(member, &scratch).await;
         replaced.message_taken().await;
 
@@ -2365,6 +2370,57 @@ mod tests {
         assert_eq!(failure, ErrorCode::AnswerLost);
         assert_eq!(replaced.dials_the_stranger_answered(), 0);
         drop(scratch);
+    }
+
+    /// How an Introduce that its peer has taken ends without an answer once its own session stops.
+    #[derive(Debug, Clone, Copy)]
+    enum UnansweredAfterTheStop {
+        ItsPeerEnds,
+        ItsTimeRunsOut,
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stopping_member_still_tells_of_a_member_that_took_its_introduce_and_left_it_unanswered()
+     {
+        for ending in [
+            UnansweredAfterTheStop::ItsPeerEnds,
+            UnansweredAfterTheStop::ItsTimeRunsOut,
+        ] {
+            let scratch = Scratch::new("stop-true-failure").await;
+            let (record, mut recorded) = recorded_events();
+            let (member, replaced) =
+                ReplacedByAStranger::beside_a_member(&scratch, Arc::clone(&record)).await;
+            let session_clock = StandingClock::standing_now();
+            let session = Arc::new(Session::new(record, session_clock.monotonic()));
+            let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+            let node = session
+                .claim(card_named(FIRST_CARD), member.node, lock)
+                .unwrap();
+
+            waiting_to_depart(&session, &session_clock).await;
+            match ending {
+                UnansweredAfterTheStop::ItsPeerEnds => replaced.silent_process_gone().await,
+                UnansweredAfterTheStop::ItsTimeRunsOut => {
+                    replaced.clock.move_forward(ClientTimeouts::SPEC.ack);
+                }
+            }
+
+            next_recorded_meeting(
+                &mut recorded,
+                PAYLOAD_BROADCAST,
+                |fields| fields.contains(&(KIND_FIELD, UNREACHABLE_KIND.into())),
+                CONNECTION_WAIT,
+            )
+            .await
+            .unwrap_or_else(|missed| panic!("{ending:?}: {missed}"));
+            let listed = node
+                .peers()
+                .into_iter()
+                .find(|peer| peer.card == card(SECOND_SEED))
+                .unwrap();
+            assert_eq!(listed.status, Status::Unreachable, "{ending:?}");
+            drop(scratch);
+        }
     }
 
     /// Stops the first member while it dials the silent card for a request of the kind, and requires the stop to end that dial, to take its departure wait at once, and to tell nothing of that card, neither to others nor in the member's own table.

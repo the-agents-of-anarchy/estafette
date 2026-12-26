@@ -847,7 +847,8 @@ mod tests {
     async fn spec_3_14_a_send_past_a_stranger_is_unreachable_at_its_connect_timeout_though_a_later_send_still_goes_on_past_it()
      {
         let scratch = Scratch::new("send-two-stranger").await;
-        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        let (member, replaced) =
+            ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
         replaced.silent_process_gone().await;
         let node = Arc::new(member.node);
         let first_due = later_by(replaced.clock.now(), SPEC_CONNECT_TIMEOUT);
