@@ -5911,12 +5911,20 @@ pub(crate) mod tests {
             sending.push(one);
         }
 
-        let (acks, _fresh) = tokio::join!(crate::stream_items::join_all(sending), async {
-            let fresh = rebound(&begun.client, begun.client_node).await;
-            dial_begun(&begun.client, peer).await;
-            begun.client.drop_held_connection(peer).await;
-            fresh
-        });
+        let (acks, _fresh) = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the answers of all Messages a rebind held up",
+            async {
+                tokio::join!(crate::stream_items::join_all(sending), async {
+                    let fresh = rebound(&begun.client, begun.client_node).await;
+                    dial_begun(&begun.client, peer).await;
+                    begun.client.drop_held_connection(peer).await;
+                    fresh
+                })
+            },
+        )
+        .await
+        .or_fail_the_test();
 
         assert!(acks.iter().all(Result::is_ok), "{acks:?}");
         let arrived: Vec<String> = host
