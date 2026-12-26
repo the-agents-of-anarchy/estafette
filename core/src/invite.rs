@@ -1,10 +1,10 @@
 use std::fmt;
 
 use data_encoding::HEXLOWER;
+pub use estafette_trace::INVITATION_PREFIX;
 
 use crate::wire::{self, CodecError, EncodeError, HostAddr, Invitation, Wire};
 
-pub const INVITATION_PREFIX: &str = "estafette-invite-1:";
 pub const HOST_LINE_PREFIX: &str = "estafette-host-1:";
 
 /// Why an invitation or a host address line was refused, naming the only form accepted.

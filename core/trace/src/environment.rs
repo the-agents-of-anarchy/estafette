@@ -25,12 +25,14 @@ pub const EXEMPT_HOSTS_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 /// The variables that name the system's certificate authorities, read by the library that loads them.
 const CERTIFICATE_AUTHORITIES_VARIABLES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
 
-/// What stands before the version of each line that hands a secret over: an invitation, an owner key line and a setup line.
-const SECRET_LINE_KINDS: [&str; 3] = [
-    "estafette-invite-",
-    "estafette-owner-",
-    "estafette-host-setup-",
-];
+/// The text an invitation starts with.
+pub const INVITATION_PREFIX: &str = "estafette-invite-1:";
+/// The text an owner key's line starts with.
+pub const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
+/// The text a setup line starts with.
+pub const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
+/// What each line that hands a secret over starts with.
+const SECRET_LINE_PREFIXES: [&str; 3] = [INVITATION_PREFIX, OWNER_LINE_PREFIX, SETUP_LINE_PREFIX];
 /// What stands between a line's version and its digits.
 const VERSION_END: char = ':';
 
@@ -149,8 +151,8 @@ pub fn require_no_misplaced_secret_line(
 /// Whether the text holds the start of a line that hands a secret over, of any version and in any case.
 fn holds_a_secret_line(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    SECRET_LINE_KINDS.into_iter().any(|kind| {
-        text.split(kind)
+    SECRET_LINE_PREFIXES.into_iter().any(|prefix| {
+        text.split(without_its_version(prefix))
             .skip(1)
             .filter_map(|after_kind| after_kind.split_once(VERSION_END))
             .any(|(version, digits)| {
@@ -161,6 +163,13 @@ fn holds_a_secret_line(text: &str) -> bool {
                         .starts_with(|character: char| character.is_ascii_hexdigit())
             })
     })
+}
+
+/// The part of a line's prefix that stands before its version.
+fn without_its_version(prefix: &str) -> &str {
+    prefix
+        .trim_end_matches(VERSION_END)
+        .trim_end_matches(|character: char| character.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -177,5 +186,25 @@ mod tests {
             process_variable(HOME_VARIABLE),
             std::env::var_os(HOME_VARIABLE)
         );
+    }
+
+    #[test]
+    fn session_from_what_it_is_handed_decision_6_each_line_that_hands_a_secret_over_is_refused_by_the_prefix_it_is_written_with()
+     {
+        for prefix in [INVITATION_PREFIX, OWNER_LINE_PREFIX, SETUP_LINE_PREFIX] {
+            for version in ["1", "2", "10"] {
+                let line = prefix.replace('1', version);
+
+                assert!(
+                    require_path_without_a_secret_line("HOME", &format!("/srv/{line}0a")).is_err(),
+                    "{line}"
+                );
+                assert_eq!(
+                    require_path_without_a_secret_line("HOME", &format!("/srv/{line}/cards")),
+                    Ok(()),
+                    "{line}"
+                );
+            }
+        }
     }
 }
