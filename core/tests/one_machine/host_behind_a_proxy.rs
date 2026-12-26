@@ -13,7 +13,10 @@ use estafette_trace::Variable;
 
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
-use crate::member::{LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate};
+use crate::member::{
+    LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate,
+    wait_for_first_line_named,
+};
 use crate::member_events::MemberEvents;
 use crate::payload_placeholders::wall_clock_reading;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
@@ -388,6 +391,33 @@ fn host_behind_a_proxy_decision_5_a_host_whose_proxy_never_answers_goes_on_servi
     let mut running = host.started_behind_a_proxy(LOOPBACK, port);
 
     wait_for_time_to_pass(&host.events(), started, SERVED_WITHOUT_A_PROXY);
+
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+    assert_eq!(
+        status_line_of(port, RELAY_PATH, RELAY_UPGRADE_HEADERS),
+        HTTP_SWITCHING_PROTOCOLS
+    );
+    let exit = running.stopped();
+    assert!(exit.success(), "{exit}");
+}
+
+/// The event a host records once it has gone without its own relay for 30 s.
+const OWN_RELAY_UNREACHED_EVENT: &str = "transport.own_relay_unreached";
+/// How long a host may take to say that it does not reach its own relay, its 30 s and its question included: chosen, not measured.
+const UNREACHED_TOLD_WITHIN: Duration = Duration::from_secs(60);
+
+#[test]
+fn told_after_an_update_decision_12_a_host_that_said_it_does_not_reach_itself_is_as_healthy_as_before_and_ends_with_success()
+ {
+    let host = CertifiedHost::on_a_fresh_machine("p11");
+    let port = free_tcp_port();
+    let mut running = host.started_behind_a_proxy(LOOPBACK, port);
+
+    wait_for_first_line_named(
+        &host.events(),
+        OWN_RELAY_UNREACHED_EVENT,
+        UNREACHED_TOLD_WITHIN,
+    );
 
     assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
     assert_eq!(
