@@ -10,7 +10,7 @@ Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no
 
    > estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.
    >
-   > Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`. After `unreachable` or `timeout` the message may have arrived all the same, so say that it may be a repeat.
+   > Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`. When the answer says that it may have the message, ask whether it came, or say that yours may be a repeat.
    >
    > `inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails.
 
@@ -21,8 +21,9 @@ Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no
    | `card_not_found` | No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`. |
    | `card_held` | Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card. |
    | `unknown_handle` | No present member has that handle, so nothing was sent. `peers` shows who is `online` now. |
-   | `unreachable` | Could not reach that member. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, send again and say that it may be a repeat. |
-   | `timeout` | The member did not acknowledge in time. It may or may not have the message. |
+   | `unreachable`, the message not sent whole | Could not reach that member, so it does not have the message, and nothing waits for it. Send again once `peers` shows it as `online`. |
+   | `unreachable`, the connection ended before the answer | The connection to that member ended before it answered. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat. |
+   | `timeout` | The member did not acknowledge in time. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat. |
    | `refused` | The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly. |
 
    Where a message carries a detail today, such as the reason of a refusal, the detail stays.
