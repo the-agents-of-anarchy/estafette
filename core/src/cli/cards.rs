@@ -462,11 +462,6 @@ pub(crate) fn card_files_of(
         .collect())
 }
 
-/// Whether the card files could not be read because the cards directory, or one on the way to it, is closed to the user, where a session has no card.
-pub(crate) fn tells_of_cards_out_of_reach(unread: &io::Error) -> bool {
-    unread.kind() == io::ErrorKind::PermissionDenied
-}
-
 /// Parses the card text and judges it usable on the network, naming the card file when it is not.
 ///
 /// # Errors

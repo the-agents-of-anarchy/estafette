@@ -25,12 +25,11 @@ use crate::card::{Card, UsableCard};
 use crate::cli::card_trial::require_card_can_be_made;
 use crate::cli::cards::{
     CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
-    tells_of_cards_out_of_reach,
 };
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{Directories, DirectoryFilesystem};
+use crate::dirs::{Directories, DirectoryFilesystem, tells_of_a_closed_directory};
 use crate::errors::{DoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -136,7 +135,7 @@ impl RegistryFailure {
 
     /// Whether the cards are out of the user's reach, where a session has none.
     fn is_out_of_reach(&self) -> bool {
-        tells_of_cards_out_of_reach(&self.source)
+        tells_of_a_closed_directory(&self.source)
     }
 }
 
