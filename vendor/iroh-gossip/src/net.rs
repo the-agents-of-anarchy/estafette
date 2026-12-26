@@ -293,7 +293,7 @@ struct Actor {
     topics: HashMap<TopicId, TopicState>,
     /// Map of peers to their state.
     peers: HashMap<EndpointId, PeerState>,
-    /// When the latest connection with each remote was made.
+    /// When the latest connection with each remote was made, kept until its last connection is gone.
     latest_made: HashMap<EndpointId, watch::Sender<Instant>>,
     /// Stream of commands from topic handles.
     command_rx: stream_group::Keyed<TopicCommandStream>,
@@ -580,6 +580,13 @@ impl Actor {
         conn: Connection,
         task_result: Result<(), ConnectionLoopError>,
     ) {
+        if self
+            .latest_made
+            .get(&peer_id)
+            .is_some_and(watch::Sender::is_closed)
+        {
+            self.latest_made.remove(&peer_id);
+        }
         if conn.close_reason().is_none() {
             conn.close(0u32.into(), b"close from disconnect");
         }
@@ -2005,6 +2012,7 @@ pub(crate) mod tests {
     const SEED_OF_THE_STEP_AFTER_CLOSE_TEST: u64 = 1;
     const SEED_OF_THE_NEIGHBOR_DOWN_TEST: u64 = 2;
     const SEED_OF_THE_SLOW_NEIGHBOR_TEST: u64 = 3;
+    const SEED_OF_THE_LAST_CONNECTION_TEST: u64 = 4;
 
     impl ManualActorLoop {
         /// Takes steps until the condition holds on the actor, failing under the condition's name at the bound.
@@ -2093,7 +2101,7 @@ pub(crate) mod tests {
         receiver: GossipReceiver,
         broadcasts: usize,
         _gossip: Gossip,
-        _neighbor_endpoint: Endpoint,
+        neighbor_endpoint: Endpoint,
         _endpoint_task: EndpointHandle,
     }
 
@@ -2165,7 +2173,7 @@ pub(crate) mod tests {
                 receiver,
                 broadcasts: 0,
                 _gossip: gossip,
-                _neighbor_endpoint: neighbor_endpoint,
+                neighbor_endpoint,
                 _endpoint_task: endpoint_task,
             }
         }
@@ -2292,6 +2300,46 @@ pub(crate) mod tests {
             neighbor_down_reached_the_reader,
             "the topic's reader ended without reading the closed neighbor's neighbor-down"
         );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn when_the_latest_connection_was_made_is_kept_until_the_remotes_last_connection_is_gone()
+    {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let mut scene =
+            NeighborNotYetReading::join(SEED_OF_THE_LAST_CONNECTION_TEST, relay_map).await;
+        let second = scene
+            .neighbor_endpoint
+            .connect(scene.actor.endpoint.addr(), GOSSIP_ALPN)
+            .await
+            .unwrap();
+        scene
+            .actor
+            .steps_until("both connections are registered", |actor| {
+                actor.connection_tasks.len() == 2
+            })
+            .await;
+
+        scene
+            .neighbor_connection
+            .close(NEIGHBOR_CLOSE_CODE.into(), b"the first closes");
+        scene
+            .actor
+            .steps_until("the first connection is gone", |actor| {
+                actor.connection_tasks.len() == 1
+            })
+            .await;
+        assert!(scene.actor.latest_made.contains_key(&scene.neighbor_id));
+
+        second.close(NEIGHBOR_CLOSE_CODE.into(), b"the last closes");
+        scene
+            .actor
+            .steps_until("the last connection is gone", |actor| {
+                actor.connection_tasks.is_empty()
+            })
+            .await;
+        assert!(scene.actor.latest_made.is_empty());
     }
 
     #[tokio::test]
