@@ -2126,7 +2126,7 @@ mod network_commands {
         let message = String::from_utf8(output.stderr).unwrap();
         assert_eq!(
             message,
-            "network home-lab names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette network add-host home-lab 'estafette-host-1:...'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with `estafette network join '<invitation>'`. Else set one up: it begins with `estafette network prepare-host home-lab '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows\n"
+            "network home-lab names no host here, so it has no invitation. If a host of this same network runs already, add it with `estafette network add-host home-lab '<host address line>'`, the line that host printed at its start. If your host belongs to another network of this name, as one made on another machine does, join that one with `estafette network join '<invitation>'`. Else set one up: it begins with `estafette network prepare-host home-lab '<domain>'`, as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows\n"
         );
     }
 
