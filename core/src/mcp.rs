@@ -30,8 +30,7 @@ use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{
-    Directories, TrialFilesystem, closed_directory_above, is_out_of_reach,
-    tells_of_a_closed_directory,
+    Directories, InTheWay, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory,
 };
 use crate::errors::{CardsKeptAway, DoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
@@ -438,21 +437,30 @@ impl Server {
         .err()
         .filter(RegistryFailure::is_of_a_closed_directory)
         .map(|closed| {
-            ErrorCode::CardsOutOfReach(self.cards_kept_away(closed.to_string(), &closed.path))
+            ErrorCode::CardsOutOfReach(self.cards_kept_away(
+                closed.to_string(),
+                &closed.path,
+                &closed.source,
+            ))
         })
     }
 
     /// The cards kept away by the failure to make one, none where no directory's disk or modes are at fault.
     fn kept_away_by(&self, failure: &CardFailure) -> Option<CardsKeptAway> {
-        let directory = failure.directory_that_takes_no_card()?;
-        Some(self.cards_kept_away(failure.to_string(), directory))
+        let (directory, source) = failure.directory_that_takes_no_card()?;
+        Some(self.cards_kept_away(failure.to_string(), directory, source))
     }
 
-    /// The cards kept away for the reason, which names the directory, with the closed one above it, where one is.
-    fn cards_kept_away(&self, reason: String, directory: &Path) -> CardsKeptAway {
+    /// The cards kept away for the reason, which names the directory and what the system said of it.
+    fn cards_kept_away(
+        &self,
+        reason: String,
+        directory: &Path,
+        source: &io::Error,
+    ) -> CardsKeptAway {
         CardsKeptAway {
             reason,
-            closed_above: closed_directory_above(directory, self.effects.registry.as_ref()),
+            in_the_way: InTheWay::of(directory, source, self.effects.registry.as_ref()),
             elsewhere: self.served.directories.have_cards_elsewhere(),
         }
     }
