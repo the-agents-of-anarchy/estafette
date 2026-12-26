@@ -968,7 +968,7 @@ impl PresenceLoop {
         ));
     }
 
-    /// Applies the effects the direct server handed over and the answer of each request this node sent, asking every member to announce itself when a card that stands departed gave it.
+    /// Applies the effects the direct server handed over and the answer of each request this node sent.
     async fn take_loop_event(&mut self, event: LoopEvent) {
         let now_ms = self.state.now_ms();
         match event {
@@ -989,12 +989,8 @@ impl PresenceLoop {
                 {
                     self.forget_meeting(node);
                 }
-                let asks_for_presence = self.state.rows.take_presence_ask(&answer, now_ms);
                 let effects = self.state.rows.take_direct_answer(answer, now_ms);
                 self.perform(effects).await;
-                if asks_for_presence {
-                    self.request_presence().await;
-                }
                 #[cfg(test)]
                 self.state.rows.note_direct_exchanges([answered]);
             }
@@ -1011,6 +1007,7 @@ impl PresenceLoop {
                     self.record_lookup_of(&card);
                 }
                 Effect::BroadcastUnreachable(card) => self.broadcast_unreachable(card).await,
+                Effect::RequestPresence => self.request_presence().await,
                 Effect::DropHeldConnection(card) => {
                     requests.push(DirectRequest::DropHeldConnection(card));
                 }

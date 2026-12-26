@@ -681,7 +681,8 @@ fn effect_without_relays(
         | Effect::SendIntroduce(_)
         | Effect::DropHeldConnection(_)
         | Effect::SendProbe(_)
-        | Effect::BroadcastUnreachable(_) => effect,
+        | Effect::BroadcastUnreachable(_)
+        | Effect::RequestPresence => effect,
     }
 }
 
