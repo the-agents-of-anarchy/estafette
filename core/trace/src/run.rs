@@ -34,10 +34,7 @@ impl TraceRun {
         effects: &TraceEffects,
         bounds: TraceBounds,
     ) -> Result<Self, TraceRefused> {
-        for path in directory.private_directories() {
-            create_private_directory(&path)
-                .map_err(|source| TraceRefused::new(TraceAction::CreateDirectory, &path, source))?;
-        }
+        directory.prepare(create_private_directory)?;
         let traces = directory.path();
         let header = Arc::new(HeaderSource::new(run, effects.clocks.clone()));
         let started_ms = header.wall_ms();
