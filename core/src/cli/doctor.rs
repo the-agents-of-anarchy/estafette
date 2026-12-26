@@ -205,33 +205,49 @@ pub async fn run(
                 .unwrap_or_else(|| require_data_directory_of_cards(directories, filesystem))
         }),
     )?;
-    report.record(
-        Check::Sidecars,
-        &sidecars_verdict(directories, network, &*effects.monotonic, &registry).await,
-    )?;
-    report.record(
-        Check::KnownRelays,
-        &known_relays_verdict(
-            served,
-            directories,
-            filesystem,
-            way_to_relays,
-            &check_relay,
-            &*effects.monotonic,
-        )
-        .await,
-    )?;
+    let (sidecars, cards_held) =
+        sidecars_verdict(directories, network, &*effects.monotonic, &registry).await;
+    report.record(Check::Sidecars, &sidecars)?;
+    let relays = known_relays_verdict(
+        served,
+        directories,
+        filesystem,
+        way_to_relays,
+        &check_relay,
+        &*effects.monotonic,
+    )
+    .await;
+    report.record(Check::KnownRelays, &relays)?;
+    let a_host_serves = matches!(relays, Verdict::Passed(_))
+        && known_relays(served, directories, filesystem).is_ok_and(|relays| !relays.is_empty());
+    let nobody_seen = if a_host_serves && !cards_held.is_empty() {
+        sessions_from_before_the_host(&cards_held)
+    } else {
+        NOBODY_ELSE_SEEN.to_owned()
+    };
     let started =
         observer::join_as_the_doctors_observer(directories, served, effects, filesystem).await;
-    finish_with_visible_peer_check(report, started).await
+    finish_with_visible_peer_check(report, started, nobody_seen).await
 }
 
-/// Records the peers check from the started observation and returns the exit status of the whole report.
+/// What the peers check says when its observer saw no member through a host that serves, though these cards are held here.
+fn sessions_from_before_the_host(cards_held: &[Handle]) -> String {
+    format!(
+        "nobody else was seen in the network, though running sessions here hold its cards: {}. They were started before the network had its host, so start each of them again",
+        names_of(cards_held)
+    )
+}
+
+/// Records the peers check from the started observation, saying the words given when nobody was seen, and returns the exit status of the whole report.
 async fn finish_with_visible_peer_check(
     mut report: Report<'_, impl Write>,
     started: ObservationStart,
+    nobody_seen: String,
 ) -> Result<ExitStatus, DoctorError> {
-    report.record(Check::VisiblePeer, &visible_peer_verdict(started).await)?;
+    report.record(
+        Check::VisiblePeer,
+        &visible_peer_verdict(started, nobody_seen).await,
+    )?;
     Ok(report.exit_status())
 }
 
@@ -440,18 +456,19 @@ fn problems_of(cards: &[RegistryCard]) -> Vec<String> {
         .collect()
 }
 
-/// Fails naming each sidecar that does not match its card, a sidecar held by a running session matching and a registry closed to the user holding none.
+/// Fails naming each sidecar that does not match its card, a sidecar held by a running session matching and a registry closed to the user holding none, and names the cards so held.
 async fn sidecars_verdict(
     directories: &Directories,
     network: &Handle,
     clock: &dyn MonotonicTime,
     registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
-) -> Verdict {
+) -> (Verdict, Vec<Handle>) {
     let cards = match registry {
         Ok(cards) => cards.as_slice(),
         Err(unread) if tells_of_a_closed_directory(&unread.source) => &[],
         Err(_unreadable) => {
-            return Verdict::Failed(String::from("the card registry cannot be read"));
+            let unread = Verdict::Failed(String::from("the card registry cannot be read"));
+            return (unread, Vec::new());
         }
     };
     let valid_cards: Vec<&ValidCard> = cards
@@ -459,10 +476,12 @@ async fn sidecars_verdict(
         .filter_map(|card| card.validated.as_ref().ok())
         .collect();
     let mut failures = Vec::new();
+    let mut held = Vec::new();
     for valid in &valid_cards {
         let sidecar = directories.card_sidecar_file(network, &valid.name);
         match claim(&sidecar, valid.public_key.as_bytes(), clock).await {
-            Ok(_) | Err(SidecarError::CardHeld) => {}
+            Ok(_) => {}
+            Err(SidecarError::CardHeld) => held.push(valid.name.clone()),
             Err(problem) => failures.push(format!(
                 "{}: {}",
                 sidecar.display(),
@@ -470,10 +489,11 @@ async fn sidecars_verdict(
             )),
         }
     }
-    Verdict::of_failures(
+    let verdict = Verdict::of_failures(
         format!("key files matching: {}", valid_cards.len()),
         &failures,
-    )
+    );
+    (verdict, held)
 }
 
 /// Passes a network that names no host, saying whom its sessions meet, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes.
@@ -578,14 +598,14 @@ impl fmt::Display for KnownRelaysUnreadable {
     }
 }
 
-/// The doctor's verdict on its started observation: failed when it saw no peer or its topic failed.
-async fn visible_peer_verdict(started: ObservationStart) -> Verdict {
+/// The doctor's verdict on its started observation: failed when its topic failed, or in the words given when it saw no peer.
+async fn visible_peer_verdict(started: ObservationStart, nobody_seen: String) -> Verdict {
     let counted = match started {
         Ok(observation) => Box::pin(observer::count_peers_seen(observation)).await,
         Err(refusal) => Err(refusal),
     };
     match counted {
-        Ok(0) => Verdict::Failed(String::from(NOBODY_ELSE_SEEN)),
+        Ok(0) => Verdict::Failed(nobody_seen),
         Ok(peers) => Verdict::Passed(format!("peers seen by the observer: {peers}")),
         Err(refusal) => Verdict::Failed(refusal.to_string()),
     }
@@ -1594,7 +1614,11 @@ mod tests {
         let status = outcome_after_the_topic_failure(
             &router,
             "doctor",
-            finish_with_visible_peer_check(Report::new(&mut output), Ok(observation)),
+            finish_with_visible_peer_check(
+                Report::new(&mut output),
+                Ok(observation),
+                NOBODY_ELSE_SEEN.to_owned(),
+            ),
         )
         .await
         .unwrap();

@@ -147,6 +147,27 @@ fn passed_over_line(variable: &str) -> String {
     )
 }
 
+/// Runs the doctor on the machine of the network and returns what it wrote.
+fn diagnosed_on(network: &LocalNetwork) -> Output {
+    network
+        .machine()
+        .command()
+        .args(["doctor", NETWORK])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap()
+}
+
+/// The line of the check in what a doctor run wrote.
+#[track_caller]
+fn line_of_check(diagnosed: &Output, check: &str) -> String {
+    let report = std::str::from_utf8(&diagnosed.stdout).unwrap();
+    report
+        .lines()
+        .find(|line| line.split('\t').next() == Some(check))
+        .unwrap_or_else(|| panic!("no {check} line: {report}"))
+        .to_owned()
+}
+
 /// The lines of the standard error that say a variable was passed over.
 fn lines_on_variables_passed_over(said: &str) -> Vec<&str> {
     said.lines()
@@ -215,23 +236,13 @@ impl NetworkBehindAWebProxy {
 
     /// Runs the doctor on the machine and returns what it wrote.
     fn diagnosed(&self) -> Output {
-        self.network
-            .machine()
-            .command()
-            .args(["doctor", NETWORK])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap()
+        diagnosed_on(&self.network)
     }
 
     /// The relays line of a doctor run on the machine.
     #[track_caller]
     fn relays_line(&self) -> String {
-        let report = String::from_utf8(self.diagnosed().stdout).unwrap();
-        report
-            .lines()
-            .find(|line| line.starts_with("relays\t"))
-            .unwrap_or_else(|| panic!("no relays line: {report}"))
-            .to_owned()
+        line_of_check(&self.diagnosed(), "relays")
     }
 
     /// Requires the doctor to try the relay past the proxy and to say so.
@@ -977,4 +988,64 @@ fn session_from_what_it_is_handed_decisions_8_and_10_the_doctor_tries_a_relay_di
 
         network.assert_the_doctor_tries_the_relay_directly();
     }
+}
+
+/// What the doctor says of a network in which it met nobody.
+const NOBODY_ELSE_SEEN: &str = "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached";
+/// What the doctor says where the sessions that hold the cards here began before the network had its first host.
+const SESSIONS_FROM_BEFORE_THE_HOST: &str = "peers\tfail\tnobody else was seen in the network, though running sessions here hold its cards: amy-card. They were started before the network had its host, so start each of them again";
+
+#[test]
+fn told_at_a_refusal_decision_9_the_doctor_says_that_sessions_from_before_the_first_host_must_be_started_again()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp30");
+    let config_file = network
+        .network
+        .machine()
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    let with_its_host = fs::read_to_string(&config_file).unwrap();
+    let (above_the_host, _host) = with_its_host.split_once("[[hosts]]").unwrap();
+    fs::write(&config_file, format!("{above_the_host}hosts = []\n")).unwrap();
+    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let mut amy = network.network.start_member();
+    let claimed = amy
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&amy_card.name));
+    assert!(call_succeeded(&claimed), "{claimed}");
+    fs::write(&config_file, &with_its_host).unwrap();
+
+    let beside_amy = network.diagnosed();
+    amy.server_mut().kill();
+    amy.server_mut().wait_for_exit();
+    let with_no_session = network.diagnosed();
+
+    assert_eq!(
+        line_of_check(&beside_amy, "peers"),
+        SESSIONS_FROM_BEFORE_THE_HOST
+    );
+    assert_eq!(line_of_check(&with_no_session, "peers"), NOBODY_ELSE_SEEN);
+    assert_eq!(beside_amy.status.code(), with_no_session.status.code());
+}
+
+#[test]
+fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whose_host_does_not_answer()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp31");
+    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let _amy = network.member_claiming(&amy_card);
+    let NetworkBehindAWebProxy {
+        host,
+        network,
+        proxy: _proxy,
+        front: _front,
+        relay,
+    } = network;
+    drop(host);
+    drop(relay);
+
+    let diagnosed = diagnosed_on(&network);
+
+    assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tfail\t"));
+    assert_eq!(line_of_check(&diagnosed, "peers"), NOBODY_ELSE_SEEN);
 }
