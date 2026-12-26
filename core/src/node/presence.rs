@@ -8210,6 +8210,84 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// The source and the connection that the first member next records a Message to have gone over.
+    async fn next_message_went_over(
+        events: &mut UnboundedReceiver<RecordedEvent>,
+    ) -> [Option<serde_json::Value>; 2] {
+        let request = next_recorded_described(
+            events,
+            "direct.request_sent",
+            "that carried a Message",
+            |fields| crate::net::direct::tests::field(fields, KIND) == Some(&"message".into()),
+            ANY_DIRECT_ANSWER_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        ["connection_source", "connection"]
+            .map(|name| crate::net::direct::tests::field(&request, name).cloned())
+    }
+
+    /// How much later than a first Message a test calls the next one, so the two are given up apart.
+    const CALLED_LATER_BY: Duration = Duration::from_millis(1);
+    const BODY_CALLED_LATER: &str = "the later of two messages on a connection without a path";
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_given_up_with_its_lost_path_leaves_held_the_connection_an_earlier_one_has_dialed_since_and_goes_over_it()
+     {
+        let scratch = Scratch::new("newer-one").await;
+        let clock = StandingClock::standing_now();
+        let mut joined = JoinedByOneWay::started(
+            &scratch,
+            clock.monotonic(),
+            PATH_GIVEN_UP_AFTER,
+            &[RELAY_NOBODY_RUNS.parse().unwrap()],
+        )
+        .await;
+        let lost = joined.cut_until_the_held_connection_has_no_path().await;
+        clock.move_forward(APART_FROM_EVERY_EARLIER_DEADLINE);
+        let node = &joined.first.node;
+        let earlier_given_up_at = later_by(clock.now(), BUILT_NEXT_PATH_FOUND_WITHIN);
+        let later_given_up_at = later_by(earlier_given_up_at, CALLED_LATER_BY);
+
+        let (earlier, later, ()) = tokio::join!(
+            node.send(SECOND_HANDLE, MESSAGE_BODY),
+            async {
+                clock
+                    .asked_to_wake("the next path of the earlier Message", earlier_given_up_at)
+                    .await;
+                clock.move_forward(CALLED_LATER_BY);
+                node.send(SECOND_HANDLE, BODY_CALLED_LATER).await
+            },
+            async {
+                clock
+                    .asked_to_wake("the next path of the later Message", later_given_up_at)
+                    .await;
+                joined.second_forgets_what_the_first_dialed().await;
+                clock.move_forward(earlier_given_up_at.saturating_duration_since(clock.now()));
+                found_within(
+                    ANY_DIRECT_ANSWER_WITHIN,
+                    "earlier Message at the second",
+                    async || (joined.second.bodies() == [MESSAGE_BODY]).then_some(()),
+                )
+                .await
+                .or_fail_the_test();
+                clock.move_forward(CALLED_LATER_BY);
+            }
+        );
+
+        assert!(earlier.is_ok(), "{earlier:?}");
+        assert!(later.is_ok(), "{later:?}");
+        assert_eq!(joined.second.bodies(), [MESSAGE_BODY, BODY_CALLED_LATER]);
+        assert_eq!(lost.close_reason(), None);
+        let [earlier_source, dialed] = next_message_went_over(&mut joined.events).await;
+        assert_eq!(earlier_source, Some("dialed".into()));
+        assert_eq!(
+            next_message_went_over(&mut joined.events).await,
+            [Some("held".into()), dialed]
+        );
+        drop(scratch);
+    }
+
     #[tokio::test]
     async fn spec_3_10_a_message_left_without_a_path_whose_second_dial_reaches_nobody_is_told_as_one_the_member_may_have()
      {
