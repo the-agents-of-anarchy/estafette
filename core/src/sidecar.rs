@@ -383,7 +383,7 @@ fn open_regular_sidecar(sidecar_path: &Path) -> Result<File, SidecarError> {
     if !kind.is_file() {
         return Err(SidecarError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{} is not a regular file", sidecar_path.display()),
+            "the card's key file is not a regular file",
         )));
     }
     File::open(sidecar_path).map_err(sidecar_io_error)
@@ -645,9 +645,9 @@ mod tests {
 
         let refusal = outcome.unwrap_err();
         assert!(matches!(refusal, SidecarError::Io(_)), "{refusal:?}");
-        assert!(
-            refusal.to_string().ends_with("is not a regular file"),
-            "{refusal}"
+        assert_eq!(
+            refusal.to_string(),
+            "the card's key file is not a regular file"
         );
     }
 
