@@ -9,6 +9,9 @@ mod bounded_lines;
 #[path = "one_machine/chosen_port_of_a_member.rs"]
 mod chosen_port_of_a_member;
 #[cfg(test)]
+#[path = "support/connection_lives.rs"]
+mod connection_lives;
+#[cfg(test)]
 #[path = "support/driven_runtime.rs"]
 mod driven_runtime;
 #[cfg(test)]
@@ -2670,8 +2673,10 @@ mod observability_decision_6_on_one_machine {
     use data_encoding::{BASE64, HEXLOWER};
     use estafette::crypto::MAC_LEN;
     use estafette::wire::{self, Payload};
+    use estafette_trace::DROPPED_LINE_NAME;
     use iroh_gossip::api::Event;
 
+    use crate::connection_lives::{ConnectionLife, connection_lives};
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, online};
     use crate::member::LOOPBACK;
@@ -2954,13 +2959,6 @@ mod observability_decision_6_on_one_machine {
             .to_owned()
     }
 
-    /// The number of a path event's field, refusing the line when the field is not a number.
-    fn path_event_number(line: &Value, field: &str) -> u64 {
-        path_event_field(line, field)
-            .as_u64()
-            .unwrap_or_else(|| refuse_path_event_field(line, field, "has a non-number"))
-    }
-
     /// The salted location hashes the file's path events give the port.
     fn location_hashes_at_port(lines: &[Value], port: u16) -> BTreeSet<String> {
         lines
@@ -2970,15 +2968,21 @@ mod observability_decision_6_on_one_machine {
             .collect()
     }
 
-    /// The salted location hashes the file's path events give each path of each connection.
-    fn location_hashes_by_path(lines: &[Value]) -> BTreeMap<(u64, String), BTreeSet<String>> {
-        let mut by_path: BTreeMap<(u64, String), BTreeSet<String>> = BTreeMap::new();
-        for line in lines.iter().filter(|line| is_path_event(line)) {
+    /// The salted location hashes the file's path events give each path of each connection, a connection that had the id of an earlier one apart from it.
+    fn location_hashes_by_path(
+        lines: &[Value],
+    ) -> BTreeMap<(ConnectionLife, String), BTreeSet<String>> {
+        let mut by_path: BTreeMap<(ConnectionLife, String), BTreeSet<String>> = BTreeMap::new();
+        let life_of_each_line = connection_lives(lines, |line, field| line.get(field));
+        for (line, life) in lines
+            .iter()
+            .zip(life_of_each_line)
+            .filter(|(line, _)| is_path_event(line))
+        {
+            let life =
+                life.unwrap_or_else(|| refuse_path_event_field(line, "connection", "has no"));
             by_path
-                .entry((
-                    path_event_number(line, "connection"),
-                    path_event_text(line, "path"),
-                ))
+                .entry((life, path_event_text(line, "path")))
                 .or_default()
                 .insert(path_event_text(line, "location"));
         }
@@ -3120,14 +3124,161 @@ mod observability_decision_6_on_one_machine {
             by_path,
             BTreeMap::from([
                 (
-                    (7, "path-a".to_owned()),
+                    ((7, 0), "path-a".to_owned()),
                     BTreeSet::from(["hash-a".to_owned()])
                 ),
                 (
-                    (9, "path-b".to_owned()),
+                    ((9, 0), "path-b".to_owned()),
                     BTreeSet::from(["hash-b".to_owned()])
                 ),
             ])
+        );
+    }
+
+    /// The hashes the judgement gives each path, in the order it holds them.
+    fn hashes_of_each_path(lines: &[Value]) -> Vec<BTreeSet<String>> {
+        location_hashes_by_path(lines).into_values().collect()
+    }
+
+    /// The hashes of a path, as the judgement holds them.
+    fn hashed(hashes: &[&str]) -> BTreeSet<String> {
+        hashes.iter().copied().map(str::to_owned).collect()
+    }
+
+    /// The line a member writes when it lets the connection of the id through.
+    fn connection_opened(connection: u64) -> Value {
+        json!({"event": "transport.connection_opened", "connection": connection})
+    }
+
+    /// The line a member writes when the connection of the id has closed.
+    fn connection_closed(connection: u64) -> Value {
+        json!({"event": "transport.connection_closed", "connection": connection})
+    }
+
+    /// The line a member writes when the first path of the connection of the id is selected, leading to the location.
+    fn path_selected(connection: u64, location: &str) -> Value {
+        json!({"event": "transport.path_selected", "connection": connection, "path": "0", "location": location})
+    }
+
+    #[test]
+    fn observability_decision_6_two_connections_that_had_one_id_in_turn_each_hash_their_own_address()
+     {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            connection_closed(7),
+            connection_opened(7),
+            path_selected(7, "hash-b"),
+        ];
+
+        assert_eq!(
+            hashes_of_each_path(&lines),
+            [hashed(&["hash-a"]), hashed(&["hash-b"])]
+        );
+    }
+
+    #[test]
+    fn observability_decision_6_a_path_of_one_connection_that_hashes_its_address_two_ways_keeps_both_hashes()
+     {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            path_selected(7, "hash-b"),
+            connection_closed(7),
+        ];
+
+        assert_eq!(hashes_of_each_path(&lines), [hashed(&["hash-a", "hash-b"])]);
+    }
+
+    #[test]
+    fn observability_decision_6_a_path_after_the_close_of_its_id_is_of_another_connection_though_no_line_opens_it()
+     {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            connection_closed(7),
+            path_selected(7, "hash-b"),
+        ];
+
+        assert_eq!(
+            hashes_of_each_path(&lines),
+            [hashed(&["hash-a"]), hashed(&["hash-b"])]
+        );
+    }
+
+    /// The line a trace writes before the next line it writes after it lost as many lines as the count.
+    fn lines_lost(count: u64) -> Value {
+        json!({"event": DROPPED_LINE_NAME, "count": count})
+    }
+
+    #[test]
+    fn observability_decision_6_paths_either_side_of_two_lost_lines_may_be_of_two_connections() {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            lines_lost(1),
+            lines_lost(1),
+            path_selected(7, "hash-b"),
+        ];
+
+        assert_eq!(
+            hashes_of_each_path(&lines),
+            [hashed(&["hash-a"]), hashed(&["hash-b"])]
+        );
+    }
+
+    #[test]
+    fn observability_decision_6_one_lost_line_hides_no_second_connection_under_an_id() {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            lines_lost(1),
+            path_selected(7, "hash-b"),
+        ];
+
+        assert_eq!(hashes_of_each_path(&lines), [hashed(&["hash-a", "hash-b"])]);
+    }
+
+    #[test]
+    fn observability_decision_6_lines_lost_before_the_last_line_of_a_connection_hide_no_reuse_after_it()
+     {
+        let lines = [
+            connection_opened(7),
+            lines_lost(2),
+            path_selected(7, "hash-a"),
+            path_selected(7, "hash-b"),
+        ];
+
+        assert_eq!(hashes_of_each_path(&lines), [hashed(&["hash-a", "hash-b"])]);
+    }
+
+    #[test]
+    fn observability_decision_6_the_close_of_one_connection_ends_no_other_whose_lines_run_between_its_own()
+     {
+        let lines = [
+            connection_opened(7),
+            connection_opened(9),
+            path_selected(9, "hash-a"),
+            connection_closed(7),
+            path_selected(9, "hash-b"),
+        ];
+
+        assert_eq!(hashes_of_each_path(&lines), [hashed(&["hash-a", "hash-b"])]);
+    }
+
+    #[test]
+    fn observability_decision_6_a_connection_opened_under_an_id_whose_close_was_not_recorded_is_another_one()
+     {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            connection_opened(7),
+            path_selected(7, "hash-b"),
+        ];
+
+        assert_eq!(
+            hashes_of_each_path(&lines),
+            [hashed(&["hash-a"]), hashed(&["hash-b"])]
         );
     }
 
