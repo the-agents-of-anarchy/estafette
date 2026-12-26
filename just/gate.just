@@ -12,9 +12,9 @@ claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPT
 [group('verify')]
 check: check-light check-installer check-heavy
 
-[doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied; stops at the first failure")]
+[doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list; stops at the first failure")]
 [group('verify')]
-check-light: fmt-check no-test-sleeps clippy clippy-relay
+check-light: fmt-check no-test-sleeps clippy clippy-relay clippy-environment
 
 [doc("Run install.sh against a stand-in release in a scratch home, with no network, and fail unless it names the right shell file for the PATH line")]
 [group('verify')]
@@ -45,6 +45,11 @@ clippy:
 [group('verify')]
 clippy-relay:
     cargo clippy --all-targets --features relay -- -D warnings
+
+[doc("Clippy over every library and binary without its tests, every feature on, refusing each method that clippy.toml disallows: a read of an environment variable past estafette_trace::process_variable, by the standard library or by a method of a library that reads one")]
+[group('verify')]
+clippy-environment:
+    cargo clippy --lib --bins --all-features -- -D warnings -D clippy::disallowed_methods
 
 [doc("Fail on any RustSec advisory against Cargo.lock, with cargo-audit held at its pinned version")]
 [group('verify')]

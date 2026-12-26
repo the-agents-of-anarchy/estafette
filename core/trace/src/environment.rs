@@ -114,6 +114,10 @@ enum VariableContent {
 
 /// Reads a variable of this process, the one place where a program asks its environment for one.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the type of the variable holds the list"
+)]
 pub fn process_variable(variable: Variable) -> Option<OsString> {
     std::env::var_os(variable.name())
 }

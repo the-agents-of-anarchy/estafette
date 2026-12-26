@@ -67,6 +67,7 @@ iter_not_returning_iterator = "deny"
 expl_impl_clone_on_copy = "deny"
 infallible_try_from = "deny"
 dbg_macro = "deny"
+disallowed_methods = "allow"
 
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
