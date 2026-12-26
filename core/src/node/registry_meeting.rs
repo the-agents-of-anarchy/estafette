@@ -33,15 +33,13 @@ const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
 pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
 
-/// The rounds of dials to the registry's cards of one network: when the next is due while no member is known to be a neighbor and when a member's is while one is, whether the registry was told unreadable since it was last read, whom a member met since the last round began, and the dials of the last one, which end with it at the next round or when this is dropped.
+/// The rounds of dials to the registry's cards of one network: when the next is due to a node without a neighbor, whether the registry was told unreadable since it was last read, and the dials of the last one, which end with it at the next round or when this is dropped.
 pub struct RegistryMeeting {
     read_registry_keys: ReadRegistryKeys,
     keys: NetworkKeys,
     owner: iroh::PublicKey,
     next_round: Instant,
-    next_round_beside_a_neighbor: Instant,
     told_unreadable: bool,
-    met_since_the_round_began: BTreeSet<EndpointId>,
     dials: JoinSet<Option<Connection>>,
 }
 
@@ -58,9 +56,7 @@ impl RegistryMeeting {
             keys,
             owner,
             next_round: first_round,
-            next_round_beside_a_neighbor: later_by(first_round, ROUND_INTERVAL_BESIDE_A_NEIGHBOR),
             told_unreadable: false,
-            met_since_the_round_began: BTreeSet::new(),
             dials: JoinSet::new(),
         }
     }
@@ -68,12 +64,6 @@ impl RegistryMeeting {
     /// When the next round of dials is due, none while a member is known to be a neighbor, which one told of before the topic last lagged is not.
     pub fn round_due(&self, neighbors: &GossipNeighbors) -> Option<Instant> {
         (!neighbors.hold_one_told_since_the_last_lag()).then_some(self.next_round)
-    }
-
-    /// When the next round of dials of a member is due, later while a member is known to be a neighbor.
-    fn round_of_a_member_due(&self, neighbors: &GossipNeighbors) -> Instant {
-        self.round_due(neighbors)
-            .unwrap_or(self.next_round_beside_a_neighbor)
     }
 
     /// Takes the next round of a node without a neighbor to now, for a neighbor that went or may have gone, so a node that has none dials at once.
@@ -130,10 +120,7 @@ impl RegistryMeeting {
         clock: &MonotonicClock,
         passed_over: &[EndpointId],
     ) -> Result<(), RegistryFailure> {
-        let now = clock.now();
-        self.next_round = later_by(now, ROUND_INTERVAL);
-        self.next_round_beside_a_neighbor = later_by(now, ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
-        self.met_since_the_round_began.clear();
+        self.next_round = later_by(clock.now(), ROUND_INTERVAL);
         self.dials = JoinSet::new();
         for card in (self.read_registry_keys)()? {
             if card != endpoint.id() && !passed_over.contains(&card) {
@@ -152,6 +139,44 @@ impl RegistryMeeting {
             }
         }
         std::future::pending().await
+    }
+}
+
+/// A member's rounds, which go on while another member is its neighbor, and whom it met since the last of them began.
+pub(super) struct MemberMeeting {
+    pub(super) rounds: RegistryMeeting,
+    next_round_beside_a_neighbor: Instant,
+    met_since_the_round_began: BTreeSet<EndpointId>,
+}
+
+impl MemberMeeting {
+    /// What a member that has met nobody yet keeps beside the rounds, the first of which is due at the instant.
+    pub(super) fn starting_at(first_round: Instant, rounds: RegistryMeeting) -> Self {
+        Self {
+            rounds,
+            next_round_beside_a_neighbor: later_by(first_round, ROUND_INTERVAL_BESIDE_A_NEIGHBOR),
+            met_since_the_round_began: BTreeSet::new(),
+        }
+    }
+
+    /// When the next round of dials is due, later while a member is known to be a neighbor.
+    fn round_due(&self, neighbors: &GossipNeighbors) -> Instant {
+        self.rounds
+            .round_due(neighbors)
+            .unwrap_or(self.next_round_beside_a_neighbor)
+    }
+
+    /// Starts a round of dials to every card but those passed over, from which on every node may be met anew.
+    fn dial_cards(
+        &mut self,
+        endpoint: &BoundEndpoint,
+        clock: &MonotonicClock,
+        report: &(dyn Fn(Event) + Send + Sync),
+        passed_over: &[EndpointId],
+    ) {
+        self.next_round_beside_a_neighbor = later_by(clock.now(), ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        self.met_since_the_round_began.clear();
+        self.rounds.dial_cards(endpoint, clock, report, passed_over);
     }
 }
 
@@ -201,7 +226,7 @@ impl PresenceLoop {
     pub(super) fn registry_round_due(&self) -> Option<Instant> {
         self.registry_meeting
             .as_ref()
-            .map(|meeting| meeting.round_of_a_member_due(&self.neighbors))
+            .map(|meeting| meeting.round_due(&self.neighbors))
     }
 
     /// Starts a round of dials to the registry's cards, to all of them while no member is known to be a neighbor and to those not listed online while one is, in a network without a host alone.
@@ -226,6 +251,7 @@ impl PresenceLoop {
         let card = answered.remote_id();
         if let Some(meeting) = &self.registry_meeting {
             meeting
+                .rounds
                 .join_through(answered, &self.gossip, &self.monotonic, &*self.report)
                 .await;
             self.introduce_to_met(card).await;
@@ -254,7 +280,7 @@ impl PresenceLoop {
     /// Takes the next round of dials to the registry's cards to now, for a neighbor that went or may have gone.
     pub(super) fn bring_the_registry_round_forward(&mut self) {
         if let Some(meeting) = &mut self.registry_meeting {
-            meeting.bring_the_round_forward(self.monotonic.now());
+            meeting.rounds.bring_the_round_forward(self.monotonic.now());
         }
     }
 }

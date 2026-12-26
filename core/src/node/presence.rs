@@ -57,6 +57,7 @@ use crate::wire::{
 };
 pub use gossip_neighbors::GossipNeighbors;
 use rebind::{EndedLook, Rebinding};
+use registry_meeting::MemberMeeting;
 pub use registry_meeting::{ReadRegistryKeys, RegistryMeeting, card_answered};
 
 /// The longest a node goes without a snapshot of its counters, so a live process writes its events file at least this often (`spec/observability.md` decisions 9 and 13).
@@ -604,7 +605,7 @@ struct PresenceLoop {
     known_hosts: Arc<KnownHosts>,
     neighbors: GossipNeighbors,
     rebinding: Rebinding,
-    registry_meeting: Option<RegistryMeeting>,
+    registry_meeting: Option<MemberMeeting>,
     departure_hold: DepartureHold,
     fill_probe_nonce: ProbeNonceSource,
     monotonic: MonotonicClock,
@@ -640,12 +641,13 @@ impl PresenceLoop {
         let own_addresses = own_address_changes(endpoint.endpoint());
         let relay_statuses = home_relay_changes(endpoint.endpoint());
         let registry_meeting = effects.read_registry_keys.map(|read_registry_keys| {
-            RegistryMeeting::starting_at(
+            let rounds = RegistryMeeting::starting_at(
                 subscribed,
                 read_registry_keys,
                 network.keys.clone(),
                 network.owner,
-            )
+            );
+            MemberMeeting::starting_at(subscribed, rounds)
         });
         let presence_loop = Self {
             state,
@@ -727,7 +729,7 @@ impl PresenceLoop {
             () = deadline_reached(&*self.monotonic, member_join_due) => Wake::MemberJoinDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
             () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
-            answered = card_answered(self.registry_meeting.as_mut()) => Wake::CardAnswered(answered),
+            answered = card_answered(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::CardAnswered(answered),
         }
     }
 
