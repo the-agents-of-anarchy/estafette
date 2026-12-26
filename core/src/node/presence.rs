@@ -274,9 +274,9 @@ impl Node {
         self.state.end_departure_wait();
     }
 
-    /// Drops every direct connection the client holds, whether or not its card is in the table.
-    pub(super) async fn drop_held_connections(&self) {
-        self.client.drop_all_held_connections().await;
+    /// Drops every direct connection the client holds, whether or not its card is in the table, waiting for no dial.
+    pub(super) fn drop_held_connections(&self) {
+        self.client.drop_all_held_connections();
     }
 
     /// Ends the presence loop, which would take the end of its topic for a failure, then closes the node's endpoint, so each peer learns that every connection of this process is over, giving the close up once the clock reads the bound past its reading now.
@@ -454,10 +454,10 @@ impl NodeState {
         self.client.own_address()
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every send for a rebind, and hands the Departure to the presence loop.
+    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every send for a connection, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
         drop(self.stop.set(Stop::just_begun()));
-        self.client.await_no_endpoint();
+        self.client.wind_down();
         self.hand_to_loop(LoopEvent::Depart {
             stopped_at_ms: self.now_ms(),
         });
@@ -1294,9 +1294,9 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     use crate::net::direct::tests::local_relay;
     use crate::net::direct::tests::{
-        INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_DEAF_TIMEOUT,
-        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, closed_within_the_documented_latency,
-        recorded_until_introduce_sent_to, was_taken_at,
+        INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT,
+        SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
+        closed_within_the_documented_latency, recorded_until_introduce_sent_to, was_taken_at,
     };
     use crate::net::direct::{DirectError, GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
@@ -1926,6 +1926,78 @@ pub(super) mod tests {
                 dial,
                 _never_answers: never_answers,
             }
+        }
+    }
+
+    /// A member whose direct requests a clock the test moves times, dialing a card it lists at an address that answers nothing, and the witness that told it of that card.
+    pub(in crate::node) struct DialingASilentPeer {
+        pub(in crate::node) member: Member,
+        pub(in crate::node) witness: Witness,
+        pub(in crate::node) clock: StandingClock,
+        _never_answers: tokio::net::UdpSocket,
+    }
+
+    impl DialingASilentPeer {
+        /// Starts the member reporting to the record, and returns once the first packet of its Introduce to the silent card has gone out.
+        pub(in crate::node) async fn started(scratch: &Scratch, report: RunRecord) -> Self {
+            let never_answers = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+                .await
+                .unwrap();
+            let clock = StandingClock::standing_now();
+            let (member, witness) = start_witnessed(
+                scratch,
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_register(HeldConnections::new(
+                        clock.monotonic(),
+                        crate::net::direct::tests::dropping_transport(),
+                    ))
+                    .with_report(report),
+                None,
+            )
+            .await;
+            witness
+                .broadcast_as(
+                    MARKER_SEED,
+                    Payload::Presence(Presence {
+                        addr: Addr::from_endpoint_report([], [never_answers.local_addr().unwrap()]),
+                        ..unattached_presence_of(
+                            MARKER_SEED,
+                            MARKER_HANDLE,
+                            MARKER_PUBLIC,
+                            wall_clock_ms(),
+                        )
+                    }),
+                )
+                .await;
+            answered_within(
+                PAYLOAD_WAIT,
+                "first packet of the Introduce to the silent card",
+                never_answers.recv_from(&mut [0]),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            Self {
+                member,
+                witness,
+                clock,
+                _never_answers: never_answers,
+            }
+        }
+
+        /// Moves the clock through the connect timeout of the Introduce, and returns once the member holds the silent card Unreachable and dials it no more.
+        pub(in crate::node) async fn past_its_introduce(self) -> Self {
+            self.clock.move_forward(SPEC_CONNECT_TIMEOUT);
+            status_within(
+                &self.member,
+                MARKER_SEED,
+                "silent card held unreachable",
+                |status| status == Status::Unreachable,
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            self
         }
     }
 

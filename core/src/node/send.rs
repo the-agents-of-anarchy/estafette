@@ -110,7 +110,7 @@ impl Node {
             .into_bytes()
     }
 
-    /// Writes the message to the recipient and waits for its ack, dropping the held connection and recording the contact on any failure.
+    /// Writes the message to the recipient and waits for its ack, dropping the held connection and recording the contact on any failure, but no contact for a dial the stop ended.
     async fn deliver(
         &self,
         recipient: wire::WirePublicKey,
@@ -124,7 +124,9 @@ impl Node {
                 delivery_of(&ack, id)
             }
             Err(failure) => {
-                self.state.contact_failed(recipient);
+                if !self.was_ended_by_the_stop(&failure) {
+                    self.state.contact_failed(recipient);
+                }
                 Err(failure_error(&failure))
             }
         };
@@ -132,6 +134,11 @@ impl Node {
             self.client.drop_held_connection(target).await;
         }
         outcome
+    }
+
+    /// Whether the stop ended the send before a connection was in hand, which tells nothing of the recipient.
+    fn was_ended_by_the_stop(&self, failure: &DirectError) -> bool {
+        *failure == DirectError::Unreachable && self.state.is_stopping()
     }
 }
 

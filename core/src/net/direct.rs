@@ -1058,8 +1058,35 @@ fn judge_message(
     }
 }
 
-type PeerSlot = Arc<AsyncMutex<Option<Connection>>>;
-type LockedSlot<'slot> = tokio::sync::MutexGuard<'slot, Option<Connection>>;
+/// The connection held for one peer, which a stop takes out without a wait, and the lock that peer is dialed under, one dial at a time.
+#[derive(Default)]
+struct PeerSlot {
+    connection: Mutex<Option<Connection>>,
+    dialing: AsyncMutex<()>,
+}
+
+impl PeerSlot {
+    /// The slot, locked against every other dial of its peer.
+    async fn lock(&self) -> LockedSlot<'_> {
+        LockedSlot {
+            slot: self,
+            _dialing: self.dialing.lock().await,
+        }
+    }
+
+    /// The connection held, none during a dial, locked for one reading or change.
+    fn held(&self) -> MutexGuard<'_, Option<Connection>> {
+        self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A peer's slot while no other request dials that peer.
+struct LockedSlot<'slot> {
+    slot: &'slot PeerSlot,
+    _dialing: tokio::sync::MutexGuard<'slot, ()>,
+}
 
 /// A request on its way out: written before its connection is in hand, or an Introduce composed once it is, so nothing this node said during the dial is newer than it.
 enum Outgoing<'compose> {
@@ -1149,14 +1176,14 @@ impl ClientEndpoint {
     }
 }
 
-/// The client half of the direct protocol, holding one connection per peer in that peer's slot, which a dial fills under the slot's lock, over the node's current endpoint.
+/// The client half of the direct protocol, holding one connection per peer in that peer's slot, which a dial fills under that slot's lock, over the node's current endpoint.
 pub struct DirectClient {
     endpoint: watch::Sender<ClientEndpoint>,
-    awaits_no_endpoint: SetOnce<()>,
+    winding_down: SetOnce<()>,
     turn_to_dial: AsyncMutex<()>,
     keys: NetworkKeys,
     timeouts: ClientTimeouts,
-    slots: Mutex<HashMap<EndpointId, PeerSlot>>,
+    slots: Mutex<HashMap<EndpointId, Arc<PeerSlot>>>,
     register: HeldConnections,
 }
 
@@ -1171,7 +1198,7 @@ impl DirectClient {
     ) -> Self {
         Self {
             endpoint: watch::Sender::new(ClientEndpoint::Bound(endpoint)),
-            awaits_no_endpoint: SetOnce::new(),
+            winding_down: SetOnce::new(),
             turn_to_dial: AsyncMutex::new(()),
             keys,
             timeouts,
@@ -1213,9 +1240,9 @@ impl DirectClient {
         });
     }
 
-    /// Ends every Message's wait for a rebind's fresh endpoint, from now on, for a node that is stopping or whose rebind bound none.
-    pub(crate) fn await_no_endpoint(&self) {
-        drop(self.awaits_no_endpoint.set(()));
+    /// Ends every Message's dial and its wait for another's or for a rebind's fresh endpoint, and keeps no connection dialed, from now on, for a node that is stopping or whose rebind bound none.
+    pub(crate) fn wind_down(&self) {
+        drop(self.winding_down.set(()));
     }
 
     /// Lets go of the endpoint a rebind closes and of every connection held on it, so nothing here keeps its sockets, and reaches no peer until it follows the fresh one (spec 3.8, Rebind).
@@ -1223,7 +1250,7 @@ impl DirectClient {
         let last_address = self.own_address();
         self.endpoint
             .send_replace(ClientEndpoint::Released { last_address });
-        self.drop_all_held_connections().await;
+        self.drop_all_connections_held_or_dialed().await;
     }
 
     /// Dials from the endpoint a rebind bound from here on (spec 3.8, Rebind).
@@ -1500,8 +1527,21 @@ impl DirectClient {
             .ok_or(DirectError::Unreachable)?
     }
 
-    /// The connection held for the peer or a new one, from the endpoint bound now or by a rebind under way, and from the next one when a rebind ends the dial, the Messages a rebind held up leaving by it in the order called; unreachable when no endpoint is awaited any more.
+    /// The connection held for the peer or a new one, unreachable once the client winds down.
     async fn connection_for_a_message(
+        &self,
+        to: EndpointId,
+        endpoint: &mut watch::Receiver<ClientEndpoint>,
+    ) -> Result<InHand, DirectError> {
+        tokio::select! {
+            biased;
+            connected = Box::pin(self.connection_across_rebinds(to, endpoint)) => connected,
+            _begun = self.winding_down.wait() => Err(DirectError::Unreachable),
+        }
+    }
+
+    /// The connection held for the peer or a new one, from the endpoint bound now or by a rebind under way, and from the next one when a rebind ends the dial, the Messages a rebind held up leaving by it in the order called.
+    async fn connection_across_rebinds(
         &self,
         to: EndpointId,
         endpoint: &mut watch::Receiver<ClientEndpoint>,
@@ -1516,7 +1556,7 @@ impl DirectClient {
             let connected = self
                 .held_or_dialed_connection(
                     to,
-                    self.locked_once_bound(&slot, endpoint).await?,
+                    self.locked_once_bound(&slot, endpoint).await,
                     leaving,
                 )
                 .await;
@@ -1526,25 +1566,21 @@ impl DirectClient {
         }
     }
 
-    /// The slot, locked once the client's endpoint is bound, the Messages a rebind held up asking for the lock in the order called and each before the next is told of the bind; unreachable when no endpoint is awaited any more.
+    /// The slot, locked once the client's endpoint is bound, the Messages a rebind held up asking for the lock in the order called and each before the next is told of the bind.
     async fn locked_once_bound<'slot>(
         &self,
         slot: &'slot PeerSlot,
         endpoint: &mut watch::Receiver<ClientEndpoint>,
-    ) -> Result<LockedSlot<'slot>, DirectError> {
+    ) -> LockedSlot<'slot> {
         let turn = self.turn_to_dial.lock().await;
-        tokio::select! {
-            biased;
-            bound = endpoint.wait_for(ClientEndpoint::is_bound) => drop(bound),
-            _ended = self.awaits_no_endpoint.wait() => return Err(DirectError::Unreachable),
-        }
+        drop(endpoint.wait_for(ClientEndpoint::is_bound).await);
         let mut locking = std::pin::pin!(slot.lock());
         tokio::select! {
             biased;
-            held = &mut locking => Ok(held),
+            held = &mut locking => held,
             () = std::future::ready(()) => {
                 drop(turn);
-                Ok(locking.await)
+                locking.await
             }
         }
     }
@@ -1561,22 +1597,35 @@ impl DirectClient {
     async fn held_or_dialed_connection(
         &self,
         to: EndpointId,
-        mut held: LockedSlot<'_>,
+        LockedSlot { slot, _dialing }: LockedSlot<'_>,
         leaving: Leaving,
     ) -> Result<InHand, DirectError> {
-        held.take_if(|connection| !is_reusable(connection));
-        let (connection, source) = match held.as_ref() {
-            Some(connection) => (connection.clone(), ConnectionSource::Held),
-            None => (
-                held.insert(self.dialed(to).await?).clone(),
-                ConnectionSource::Dialed,
-            ),
+        slot.held().take_if(|connection| !is_reusable(connection));
+        let reusable = slot.held().clone();
+        let (connection, source) = match reusable {
+            Some(connection) => (connection, ConnectionSource::Held),
+            None => (self.dialed_into(slot, to).await?, ConnectionSource::Dialed),
         };
         Ok(InHand {
             connection,
             source,
             leaving,
         })
+    }
+
+    /// A new connection to the peer, held in its slot unless the client winds down, whose slots are emptied after that has begun.
+    async fn dialed_into(
+        &self,
+        slot: &PeerSlot,
+        to: EndpointId,
+    ) -> Result<Connection, DirectError> {
+        let dialed = self.dialed(to).await?;
+        let mut held = slot.held();
+        if !self.winding_down.initialized() {
+            *held = Some(dialed.clone());
+        }
+        drop(held);
+        Ok(dialed)
     }
 
     /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address, and in a network without a host looking for the peer's session at the ports of its card from then on, or once the dial has failed, as it does where a stranger took the port the session left.
@@ -1612,9 +1661,9 @@ impl DirectClient {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&to)
             .cloned()?;
-        let held = slot.try_lock().ok()?;
         selected_kind(
-            held.as_ref()
+            slot.held()
+                .as_ref()
                 .filter(|connection| is_reusable(connection))?
                 .paths()
                 .iter()
@@ -1622,39 +1671,47 @@ impl DirectClient {
         )
     }
 
-    /// Empties the peer's slot, so the next request to the peer dials afresh.
+    /// Empties the peer's slot once no request dials the peer, so the next request to it dials afresh.
     pub(crate) async fn drop_held_connection(&self, to: EndpointId) {
-        *self.slot_of(to).lock().await = None;
+        *self.slot_of(to).lock().await.slot.held() = None;
     }
 
-    /// Empties every peer's slot, so the next request to any peer dials afresh.
-    pub(crate) async fn drop_all_held_connections(&self) {
-        let slots: Vec<PeerSlot> = self
-            .slots
+    /// Empties every peer's slot at once, whatever dial is under way.
+    pub(crate) fn drop_all_held_connections(&self) {
+        for slot in self.every_slot() {
+            *slot.held() = None;
+        }
+    }
+
+    /// Empties every peer's slot once no request dials that peer, so no dial keeps the endpoint it goes out from.
+    async fn drop_all_connections_held_or_dialed(&self) {
+        for slot in self.every_slot() {
+            *slot.lock().await.slot.held() = None;
+        }
+    }
+
+    /// The slot of each peer a request was made to.
+    fn every_slot(&self) -> Vec<Arc<PeerSlot>> {
+        self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
             .cloned()
-            .collect();
-        for slot in slots {
-            *slot.lock().await = None;
-        }
+            .collect()
     }
 
     /// Empties the peer's slot when it still holds the failed connection, leaving a newer connection in place.
     async fn forget_connection(&self, to: EndpointId, failed: &Connection) {
-        let slot = self.slot_of(to);
-        let mut held = slot.lock().await;
-        if held
-            .as_ref()
-            .is_some_and(|connection| ConnectionId::of(connection) == ConnectionId::of(failed))
-        {
-            *held = None;
-        }
+        self.slot_of(to)
+            .lock()
+            .await
+            .slot
+            .held()
+            .take_if(|connection| ConnectionId::of(connection) == ConnectionId::of(failed));
     }
 
     /// The slot of the peer, created on first use.
-    fn slot_of(&self, to: EndpointId) -> PeerSlot {
+    fn slot_of(&self, to: EndpointId) -> Arc<PeerSlot> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(slots.entry(to).or_default())
     }
@@ -2336,7 +2393,7 @@ pub(crate) mod tests {
     const SENDER_DIRECT_ADDRESS: &str = "127.0.0.1:4000";
     const SPEC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
     const SPEC_ACK_TIMEOUT: Duration = Duration::from_secs(10);
-    const SPEC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const SPEC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
     const TIMEOUT_SLACK: Duration = Duration::from_secs(1);
     const SHORT_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -5674,6 +5731,23 @@ pub(crate) mod tests {
         assert_eq!(server.connections(), 2);
     }
 
+    #[tokio::test]
+    async fn spec_3_8_a_dial_that_ends_after_a_stop_has_dropped_every_connection_leaves_none_held()
+    {
+        let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
+        let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
+        let peer = link.server_node.endpoint().id();
+        let mut dialing = Box::pin(link.client.probe(peer, PROBE_NONCE));
+        begun_and_waiting(&mut dialing).await;
+
+        link.client.wind_down();
+        link.client.drop_all_held_connections();
+        dialing.await.unwrap();
+        link.client.probe(peer, PROBE_NONCE).await.unwrap();
+
+        assert_eq!(server.connections(), 2);
+    }
+
     const CLOSE_KNOWN_WAIT: Duration = Duration::from_secs(5);
     const CONNECT_TIMEOUT_SLACK: Duration = Duration::from_millis(500);
 
@@ -5687,8 +5761,7 @@ pub(crate) mod tests {
         timeout(within, async {
             while client
                 .slot_of(peer)
-                .lock()
-                .await
+                .held()
                 .as_ref()
                 .is_none_or(|connection| connection.close_reason().is_none())
             {
@@ -5747,7 +5820,7 @@ pub(crate) mod tests {
             .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
             .await;
         let answered_after = started.elapsed();
-        let slot_left_empty = link.client.slot_of(peer).lock().await.is_none();
+        let slot_left_empty = link.client.slot_of(peer).held().is_none();
 
         assert!(
             known_closed,
@@ -5879,7 +5952,14 @@ pub(crate) mod tests {
         found_within(
             DIRECT_ANSWER_WAIT,
             "dial of the peer from the fresh endpoint",
-            async || client.slot_of(peer).try_lock().is_err().then_some(()),
+            async || {
+                client
+                    .slot_of(peer)
+                    .dialing
+                    .try_lock()
+                    .is_err()
+                    .then_some(())
+            },
         )
         .await
         .or_fail_the_test();
@@ -6151,13 +6231,7 @@ pub(crate) mod tests {
         found_within(
             DIRECT_ANSWER_WAIT,
             "the client's drop of the connection the Message was refused on",
-            async || {
-                client
-                    .slot_of(peer)
-                    .try_lock()
-                    .is_ok_and(|held| held.is_none())
-                    .then_some(())
-            },
+            async || client.slot_of(peer).held().is_none().then_some(()),
         )
         .await
         .or_fail_the_test();

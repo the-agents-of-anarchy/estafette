@@ -214,7 +214,7 @@ impl Session {
         let released = claimed.lock.release();
         self.record(ProcessEvent::LockReleased);
         claimed.node.rewrite_configuration_if_newer();
-        claimed.node.drop_held_connections().await;
+        claimed.node.drop_held_connections();
         self.record(ProcessEvent::HeldConnectionsDropped);
         let (waited, end) = self.wait_to_depart(departure_wait, released).await;
         claimed.node.end_departure_wait();
@@ -347,18 +347,20 @@ mod tests {
     use crate::net::relay_check::RelayCheck;
     use crate::net::way_to_relays::WayOut;
     use crate::node::presence::tests::{
-        ENTRY_CREATED, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FIRST_TO_THE_RESTARTED_SECOND,
-        HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member, MemberPlan, NEIGHBOR_DOWN,
-        PAYLOAD_BROADCAST, PAYLOAD_WAIT, PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX,
-        SECOND_HANDLE, SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
-        UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, bind_holding, card,
-        client_asking_for_every_frame, entry_held_now, host_saved_within, inbox_frames_at,
-        infrastructure_of, joined_and_asked_for_presence, keys, listed_within, member_reaching,
-        moved_to_the_next_try, saved_host, settable_clock, short_peer_id, start_members,
-        start_pair, start_witnessed, status_within,
+        DialingASilentPeer, ENTRY_CREATED, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED,
+        FIRST_TO_THE_RESTARTED_SECOND, HOST_RELAY, HOST_SEED, MARKER_HANDLE, MARKER_SEED,
+        MOVED_HOST_RELAY, Member, MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT,
+        PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX, SECOND_HANDLE, SECOND_MARKER_SEED,
+        SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, UnansweredDial, WITNESS_HANDLE,
+        WITNESS_SEED, Witness, bind, bind_holding, card, client_asking_for_every_frame,
+        entry_held_now, host_saved_within, inbox_frames_at, infrastructure_of,
+        joined_and_asked_for_presence, keys, listed_within, member_reaching, moved_to_the_next_try,
+        saved_host, settable_clock, short_peer_id, start_members, start_pair, start_witnessed,
+        status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
+    use crate::stream_items::join_all;
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
     use crate::test_relays::answered_by;
     use crate::test_waits::{
@@ -2191,6 +2193,105 @@ mod tests {
         );
         assert_eq!(exit, Exit::Stopped);
         drop(held.witness);
+        drop(scratch);
+    }
+
+    const SENT_TO_A_SILENT_PEER: &str = "a send to a member that answers nothing";
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_ends_the_dial_of_a_send_and_answers_it_and_the_send_waiting_behind_it()
+    {
+        let scratch = Scratch::new("stop-ends-dial").await;
+        let (record, mut recorded) = recorded_events();
+        let DialingASilentPeer {
+            member,
+            mut witness,
+            clock: _direct_clock,
+            ..
+        } = DialingASilentPeer::started(&scratch, Arc::clone(&record))
+            .await
+            .past_its_introduce()
+            .await;
+        let session_clock = StandingClock::standing_now();
+        let session = Arc::new(Session::new(record, session_clock.monotonic()));
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let node = session
+            .claim(card_named(FIRST_CARD), member.node, lock)
+            .unwrap();
+        let mut dialing = Box::pin(node.send(MARKER_HANDLE, SENT_TO_A_SILENT_PEER));
+        begun_and_waiting(&mut dialing).await;
+        let mut behind_it = Box::pin(node.send(MARKER_HANDLE, SENT_TO_A_SILENT_PEER));
+        begun_and_waiting(&mut behind_it).await;
+
+        let stopping = run(&session, DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+        let answers = answered_within(
+            ANSWERED_AT_THE_STOP_WITHIN,
+            "answers of the sends to a silent member at the stop",
+            join_all([dialing, behind_it]),
+        )
+        .await
+        .or_fail_the_test();
+        witness
+            .payload_where(CONNECTION_WAIT, departure_of_the_first)
+            .await
+            .or_fail_the_test();
+        pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
+        let exit = answered_within(CONNECTION_WAIT, "exit of the session", stopping.exit)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+        assert_eq!(
+            answers
+                .into_iter()
+                .map(|answer| answer.map_err(ErrorCode::from))
+                .collect::<Vec<_>>(),
+            [Err(ErrorCode::Unreachable), Err(ErrorCode::Unreachable)]
+        );
+        assert_eq!(exit, Exit::Stopped);
+        let told_after_the_stop: Vec<_> = recorded_so_far(&mut recorded)
+            .into_iter()
+            .skip_while(|(name, _fields)| *name != DEPARTURE_HANDED_OVER)
+            .filter(|(name, _fields)| *name == PAYLOAD_BROADCAST)
+            .filter_map(|(_name, fields)| {
+                crate::net::direct::tests::field(&fields, KIND_FIELD).cloned()
+            })
+            .collect();
+        assert_eq!(told_after_the_stop, [DEPARTURE_KIND]);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_waits_for_no_introduce_to_a_member_that_answers_nothing() {
+        let scratch = Scratch::new("stop-introducing").await;
+        let introducing =
+            DialingASilentPeer::started(&scratch, record_dropping_every_event()).await;
+        let session_clock = StandingClock::standing_now();
+        let session = Arc::new(Session::new(
+            record_dropping_every_event(),
+            session_clock.monotonic(),
+        ));
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        session
+            .claim(card_named(FIRST_CARD), introducing.member.node, lock)
+            .unwrap();
+
+        let stopping = run(&session, DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+
+        answered_within(
+            ANSWERED_AT_THE_STOP_WITHIN,
+            "departure wait of a session that dials to introduce itself",
+            pass_the_departure_wait(&session_clock, DEPARTURE_WAIT),
+        )
+        .await
+        .or_fail_the_test();
+        let exit = answered_within(CONNECTION_WAIT, "exit of the session", stopping.exit)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+        assert_eq!(exit, Exit::Stopped);
         drop(scratch);
     }
 

@@ -386,7 +386,7 @@ impl PresenceLoop {
             Ok(endpoint) => endpoint,
             Err(failure) => {
                 (self.report)(TransportEvent::RebindFailed(failure).into());
-                self.client.await_no_endpoint();
+                self.client.wind_down();
                 return ControlFlow::Break(());
             }
         };
