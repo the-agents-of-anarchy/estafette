@@ -59,7 +59,7 @@ FORMS = tuple(
         # core/src/trace/mod.rs:203, core/trace/tests/support/scratch_run.rs:41,
         # core/trace/tests/bridge_run.rs:56, core/src/main.rs:1897
         ("estafette-trace-*", f"estafette-trace-{TAG}"),
-        # core/src/node/rebind.rs:2079
+        # core/src/node/rebind.rs:2081
         ("estafette-rebind-*", f"estafette-rebind-{TAG}"),
         # core/src/cli/infra.rs:1259, core/src/main.rs:2774
         ("estafette-infra-*", f"estafette-infra-{TAG}"),
@@ -103,9 +103,9 @@ FORMS = tuple(
         ),
         # core/src/inbox/socket.rs:507
         ("e15-*", f"e15-{TAG}"),
-        # core/src/node/presence.rs:1466
+        # core/src/node/presence.rs:1494
         ("u20-*", f"u20-{TAG}"),
-        # core/src/cli/observer.rs:1372
+        # core/src/cli/observer.rs:1373
         ("u27-*", f"u27-{TAG}"),
         # core/src/cli/doctor.rs:747
         ("u28-*", f"u28-{TAG}"),
@@ -113,7 +113,7 @@ FORMS = tuple(
         ("mcp-*", "mcp-" + one_of(MCP_TAGS)),
         # core/src/test_waits.rs:448
         ("fifo-*", "fifo-" + one_of(FIFO_TAGS)),
-        # core/src/node/known_hosts.rs:521
+        # core/src/node/known_hosts.rs:546
         ("known-hosts-expiry", "known-hosts-expiry"),
         # bridges/claude/src/inbox_client.rs:802, inject.rs:749, main.rs:3089
         ("estf-u{31,32,43}", "estf-u(?:31|32|43)"),
@@ -135,6 +135,8 @@ FORMS = tuple(
         ("tail-standard-error", "tail-standard-error"),
         # core/tests/lab/observer_commands.rs:435
         ("trace-fixture", "trace-fixture"),
+        # core/src/net/ports_of_a_run.rs:110, 134. Its :31, estafette-test-card-ports-<uid>, is a record runs share and no form.
+        ("ports-of-a-run", "ports-of-a-run"),
     )
 )
 
