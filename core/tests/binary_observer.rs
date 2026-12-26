@@ -67,6 +67,8 @@ const NOT_EXECUTABLE_MODE: u32 = 0o644;
 const UNSEARCHABLE_MODE: u32 = 0o000;
 /// A directory whose files can be opened by name and not listed.
 const UNLISTABLE_DIRECTORY_MODE: u32 = 0o300;
+/// Listed by its owner, never entered.
+const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
 /// The number the operating system gives for a refused permission, `EACCES` of errno(2).
 const PERMISSION_DENIED: i32 = 13;
 /// A shell that waits for one line of its input, then becomes the program its arguments name, under the same process id.
@@ -399,6 +401,49 @@ fn binary_every_command_that_looks_for_sessions_says_once_that_the_cards_could_n
         ]
     );
     std::fs::set_permissions(&cards, Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE)).unwrap();
+    remove_scratch::remove_scratch(&root).unwrap();
+}
+
+#[test]
+fn binary_no_command_that_looks_for_sessions_tells_of_unread_cards_where_the_way_to_them_cannot_be_entered()
+ {
+    let root = short_scratch_root("unenterable").unwrap();
+    assert_eq!(create_network(&root).unwrap().status.code(), Some(0));
+    run_binary(&root, &["test-send", NETWORK, HANDLE, BODY]).unwrap();
+    let on_the_way = root.join(DATA_HOME).join("estafette/cards");
+    std::fs::set_permissions(
+        &on_the_way,
+        Permissions::from_mode(UNENTERABLE_DIRECTORY_MODE),
+    )
+    .unwrap();
+
+    let said: Vec<String> = [
+        &["show-peers", NETWORK, NO_DEBUG][..],
+        &["doctor", NETWORK, NO_DEBUG],
+        &["test-send", NETWORK, HANDLE, BODY, NO_DEBUG],
+    ]
+    .iter()
+    .map(|command| String::from_utf8(run_binary(&root, command).unwrap().stderr).unwrap())
+    .collect();
+    std::fs::set_permissions(
+        &on_the_way,
+        Permissions::from_mode(OWNER_ONLY_DIRECTORY_MODE),
+    )
+    .unwrap();
+
+    let operator_card = on_the_way.join(NETWORK).join("operator.yaml");
+    assert_eq!(
+        said,
+        [
+            String::new(),
+            String::new(),
+            format!(
+                "{}: {}\n",
+                operator_card.display(),
+                io::Error::from_raw_os_error(PERMISSION_DENIED)
+            )
+        ]
+    );
     remove_scratch::remove_scratch(&root).unwrap();
 }
 
