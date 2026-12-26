@@ -1,9 +1,11 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::environment::{DATA_HOME_VARIABLE, HOME_VARIABLE, Variable};
 use crate::files::PRODUCT_NAME;
+use crate::{TraceAction, TraceRefused};
 
 const DATA_HOME_UNDER_HOME: &str = ".local/share";
 const TRACES_SUBDIRECTORY: &str = "traces";
@@ -103,6 +105,22 @@ impl TraceDirectory {
     #[must_use]
     pub fn private_directories(&self) -> [PathBuf; 2] {
         [self.data.clone(), self.path()]
+    }
+
+    /// Hands each directory the trace needs to `prepare_private_directory`, outermost first, which creates it for a run and only judges it for a look.
+    ///
+    /// # Errors
+    ///
+    /// `TraceRefused` naming the first directory that was refused.
+    pub fn prepare(
+        &self,
+        prepare_private_directory: &dyn Fn(&Path) -> io::Result<()>,
+    ) -> Result<(), TraceRefused> {
+        for path in self.private_directories() {
+            prepare_private_directory(&path)
+                .map_err(|source| TraceRefused::new(TraceAction::CreateDirectory, &path, source))?;
+        }
+        Ok(())
     }
 
     /// The directory holding the trace files of every run.
