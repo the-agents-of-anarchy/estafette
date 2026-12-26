@@ -965,6 +965,15 @@ impl PresenceLoop {
                 if let Some(record) = answer.failure_record() {
                     (self.report)(record);
                 }
+                if let DirectAnswer::Introduce {
+                    card,
+                    answer: Err(_),
+                    ..
+                } = &answer
+                    && let Some(node) = endpoint_id(card)
+                {
+                    self.forget_meeting(node);
+                }
                 let effects = self.state.rows.take_direct_answer(answer, now_ms);
                 self.perform(effects).await;
                 #[cfg(test)]
@@ -2257,6 +2266,11 @@ pub(super) mod tests {
         /// Closes the witness's endpoint, so it leaves the topic and answers no direct request.
         pub(in crate::node) async fn close(&self) {
             self.router.shut_down_within_bound().await.unwrap();
+        }
+
+        /// Leaves the topic while the returned router still answers direct requests and gossip connections, the returned gossip being on no topic.
+        pub(in crate::node) fn off_the_topic(self) -> (Gossip, StartedRouter) {
+            (self.gossip, self.router)
         }
 
         /// Leaves the topic while the returned router still answers direct requests.

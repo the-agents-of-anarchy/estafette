@@ -270,7 +270,7 @@ impl PresenceLoop {
         }
     }
 
-    /// Forgets that this member met a neighbor that went, so it is introduced to again once it comes back.
+    /// Forgets that this member met a neighbor that went or a card its Introduce failed to reach, so it is introduced to again when gossip next tells of it.
     pub(super) fn forget_meeting(&mut self, node: EndpointId) {
         if let Some(meeting) = &mut self.registry_meeting {
             meeting.met_since_the_round_began.remove(&node);
@@ -318,7 +318,7 @@ mod tests {
     use crate::net::loopback::loopback_address_of;
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
-    use crate::node::direct_requests::DirectContact;
+    use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
@@ -513,6 +513,23 @@ mod tests {
 
         /// Binds the session's endpoint, serves gossip on it and joins the topic.
         async fn on_the_topic(card: SecretKey, placement: EndpointPlacement) -> Self {
+            GossipOffTheTopic::serving(card, placement)
+                .await
+                .joined_through(Vec::new())
+                .await
+        }
+    }
+
+    /// The endpoint of a card that answers gossip alone and is not on the topic yet, so gossip tells nobody of it as a neighbor.
+    struct GossipOffTheTopic {
+        endpoint: NodeEndpoint,
+        router: StartedRouter,
+        gossip: Gossip,
+    }
+
+    impl GossipOffTheTopic {
+        /// Binds the card's endpoint at the placement and serves gossip on it.
+        async fn serving(card: SecretKey, placement: EndpointPlacement) -> Self {
             let endpoint = NodeEndpoint::bind(
                 card,
                 *keys().gate_key(),
@@ -528,18 +545,27 @@ mod tests {
             let router = endpoint
                 .endpoint()
                 .start_router(|protocols| protocols.accept(GOSSIP_ALPN, gossip.clone()));
+            Self {
+                endpoint,
+                router,
+                gossip,
+            }
+        }
+
+        /// Joins the topic through the nodes, as the card's session.
+        async fn joined_through(self, bootstrap: Vec<EndpointId>) -> GossipingSession {
             let topic = NetworkTopic::join(
-                &gossip,
+                &self.gossip,
                 keys(),
                 secret_key(FIRST_SEED).public(),
-                Vec::new(),
+                bootstrap,
                 Arc::new(RuntimeClock),
             )
             .await
             .unwrap();
-            Self {
-                endpoint,
-                _router: router,
+            GossipingSession {
+                endpoint: self.endpoint,
+                _router: self.router,
                 _topic: topic,
             }
         }
@@ -660,6 +686,105 @@ mod tests {
             .or_fail_the_test();
         clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
         introduced_as_often_as(&member, answering_key, 2).await;
+        drop(scratch);
+    }
+
+    /// Waits until an Introduce the member made to the card ended so.
+    async fn introduce_ended(member: &Member, card: EndpointId, outcome: DirectOutcome) {
+        found_within(
+            PAYLOAD_WAIT,
+            &format!("Introduce {outcome:?}"),
+            async || {
+                let (_made, answered) = member
+                    .node
+                    .rows()
+                    .exchanges_with(card.into(), DirectContact::Introduce);
+                answered.contains(&outcome).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_card_that_took_an_introduce_is_sent_no_other_when_gossip_tells_of_it_within_the_round()
+     {
+        let scratch = Scratch::new("taken").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let registry = ScriptedRegistry::of(Vec::new());
+        let (record, mut events) = recorded_events();
+        let (member, neighbor) = session_beside_a_neighbor(
+            &scratch,
+            (member_beside(&registry, &clock).with_report(record), &clock),
+            WITNESS_SEED,
+        )
+        .await;
+        let apart = GossipingSession::holding(
+            card_with_ports_of_its_own(128),
+            EndpointPlacement::OnLoopbackAlone,
+        )
+        .await;
+        let late_card = card_with_ports_of_its_own(129);
+        let late_key = late_card.public();
+        let (late, _router) =
+            Witness::joined_on_loopback(late_card, None, apart.endpoint.endpoint())
+                .await
+                .off_the_topic();
+        registry.add(late_key);
+        clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        introduce_ended(&member, late_key, DirectOutcome::Acknowledged).await;
+
+        let _topic = NetworkTopic::join(
+            &late,
+            keys(),
+            secret_key(FIRST_SEED).public(),
+            vec![member.endpoint.id()],
+            Arc::new(RuntimeClock),
+        )
+        .await
+        .unwrap();
+        let late_peer = short_id_field(&late_key);
+        next_recorded_meeting(
+            &mut events,
+            NEIGHBOR_UP,
+            |fields| fields.contains(&(PEER, late_peer.clone())),
+            NEIGHBOR_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        let elsewhere = card(130);
+        let _silent_elsewhere = SilentStranger::holding_the_ports_of(elsewhere);
+        let after = card_with_ports_of_its_own(131);
+        told_online(&neighbor, (&after, "after"), elsewhere, &mut events).await;
+
+        assert_eq!(introduces_made_to(&member, late_key), 1);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_card_whose_introduce_failed_is_introduced_to_again_when_gossip_tells_of_it_within_the_round()
+     {
+        let scratch = Scratch::new("failed").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let registry = ScriptedRegistry::of(Vec::new());
+        let (member, _neighbor) = session_beside_a_neighbor(
+            &scratch,
+            (member_beside(&registry, &clock), &clock),
+            WITNESS_SEED,
+        )
+        .await;
+        let late_card = card_with_ports_of_its_own(127);
+        let late_key = late_card.public();
+        let late = GossipOffTheTopic::serving(late_card, EndpointPlacement::OnLoopbackAlone).await;
+        late.endpoint.replace_address(member.endpoint.addr());
+        registry.add(late_key);
+        clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        introduce_ended(&member, late_key, DirectOutcome::Failed).await;
+        assert_eq!(introduces_made_to(&member, late_key), 1);
+
+        let _late = late.joined_through(vec![member.endpoint.id()]).await;
+
+        introduced_as_often_as(&member, late_key, 2).await;
         drop(scratch);
     }
 
