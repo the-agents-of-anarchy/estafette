@@ -404,13 +404,13 @@ impl Server {
     /// `card_invalid` for a card of the served network.
     fn card_invalid(&self) -> ErrorCode {
         ErrorCode::CardInvalid {
-            doctor: self.cards_doctor_command(),
+            doctor: self.doctor_command(),
         }
     }
 
-    /// The command that checks the cards of the served network.
-    fn cards_doctor_command(&self) -> DoctorCommand {
-        DoctorCommand::of_cards(&self.served.network, &self.served.directories)
+    /// The command that checks the served network.
+    fn doctor_command(&self) -> DoctorCommand {
+        DoctorCommand::of(&self.served.network, &self.served.directories)
     }
 
     /// What `init` answers for a card that is not found: which directory keeps cards from being read or made, or, where none does, that no card has that name.
@@ -477,9 +477,7 @@ impl Server {
             &*self.effects.node.monotonic,
         )
         .await
-        .map_err(|refusal| {
-            InitRefusal::Refused(claim_refusal(self.cards_doctor_command(), &refusal))
-        })
+        .map_err(|refusal| InitRefusal::Refused(claim_refusal(self.doctor_command(), &refusal)))
     }
 
     /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned.
@@ -490,9 +488,7 @@ impl Server {
         public: Vec<u8>,
     ) -> Result<Node, InitRefusal> {
         let network = Network::new(self.served.config.clone(), self.served.config_path.clone())
-            .map_err(|refused| {
-                ClaimFailure::NetworkRefused(self.served.network.clone(), refused)
-            })?;
+            .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
         let endpoint = (self.effects.bind_endpoint)(
             lock.secret_key().clone(),
             *network.keys().gate_key(),
@@ -500,7 +496,7 @@ impl Server {
             Arc::clone(&self.effects.node.monotonic),
         )
         .await
-        .map_err(|unbound| ClaimFailure::EndpointUnbound(self.served.network.clone(), unbound))?;
+        .map_err(|unbound| ClaimFailure::EndpointUnbound(self.doctor_command(), unbound))?;
         let identity = Identity {
             card_key: lock.secret_key().clone(),
             requested_handle,
@@ -509,10 +505,7 @@ impl Server {
         Node::start(endpoint, identity, network, self.effects.node.clone())
             .await
             .map_err(|not_started| {
-                InitRefusal::Failed(ClaimFailure::NodeNotStarted(
-                    self.served.network.clone(),
-                    not_started,
-                ))
+                ClaimFailure::NodeNotStarted(self.doctor_command(), not_started).into()
             })
     }
 
@@ -556,13 +549,12 @@ impl Server {
                 Ok(ToolResult::Cards { cards: Vec::new() })
             }
             Ok(Err(unreadable)) => Err(self.recorded(ListCardsFailure::RegistryUnreadable(
-                self.cards_doctor_command(),
+                self.doctor_command(),
                 unreadable,
             ))),
-            Err(failure) => Err(self.recorded(ListCardsFailure::TaskFailed(
-                self.cards_doctor_command(),
-                failure,
-            ))),
+            Err(failure) => {
+                Err(self.recorded(ListCardsFailure::TaskFailed(self.doctor_command(), failure)))
+            }
         }
     }
 
@@ -604,10 +596,9 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + MaybeSendFuture + '_ {
+        let doctor = self.doctor_command();
         std::future::ready(Ok(ListToolsResult::with_all_items(
-            ToolName::ALL
-                .map(|tool| tool.tool(&self.served.network))
-                .to_vec(),
+            ToolName::ALL.map(|tool| tool.tool(&doctor)).to_vec(),
         )))
     }
 
@@ -946,7 +937,7 @@ impl SentMessage {
 /// Why init claimed no card: a refusal answered with its code, or a failure recorded under its own event.
 enum InitRefusal {
     Refused(ErrorCode),
-    Failed(ClaimFailure),
+    Failed(Box<ClaimFailure>),
 }
 
 impl From<ErrorCode> for InitRefusal {
@@ -957,7 +948,7 @@ impl From<ErrorCode> for InitRefusal {
 
 impl From<ClaimFailure> for InitRefusal {
     fn from(failure: ClaimFailure) -> Self {
-        Self::Failed(failure)
+        Self::Failed(Box::new(failure))
     }
 }
 
@@ -974,7 +965,7 @@ impl From<InitRefusal> for Event {
     fn from(refusal: InitRefusal) -> Self {
         match refusal {
             InitRefusal::Refused(code) => ProcessEvent::ClaimRefused { code }.into(),
-            InitRefusal::Failed(failure) => failure.into(),
+            InitRefusal::Failed(failure) => (*failure).into(),
         }
     }
 }
@@ -1079,8 +1070,8 @@ impl ToolName {
         }
     }
 
-    /// The description given to the harness of a server of that network, exactly as spec 3.10 words it, or decisions 3 and 4 of spec/member-wishes.md and decisions 10, 11 and 15 of spec/network-on-one-machine.md where they replace it.
-    fn description(self, network: &Handle) -> Cow<'static, str> {
+    /// The description given to the harness of a server whose network that command checks, exactly as spec 3.10 words it, or decisions 3 and 4 of spec/member-wishes.md and decisions 10, 11 and 15 of spec/network-on-one-machine.md where they replace it.
+    fn description(self, doctor: &DoctorCommand) -> Cow<'static, str> {
         match self {
             Self::ListCards => Cow::Borrowed(
                 "List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.",
@@ -1089,8 +1080,7 @@ impl ToolName {
                 "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
             ),
             Self::Peers => Cow::Owned(format!(
-                "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, {} in a shell tells why.",
-                DoctorCommand::of_network(network)
+                "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, {doctor} in a shell tells why."
             )),
             Self::Send => Cow::Borrowed(
                 "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.",
@@ -1153,9 +1143,9 @@ impl ToolName {
         }
     }
 
-    /// The tool as the tool list of a server of that network advertises it.
-    fn tool(self, network: &Handle) -> Tool {
-        Tool::new(self.name(), self.description(network), self.input_schema())
+    /// The tool as the tool list of a server whose network that command checks advertises it.
+    fn tool(self, doctor: &DoctorCommand) -> Tool {
+        Tool::new(self.name(), self.description(doctor), self.input_schema())
     }
 }
 

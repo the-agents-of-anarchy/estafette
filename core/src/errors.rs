@@ -104,7 +104,7 @@ pub enum ErrorCode {
     /// The member answered, and its answer does not tell whether it took the message.
     AnswerUnreadable,
     NetworkUnopened {
-        network: Handle,
+        doctor: DoctorCommand,
     },
     OwnPortHeld {
         network: Handle,
@@ -146,30 +146,36 @@ struct ErrorView {
     message: Cow<'static, str>,
 }
 
-/// The command that checks a network, as it is typed.
+/// The command that checks a network with the cards directory of this run, as it is typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DoctorCommand(String);
+pub struct DoctorCommand {
+    network: Handle,
+    cards_directory_option: String,
+}
 
 impl DoctorCommand {
-    /// The command for the network.
-    pub(crate) fn of_network(network: &Handle) -> Self {
-        Self::with_option(network, "")
+    /// The command for the network and the cards directory of this run.
+    pub(crate) fn of(network: &Handle, directories: &Directories) -> Self {
+        Self {
+            network: network.clone(),
+            cards_directory_option: directories.cards_directory_option(),
+        }
     }
 
-    /// The command for the network's cards in the cards directory of this run.
-    pub(crate) fn of_cards(network: &Handle, directories: &Directories) -> Self {
-        Self::with_option(network, &directories.cards_directory_option())
-    }
-
-    /// The command for the network, the option typed after it.
-    fn with_option(network: &Handle, option: &str) -> Self {
-        Self(format!("`estafette doctor {}{option}`", network.as_str()))
+    /// The network the command checks.
+    pub(crate) const fn network(&self) -> &Handle {
+        &self.network
     }
 }
 
 impl fmt::Display for DoctorCommand {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        write!(
+            formatter,
+            "`estafette doctor {}{}`",
+            self.network.as_str(),
+            self.cards_directory_option
+        )
     }
 }
 
@@ -231,10 +237,9 @@ impl ErrorCode {
             Self::AnswerLost => Cow::Owned(format!(
                 "The connection to that member ended before it answered. {MAY_HAVE_THE_MESSAGE}"
             )),
-            Self::NetworkUnopened { network } => Cow::Owned(format!(
-                "This session could not join the network {}. {} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
-                network.as_str(),
-                DoctorCommand::of_network(network)
+            Self::NetworkUnopened { doctor } => Cow::Owned(format!(
+                "This session could not join the network {}. {doctor} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
+                doctor.network().as_str()
             )),
             Self::Timeout => Cow::Owned(format!(
                 "The member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE}"
@@ -317,11 +322,19 @@ impl Serialize for Envelope {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::num::NonZeroU16;
 
     use super::*;
     use serde_json::json;
+
+    /// The command for the network of that name in a run that keeps its cards in the default directory.
+    pub fn doctor_of_the_default_cards(network: &str) -> DoctorCommand {
+        DoctorCommand {
+            network: network.parse().unwrap(),
+            cards_directory_option: String::new(),
+        }
+    }
 
     fn render(envelope: &Envelope) -> Value {
         serde_json::to_value(envelope).unwrap()
@@ -425,7 +438,9 @@ mod tests {
             network: network.clone(),
             held: HeldPort(NonZeroU16::new(4242).unwrap()),
         };
-        let failed_init = ErrorCode::NetworkUnopened { network };
+        let failed_init = ErrorCode::NetworkUnopened {
+            doctor: doctor_of_the_default_cards(network.as_str()),
+        };
 
         assert_eq!(held.code(), failed_init.code());
         assert_eq!(
@@ -469,7 +484,7 @@ mod tests {
             ),
             (
                 ErrorCode::CardInvalid {
-                    doctor: DoctorCommand::of_network(&"acme".parse().unwrap()),
+                    doctor: doctor_of_the_default_cards("acme"),
                 },
                 "card_invalid",
                 "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it.",
@@ -483,7 +498,7 @@ mod tests {
             ),
             (
                 ErrorCode::SidecarInvalid {
-                    doctor: DoctorCommand::of_network(&"acme".parse().unwrap()),
+                    doctor: doctor_of_the_default_cards("acme"),
                 },
                 "sidecar_invalid",
                 "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault.",
@@ -512,7 +527,7 @@ mod tests {
             ),
             (
                 ErrorCode::NetworkUnopened {
-                    network: "acme".parse().unwrap(),
+                    doctor: doctor_of_the_default_cards("acme"),
                 },
                 "unreachable",
                 "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
