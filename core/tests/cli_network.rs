@@ -199,7 +199,7 @@ mod network_commands {
         assert!(!machine.root.join("data/estafette/infra").exists());
     }
 
-    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. What is left to do once it serves: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine\n";
+    const SETUP_LINE_WARNING: &str = "prepared a host of network home-lab at https://relay.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. For network home-lab, this is its first host, so every running session of the network must be started again to reach it. What is left to do once it serves: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine\n";
 
     #[test]
     fn host_from_one_line_decision_3_prepare_host_says_on_standard_error_what_the_line_is_and_where_it_goes()
