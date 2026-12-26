@@ -109,7 +109,7 @@ fn silently_held(sockets: &[SocketAddr]) -> Option<Vec<UdpSocket>> {
 }
 
 #[test]
-fn network_on_one_machine_decision_1_a_session_holds_one_udp_socket_on_127_0_0_1_at_a_port_of_its_card_and_no_other_socket()
+fn network_on_one_machine_decision_1_a_session_listens_at_one_port_of_its_card_and_looks_for_others_from_three_udp_sockets_all_on_127_0_0_1()
  {
     let network = LocalNetwork::create("n1", &KeptFilesPolicy::from_environment());
     let card = network.create_card(AMY_CARD, AMY_HANDLE);
@@ -121,12 +121,28 @@ fn network_on_one_machine_decision_1_a_session_holds_one_udp_socket_on_127_0_0_1
         .iter()
         .map(|socket| format!("UDP {socket}"))
         .collect();
-    let [socket] = sockets.as_slice() else {
-        panic!("not one socket: {sockets:?}");
-    };
+    let (listening, looking): (Vec<&String>, Vec<&String>) = sockets
+        .iter()
+        .partition(|socket| sockets_of_the_card.contains(socket));
+    assert_eq!(
+        (listening.len(), looking.len()),
+        (1, SOCKETS_A_NODE_LOOKS_FROM),
+        "{sockets:?} beside {sockets_of_the_card:?}"
+    );
+    require_on_this_machine_alone(&sockets);
+}
+
+/// How many sockets a node of a network without a host looks for sessions from, one for each port of a card.
+const SOCKETS_A_NODE_LOOKS_FROM: usize = 3;
+
+/// Requires each socket to be a UDP socket on 127.0.0.1.
+#[track_caller]
+fn require_on_this_machine_alone(sockets: &[String]) {
     assert!(
-        sockets_of_the_card.contains(socket),
-        "{socket}, not one of {sockets_of_the_card:?}"
+        sockets
+            .iter()
+            .all(|socket| socket.starts_with("UDP 127.0.0.1:")),
+        "{sockets:?}"
     );
 }
 
@@ -515,10 +531,8 @@ fn network_on_one_machine_decision_12_a_command_that_looks_at_a_network_without_
     let (tail, _printed) = tail_that_met_amy_on(&network);
 
     let sockets = internet_sockets_of(tail.child().id());
-    let [socket] = sockets.as_slice() else {
-        panic!("not one socket: {sockets:?}");
-    };
-    assert!(socket.starts_with("UDP 127.0.0.1:"), "{socket}");
+    assert_eq!(sockets.len(), 1 + SOCKETS_A_NODE_LOOKS_FROM, "{sockets:?}");
+    require_on_this_machine_alone(&sockets);
 }
 
 /// How long an absent card's port hears nothing once nobody dials it, longer than two rounds of dials last.

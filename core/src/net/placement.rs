@@ -299,7 +299,7 @@ pub(super) async fn bind_on_loopback(
 }
 
 /// Binds the endpoint on that one socket, asking no gateway to forward to it.
-async fn bind_on_loopback_socket(
+pub(super) async fn bind_on_loopback_socket(
     builder: Builder,
     socket: SocketAddr,
 ) -> Result<Endpoint, EndpointNotBound> {
