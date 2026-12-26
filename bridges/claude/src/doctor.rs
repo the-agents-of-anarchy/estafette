@@ -16,13 +16,15 @@ use crate::inbox_client::InboxNotReached;
 use crate::owned_entry::check_runtime_directory;
 use crate::permission_class::PermissionClass;
 use estafette_private_entry::EntryFacts;
-use estafette_trace::MESSAGING_SOCKET_VARIABLE;
+use estafette_trace::{MESSAGING_SOCKET_VARIABLE, Tracing};
 
 /// The file name of the bridge's executable.
 pub const BRIDGE_EXECUTABLE_NAME: &str = "estafette-bridge-claude";
 const DROPPED_FRAMES_SUFFIX: &str = ".dropped-frames";
 const PERMISSION_CLASS_SUFFIX: &str = ".permission-class";
 pub const RUN_SUBCOMMAND: &str = "run";
+/// The flag of `run` that starts a bridge without a trace.
+pub const NO_DEBUG_FLAG: &str = "--no-debug";
 const CROSS_SESSION_INBOUND_KEY: &str = "crossSessionInbound";
 const SETTINGS_FLAG: &str = "--settings";
 const JSON_OBJECT_OPENER: char = '{';
@@ -34,6 +36,9 @@ const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
 const NOHUP_PROGRAM: &str = "nohup";
+const SHELL_QUOTES: [char; 2] = ['"', '\''];
+const SHELL_COMMAND_ENDS: [char; 3] = ['&', ';', '|'];
+const SHELL_OPERATORS: [char; 5] = ['&', ';', '|', '<', '>'];
 const REFUSE_VALUE: &str = "refuse";
 const PLUGIN_BRIDGE_COMMAND: &str = r#"sh "${CLAUDE_PLUGIN_ROOT}/estafette.sh" bridge "$PPID""#;
 const PLUGINS_DIRECTORY: &str = "plugins";
@@ -594,12 +599,53 @@ fn parse_settings(file: &SettingsFile) -> Option<SettingsDocument> {
     serde_json::from_str(&file.text).ok()
 }
 
-/// Tells whether a hook command runs the bridge executable with the run subcommand, after any `nohup`.
-fn command_starts_bridge(command: &str) -> bool {
+/// Gives the words after the run subcommand of a hook command that runs the bridge executable, after any `nohup`.
+fn words_of_a_bridge_run(command: &str) -> Option<impl Iterator<Item = &str>> {
     let mut words = command
         .split_whitespace()
         .skip_while(|word| *word == NOHUP_PROGRAM);
-    words.next().is_some_and(is_bridge_executable) && words.next() == Some(RUN_SUBCOMMAND)
+    (words.next().is_some_and(is_bridge_executable) && words.next() == Some(RUN_SUBCOMMAND))
+        .then_some(words)
+}
+
+/// Tells whether a hook command starts a bridge.
+fn command_starts_bridge(command: &str) -> bool {
+    words_of_a_bridge_run(command).is_some()
+}
+
+/// Tells whether a hook command starts a bridge that writes no trace, reading its words to the end of that shell command.
+fn command_starts_bridge_without_a_trace(command: &str) -> bool {
+    words_of_a_bridge_run(command).is_some_and(|mut words| {
+        words
+            .find_map(|word| {
+                let argument = word
+                    .split(SHELL_OPERATORS)
+                    .next()
+                    .map(|argument| argument.trim_matches(SHELL_QUOTES));
+                if argument == Some(NO_DEBUG_FLAG) {
+                    Some(true)
+                } else {
+                    word.ends_with(SHELL_COMMAND_ENDS).then_some(false)
+                }
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Tells what every bridge that this session's hooks start has in common: no trace once one hook in the settings asks for none, which no plugin's hook does.
+#[must_use]
+pub fn tracing_common_to_hooked_bridges<'a>(
+    mut settings_files: impl Iterator<Item = &'a SettingsFile>,
+) -> Tracing {
+    if settings_files.any(|file| {
+        parse_settings(file).is_some_and(|document| {
+            has_session_start_command(&document, command_starts_bridge_without_a_trace)
+        })
+    }) {
+        Tracing::NoDebug
+    } else {
+        Tracing::Debug
+    }
 }
 
 /// Tells whether any `SessionStart` hook of a document runs a command the predicate accepts.

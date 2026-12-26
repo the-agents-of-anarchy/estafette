@@ -32,14 +32,18 @@ fn trace_directory(
     TraceDirectory::resolve(&environment).map_err(CommandError::DataDirectoryUnresolvable)
 }
 
-/// Judges the directories a trace under `--debug` needs as its start does, each by `refuse_unsafe_directory`.
+/// Judges the directories a trace needs as its start does, each by `refuse_unsafe_directory`; none under `--no-debug`.
 pub fn judge_trace_directories(
+    tracing: Tracing,
     environment: &dyn Fn(Variable) -> Option<OsString>,
     refuse_unsafe_directory: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<(), CommandError> {
-    trace_directory(environment)?
-        .prepare(refuse_unsafe_directory)
-        .map_err(CommandError::TraceRefused)
+    match tracing {
+        Tracing::NoDebug => Ok(()),
+        Tracing::Debug => trace_directory(environment)?
+            .prepare(refuse_unsafe_directory)
+            .map_err(CommandError::TraceRefused),
+    }
 }
 
 /// The debug trace of one bridge run: its events file, the only trace file a bridge writes, and the writer of it.
