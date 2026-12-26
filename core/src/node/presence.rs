@@ -6523,8 +6523,8 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// The most bytes of a datagram the port in front of a node passes on, above every one iroh sends.
-    const LARGEST_DATAGRAM_BYTES: usize = 2048;
+    /// The most bytes of a datagram a test's socket reads, above every one iroh sends.
+    pub(in crate::node) const LARGEST_DATAGRAM_BYTES: usize = 2048;
 
     /// A port in front of a node that holds a dial back: it keeps what the dialer sends until the test opens it, then passes every datagram on both ways.
     struct HeldBackPort {

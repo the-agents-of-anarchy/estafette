@@ -325,10 +325,11 @@ mod tests {
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
         DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY,
-        HOST_SEED, KIND, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP,
-        PAYLOAD_BROADCAST, PEER, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED,
-        SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, idle_presence_loop, infrastructure_of,
-        keys, spawn_member, start_members, start_members_reaching, unreachable_about,
+        HOST_SEED, KIND, LARGEST_DATAGRAM_BYTES, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN,
+        NEIGHBOR_UP, PAYLOAD_BROADCAST, PEER, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
+        SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, idle_presence_loop,
+        infrastructure_of, keys, spawn_member, start_members, start_members_reaching,
+        unreachable_about,
     };
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
@@ -344,7 +345,6 @@ mod tests {
     const DIAL_WAIT: Duration = Duration::from_secs(10);
     /// The place in a QUIC packet with a long header of the byte that counts its destination connection id's bytes, which follow it (RFC 8999, section 5.1).
     const CONNECTION_ID_LENGTH_AT: usize = 5;
-    const LARGEST_DATAGRAM_BYTES: usize = 2048;
 
     /// A registry whose cards the test changes while a member reads it, counting its readings.
     struct ScriptedRegistry {
