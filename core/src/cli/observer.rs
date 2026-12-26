@@ -1074,11 +1074,15 @@ impl Observation {
         match event {
             ObserverEvent::Effects(effects) => self.perform(effects),
             ObserverEvent::Answered(answer) => {
+                #[cfg(test)]
+                let answered = answer.answered();
                 let effects = self
                     .host
                     .rows
                     .take_direct_answer(answer, self.host.now_ms());
                 self.perform(effects);
+                #[cfg(test)]
+                self.host.rows.note_direct_exchanges([answered]);
             }
         }
     }
@@ -1098,6 +1102,10 @@ impl Observation {
                 Effect::SendProbe(_card) | Effect::BroadcastUnreachable(_card) => {}
             }
         }
+        #[cfg(test)]
+        self.host
+            .rows
+            .note_direct_exchanges(requests.iter().filter_map(DirectRequest::made));
         send_in_background(Arc::clone(&self.host), &self.client, requests);
     }
 }
@@ -1238,7 +1246,7 @@ pub(crate) mod tests {
     };
     use crate::net::endpoint::{ConnectionId, Direction, SHUTDOWN_BOUND, StartedRouter};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
-    use crate::node::{Identity, Network, Node, NodeEffects};
+    use crate::node::{DirectContact, Identity, Network, Node, NodeEffects};
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
     use crate::stream_items::StreamExt;
@@ -3909,7 +3917,7 @@ pub(crate) mod tests {
             .unwrap_or_else(|missed| panic!("{missed}: (member, observer) {last_held:?}"))
     }
 
-    /// Waits until the member holds the neighbor and the observer holds both, so each introduction a neighbor report started is answered, failing with what each holds when the wait ends first.
+    /// Waits until the member holds the neighbor and the observer holds both, then until the member and the observer have applied the answer of every Introduce they sent the neighbor, so none can count as a contact later than a payload broadcast next, failing with what each holds when a wait ends first.
     async fn introduced_to_member_and_joined_observer(member: &Member, observer: &ObserverHost) {
         const AWAITED_INTRODUCTION: &str =
             "neighbor introduced to the member and the joined observer";
@@ -3936,6 +3944,10 @@ pub(crate) mod tests {
         .unwrap_or_else(|missed| {
             panic!("{missed}: (member holds the neighbor, observer holds the neighbor, observer holds the member) {last_held:?}")
         });
+        for rows in [member.node.rows(), &observer.rows] {
+            rows.settled_direct_answers(neighbor, DirectContact::Introduce)
+                .await;
+        }
     }
 
     /// The address the neighbor announces: every direct address its endpoint reports, and one more when it has moved.
