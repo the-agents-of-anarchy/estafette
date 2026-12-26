@@ -332,7 +332,7 @@ struct ValidCard {
     public_key: PublicKey,
 }
 
-/// Why a card file of the registry is not valid.
+/// Why a card file of the registry is not valid, said as what follows the file's name.
 #[derive(Debug)]
 enum CardProblem {
     NameRefused(HandleError),
@@ -344,10 +344,10 @@ enum CardProblem {
 impl fmt::Display for CardProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NameRefused(source) => write!(formatter, "not a valid card name: {source}"),
+            Self::NameRefused(source) => write!(formatter, "is not a valid card name: {source}"),
             Self::Unreadable(source) => write!(formatter, "cannot be read: {source}"),
-            Self::Invalid(source) => write!(formatter, "not a valid card: {source}"),
-            Self::Unusable(source) => write!(formatter, "not usable: {source}"),
+            Self::Invalid(source) => write!(formatter, "is not a valid card: {source}"),
+            Self::Unusable(source) => write!(formatter, "is not usable: {source}"),
         }
     }
 }
@@ -456,7 +456,7 @@ fn problems_of(cards: &[RegistryCard]) -> Vec<String> {
             card.validated
                 .as_ref()
                 .err()
-                .map(|problem| format!("{} is {problem}", card.file.display()))
+                .map(|problem| format!("{} {problem}", card.file.display()))
         })
         .collect()
 }

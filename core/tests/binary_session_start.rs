@@ -1042,6 +1042,36 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
+    fn has_the_doctor_say_in_a_sentence_what_is_wrong_with_each_card() {
+        let home = Home::empty("card-faults");
+        home.run(&["network", "create", LOCAL]);
+        home.run(&["create-card", LOCAL, "sound", "sound"]);
+        let cards = home.root.join(".local/share/estafette/cards/local");
+        let file_of = |name: &str| cards.join(name);
+        for name in ["Bad.yaml", "closed.yaml", "damaged.yaml"] {
+            fs::write(file_of(name), "[]").unwrap();
+        }
+        fs::set_permissions(file_of("closed.yaml"), Permissions::from_mode(0o000)).unwrap();
+        let of_garden = fs::read_to_string(file_of("sound.yaml")).unwrap() + "network: garden\n";
+        fs::write(file_of("garden.yaml"), of_garden).unwrap();
+
+        let diagnosed = home.run(&["doctor", LOCAL, NO_DEBUG]);
+
+        let faults = [
+            ("Bad.yaml", "is not a valid card name: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"),
+            ("closed.yaml", "cannot be read: Permission denied (os error 13)"),
+            ("damaged.yaml", "is not a valid card: card must be exactly one YAML document holding a mapping"),
+            ("garden.yaml", "is not usable: names network garden, not this one"),
+        ]
+        .map(|(name, fault)| format!("{} {fault}", file_of(name).display()));
+        let told = String::from_utf8(diagnosed.stdout).unwrap();
+        assert_eq!(
+            told.lines().nth(1).unwrap(),
+            format!("cards\tfail\t{}", faults.join("; "))
+        );
+    }
+
+    #[test]
     fn given_a_relative_cards_directory_names_a_command_that_works_from_elsewhere() {
         let home = Home::empty("relative-cards");
         home.run(&["network", "create", LOCAL]);
