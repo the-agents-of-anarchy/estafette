@@ -16,13 +16,13 @@ use tracing::debug;
 
 use super::{util::IndexSet, PeerData, PeerIdentity, PeerInfo, IO};
 
-/// The wait before the peers that refused us are asked again, doubled after each wait that brought no neighbor.
-///
-/// It is longer than [`Config::neighbor_request_timeout`], so the timers of the requests before the wait have run out by its end.
-const FIRST_WAIT_AFTER_REFUSALS: Duration = Duration::from_secs(1);
-
 /// The longest wait before the peers that refused us are asked again.
 const LONGEST_WAIT_AFTER_REFUSALS: Duration = Duration::from_secs(60);
+
+/// The shortest wait before the peers that refused us are asked again, by whose end every request made before it has timed out.
+fn first_wait_after_refusals(config: &Config) -> Duration {
+    config.neighbor_request_timeout * 2
+}
 
 /// Input event for HyParView
 #[derive(Debug)]
@@ -263,7 +263,7 @@ pub struct State<PI, RG = ThreadRng> {
     refused: HashSet<PI>,
     /// Whether the timer that has the refused peers asked again is scheduled
     asks_refused_peers_again: bool,
-    /// The wait before the refused peers are next asked again
+    /// The wait before the refused peers are next asked again, doubled after each that brought no neighbor
     wait_after_refusals: Duration,
 }
 
@@ -278,6 +278,7 @@ where
             me_data,
             active_view: IndexSet::new(),
             passive_view: IndexSet::new(),
+            wait_after_refusals: first_wait_after_refusals(&config),
             config,
             shuffle_scheduled: false,
             rng,
@@ -287,7 +288,6 @@ where
             alive_disconnect_peers: Default::default(),
             refused: Default::default(),
             asks_refused_peers_again: false,
-            wait_after_refusals: FIRST_WAIT_AFTER_REFUSALS,
         }
     }
 
@@ -675,7 +675,9 @@ where
             self.wait_after_refusals,
             Timer::AskRefusedPeersAgain,
         ));
-        self.wait_after_refusals = (self.wait_after_refusals * 2).min(LONGEST_WAIT_AFTER_REFUSALS);
+        self.wait_after_refusals = (self.wait_after_refusals * 2)
+            .min(LONGEST_WAIT_AFTER_REFUSALS)
+            .max(first_wait_after_refusals(&self.config));
     }
 
     /// Asks the passive peers anew, those that refused us included.
@@ -790,7 +792,7 @@ where
     ) {
         self.passive_view.remove(&peer);
         if self.active_view.insert(peer) {
-            self.wait_after_refusals = FIRST_WAIT_AFTER_REFUSALS;
+            self.wait_after_refusals = first_wait_after_refusals(&self.config);
             debug!(other = ?peer, "add to active view");
             io.push(OutEvent::EmitEvent(Event::NeighborUp(peer)));
             if reply {
@@ -834,6 +836,11 @@ mod tests {
     const MESSAGE_TAKES: Duration = Duration::from_millis(15);
     const MOST_ASKS_OF_ONE_PEER_IN_THE_FIRST_MINUTE: usize = 7;
 
+    /// The first wait after refusals under the default config.
+    fn first_wait() -> Duration {
+        first_wait_after_refusals(&Config::default())
+    }
+
     /// A member of a swarm whose other members are full, on a clock that moves from event to event.
     struct ShortMember {
         state: State<u32, ChaCha12Rng>,
@@ -851,8 +858,18 @@ mod tests {
     impl ShortMember {
         /// A member that has the neighbors and knows the full peers besides them.
         fn new(seed: u64, neighbors: std::ops::Range<u32>, full: std::ops::Range<u32>) -> Self {
+            Self::with_config(Config::default(), seed, neighbors, full)
+        }
+
+        /// The same member under that config.
+        fn with_config(
+            config: Config,
+            seed: u64,
+            neighbors: std::ops::Range<u32>,
+            full: std::ops::Range<u32>,
+        ) -> Self {
             let rng = ChaCha12Rng::seed_from_u64(seed);
-            let mut state = State::new(ASKER, None, Config::default(), rng);
+            let mut state = State::new(ASKER, None, config, rng);
             for neighbor in neighbors {
                 state.active_view.insert(neighbor);
             }
@@ -967,7 +984,7 @@ mod tests {
             let mut member = ShortMember::new(seed, 1..5, 5..10);
             member.loses(1);
 
-            member.runs_until(FIRST_WAIT_AFTER_REFUSALS);
+            member.runs_until(first_wait());
 
             let asked: HashSet<u32> = member.asked.iter().map(|(_, to, _)| *to).collect();
             assert_eq!(asked, HashSet::from_iter(5..10));
@@ -983,7 +1000,7 @@ mod tests {
                 member.runs_until(room_after);
                 member.with_room.insert(7);
 
-                member.runs_until(room_after * 2 + FIRST_WAIT_AFTER_REFUSALS * 2);
+                member.runs_until(room_after * 2 + first_wait() * 2);
 
                 assert!(
                     member.state.active_view.contains(&7),
@@ -1018,10 +1035,10 @@ mod tests {
             for neighbors_left in [3, 4] {
                 let mut member = ShortMember::new(seed, 1..2 + neighbors_left, 6..7);
                 member.loses(1);
-                member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+                member.runs_until(first_wait() / 2);
                 member.with_room.insert(6);
 
-                member.runs_until(FIRST_WAIT_AFTER_REFUSALS + MESSAGE_TAKES * 10);
+                member.runs_until(first_wait() + MESSAGE_TAKES * 10);
 
                 assert!(
                     member.state.active_view.contains(&6),
@@ -1037,9 +1054,37 @@ mod tests {
             let mut member = ShortMember::new(seed, 1..6, 6..11);
             member.loses(1);
 
-            member.runs_until(FIRST_WAIT_AFTER_REFUSALS * 10);
+            member.runs_until(first_wait() * 10);
 
             assert_eq!(member.asked.len(), 1, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn every_wait_after_refusals_outlasts_the_request_timeout_of_every_config() {
+        for timeout_in_ms in [100, 500, 1000, 7000, 90_000] {
+            let neighbor_request_timeout = Duration::from_millis(timeout_in_ms);
+            let config = Config {
+                neighbor_request_timeout,
+                ..Config::default()
+            };
+            let mut member = ShortMember::with_config(config, 0, 1..5, 6..7);
+            member.loses(1);
+
+            member.runs_until(neighbor_request_timeout * 1000);
+
+            let asked_at: Vec<_> = member.asked.iter().map(|(at, _, _)| *at).collect();
+            assert!(
+                asked_at.len() > 2,
+                "{asked_at:?} at {neighbor_request_timeout:?}"
+            );
+            for asked in asked_at.windows(2) {
+                let waited = asked[1] - asked[0] - MESSAGE_TAKES * 2;
+                assert!(
+                    waited > neighbor_request_timeout,
+                    "asked again after {waited:?} at a timeout of {neighbor_request_timeout:?}"
+                );
+            }
         }
     }
 
@@ -1048,7 +1093,7 @@ mod tests {
         for seed in 0..SEEDS {
             let mut member = ShortMember::new(seed, 1..5, 5..10);
             member.loses(1);
-            member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+            member.runs_until(first_wait() / 2);
             for _ in 0..50 {
                 let news = Message::ShuffleReply(ShuffleReply { nodes: Vec::new() });
                 member.takes(InEvent::RecvMessage(2, news));
@@ -1076,10 +1121,10 @@ mod tests {
 
             member.loses(2);
             let lost_at = member.now;
-            member.runs_until(lost_at + FIRST_WAIT_AFTER_REFUSALS * 2);
+            member.runs_until(lost_at + first_wait() * 2);
 
             let last_asked = member.asked.last().unwrap().0;
-            assert!(last_asked >= lost_at + FIRST_WAIT_AFTER_REFUSALS);
+            assert!(last_asked >= lost_at + first_wait());
         }
     }
 
@@ -1087,7 +1132,7 @@ mod tests {
     fn a_short_member_that_waits_takes_a_peer_that_asks_it() {
         let mut member = ShortMember::new(0, 1..5, 5..10);
         member.loses(1);
-        member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+        member.runs_until(first_wait() / 2);
 
         let asks = Message::Neighbor(Neighbor {
             priority: Priority::Low,
@@ -1103,7 +1148,7 @@ mod tests {
         for seed in 0..SEEDS {
             let mut member = ShortMember::new(seed, 1..5, 5..10);
             member.loses(1);
-            member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+            member.runs_until(first_wait() / 2);
             member.asked.clear();
 
             member.loses(2);
