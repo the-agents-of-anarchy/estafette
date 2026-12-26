@@ -5058,6 +5058,8 @@ pub(crate) mod tests {
         .await
     }
 
+    /// How long a look on a clock the test moves may take that nothing but the runtime holds up.
+    const LOOK_ENDS_WITHIN: Duration = Duration::from_secs(30);
     /// How long a send may take that nothing but the runtime holds up, longer than the connect timeout of one on the runtime's clock.
     const SEND_ENDS_WITHIN: Duration = Duration::from_secs(15);
 
@@ -5164,6 +5166,61 @@ pub(crate) mod tests {
         assert_eq!(bodies_received(&moved.host), [BODY]);
         assert_eq!(bodies_received(&stranger.host), Vec::<String>::new());
         drop(dialed);
+    }
+
+    /// How long a look for a session waits after each of its first dials that another key answered, in their order.
+    const BUILT_GROWING_PAUSES_MS: [u64; 4] = [20, 40, 80, 160];
+    /// How long it waits after each later one.
+    const BUILT_LONGEST_PAUSE_MS: u64 = 320;
+    /// How long a look for a session goes on, whoever began it.
+    const BUILT_LOOK_LASTS: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_look_that_loses_every_dial_to_a_stranger_dials_again_after_longer_pauses_until_it_ends_by_itself_after_five_seconds()
+     {
+        let runtime_clock = || -> MonotonicClock { Arc::new(RuntimeClock) };
+        let looking = SessionHere::of(card_with_ports_of_its_own(306), runtime_clock()).await;
+        let stranger = SessionHere::of(card_with_ports_of_its_own(307), runtime_clock()).await;
+        let moved_card = card_with_ports_of_its_own(308);
+        let moved_key = moved_card.public();
+        let held = HeldPorts::of(&moved_key);
+        let moved = SessionHere::of(moved_card, runtime_clock()).await;
+        let _contested = held.contested((0, stranger.socket()), (1, moved.socket()));
+        looking.heard_of_the_card_at(moved_key, 0);
+        let clock = StandingClock::standing_now();
+        let looks_clock = clock.monotonic();
+        let ends_at = later_by(clock.now(), BUILT_LOOK_LASTS);
+        let mut expected = BTreeSet::from([ends_at]);
+
+        let (found, ()) = tokio::join!(
+            answered_within(
+                LOOK_ENDS_WITHIN,
+                "end of the look",
+                looking.node.endpoint().connect_to_session_here(
+                    moved_key,
+                    DIRECT_ALPN,
+                    &looks_clock
+                ),
+            ),
+            async {
+                let pauses = BUILT_GROWING_PAUSES_MS
+                    .into_iter()
+                    .chain(std::iter::repeat(BUILT_LONGEST_PAUSE_MS));
+                for pause in pauses.map(Duration::from_millis) {
+                    let next_dial_at = later_by(clock.now(), pause);
+                    expected.insert(next_dial_at);
+                    clock
+                        .asked_exactly("the look's end and its pauses", &expected)
+                        .await;
+                    clock.move_forward(pause.min(ends_at.saturating_duration_since(clock.now())));
+                    if next_dial_at >= ends_at {
+                        break;
+                    }
+                }
+            }
+        );
+
+        assert!(found.or_fail_the_test().is_none());
     }
 
     #[tokio::test]

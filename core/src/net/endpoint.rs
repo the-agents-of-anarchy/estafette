@@ -22,7 +22,7 @@ use iroh_gossip::ALPN as GOSSIP_ALPN;
 use iroh_gossip::Gossip;
 use tokio::task::JoinError;
 
-use super::direct::{HeldConnections, SUPERSEDED_CONNECTION_CLOSE_REASON};
+use super::direct::{ClientTimeouts, HeldConnections, SUPERSEDED_CONNECTION_CLOSE_REASON};
 use super::gate::{
     FillGateNonce, GATE_REFUSAL_REASON, GateNonce, NetworkSecretGate, ReportGateClosing,
 };
@@ -50,8 +50,12 @@ const LOCATION_HASH_BYTES: usize = 8;
 /// The longest a router's shutdown or an endpoint's close is awaited, which is also the departure wait: the longest wait at exit the limits table names.
 pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 
-/// How long a dial another key answered is followed by none.
-const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
+/// How long the first dial of a look that another key answered is followed by none, each later one twice as long as the one before.
+const FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
+/// The longest a dial another key answered is followed by none, so a session that reaches this one meanwhile is dialed soon after.
+const LONGEST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(320);
+/// How long a look for a card's session goes on, whoever began it: as long as a send may take to connect, so no send outlasts its look.
+const LOOK_LASTS: Duration = ClientTimeouts::SPEC.connect;
 
 /// What binding a node's endpoint yields, which every command that binds one awaits.
 pub(crate) type EndpointBinding =
@@ -265,7 +269,7 @@ impl BoundEndpoint {
         self.iroh.connect(target, alpn).await
     }
 
-    /// Dials under the ALPN the port of this machine where the card's session answers, so this endpoint is told of no port as the card's that another program holds, and again when another key answers all the same, at an address the session left; none where no session answers as the card, or on an endpoint that is not on loopback alone.
+    /// Looks for the card's session on this machine and connects to it under the ALPN; none where no session answers as the card, once the clock reads the look's length past its reading now, or on an endpoint that is not on loopback alone.
     pub(crate) async fn connect_to_session_here(
         &self,
         card: EndpointId,
@@ -273,13 +277,35 @@ impl BoundEndpoint {
         clock: &MonotonicClock,
     ) -> Option<Connection> {
         let finder = self.session_finder.as_ref()?;
+        let look_ends_at = later_by(clock.now(), LOOK_LASTS);
+        before_deadline(
+            &**clock,
+            Some(look_ends_at),
+            self.connect_past_other_keys(finder, card, alpn, clock),
+        )
+        .await
+        .flatten()
+    }
+
+    /// Dials the port where the card's session answers, the only one this endpoint is told of as the card's, asked for once, since asking before each dial was seen to lose more of them, and dials it again after a growing pause each time another key answers all the same, at an address the session left; none when no session answers as the card.
+    async fn connect_past_other_keys(
+        &self,
+        finder: &SessionFinder,
+        card: EndpointId,
+        alpn: &[u8],
+        clock: &MonotonicClock,
+    ) -> Option<Connection> {
+        let socket = finder.socket_answering_as(card).await?;
+        let address = EndpointAddr::from_parts(card, [TransportAddr::Ip(socket)]);
+        let mut pause = FIRST_PAUSE_AFTER_ANOTHER_KEY;
         loop {
-            let socket = finder.socket_answering_as(card).await?;
-            let address = EndpointAddr::from_parts(card, [TransportAddr::Ip(socket)]);
-            match self.connect(address, alpn).await {
+            match self.connect(address.clone(), alpn).await {
                 Ok(connection) => return Some(connection),
                 Err(failure) if is_answer_under_another_key(&failure) => {
-                    paused_for(&**clock, PAUSE_AFTER_ANOTHER_KEY).await;
+                    paused_for(&**clock, pause).await;
+                    pause = pause
+                        .saturating_add(pause)
+                        .min(LONGEST_PAUSE_AFTER_ANOTHER_KEY);
                 }
                 Err(_unanswered) => return None,
             }
