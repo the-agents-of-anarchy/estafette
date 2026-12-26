@@ -501,10 +501,16 @@ impl DirectHost for Arc<NodeState> {
 
     fn receive_introduce(&self, sender: wire::WirePublicKey, introduce: Introduce) -> IntroduceAck {
         let now_ms = self.now_ms();
+        let is_lost_from_sight = self
+            .rows
+            .read(|table| table.has_lost_sight_of_this_node(sender, now_ms));
         let effects = self
             .rows
             .change(|table| table.receive_introduce(sender, &introduce, now_ms));
         self.hand_to_loop(LoopEvent::Effects { effects });
+        if is_lost_from_sight {
+            self.hand_to_loop(LoopEvent::LostFromSight);
+        }
         IntroduceAck::from(self.introduction())
     }
 }
@@ -554,6 +560,7 @@ enum LoopEvent {
     Depart { stopped_at_ms: u64 },
     Effects { effects: Vec<Effect> },
     Answered { answer: DirectAnswer },
+    LostFromSight,
 }
 
 /// Whether the presence loop still watches the inbox's attached flag, which it stops doing once the inbox is gone.
@@ -961,12 +968,13 @@ impl PresenceLoop {
         ));
     }
 
-    /// Applies the effects the direct server handed over and the answer of each request this node sent, asking every member to announce itself when a card that stands departed gave it.
+    /// Applies the effects the direct server handed over, announcing this node once a card it lists has lost sight of it, and the answer of each request this node sent, asking every member to announce itself when a card that stands departed gave it.
     async fn take_loop_event(&mut self, event: LoopEvent) {
         let now_ms = self.state.now_ms();
         match event {
             LoopEvent::Depart { stopped_at_ms } => self.depart(stopped_at_ms).await,
             LoopEvent::Effects { effects } => self.perform(effects).await,
+            LoopEvent::LostFromSight => self.announce_presence().await,
             LoopEvent::Answered { answer } => {
                 #[cfg(test)]
                 let answered = answer.answered();
@@ -1385,6 +1393,7 @@ pub(super) mod tests {
     const HELD_INTRODUCE_SENT_WITHIN: Duration =
         SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT.saturating_add(INTRODUCE_ROUND_TRIP);
     const OWN_HANDLE_ASSIGNED: &str = "peers.own_handle_assigned";
+    const SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS: u64 = 5000;
     const CONTACT_FAILED: &str = "direct.contact_failed";
 
     fn network_secret() -> NetworkSecret {
@@ -3230,6 +3239,89 @@ pub(super) mod tests {
         .await
         .or_fail_the_test()
         .0
+    }
+
+    /// Introduces the node on the endpoint to the member under the handle, as reached at the address.
+    pub(in crate::node) async fn introduced_at(
+        node: &BoundEndpoint,
+        handle: Option<&str>,
+        addr: Addr,
+        member: &BoundEndpoint,
+    ) {
+        DirectClient::new(
+            node.clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            crate::net::direct::tests::unrecorded_register(),
+        )
+        .introduce(
+            member.id(),
+            Introduce {
+                v: Version::CURRENT,
+                handle: handle.map(str::to_owned),
+                public: WITNESS_PUBLIC.to_vec(),
+                attached: false,
+                addr,
+                mac: ZERO_MAC,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn spec_d20_a_member_announces_itself_when_a_card_it_has_long_listed_introduces_itself_and_not_when_a_newcomer_does()
+     {
+        let scratch = Scratch::new("lost-sight").await;
+        let (clock, reading) = settable_clock(FROZEN_CLOCK_MS);
+        let (member, mut witness) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_clock(clock),
+            Some(WITNESS_HANDLE),
+        )
+        .await;
+        witness
+            .broadcast_as(
+                WITNESS_SEED,
+                presence_of(
+                    WITNESS_SEED,
+                    WITNESS_HANDLE,
+                    WITNESS_PUBLIC,
+                    FROZEN_CLOCK_MS,
+                ),
+            )
+            .await;
+        listed_within(&member, WITNESS_SEED, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
+        settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
+        drop(witness.ready_presence_seqs_of(FIRST_SEED).await);
+        let endpoint = witness.node_endpoint.endpoint().clone();
+        witness
+            .node_endpoint
+            .replace_address(member.endpoint.addr());
+        let introduced = async || {
+            introduced_at(
+                &endpoint,
+                Some(WITNESS_HANDLE),
+                endpoint.wire_addr(),
+                &member.endpoint,
+            )
+            .await;
+        };
+
+        introduced().await;
+        let long_after = FROZEN_CLOCK_MS + SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS;
+        reading.store(long_after, std::sync::atomic::Ordering::SeqCst);
+        introduced().await;
+
+        let (announced_at, _attached) = presence_fields(
+            witness
+                .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+                .await,
+        );
+        assert_eq!(announced_at, long_after);
+        drop(scratch);
     }
 
     /// Every event the member recorded until its neighbor of the seed went.

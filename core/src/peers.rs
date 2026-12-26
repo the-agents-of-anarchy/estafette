@@ -12,6 +12,8 @@ const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
 pub const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
 /// How often, at most, a node asks every member to announce itself because a card whose Departure it holds answered it: more than once, since an ask or its answer is lost with the link it goes over.
 const PRESENCE_ASKS_PER_DEPARTURE: u8 = 3;
+/// How long after a node last heard a card an Introduce of that card may be the one a newcomer sends right after its Presence.
+const NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS: u64 = 5_000;
 const ONLINE_STATUS_WORD: &str = "online";
 const UNREACHABLE_STATUS_WORD: &str = "unreachable";
 const GONE_STATUS_WORD: &str = "gone";
@@ -490,6 +492,13 @@ impl PeerTable {
                 .tombstones
                 .get_mut(&card, now_ms)
                 .is_some_and(Tombstone::take_presence_ask)
+    }
+
+    /// Whether `card`, introducing itself at `now_ms`, has lost sight of this node: a card introduces itself to those it does not list online, and one held here and not heard just now is no newcomer.
+    pub(crate) fn has_lost_sight_of_this_node(&self, card: WirePublicKey, now_ms: u64) -> bool {
+        self.peers.get(&card, now_ms).is_some_and(|peer| {
+            now_ms.saturating_sub(peer.last_seen) >= NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS
+        })
     }
 
     /// The highest seq this node holds for `card`, or none when it holds no entry or an entry no Presence or Departure reached.

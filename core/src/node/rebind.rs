@@ -720,6 +720,7 @@ fn event_without_relays(
             },
         },
         LoopEvent::Depart { .. }
+        | LoopEvent::LostFromSight
         | LoopEvent::Answered {
             answer: DirectAnswer::Introduce { .. } | DirectAnswer::Probe { .. },
         } => event,
@@ -821,10 +822,10 @@ pub(super) mod tests {
         PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
         SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED,
         WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, config_with_hosts, entry_meeting_within,
-        entry_wait_missed, frozen_clock, idle_presence_loop, joined_and_asked_for_presence, keys,
-        lookup_entry, member_that_learned_a_host, presence_from, presence_request_by, relay_url,
-        settled_direct_answers, short_peer_id, spawn_member, start_members, start_members_reaching,
-        status_within, unreachable_about,
+        entry_wait_missed, frozen_clock, idle_presence_loop, introduced_at,
+        joined_and_asked_for_presence, keys, lookup_entry, member_that_learned_a_host,
+        presence_from, presence_request_by, relay_url, settled_direct_answers, short_peer_id,
+        spawn_member, start_members, start_members_reaching, status_within, unreachable_about,
     };
     use crate::node::presence::{LoopEvent, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
@@ -3254,30 +3255,6 @@ pub(super) mod tests {
 
         lists_whole([&first.member, &second.member, &third]).await;
         drop(scratch);
-    }
-
-    /// Introduces the node on the endpoint to the member under the handle, as reached at the address.
-    async fn introduced_at(
-        node: &BoundEndpoint,
-        handle: Option<&str>,
-        addr: Addr,
-        member: &BoundEndpoint,
-    ) {
-        DirectClient::new(
-            node.clone(),
-            keys(),
-            ClientTimeouts::SPEC,
-            crate::net::direct::tests::unrecorded_register(),
-        )
-        .introduce(
-            member.id(),
-            Introduce {
-                handle: handle.map(str::to_owned),
-                ..peer_introduction(addr)
-            },
-        )
-        .await
-        .unwrap();
     }
 
     #[tokio::test]
