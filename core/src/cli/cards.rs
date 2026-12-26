@@ -9,7 +9,10 @@ use std::sync::Arc;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Subcommand};
-use estafette_private_entry::{ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE, is_unsafe_directory};
+use estafette_private_entry::{
+    ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE, is_directory_open_beyond_its_owner,
+    is_unsafe_directory,
+};
 use estafette_trace::{Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
@@ -152,6 +155,11 @@ impl CardFailure {
             | Self::CardUnusable { .. }
             | Self::OutputUnwritable(_) => None,
         }
+    }
+
+    /// Whether the failure names the `chmod` that ends it.
+    pub(crate) fn names_a_chmod(&self) -> bool {
+        matches!(self, Self::CardsDirectoryUncreatable { source, .. } if is_directory_open_beyond_its_owner(source))
     }
 }
 
