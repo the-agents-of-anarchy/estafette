@@ -29,7 +29,7 @@ use crate::cli::cards::{
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{Directories, DirectoryFilesystem, tells_of_a_closed_directory};
+use crate::dirs::{Directories, TrialFilesystem, tells_of_a_closed_directory};
 use crate::errors::{DoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -111,8 +111,8 @@ pub struct ServerEffects {
     pub registry: Arc<dyn CardRegistryReader + Send + Sync>,
     /// Whether a sidecar's lock is taken, learned by trying it and releasing it at once.
     pub is_card_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
-    /// Makes the directory a new card is written in.
-    pub card_directories: Arc<dyn DirectoryFilesystem + Send + Sync>,
+    /// Makes the directory a new card is written in, and takes away what the trial of a card made.
+    pub card_directories: Arc<dyn TrialFilesystem + Send + Sync>,
     /// Fills the seed of a new card's key from a secure random source.
     pub fill_card_seed: SeedSource,
 }
@@ -1201,7 +1201,7 @@ mod tests {
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
-    use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
+    use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, OperatingSystemFilesystem};
     use crate::event::Event;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;

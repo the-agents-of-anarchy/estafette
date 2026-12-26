@@ -26,8 +26,8 @@ use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
 use crate::dirs::{
-    CARDS_DIRECTORY_VARIABLE, Directories, DirectoryFilesystem, FileTextReader,
-    OperatingSystemFilesystem, tells_of_a_closed_directory,
+    CARDS_DIRECTORY_VARIABLE, Directories, FileTextReader, OperatingSystemFilesystem,
+    TrialFilesystem, tells_of_a_closed_directory,
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::{AnnouncedHandle, Handle, HandleError};
@@ -59,7 +59,7 @@ pub struct DoctorArgs {
 }
 
 /// The reads the doctor performs beyond the card registry, supplied by the composition root.
-pub trait DoctorFilesystem: CardRegistryReader + DirectoryFilesystem {
+pub trait DoctorFilesystem: CardRegistryReader + TrialFilesystem {
     /// Returns the permission bits of the file, such as 0o600.
     ///
     /// # Errors

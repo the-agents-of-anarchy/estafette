@@ -60,6 +60,26 @@ pub trait DirectoryFilesystem {
     }
 }
 
+/// What the trial of a card does on a file system beside making directories, supplied by the composition root.
+pub trait TrialFilesystem: DirectoryFilesystem {
+    /// Tells whether nothing, not even a link, stands at a path that can be looked at.
+    fn nothing_stands_at(&self, path: &Path) -> bool;
+
+    /// Removes the file, counting one that is not there as removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file stands and cannot be removed.
+    fn remove_file_if_present(&self, path: &Path) -> io::Result<()>;
+
+    /// Removes the empty directory, counting one that is not there as removed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory stands and holds an entry or cannot be removed.
+    fn remove_directory_if_present(&self, path: &Path) -> io::Result<()>;
+}
+
 /// The reads of a path, supplied by the composition root.
 pub trait FileTextReader {
     /// Returns the text of a file.
@@ -140,6 +160,23 @@ impl DirectoryFilesystem for OperatingSystemFilesystem {
 
     fn user_id(&self) -> u32 {
         self.user_id
+    }
+}
+
+impl TrialFilesystem for OperatingSystemFilesystem {
+    fn nothing_stands_at(&self, path: &Path) -> bool {
+        matches!(fs::symlink_metadata(path), Err(failure) if failure.kind() == io::ErrorKind::NotFound)
+    }
+
+    fn remove_file_if_present(&self, path: &Path) -> io::Result<()> {
+        estafette_private_entry::remove_file_if_present(path)
+    }
+
+    fn remove_directory_if_present(&self, path: &Path) -> io::Result<()> {
+        match fs::remove_dir(path) {
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
     }
 }
 
