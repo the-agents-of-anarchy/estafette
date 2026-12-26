@@ -458,10 +458,14 @@ mod tests {
             another.send_to(&first_datagram_of_dial(0), port).unwrap();
         }
         for socket in &stranger.sockets {
-            answered_within(DIAL_WAIT, "datagram of another process", socket.readable())
-                .await
-                .or_fail_the_test()
-                .unwrap();
+            answered_within(
+                DIAL_WAIT,
+                "datagram of another process",
+                socket.peek_from(&mut [0]),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
         }
         assert_eq!(stranger.ports_reached_from(&dialers), 0);
     }
