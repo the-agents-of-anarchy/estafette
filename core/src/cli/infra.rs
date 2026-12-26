@@ -1123,6 +1123,7 @@ mod tests {
     #[cfg(feature = "relay")]
     use iroh::Watcher;
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
+    use rustls_native_certs::CertificateResult;
     use tokio::time::timeout;
 
     use super::*;
@@ -1152,7 +1153,7 @@ mod tests {
     use crate::net::endpoint::{LocationHash, NodeEndpoint, SHUTDOWN_BOUND};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
     use crate::net::relay_check::RelayAnswer;
-    use crate::net::way_to_relays::WayOut;
+    use crate::net::way_to_relays::{WayOut, WayToRelays};
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
@@ -3165,6 +3166,11 @@ mod tests {
     #[cfg(feature = "relay")]
     const OWN_RELAY_EVENTS_PREFIX: &str = "transport.own_relay_";
     const UNTRUSTED_CERTIFICATE: &str = "invalid peer certificate: UnknownIssuer";
+    /// The web proxy a host's environment names, which nothing answers at.
+    const WEB_PROXY_ADDRESS: &str = "http://proxy.estafette.invalid:3128";
+    const THROUGH_THE_WEB_PROXY: &str =
+        "the web proxy http://proxy.estafette.invalid:3128 that HTTPS_PROXY names";
+    const ASKED_DIRECTLY: &str = "asked past every web proxy";
     /// The waiter a test expects to ask the host's clock to wake it once the host has gone unreached for its 30 s.
     const UNREACHED_WAITER: &str = "a host that has not reached its own relay";
     /// How far a test moves the host's clock off its start, so no deadline the host asks later can be taken for the one it asked then.
@@ -3291,6 +3297,72 @@ mod tests {
                 "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} does not answer within 5s"
             ))
         );
+    }
+
+    /// The question that a relay answers with the way it was asked.
+    fn way_taken_told_by_every_relay() -> RelayCheck {
+        Arc::new(|_relay, web_proxy| {
+            let way_taken =
+                web_proxy.map_or_else(|| ASKED_DIRECTLY.to_owned(), ToString::to_string);
+            Box::pin(async { RelayAnswer::Silent(way_taken) })
+        })
+    }
+
+    #[tokio::test]
+    async fn told_after_an_update_decision_10_a_host_asks_its_own_relay_through_the_web_proxy_unless_the_relay_is_exempt()
+     {
+        for (exempt_hosts, way_taken) in [
+            (None, THROUGH_THE_WEB_PROXY),
+            (Some(DOMAIN), ASKED_DIRECTLY),
+        ] {
+            let scratch = Scratch::new("asked-through-a-web-proxy");
+            scratch.configure_network();
+            scratch.certify(HOST_SEED);
+            let seen = Seen::default();
+            let (stop, stopped) = stopped_on_signal();
+            let (report, kept) = events_kept();
+            let clock = StandingClock::standing_an_hour_ahead();
+            let environment = |variable: Variable| match variable {
+                Variable::HttpsProxy => Some(OsString::from(WEB_PROXY_ADDRESS)),
+                Variable::NoProxy => exempt_hosts.map(OsString::from),
+                _ => None,
+            };
+            let plan = Plan {
+                stopped,
+                report,
+                monotonic: clock.monotonic(),
+                check_relay: way_taken_told_by_every_relay(),
+                way_out: Some(WayOut {
+                    relays: vec![SPEC_RELAY_URL.parse().unwrap()],
+                    way_to_relays: Arc::new(
+                        WayToRelays::named_by(environment, CertificateResult::default()).unwrap(),
+                    ),
+                }),
+                ..Plan::new(HOST_SEED)
+            };
+
+            let ((_printed, outcome), (_name, _fields, line)) =
+                tokio::join!(run_planned(&scratch, plan, &seen), async {
+                    clock
+                        .moved_by_the_span_a_waiter_waits(
+                            UNREACHED_WAITER,
+                            SPEC_UNREACHED_BEFORE_TOLD,
+                        )
+                        .await;
+                    let told = kept_once_told(&kept, OWN_RELAY_UNREACHED).await;
+                    stop.send(()).unwrap();
+                    told
+                });
+
+            outcome.unwrap();
+            assert_eq!(
+                line,
+                Some(format!(
+                    "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} does not answer: {way_taken}"
+                )),
+                "exempt hosts: {exempt_hosts:?}"
+            );
+        }
     }
 
     /// Waits until the host's endpoint says of its own relay that it is connected to it, or that it is not.
