@@ -84,7 +84,7 @@ fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_famil
         assert_eq!(
             refused["error"]["message"],
             json!(format!(
-                "This session did not join the network {NETWORK}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 5 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+                "This session did not join the network {NETWORK}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             )),
             "{address}"
         );

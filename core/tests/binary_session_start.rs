@@ -1019,7 +1019,7 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused["error"]["message"],
             json!(format!(
-                "This session did not join the network garden: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 5 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+                "This session did not join the network garden: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             ))
         );
     }
