@@ -5,30 +5,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::EndpointId;
-use iroh::endpoint::{ConnectError, ConnectingError, Connection};
+use iroh::endpoint::Connection;
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::PresenceLoop;
 use super::gossip_neighbors::GossipNeighbors;
-use crate::clock::{MonotonicClock, later_by, paused_for};
+use crate::clock::{MonotonicClock, later_by};
 use crate::crypto::NetworkKeys;
 use crate::event::{Event, GossipEvent};
 use crate::mcp::RegistryFailure;
-use crate::net::endpoint::{BoundEndpoint, Close};
+use crate::net::endpoint::BoundEndpoint;
 use crate::net::gossip::NetworkTopic;
-use crate::net::loopback::loopback_address_of;
 use crate::peers::Status;
 
 /// The time from one round of dials to the next while no member is a neighbor.
 const ROUND_INTERVAL: Duration = Duration::from_millis(3000);
 /// The time from one round of dials to the next while a member is a neighbor.
 const ROUND_INTERVAL_BESIDE_A_NEIGHBOR: Duration = Duration::from_millis(60_000);
-/// The most dials of one card in one round, each but the last answered under another key than the card's.
-const DIALS_OF_A_CARD_IN_A_ROUND: u32 = 32;
-/// How long a dial answered under another key is followed by none.
-const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
 pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
@@ -191,37 +186,15 @@ pub async fn card_answered(meeting: Option<&mut RegistryMeeting>) -> Connection 
     }
 }
 
-/// The gossip connection to the card's session on this machine, dialed again whenever another key answers in its place, or none when nobody answers or the last dial of the round met another key.
+/// The gossip connection to the card's session on this machine, or none when no session answers as the card.
 async fn answered_by(
     card: EndpointId,
     endpoint: BoundEndpoint,
     clock: MonotonicClock,
 ) -> Option<Connection> {
-    for _ in 0..DIALS_OF_A_CARD_IN_A_ROUND {
-        match endpoint
-            .connect(loopback_address_of(card), GOSSIP_ALPN)
-            .await
-        {
-            Ok(connection) => return Some(connection),
-            Err(failure) if is_answer_under_another_key(&failure) => {
-                paused_for(&*clock, PAUSE_AFTER_ANOTHER_KEY).await;
-            }
-            Err(_unanswered) => return None,
-        }
-    }
-    None
-}
-
-/// Whether something else than the dialed card's session answered the dial, which ends a handshake before its timeout.
-fn is_answer_under_another_key(failure: &ConnectError) -> bool {
-    match failure {
-        ConnectError::Connection { source, .. }
-        | ConnectError::Connecting {
-            source: ConnectingError::ConnectionError { source, .. },
-            ..
-        } => Close::of(source) != Close::IdleTimeout,
-        _ => false,
-    }
+    endpoint
+        .connect_to_session_here(card, GOSSIP_ALPN, &clock)
+        .await
 }
 
 impl PresenceLoop {
@@ -298,10 +271,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use iroh::endpoint::Connection;
+    use iroh::protocol::{AcceptError, ProtocolHandler};
     use iroh::{EndpointId, SecretKey};
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
     use tokio::sync::mpsc::UnboundedReceiver;
-    use tokio::sync::{oneshot, watch};
+    use tokio::sync::watch;
     use tokio::time::Instant;
 
     use super::{PresenceLoop, ReadRegistryKeys};
@@ -309,11 +284,12 @@ mod tests {
     use crate::dirs::OperatingSystemFilesystem;
     use crate::handle::Handle;
     use crate::mcp::registry_keys;
+    use crate::net::contested_ports::{ContestedPorts, HeldPorts, dial_of};
     use crate::net::direct::tests::{
         PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
         closed_within_the_documented_latency, unrecorded_register, was_taken_at,
     };
-    use crate::net::endpoint::{NodeEndpoint, StartedRouter};
+    use crate::net::endpoint::{DIRECT_ALPN, NodeEndpoint, StartedRouter};
     use crate::net::gossip::tests::{
         SPEC_JOIN_TIMEOUT, SPEC_REGISTRY_ROUND_INTERVAL, floods_received_by, presence_flood_below,
     };
@@ -327,7 +303,7 @@ mod tests {
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
         MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, PEER, SECOND_HANDLE,
         SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness,
-        idle_presence_loop, infrastructure_of, keys, spawn_member, start_members,
+        idle_presence_loop, inbox_frames, infrastructure_of, keys, spawn_member, start_members,
         start_members_reaching, unreachable_about,
     };
     use crate::payload::{ZERO_MAC, ZERO_SIGNATURE};
@@ -341,8 +317,6 @@ mod tests {
     use crate::wire::{Addr, Payload, Presence, Unreachable, Version};
 
     const DIAL_WAIT: Duration = Duration::from_secs(10);
-    /// The place in a QUIC packet with a long header of the byte that counts its destination connection id's bytes, which follow it (RFC 8999, section 5.1).
-    const CONNECTION_ID_LENGTH_AT: usize = 5;
     const LARGEST_DATAGRAM_BYTES: usize = 2048;
 
     /// A registry whose cards the test changes while a member reads it, counting its readings.
@@ -399,9 +373,8 @@ mod tests {
             }
         }
 
-        /// Waits until one dial not seen before has reached every port of the card.
+        /// Waits until a dial not seen before has reached every port of the card, none of them the dial that reached another port.
         async fn dialed_anew(&mut self) {
-            let mut fresh = None;
             for socket in &self.sockets {
                 let begun = answered_within(
                     DIAL_WAIT,
@@ -410,9 +383,8 @@ mod tests {
                 )
                 .await
                 .or_fail_the_test();
-                assert_eq!(*fresh.get_or_insert_with(|| begun.clone()), begun);
+                self.seen.insert(begun);
             }
-            self.seen.extend(fresh);
         }
 
         /// How many datagrams reached the card's ports and were not read, one at most counted for each port.
@@ -434,11 +406,10 @@ mod tests {
         loop {
             let (_bytes, _from): (usize, SocketAddr) =
                 socket.recv_from(&mut datagram).await.unwrap();
-            let after_the_length = CONNECTION_ID_LENGTH_AT + 1;
-            let length = usize::from(datagram[CONNECTION_ID_LENGTH_AT]);
-            let id = datagram[after_the_length..after_the_length + length].to_vec();
-            if !seen.contains(&id) {
-                return id;
+            if let Some(dial) = dial_of(&datagram)
+                && !seen.contains(&dial)
+            {
+                return dial;
             }
         }
     }
@@ -495,6 +466,19 @@ mod tests {
     /// The longest a session takes to bind its endpoint and join the topic.
     const SESSION_WAIT: Duration = Duration::from_secs(10);
 
+    /// A direct protocol that closes each connection it is handed before it answers any request on it.
+    #[derive(Debug)]
+    struct AnsweringNoRequest;
+
+    impl ProtocolHandler for AnsweringNoRequest {
+        fn accept(
+            &self,
+            _connection: Connection,
+        ) -> impl Future<Output = Result<(), AcceptError>> + Send {
+            std::future::ready(Ok(()))
+        }
+    }
+
     /// A session holding a card on the network's topic, answering gossip alone and dialing nobody.
     struct GossipingSession {
         endpoint: NodeEndpoint,
@@ -545,9 +529,11 @@ mod tests {
             .await
             .unwrap();
             let gossip = endpoint.endpoint().spawn_gossip();
-            let router = endpoint
-                .endpoint()
-                .start_router(|protocols| protocols.accept(GOSSIP_ALPN, gossip.clone()));
+            let router = endpoint.endpoint().start_router(|protocols| {
+                protocols
+                    .accept(GOSSIP_ALPN, gossip.clone())
+                    .accept(DIRECT_ALPN, AnsweringNoRequest)
+            });
             Self {
                 endpoint,
                 router,
@@ -1380,80 +1366,8 @@ mod tests {
         drop(scratch);
     }
 
-    const SPEC_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
-    const SPEC_DIALS_OF_A_CARD_IN_A_ROUND: u32 = 32;
-    /// How many dials in a row a stranger answers before the card's own session begins: a whole round, and the first ones of the next.
-    const DIALS_THE_STRANGER_ANSWERS: u32 = SPEC_DIALS_OF_A_CARD_IN_A_ROUND + 3;
-
-    /// The longest another estafette takes to listen, its own bound on its session and what its thread and runtime take to start.
-    const STRANGER_WAIT: Duration = Duration::from_secs(15);
-
-    /// Starts another estafette at the port on a thread and a runtime of its own, as in a process of its own, so it and the dialed card answer in no fixed order; it ends when what is returned is dropped.
-    async fn stranger_at(port: u16) -> oneshot::Sender<()> {
-        let (listening, listens) = oneshot::channel();
-        let (end, ended) = oneshot::channel();
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let _stranger = GossipingSession::holding(
-                        card_with_ports_of_its_own(106),
-                        EndpointPlacement::OnEveryAddress(ChosenPlacement {
-                            udp_port: NonZeroU16::new(port),
-                            ..ChosenPlacement::default()
-                        }),
-                    )
-                    .await;
-                    listening.send(()).unwrap();
-                    drop(ended.await);
-                });
-        });
-        answered_within(STRANGER_WAIT, "stranger listening at the port", listens)
-            .await
-            .or_fail_the_test()
-            .unwrap();
-        end
-    }
-
-    /// The dials of one card a stranger answers, on a clock moved past the pause after each and, once a round has had all of its dials, on to the next round.
-    struct DialsAStrangerAnswers {
-        clock: StandingClock,
-        next_round: Instant,
-        answered_in_the_round: u32,
-    }
-
-    impl DialsAStrangerAnswers {
-        /// The dials from the first round on, which begins at the clock's reading.
-        fn from_now(clock: &StandingClock) -> Self {
-            Self {
-                clock: clock.clone(),
-                next_round: later_by(clock.now(), SPEC_REGISTRY_ROUND_INTERVAL),
-                answered_in_the_round: 0,
-            }
-        }
-
-        /// Waits until the stranger has answered the next dial, then moves the clock past the pause that follows it.
-        async fn next_answered(&mut self) {
-            if self.answered_in_the_round == SPEC_DIALS_OF_A_CARD_IN_A_ROUND {
-                self.clock
-                    .move_forward(self.next_round.duration_since(self.clock.now()));
-                self.next_round = later_by(self.next_round, SPEC_REGISTRY_ROUND_INTERVAL);
-                self.answered_in_the_round = 0;
-            }
-            self.clock
-                .moved_by_the_span_a_waiter_waits(
-                    "the dial after one another key answered",
-                    SPEC_PAUSE_AFTER_ANOTHER_KEY,
-                )
-                .await;
-            self.answered_in_the_round = self.answered_in_the_round.saturating_add(1);
-        }
-    }
-
     #[tokio::test]
-    async fn network_on_one_machine_decision_4_a_card_whose_port_another_estafette_holds_is_dialed_until_it_answers_and_only_then_given_to_gossip()
+    async fn network_on_one_machine_decision_4_a_card_whose_port_another_estafette_holds_is_met_once_its_session_begins_and_only_then_given_to_gossip()
      {
         let scratch = Scratch::new("stranger").await;
         let clock = StandingClock::standing_an_hour_ahead();
@@ -1465,7 +1379,14 @@ mod tests {
             .next()
             .unwrap()
             .port();
-        let _stranger = stranger_at(port_of_the_second).await;
+        let _stranger = GossipingSession::holding(
+            card_with_ports_of_its_own(106),
+            EndpointPlacement::OnEveryAddress(ChosenPlacement {
+                udp_port: NonZeroU16::new(port_of_the_second),
+                ..ChosenPlacement::default()
+            }),
+        )
+        .await;
         let (record, mut events) = recorded_events();
         let first = idle_presence_loop(
             &scratch,
@@ -1473,30 +1394,120 @@ mod tests {
         )
         .await;
         let gossip = first.gossip.clone();
-        let mut dials = DialsAStrangerAnswers::from_now(&clock);
         let _first = tokio::spawn(first.run());
-        for _dial in 0..DIALS_THE_STRANGER_ANSWERS {
-            dials.next_answered().await;
-        }
+        clock
+            .moved_by_the_span_a_waiter_waits("the second round", SPEC_REGISTRY_ROUND_INTERVAL)
+            .await;
 
         let _second =
             GossipingSession::holding(second_card, EndpointPlacement::OnLoopbackAlone).await;
+        clock
+            .moved_by_the_span_a_waiter_waits("the third round", SPEC_REGISTRY_ROUND_INTERVAL)
+            .await;
 
-        tokio::select! {
-            met = next_recorded_meeting(
-                &mut events,
-                NEIGHBOR_UP,
-                |fields| fields.contains(&(PEER, second.clone())),
-                NEIGHBOR_WAIT,
-            ) => drop(met.or_fail_the_test()),
-            () = async {
-                loop {
-                    dials.next_answered().await;
-                }
-            } => {}
-        }
+        next_recorded_meeting(
+            &mut events,
+            NEIGHBOR_UP,
+            |fields| fields.contains(&(PEER, second.clone())),
+            NEIGHBOR_WAIT,
+        )
+        .await
+        .or_fail_the_test();
         assert_eq!(gossip.metrics().actor_tick_dialer.get(), 0);
         drop(scratch);
+    }
+
+    /// The bodies of the messages one session sends the other, in the order sent.
+    const BODIES: [&str; 2] = ["whoever else listens here", "and once more"];
+
+    /// A session nobody can find, since every port of its card is held, beside the session of another card on whose ports a stranger always answers first.
+    struct SessionsBesideAStranger {
+        finding: Member,
+        found: Member,
+        _held: (HeldPorts, HeldPorts, ContestedPorts),
+        _stranger: GossipOffTheTopic,
+        _scratch: Scratch,
+    }
+
+    impl SessionsBesideAStranger {
+        /// Starts both sessions on this runtime, the stranger behind one port of the second's card and the second's session behind another, each port counted from 0, the three cards drawn from the seeds.
+        async fn with_the_ports(strangers: usize, sessions: usize, seeds: [u64; 3]) -> Self {
+            let scratch = Scratch::new(&format!("beside-{strangers}")).await;
+            let [hidden_card, sought_card, strangers_card] = seeds.map(card_with_ports_of_its_own);
+            let sought = sought_card.public();
+            let held = (HeldPorts::of(&hidden_card.public()), HeldPorts::of(&sought));
+            let stranger =
+                GossipOffTheTopic::serving(strangers_card, EndpointPlacement::OnLoopbackAlone)
+                    .await;
+            let knows_nobody = ScriptedRegistry::of(Vec::new());
+            let found = start_members(
+                &scratch,
+                vec![
+                    MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                        .placed(EndpointPlacement::OnLoopbackAlone)
+                        .with_registry(knows_nobody.reader())
+                        .holding(sought_card),
+                ],
+            )
+            .await
+            .remove(0);
+            let contested = held.1.contested(
+                (
+                    strangers,
+                    stranger.endpoint.endpoint().direct_addresses()[0],
+                ),
+                (sessions, found.endpoint.direct_addresses()[0]),
+            );
+            let finding = start_members(
+                &scratch,
+                vec![
+                    MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                        .placed(EndpointPlacement::OnLoopbackAlone)
+                        .with_registry(ScriptedRegistry::of(vec![sought]).reader())
+                        .holding(hidden_card),
+                ],
+            )
+            .await
+            .remove(0);
+            Self {
+                finding,
+                found,
+                _held: (held.0, held.1, contested),
+                _stranger: stranger,
+                _scratch: scratch,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_session_is_met_and_sent_a_message_whichever_port_of_its_card_a_stranger_that_always_answers_first_holds()
+     {
+        for (strangers, sessions, seeds) in [
+            (0, 1, [201, 202, 203]),
+            (1, 0, [204, 205, 206]),
+            (2, 0, [207, 208, 209]),
+        ] {
+            let beside = SessionsBesideAStranger::with_the_ports(strangers, sessions, seeds).await;
+
+            found_within(
+                NEIGHBOR_WAIT,
+                "session listed beside a stranger",
+                async || status_listed(&beside.finding, SECOND_HANDLE),
+            )
+            .await
+            .or_fail_the_test();
+            for body in BODIES {
+                beside.finding.node.send(SECOND_HANDLE, body).await.unwrap();
+            }
+
+            let received: Vec<serde_json::Value> = inbox_frames(&beside.found, BODIES.len())
+                .await
+                .into_iter()
+                .map(|frame| frame["body"].clone())
+                .collect();
+            assert_eq!(received, BODIES, "the stranger at port {strangers}");
+            drop(beside);
+        }
     }
 
     const UNREADABLE_REGISTRY: &str = "gossip.registry_unreadable";

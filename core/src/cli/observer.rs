@@ -1218,6 +1218,7 @@ pub(crate) mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::future::Future;
+    use std::net::{Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
     use std::pin::Pin;
     use std::sync::{Mutex, OnceLock, PoisonError};
@@ -1233,6 +1234,7 @@ pub(crate) mod tests {
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::ProcessTable;
     use crate::keys::render_public_key;
+    use crate::net::contested_ports::HeldPorts;
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTRODUCE_KIND, PAYLOAD_ACCEPTED, REQUEST_SENT, RESTART_ATTEMPTS,
         SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
@@ -1245,6 +1247,7 @@ pub(crate) mod tests {
     };
     use crate::net::endpoint::{ConnectionId, Direction, SHUTDOWN_BOUND, StartedRouter};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
+    use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::node::{DirectContact, Identity, Network, Node, NodeEffects};
     use crate::payload::ZERO_SIGNATURE;
     use crate::peers::{FailedContactKind, PeerTable, Status};
@@ -2304,7 +2307,16 @@ pub(crate) mod tests {
     }
 
     async fn start_silent_neighbor_joined_through(bootstrap: Vec<EndpointAddr>) -> SilentNeighbor {
-        let endpoint = bind_endpoint(secret_key(NEIGHBOR_SEED)).await;
+        start_silent_neighbor_holding(secret_key(NEIGHBOR_SEED), bootstrap).await
+    }
+
+    /// Starts the neighbor on the card, joined through the nodes.
+    async fn start_silent_neighbor_holding(
+        card: SecretKey,
+        bootstrap: Vec<EndpointAddr>,
+    ) -> SilentNeighbor {
+        let own_card = wire::WirePublicKey::from(card.public());
+        let endpoint = bind_endpoint(card).await;
         let introduces = Arc::new(Mutex::new(Vec::new()));
         let accepted = tokio::sync::watch::Sender::new(Vec::new());
         let announced = Arc::new(Mutex::new(Addr::from_endpoint_report(
@@ -2312,7 +2324,7 @@ pub(crate) mod tests {
             Vec::new(),
         )));
         let neighbor = RecordingNeighbor {
-            card: wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public()),
+            card: own_card,
             introduces: Arc::clone(&introduces),
             announced: Arc::clone(&announced),
         };
@@ -2424,6 +2436,75 @@ pub(crate) mod tests {
                 .iter()
                 .all(|introduce| introduce.handle.is_none() && introduce.public == b"{}")
         );
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "{NEIGHBOR_HANDLE}\tonline\ttrue\t{}\n",
+                String::from_utf8_lossy(NEIGHBOR_PUBLIC)
+            )
+        );
+        drop(lab);
+    }
+
+    /// The socket of this machine the node listens at on IPv4.
+    fn socket_here_of(node: &BoundEndpoint) -> SocketAddr {
+        let listening = node
+            .direct_addresses()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .unwrap();
+        SocketAddr::from((Ipv4Addr::LOCALHOST, listening.port()))
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_12_show_peers_lists_a_session_beside_a_stranger_that_always_answers_first()
+     {
+        let lab = Lab::new("beside-a-stranger").await;
+        lab.write_network_config(&[]);
+        let card = card_with_ports_of_its_own(401);
+        let sought = card.public();
+        let session = start_silent_neighbor_holding(card, Vec::new()).await;
+        let stranger =
+            start_silent_neighbor_holding(card_with_ports_of_its_own(402), Vec::new()).await;
+        let _contested = HeldPorts::of(&sought).contested(
+            (0, socket_here_of(&stranger.endpoint)),
+            (1, socket_here_of(&session.endpoint)),
+        );
+        let (effects, operator_effects) = lab.effects(Vec::new(), never_interrupted());
+        let effects = ObserverEffects {
+            read_registry_keys: Arc::new(move |_network| Ok(vec![sought])),
+            bind_endpoint: Box::new(|key, gate_key, _relays, monotonic, placement| {
+                Box::pin(NodeEndpoint::bind(
+                    key,
+                    gate_key,
+                    crate::net::way_to_relays::WayOut::default(),
+                    |nonce: &mut [u8; KEY_LEN]| *nonce = [OBSERVER_SEED; KEY_LEN],
+                    |_ignored| {},
+                    crate::net::direct::HeldConnections::new(
+                        monotonic,
+                        crate::net::direct::tests::dropping_transport(),
+                    ),
+                    placement,
+                ))
+            }),
+            ..effects
+        };
+        let mut output = Vec::new();
+
+        run(
+            &ObserverCommand::ShowPeers {
+                cards_directory: CardsDirectoryArg::default(),
+                network: Some(NETWORK_NAME.parse().unwrap()),
+                debug: DebugArgs::default(),
+            },
+            &lab.directories,
+            operating_system_filesystem(),
+            (effects, operator_effects),
+            &mut output,
+        )
+        .await
+        .unwrap();
+
         assert_eq!(
             String::from_utf8(output).unwrap(),
             format!(
