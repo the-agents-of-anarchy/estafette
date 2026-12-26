@@ -5939,6 +5939,30 @@ pub(crate) mod tests {
         assert_eq!(link.client.own_address(), address);
     }
 
+    #[tokio::test]
+    async fn spec_3_8_a_rebind_lets_go_of_its_endpoint_only_once_the_dial_from_it_has_ended() {
+        let link = link_to(ScriptedServer::replying(None), ClientTimeouts::SPEC).await;
+        let _silent_socket = point_the_server_at_a_silent_socket(&link);
+        let mut dialing = Box::pin(
+            link.client
+                .probe(link.server_node.endpoint().id(), PROBE_NONCE),
+        );
+        begun_and_waiting(&mut dialing).await;
+
+        let mut releasing = Box::pin(link.client.release_endpoint());
+        begun_and_waiting(&mut releasing).await;
+        closed_within_the_documented_latency(link.client_node.endpoint().close()).await;
+        let (dialed, ()) = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the release of an endpoint whose dial has ended",
+            async { tokio::join!(dialing, releasing) },
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(dialed, Err(DirectError::Unreachable));
+    }
+
     /// A client on a clock the test moves, linked to a server, whose endpoint a rebind has closed and not yet let go, with the events it records.
     struct RebindBegun {
         clock: StandingClock,
