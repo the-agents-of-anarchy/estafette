@@ -79,7 +79,14 @@ pub trait FileTextReader {
 
 /// Whether the user may not enter a directory on the way to the path, and so cannot learn what stands there.
 pub(crate) fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?Sized)) -> bool {
-    matches!(filesystem.path_exists(path), Err(denied) if denied.kind() == io::ErrorKind::PermissionDenied)
+    filesystem
+        .path_exists(path)
+        .is_err_and(|failure| tells_of_a_closed_directory(&failure))
+}
+
+/// Whether the failure to read is that of a directory the user may not list or enter.
+pub(crate) fn tells_of_a_closed_directory(unread: &io::Error) -> bool {
+    unread.kind() == io::ErrorKind::PermissionDenied
 }
 
 impl FileTextReader for OperatingSystemFilesystem {

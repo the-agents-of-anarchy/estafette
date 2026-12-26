@@ -14,7 +14,7 @@ use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::card_trial::require_card_can_be_made;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of,
-    key_file_refusal, tells_of_cards_out_of_reach,
+    key_file_refusal,
 };
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
@@ -27,7 +27,7 @@ use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
 use crate::dirs::{
     CARDS_DIRECTORY_VARIABLE, Directories, DirectoryFilesystem, FileTextReader,
-    OperatingSystemFilesystem,
+    OperatingSystemFilesystem, tells_of_a_closed_directory,
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::{AnnouncedHandle, Handle, HandleError};
@@ -453,7 +453,7 @@ async fn sidecars_verdict(
 ) -> Verdict {
     let cards = match registry {
         Ok(cards) => cards.as_slice(),
-        Err(unread) if tells_of_cards_out_of_reach(&unread.source) => &[],
+        Err(unread) if tells_of_a_closed_directory(&unread.source) => &[],
         Err(_unreadable) => {
             return Verdict::Failed(String::from("the card registry cannot be read"));
         }
