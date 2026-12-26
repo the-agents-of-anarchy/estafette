@@ -1307,9 +1307,10 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     use crate::net::direct::tests::local_relay;
     use crate::net::direct::tests::{
-        INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT,
-        SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        ScriptedServer, closed_within_the_documented_latency, connections_open_with,
+        BUILT_FIRST_FLIGHT_ANSWERED_WITHIN, INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN,
+        PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT,
+        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, ScriptedServer,
+        closed_within_the_documented_latency, connections_open_with,
         recorded_until_introduce_sent_to, streams_taken_by, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
@@ -2054,6 +2055,138 @@ pub(super) mod tests {
                 .await;
             probing
         }
+    }
+
+    /// The first pause a dial takes after another key answered it, as built.
+    const BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
+    /// The second such pause, as built.
+    const BUILT_SECOND_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(40);
+
+    /// A process of the second's card that takes each request of a member and answers none, told of as reached at the address of a stranger, which answers each dial under its own key, and the clock the test moves that times the member's direct requests.
+    pub(in crate::node) struct ReplacedByAStranger {
+        pub(in crate::node) clock: StandingClock,
+        silent_process: StartedRouter,
+        taken: ScriptedServer,
+        members_register: HeldConnections,
+        dials_answered: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ReplacedByAStranger {
+        /// Starts the member and the silent process, and returns once the member holds a connection to it, on which its own Introduce is under way.
+        pub(in crate::node) async fn beside_a_member(scratch: &Scratch) -> (Member, Self) {
+            let clock = StandingClock::standing_now();
+            let members_register = register_on(clock.monotonic(), record_dropping_every_event());
+            let member = start_members(
+                scratch,
+                vec![
+                    MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                        .with_register(members_register.clone()),
+                ],
+            )
+            .await
+            .pop()
+            .unwrap();
+            let stranger = bind(THIRD_SEED).await;
+            let last = bind(SECOND_SEED).await;
+            last.replace_address(member.endpoint.addr());
+            let taken = ScriptedServer::replying(None);
+            let silent_process = last
+                .endpoint()
+                .start_router(|protocols| protocols.accept(DIRECT_ALPN, taken.clone()));
+            DirectClient::new(
+                last.endpoint().clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                last.held_connections(),
+            )
+            .introduce(
+                member.endpoint.id(),
+                introduction_of_the_second(stranger.endpoint().wire_addr()),
+            )
+            .await
+            .unwrap();
+            streams_taken_by(&taken, 1).await;
+            clock.move_forward(APART_FROM_EVERY_EARLIER_DEADLINE);
+            let replaced = Self {
+                clock,
+                silent_process,
+                taken,
+                members_register,
+                dials_answered: answering_every_dial(stranger),
+            };
+            (member, replaced)
+        }
+
+        /// Returns once the silent process has taken the Message sent over the connection the member holds to it.
+        pub(in crate::node) async fn message_taken(&self) {
+            streams_taken_by(&self.taken, 2).await;
+        }
+
+        /// Ends the silent process, and returns once the member knows its connections to it closed.
+        pub(in crate::node) async fn silent_process_gone(&self) {
+            self.silent_process.shut_down_within_bound().await.unwrap();
+            found_within(
+                ANY_DIRECT_ANSWER_WITHIN,
+                "close of every connection to the silent process",
+                async || {
+                    connections_open_with(&self.members_register, card(SECOND_SEED))
+                        .iter()
+                        .all(|connection| connection.close_reason().is_some())
+                        .then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        /// Moves the clock past the first flight of the dial that a Message has just begun, and returns once that dial pauses since the stranger answered it.
+        pub(in crate::node) async fn dial_pausing_after_the_stranger(&self) {
+            self.clock
+                .moved_by_the_span_a_waiter_waits(
+                    "the first flight of a Message's dial",
+                    BUILT_FIRST_FLIGHT_ANSWERED_WITHIN,
+                )
+                .await;
+            let pauses_over = [
+                BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY,
+                BUILT_SECOND_PAUSE_AFTER_ANOTHER_KEY,
+            ]
+            .map(|pause| later_by(self.clock.now(), pause));
+            found_within(
+                ANY_DIRECT_ANSWER_WITHIN,
+                "pause of a Message's dial that the stranger answered",
+                async || {
+                    let asked = self.clock.asked_deadlines();
+                    pauses_over
+                        .iter()
+                        .any(|over| asked.contains(over))
+                        .then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        /// How many dials the stranger has answered.
+        pub(in crate::node) fn dials_the_stranger_answered(&self) -> usize {
+            self.dials_answered
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// Has the stranger answer each dial that reaches it under its own key, and counts them.
+    fn answering_every_dial(stranger: NodeEndpoint) -> Arc<std::sync::atomic::AtomicUsize> {
+        let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&answered);
+        tokio::spawn(async move {
+            while let Some(dial) = stranger.endpoint().accept().await {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(answering) = dial.accept() {
+                    drop(answering.await);
+                }
+            }
+        });
+        answered
     }
 
     /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and the network file of its seed with no host.

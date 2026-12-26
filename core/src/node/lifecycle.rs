@@ -350,14 +350,15 @@ mod tests {
         DialingASilentPeer, ENTRY_CREATED, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED,
         FIRST_TO_THE_RESTARTED_SECOND, HOST_RELAY, HOST_SEED, MARKER_HANDLE, MARKER_SEED,
         MOVED_HOST_RELAY, Member, MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT,
-        PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX, SECOND_HANDLE, SECOND_MARKER_SEED,
-        SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, UnansweredDial, WITNESS_HANDLE,
-        WITNESS_SEED, Witness, bind, bind_holding, card, client_asking_for_every_frame,
-        entry_held_now, host_saved_within, inbox_frames_at, infrastructure_of,
-        joined_and_asked_for_presence, keys, listed_within, member_reaching, moved_to_the_next_try,
-        saved_host, settable_clock, short_peer_id, start_members, start_pair, start_witnessed,
-        status_within,
+        PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX, ReplacedByAStranger, SECOND_HANDLE,
+        SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
+        UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, bind_holding, card,
+        client_asking_for_every_frame, entry_held_now, host_saved_within, inbox_frames_at,
+        infrastructure_of, joined_and_asked_for_presence, keys, listed_within, member_reaching,
+        moved_to_the_next_try, saved_host, settable_clock, short_peer_id, start_members,
+        start_pair, start_witnessed, status_within,
     };
+    use crate::node::{Delivery, Undelivered};
     use crate::peers::{Peer, Status};
     use crate::sidecar;
     use crate::stream_items::join_all;
@@ -2256,6 +2257,113 @@ mod tests {
             kinds_broadcast_after_the_stop(recorded_so_far(&mut recorded)),
             [DEPARTURE_KIND]
         );
+        drop(scratch);
+    }
+
+    const SENT_PAST_A_STRANGER: &str = "a send to a member whose address a stranger answers at";
+
+    /// The first member's card claimed in a session that times its departure wait on a clock of its own, and a send of that member to the second's card, called and left to a task.
+    struct SendingInASession {
+        session: Arc<Session>,
+        session_clock: StandingClock,
+        sending: JoinHandle<Result<Delivery, Undelivered>>,
+    }
+
+    impl SendingInASession {
+        /// Claims the member's card and calls the send.
+        async fn begun_by(member: Member, scratch: &Scratch) -> Self {
+            let session_clock = StandingClock::standing_now();
+            let session = Arc::new(Session::new(
+                record_dropping_every_event(),
+                session_clock.monotonic(),
+            ));
+            let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+            let sender = session
+                .claim(card_named(FIRST_CARD), member.node, lock)
+                .unwrap();
+            let sending =
+                tokio::spawn(async move { sender.send(SECOND_HANDLE, SENT_PAST_A_STRANGER).await });
+            Self {
+                session,
+                session_clock,
+                sending,
+            }
+        }
+
+        /// Stops the session by the end of its input, and returns once its departure wait has begun.
+        async fn stopped(&self) {
+            run(&self.session, DEPARTURE_WAIT)
+                .input_ended
+                .send(())
+                .unwrap();
+            self.session_clock
+                .asked_to_wake(
+                    "the departure wait",
+                    later_by(self.session_clock.now(), DEPARTURE_WAIT),
+                )
+                .await;
+        }
+
+        /// The error the send ends with, which has to come at the stop.
+        async fn failure_at_the_stop(self) -> ErrorCode {
+            answered_within(
+                ANSWERED_AT_THE_STOP_WITHIN,
+                "answer of the send past a stranger at the stop",
+                self.sending,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap()
+            .unwrap_err()
+            .into()
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_ends_the_dial_of_a_send_that_pauses_after_a_stranger_answered_it() {
+        let scratch = Scratch::new("stop-past-stranger").await;
+        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        replaced.silent_process_gone().await;
+        let under_way = SendingInASession::begun_by(member, &scratch).await;
+        replaced.dial_pausing_after_the_stranger().await;
+
+        under_way.stopped().await;
+        let failure = under_way.failure_at_the_stop().await;
+
+        assert_eq!(failure, ErrorCode::Unreachable);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_ends_the_second_try_of_a_send_that_pauses_after_a_stranger_answered_it_and_tells_what_the_first_ended_with()
+     {
+        let scratch = Scratch::new("stop-second-try").await;
+        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        let under_way = SendingInASession::begun_by(member, &scratch).await;
+        replaced.message_taken().await;
+        replaced.silent_process_gone().await;
+        replaced.dial_pausing_after_the_stranger().await;
+
+        under_way.stopped().await;
+        let failure = under_way.failure_at_the_stop().await;
+
+        assert_eq!(failure, ErrorCode::AnswerLost);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_send_whose_held_connection_ends_after_the_stop_is_tried_no_second_time() {
+        let scratch = Scratch::new("stop-no-second-try").await;
+        let (member, replaced) = ReplacedByAStranger::beside_a_member(&scratch).await;
+        let under_way = SendingInASession::begun_by(member, &scratch).await;
+        replaced.message_taken().await;
+
+        under_way.stopped().await;
+        replaced.silent_process_gone().await;
+        let failure = under_way.failure_at_the_stop().await;
+
+        assert_eq!(failure, ErrorCode::AnswerLost);
+        assert_eq!(replaced.dials_the_stranger_answered(), 0);
         drop(scratch);
     }
 
