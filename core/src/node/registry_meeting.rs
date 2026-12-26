@@ -1605,6 +1605,8 @@ mod tests {
     #[tokio::test]
     async fn network_on_one_machine_decision_3_a_round_ends_every_dial_of_the_round_before_it() {
         const ROUNDS: usize = 3;
+        const EARLIER_DIALS_END_WITHIN: Duration = Duration::from_secs(5);
+        const THE_TEST_AND_ONE_DIAL: usize = 2;
         let clock = StandingClock::standing_an_hour_ahead();
         let silent_card = card_with_ports_of_its_own(107).public();
         let _silent = HeldPorts::of(&silent_card);
@@ -1620,17 +1622,26 @@ mod tests {
             secret_key(FIRST_SEED).public(),
         );
 
-        let dials_after_each_round = [(); ROUNDS].map(|()| {
+        let held_by_every_live_dial = clock.monotonic();
+
+        for _round in 0..ROUNDS {
             meeting.dial_cards(
                 session.endpoint.endpoint(),
-                &clock.monotonic(),
+                &held_by_every_live_dial,
                 &|_event| {},
                 &[],
             );
-            meeting.dials.len()
-        });
+        }
 
-        assert_eq!(dials_after_each_round, [1; ROUNDS]);
+        found_within(
+            EARLIER_DIALS_END_WITHIN,
+            "end of the earlier rounds' dials",
+            async || {
+                (Arc::strong_count(&held_by_every_live_dial) == THE_TEST_AND_ONE_DIAL).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
     }
 
     #[tokio::test]
