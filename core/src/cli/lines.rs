@@ -1,7 +1,17 @@
+use crate::handle::Handle;
+
 const FIELD_SEPARATOR: char = '\t';
 const LINE_END: &str = "\n";
 /// Stands in a printed command for the host address line the reader has to supply.
 pub(super) const HOST_LINE_PLACEHOLDER: &str = "<host address line>";
+
+/// The command that adds a host to the network's file by the line the host prints.
+pub(super) fn add_host_command(network: &Handle) -> String {
+    format!(
+        "estafette network add-host {} '{HOST_LINE_PLACEHOLDER}'",
+        network.as_str()
+    )
+}
 
 /// Joins the fields into one tab-separated line.
 pub fn tab_separated_line(fields: &[&str]) -> String {

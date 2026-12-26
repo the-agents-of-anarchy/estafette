@@ -598,6 +598,19 @@ mod network_commands {
     }
 
     #[test]
+    fn prepare_host_leaves_nothing_to_do_for_a_second_host_which_running_members_learn_of() {
+        let owner = Owner::with_one_host("prepare-second-host");
+
+        let prepared = prepared_on(&owner.machine, &[], HANDED_DOMAIN);
+
+        assert!(prepared.status.success(), "{prepared:?}");
+        assert_eq!(
+            String::from_utf8(prepared.stderr).unwrap(),
+            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret\n"
+        );
+    }
+
+    #[test]
     fn host_from_one_line_decision_14_two_variables_prepare_a_host_on_a_machine_that_keeps_nothing()
     {
         let owner = Owner::with_one_host("handed");
@@ -610,7 +623,7 @@ mod network_commands {
         let standard_error = String::from_utf8(prepared.stderr).unwrap();
         assert_eq!(
             standard_error,
-            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. What is left to do once it serves: https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine\n"
+            "prepared a host of network home-lab at https://second.example/. The line on standard output is shown once: put it in ESTAFETTE_HOST_SETUP wherever `estafette run-prepared-host <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. Nothing here records this host, so the same command prints another line, and a second line for one domain makes a second host that takes the first one's members. Once it serves, run `estafette network add-host home-lab '<host address line>'` where the network was made, with the line that this host prints at its start, and then print the invitation there, since the one from before does not name this host\n"
         );
         owner.require_no_secret_in(&standard_error, &[]);
         let bytes = HEXLOWER
