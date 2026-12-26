@@ -1413,12 +1413,14 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
     let longest_handle = digits_from_a_letter.get(..LONGEST_HANDLE).unwrap();
     let past_the_longest_handle = digits_from_a_letter.get(..=LONGEST_HANDLE).unwrap();
     let with_a_suffix = format!("{longest_handle}-2");
+    let given_by_this_node = format!("{with_a_suffix}-2");
     let handles = [
         "agent-ab94b8c3c767b05ab",
         "agent-0123456789abcdef0",
         "zed",
         longest_handle,
         &with_a_suffix,
+        &given_by_this_node,
     ];
     let texts_that_are_none = [past_the_longest_handle, &secret, "0123456789ab"];
     let recipients = [&handles[..], &texts_that_are_none].concat();
