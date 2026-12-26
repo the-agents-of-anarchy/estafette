@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Subcommand};
-use estafette_private_entry::{ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE};
+use estafette_private_entry::{ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE, is_unsafe_directory};
 use estafette_trace::{Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
@@ -133,6 +133,13 @@ pub(crate) enum CardFailure {
         reason: CardUnusable,
     },
     OutputUnwritable(io::Error),
+}
+
+impl CardFailure {
+    /// Whether a directory that stands was refused as not private to the user, where every other failure to make a card is the disk's.
+    pub(crate) fn refuses_an_unsafe_directory(&self) -> bool {
+        matches!(self, Self::CardsDirectoryUncreatable { source, .. } if is_unsafe_directory(source))
+    }
 }
 
 impl fmt::Display for CardFailure {
@@ -454,6 +461,11 @@ pub(crate) fn card_files_of(
                 .is_some_and(|extension| extension == CARD_EXTENSION)
         })
         .collect())
+}
+
+/// Whether the card files could not be read because the cards directory, or one on the way to it, is closed to the user, where a session has no card.
+pub(crate) fn tells_of_cards_out_of_reach(unread: &io::Error) -> bool {
+    unread.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// Parses the card text and judges it usable on the network, naming the card file when it is not.
