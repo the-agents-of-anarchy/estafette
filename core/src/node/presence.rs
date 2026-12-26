@@ -943,19 +943,11 @@ impl PresenceLoop {
         drop(assigned.send(own_handle));
     }
 
-    /// Applies the row of spec 3.8 for a verified payload: Presence, Departure, Unreachable or Infrastructure, introducing this node to a card back from an absence that has heard no Presence of it since.
+    /// Applies the row of spec 3.8 for a verified payload: Presence, Departure, Unreachable or Infrastructure.
     async fn take_payload(&mut self, payload: OpenedPayload, now_ms: u64) {
         match payload {
             OpenedPayload::Presence(presence) => {
-                let was_absent = self
-                    .state
-                    .rows
-                    .read(|table| table.lists_as_absent(presence.card, now_ms));
-                let mut effects = self.state.rows.take_presence(&presence, now_ms);
-                let is_back = was_absent && !effects.is_empty();
-                if is_back && !self.announcer.has_just_announced(self.monotonic.now()) {
-                    effects.push(Effect::SendIntroduce(presence.card));
-                }
+                let effects = self.state.rows.take_presence(&presence, now_ms);
                 self.perform(effects).await;
             }
             OpenedPayload::Departure(departure) => {
@@ -1448,6 +1440,8 @@ pub(super) mod tests {
         SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT.saturating_add(INTRODUCE_ROUND_TRIP);
     const OWN_HANDLE_ASSIGNED: &str = "peers.own_handle_assigned";
     const SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS: u64 = 5000;
+    /// The seqs one relayed Presence takes with the two older payloads sent after it.
+    const SEQS_OF_ONE_EXCHANGE: u64 = 2;
     const CONTACT_FAILED: &str = "direct.contact_failed";
 
     fn network_secret() -> NetworkSecret {
@@ -3440,54 +3434,88 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    #[tokio::test]
-    async fn spec_d18_a_member_introduces_itself_to_a_card_back_from_unreachable_unless_it_has_just_announced_itself()
-     {
-        let scratch = Scratch::new("back-unanswered").await;
+    /// How many payloads of the kind the member broadcast from here until it has taken the Presence the witness relays of the card of the seed and applied the answer of each Introduce that called for, known by its dropping the payload older than the max age that the witness sends after.
+    async fn broadcasts_for_a_presence_relayed(
+        (member, events): (&Member, &mut UnboundedReceiver<RecordedEvent>),
+        witness: &Witness,
+        (seed, handle, seq): (u8, &str, u64),
+    ) -> [usize; 2] {
+        witness
+            .broadcast_as(seed, presence_of(seed, handle, WITNESS_PUBLIC, seq))
+            .await;
+        let oldest_seq = seq.saturating_sub(FROZEN_CLOCK_MS);
+        let mut recorded = Vec::new();
+        for stale_seq in [oldest_seq, oldest_seq.saturating_add(1)] {
+            witness
+                .broadcast_as(seed, presence_of(seed, handle, WITNESS_PUBLIC, stale_seq))
+                .await;
+            let (before, _dropped) = recorded_until(
+                events,
+                PAYLOAD_DROPPED,
+                |fields| fields.contains(&(RULE, OLDER_THAN_MAX_AGE_RULE.into())),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            recorded.extend(before);
+            settled_direct_answers(member, seed, DirectContact::Introduce).await;
+        }
+        [UNREACHABLE_KIND, PRESENCE_KIND].map(|kind| broadcasts_of(&recorded, kind).len())
+    }
+
+    /// A member whose own Presence is due at once from here on, its run record, the clock it stands on and the witness that is its neighbor.
+    async fn member_that_may_announce_at_once(
+        scratch: &Scratch,
+    ) -> (
+        Member,
+        UnboundedReceiver<RecordedEvent>,
+        StandingClock,
+        Witness,
+    ) {
         let clock = StandingClock::standing_an_hour_ahead();
+        let (record, mut events) = recorded_events();
         let (endpoint, starting) = spawn_member(
-            &scratch,
+            scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                .with_monotonic(clock.monotonic()),
+                .with_clock(frozen_clock(FROZEN_CLOCK_MS))
+                .with_monotonic(clock.monotonic())
+                .with_report(record),
         )
         .await;
-        let witness = Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &endpoint).await;
+        let witness = Witness::joined_through(WITNESS_SEED, None, &endpoint).await;
         clock
             .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
             .await;
         let member = starting.await.unwrap();
-        witness.announce_itself(WITNESS_SEED, WITNESS_HANDLE).await;
-        witness_listed(&member, Status::Online).await;
-        settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
-        let introduced_since = |before: usize| {
-            witness
-                .introduces_taken_from(FIRST_SEED)
-                .saturating_sub(before)
-        };
-        let mut introduced = Vec::new();
+        recorded_until_presence_broadcast(&mut events, FROZEN_CLOCK_MS).await;
+        clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+        (member, events, clock, witness)
+    }
 
-        for since_its_last_presence in [Duration::ZERO, SPEC_REANNOUNCE_INTERVAL] {
-            let before = introduced_since(0);
-            clock.move_forward(since_its_last_presence);
-            witness
-                .broadcast_as(
-                    MARKER_SEED,
-                    unreachable_about(WITNESS_SEED, MARKER_SEED, wall_clock_ms()),
+    #[tokio::test]
+    async fn spec_d18_a_member_beside_a_card_it_cannot_reach_that_answers_unreachable_with_presence_says_so_once_and_then_sends_nothing()
+     {
+        let scratch = Scratch::new("no-endless-exchange").await;
+        let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
+
+        let mut said = Vec::new();
+        for exchange in 1..=3 {
+            let seq = FROZEN_CLOCK_MS.saturating_add(exchange * SEQS_OF_ONE_EXCHANGE);
+            said.push(
+                broadcasts_for_a_presence_relayed(
+                    (&member, &mut events),
+                    &witness,
+                    (MARKER_SEED, MARKER_HANDLE, seq),
                 )
-                .await;
-            witness_listed(&member, Status::Unreachable).await;
-            witness.announce_itself(WITNESS_SEED, WITNESS_HANDLE).await;
-            witness_listed(&member, Status::Online).await;
-            settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
-            introduced.push(introduced_since(before));
+                .await,
+            );
+            clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
         }
-        let before = introduced_since(0);
-        witness.announce_itself(WITNESS_SEED, WITNESS_HANDLE).await;
-        marker_reaches(&member, &witness, SECOND_MARKER_SEED).await;
-        settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
-        introduced.push(introduced_since(before));
 
-        assert_eq!(introduced, [0, 1, 0]);
+        let [unreachable_said, presences_said]: [Vec<usize>; 2] =
+            [0, 1].map(|kind| said.iter().map(|counts| counts[kind]).collect());
+        assert_eq!(unreachable_said, [1, 0, 0]);
+        assert_eq!(presences_said.last(), Some(&0));
         drop(scratch);
     }
 
