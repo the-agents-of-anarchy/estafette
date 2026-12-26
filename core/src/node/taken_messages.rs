@@ -31,32 +31,3 @@ impl TakenMessages {
         taken.insert((sender, message), now_ms).is_none()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use iroh::SecretKey;
-
-    use super::TakenMessages;
-    use crate::crypto::KEY_LEN;
-    use crate::wire::{MessageId, WirePublicKey};
-
-    const SENDER_SEED: u8 = 11;
-    const MESSAGE: MessageId = [0x5A; 16];
-    const TAKEN_MS: u64 = 1_700_000_000_000;
-    /// The 5 s of a dial and the 10 s of an acknowledgement (spec 3.14).
-    const SPEC_UNDER_WAY_MS: u64 = 15_000;
-
-    #[test]
-    fn spec_3_10_a_message_is_known_as_taken_for_as_long_as_its_sender_may_send_it_and_no_longer() {
-        let sender = WirePublicKey::from(SecretKey::from_bytes(&[SENDER_SEED; KEY_LEN]).public());
-        let last_instant = TAKEN_MS + SPEC_UNDER_WAY_MS;
-
-        let taken_first_again_at = [last_instant, last_instant + 1].map(|again_ms| {
-            let taken = TakenMessages::default();
-            assert!(taken.is_taken_first(sender, MESSAGE, TAKEN_MS));
-            taken.is_taken_first(sender, MESSAGE, again_ms)
-        });
-
-        assert_eq!(taken_first_again_at, [false, true]);
-    }
-}

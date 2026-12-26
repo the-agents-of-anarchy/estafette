@@ -7055,4 +7055,69 @@ pub(super) mod tests {
         );
         drop(scratch);
     }
+
+    /// The longest a sender keeps a message under way: the 5 s of a dial and the 10 s of an acknowledgement (spec 3.14).
+    const SPEC_UNDER_WAY: Duration = Duration::from_secs(15);
+    /// How far apart the messages of a steady stream are sent.
+    const SENT_EVERY: Duration = Duration::from_secs(1);
+    /// How many messages the stream holds: enough for each one's repeat to come after others that followed it, whatever moment a receiver begins to forget at.
+    const STREAMED_MESSAGES: u8 = 60;
+
+    #[tokio::test]
+    async fn spec_3_10_each_message_of_a_steady_stream_is_queued_once_while_its_sender_may_send_it_again_and_forgotten_afterwards()
+     {
+        let scratch = Scratch::new("forgotten-later").await;
+        let (clock, reading) = settable_clock(wall_clock_ms());
+        let first = start_members(
+            &scratch,
+            vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_clock(clock)],
+        )
+        .await
+        .pop()
+        .unwrap();
+        let sender = client_of_the_card_reaching(SECOND_SEED, &first).await;
+        let send = async |number: u8| {
+            let numbered = Message {
+                id: [number; 16],
+                body: number.to_string(),
+                ..message_to(FIRST_SEED, SECOND_HANDLE)
+            };
+            let answered = sender.send_message(first.endpoint.id(), numbered).await;
+            assert!(answered.unwrap().accepted);
+        };
+        let pass = |span: Duration| {
+            reading.fetch_add(
+                u64::try_from(span.as_millis()).unwrap(),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        };
+        let sent_before_a_repeat =
+            u8::try_from(SPEC_UNDER_WAY.as_secs() / SENT_EVERY.as_secs()).unwrap();
+
+        for number in 0..STREAMED_MESSAGES {
+            if let Some(repeated) = number.checked_sub(sent_before_a_repeat) {
+                send(repeated).await;
+            }
+            send(number).await;
+            pass(SENT_EVERY);
+        }
+        for number in [STREAMED_MESSAGES, STREAMED_MESSAGES + 1] {
+            pass(SPEC_UNDER_WAY);
+            send(number).await;
+            pass(SENT_EVERY);
+        }
+        send(0).await;
+
+        let queued: Vec<String> = inbox_frames(&first, usize::from(STREAMED_MESSAGES) + 3)
+            .await
+            .iter()
+            .map(|frame| frame["body"].as_str().unwrap().to_owned())
+            .collect();
+        let each_once_then_the_first_again: Vec<String> = (0..STREAMED_MESSAGES + 2)
+            .chain([0])
+            .map(|number| number.to_string())
+            .collect();
+        assert_eq!(queued, each_once_then_the_first_again);
+        drop(scratch);
+    }
 }
