@@ -130,10 +130,11 @@ impl<PI> From<(PI, Option<PeerData>)> for PeerInfo<PI> {
 mod test {
     use std::{collections::HashSet, env, fmt, str::FromStr};
 
+    use n0_future::time::Instant;
     use n0_tracing_test::traced_test;
-    use rand::{rngs::ChaCha12Rng, SeedableRng};
+    use rand::{rngs::ChaCha12Rng, RngExt, SeedableRng};
 
-    use super::{Command, Config, Event};
+    use super::{Command, Config, Event, InEvent, OutEvent, State};
     use crate::proto::{
         sim::{LatencyConfig, Network, NetworkConfig},
         Scope, TopicId,
@@ -324,6 +325,67 @@ mod test {
         }));
         assert_eq!(all_conns, HashSet::from_iter([0, 1, 2]));
         assert!(network.check_synchronicity());
+    }
+
+    const PEERS_OF_A_CASE: u64 = 8;
+    const STEPS_OF_A_CASE: usize = 2000;
+    const CASES: u64 = 50;
+
+    #[test]
+    fn a_peer_told_to_disconnect_is_forgotten_with_nothing_more_sent_to_it() {
+        let topic: TopicId = [0u8; 32].into();
+        let mut disconnects = 0;
+        for seed in 0..CASES {
+            let mut rng = ChaCha12Rng::seed_from_u64(seed);
+            let mut config = Config::default();
+            config.membership.active_view_capacity = 2;
+            let mut states: Vec<State<u64, ChaCha12Rng>> = (0..PEERS_OF_A_CASE)
+                .map(|me| {
+                    let rng = ChaCha12Rng::seed_from_u64(seed * PEERS_OF_A_CASE + me);
+                    State::new(me, Default::default(), config.clone(), rng)
+                })
+                .collect();
+            let mut waiting: Vec<(u64, InEvent<u64>)> = Vec::new();
+            for _ in 0..STEPS_OF_A_CASE {
+                let any_peer = rng.random_range(0..PEERS_OF_A_CASE);
+                let other = (any_peer + rng.random_range(1..PEERS_OF_A_CASE)) % PEERS_OF_A_CASE;
+                let (at, event) = match rng.random_range(0..40) {
+                    0 => (any_peer, InEvent::Command(topic, Command::Quit)),
+                    1 => (any_peer, InEvent::PeerDisconnected(other)),
+                    2..=9 => (
+                        any_peer,
+                        InEvent::Command(topic, Command::Join(vec![other])),
+                    ),
+                    _ if waiting.is_empty() => continue,
+                    _ => waiting.swap_remove(rng.random_range(0..waiting.len())),
+                };
+                let mut told_to_disconnect = HashSet::new();
+                for out in states[at as usize].handle(event, Instant::now(), None) {
+                    match out {
+                        OutEvent::SendMessage(to, message) => {
+                            assert!(!told_to_disconnect.contains(&to), "case {seed}");
+                            if message.message.is_disconnect() {
+                                told_to_disconnect.insert(to);
+                                disconnects += 1;
+                            }
+                            waiting.push((to, InEvent::RecvMessage(at, message)));
+                        }
+                        OutEvent::DisconnectPeer(peer) => {
+                            told_to_disconnect.remove(&peer);
+                        }
+                        OutEvent::ScheduleTimer(_, timer) => {
+                            waiting.push((at, InEvent::TimerExpired(timer)));
+                        }
+                        OutEvent::EmitEvent(..) | OutEvent::PeerData(..) => {}
+                    }
+                }
+                assert!(
+                    told_to_disconnect.is_empty(),
+                    "case {seed}: peer {at} told {told_to_disconnect:?} to disconnect and kept them"
+                );
+            }
+        }
+        assert!(disconnects > 0);
     }
 
     fn read_var<T: FromStr<Err: fmt::Display + fmt::Debug>>(name: &str, default: T) -> T {
