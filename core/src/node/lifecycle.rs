@@ -20,10 +20,10 @@ const STANDARD_INPUT_CHUNK_BYTES: usize = 8192;
 /// How long a stopping node stays up after handing over its Departure (spec 3.14).
 pub const DEPARTURE_WAIT: Duration = SHUTDOWN_BOUND;
 
-/// The longest a stopping process can hold its UDP port: the departure wait, then the close of its connections.
+/// The departure wait and the close of the connections behind it, after which a session is told to ask again for the UDP port of one that ended.
 pub const PORT_LET_GO_WITHIN: Duration = DEPARTURE_WAIT.saturating_add(SHUTDOWN_BOUND);
 
-/// How long a stopping process whose card another one has claimed gives its connections' close frames to leave before it exits, refusing until then every dial meant for that other process.
+/// How long a stopping process that keeps to this machine and whose card another one has claimed gives its connections' close frames to leave before it exits, refusing until then every dial meant for that other process.
 const CLOSE_FRAMES_LEAVE_WITHIN: Duration = Duration::from_millis(300);
 
 /// A signal that starts Stopping.
@@ -49,11 +49,11 @@ enum DepartureWaitEnd {
 }
 
 impl DepartureWaitEnd {
-    /// The longest the process then waits for the close of its connections.
-    const fn close_bound(self) -> Duration {
-        match self {
-            Self::RanWhole => SHUTDOWN_BOUND,
-            Self::CardClaimedAgain => CLOSE_FRAMES_LEAVE_WITHIN,
+    /// The longest the node's process then waits for the close of its connections, short where the card is claimed and the node keeps to this machine, since a close frame to another machine can wait behind a slow way or be lost on one.
+    const fn close_bound_of(self, node: &Node) -> Duration {
+        match (self, node.keeps_to_this_machine()) {
+            (Self::CardClaimedAgain, true) => CLOSE_FRAMES_LEAVE_WITHIN,
+            (Self::CardClaimedAgain, false) | (Self::RanWhole, _) => SHUTDOWN_BOUND,
         }
     }
 }
@@ -221,7 +221,7 @@ impl Session {
         self.record(ProcessEvent::DepartureWaitOver { waited });
         claimed
             .node
-            .close_connections(end.close_bound(), &*self.monotonic)
+            .close_connections(end.close_bound_of(&claimed.node), &*self.monotonic)
             .await;
     }
 
@@ -342,16 +342,17 @@ mod tests {
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, TransportRecord};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::net::relay_check::RelayCheck;
+    use crate::net::way_to_relays::WayOut;
     use crate::node::presence::tests::{
         ENTRY_CREATED, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FIRST_TO_THE_RESTARTED_SECOND,
         HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member, MemberPlan, NEIGHBOR_DOWN,
         PAYLOAD_BROADCAST, PAYLOAD_WAIT, PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX,
         SECOND_HANDLE, SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
-        WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, client_asking_for_every_frame,
-        entry_held_now, host_saved_within, inbox_frames_at, infrastructure_of,
-        joined_and_asked_for_presence, keys, listed_within, member_reaching, moved_to_the_next_try,
-        saved_host, settable_clock, short_peer_id, start_members, start_pair, start_witnessed,
-        status_within,
+        WITNESS_HANDLE, WITNESS_SEED, Witness, bind, bind_holding, card,
+        client_asking_for_every_frame, entry_held_now, host_saved_within, inbox_frames_at,
+        infrastructure_of, joined_and_asked_for_presence, keys, listed_within, member_reaching,
+        moved_to_the_next_try, saved_host, settable_clock, short_peer_id, start_members,
+        start_pair, start_witnessed, status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
@@ -944,6 +945,8 @@ mod tests {
     }
 
     const CLOSE_WAITER: &str = "the close of a stopping process's connections";
+    /// The time the close frames of a process that keeps to this machine have to leave, as built.
+    const BUILT_CLOSE_FRAMES_LEAVE_WITHIN: Duration = Duration::from_millis(300);
 
     /// A stopping second member with one connection a peer holds and one dial nobody answers, whose close outlasts every wait of these tests, and the lock of its card, which the stop let go.
     struct StoppingWithAnUnansweredDial {
@@ -957,12 +960,40 @@ mod tests {
         dial: JoinHandle<()>,
     }
 
+    /// The stopping second member and its peers placed as the members of a network are, on loopback alone where the network names no host.
     async fn stopping_with_an_unanswered_dial(
         scratch: &Scratch,
+        placement: EndpointPlacement,
         departure_wait: Duration,
     ) -> StoppingWithAnUnansweredDial {
-        let (second, clock) = claimed_second(scratch).await;
-        let peer = bind(WITNESS_SEED).await;
+        let mut pair = start_members(
+            scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_hosts(&[SECOND_SEED])
+                    .placed(placement.clone()),
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .with_hosts(&[FIRST_SEED])
+                    .placed(placement.clone()),
+            ],
+        )
+        .await;
+        let (second, first) = (pair.pop().unwrap(), pair.pop().unwrap());
+        let clock = StandingClock::standing_now();
+        let second = claimed_second_of(
+            scratch,
+            (first, second),
+            record_dropping_every_event(),
+            clock.monotonic(),
+        )
+        .await;
+        let peer = bind_holding(
+            WITNESS_SEED,
+            crate::net::direct::tests::unrecorded_register(),
+            placement,
+            WayOut::default(),
+        )
+        .await;
         let (held_by_the_member, held_by_a_peer) = tokio::join!(
             second.endpoint.connect(peer.endpoint().addr(), DIRECT_ALPN),
             async { peer.endpoint().accept().await.unwrap().await },
@@ -1050,13 +1081,17 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn spec_3_8_a_stopping_process_whose_card_another_one_claimed_exits_once_its_close_frames_have_left_though_a_dial_never_drains()
-     {
+    /// Requires a stopping process at the placement whose card another one claims to give its close the bound, though a dial of it never drains.
+    async fn a_claimed_card_leaves_its_old_process_to_close_for(
+        tag: &str,
+        placement: EndpointPlacement,
+        bound: Duration,
+    ) {
         let _apart_from_child_spawns =
             crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
-        let scratch = Scratch::new("claimed-undrained").await;
-        let stopping = stopping_with_an_unanswered_dial(&scratch, LONG_DEPARTURE_WAIT).await;
+        let scratch = Scratch::new(tag).await;
+        let stopping =
+            stopping_with_an_unanswered_dial(&scratch, placement, LONG_DEPARTURE_WAIT).await;
         let _claimed_by_another = sidecar::claim(
             &stopping.second.sidecar_path,
             card(SECOND_SEED).as_bytes(),
@@ -1069,23 +1104,49 @@ mod tests {
             .moved_through_the_looks_that_tell_a_claim()
             .await;
 
-        stopping
-            .exits_at_the_bound_of_its_close(CLOSE_FRAMES_LEAVE_WITHIN)
-            .await;
+        stopping.exits_at_the_bound_of_its_close(bound).await;
         drop(scratch);
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_stopping_process_whose_card_nobody_claimed_gives_its_close_the_whole_shutdown_bound()
+    async fn spec_3_8_a_stopping_process_of_a_network_without_a_host_whose_card_another_one_claimed_exits_300_ms_into_its_close_though_a_dial_never_drains()
      {
-        let scratch = Scratch::new("alone-undrained").await;
-        let stopping = stopping_with_an_unanswered_dial(&scratch, TEST_DEPARTURE_WAIT).await;
-        pass_the_departure_wait(&stopping.clock, TEST_DEPARTURE_WAIT).await;
+        a_claimed_card_leaves_its_old_process_to_close_for(
+            "claimed-no-host",
+            EndpointPlacement::OnLoopbackAlone,
+            BUILT_CLOSE_FRAMES_LEAVE_WITHIN,
+        )
+        .await;
+    }
 
-        stopping
-            .exits_at_the_bound_of_its_close(SHUTDOWN_BOUND)
-            .await;
-        drop(scratch);
+    #[tokio::test]
+    async fn spec_3_8_a_stopping_process_of_a_network_with_a_host_whose_card_another_one_claimed_gives_its_close_the_whole_shutdown_bound()
+     {
+        a_claimed_card_leaves_its_old_process_to_close_for(
+            "claimed-host",
+            EndpointPlacement::default(),
+            SHUTDOWN_BOUND,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stopping_process_whose_card_nobody_claimed_gives_its_close_the_whole_shutdown_bound_with_a_host_or_without()
+     {
+        for (tag, placement) in [
+            ("alone-host", EndpointPlacement::default()),
+            ("alone-no-host", EndpointPlacement::OnLoopbackAlone),
+        ] {
+            let scratch = Scratch::new(tag).await;
+            let stopping =
+                stopping_with_an_unanswered_dial(&scratch, placement, TEST_DEPARTURE_WAIT).await;
+            pass_the_departure_wait(&stopping.clock, TEST_DEPARTURE_WAIT).await;
+
+            stopping
+                .exits_at_the_bound_of_its_close(SHUTDOWN_BOUND)
+                .await;
+            drop(scratch);
+        }
     }
 
     #[tokio::test]

@@ -159,6 +159,7 @@ pub struct Node {
     own_handle: LocalHandle,
     known_hosts: Arc<KnownHosts>,
     report: RunRecord,
+    keeps_to_this_machine: bool,
     presence_loop: JoinHandle<()>,
 }
 
@@ -180,6 +181,7 @@ impl Node {
         } = direct_parts_of(&endpoint, &identity, &network.keys, &effects);
         let fill_random_bytes = Arc::clone(&effects.fill_probe_nonce);
         let report = Arc::clone(&effects.report);
+        let keeps_to_this_machine = endpoint.is_on_loopback_alone();
         let (presence_loop, own_handle) = PresenceLoop::join(
             endpoint,
             identity,
@@ -202,6 +204,7 @@ impl Node {
             own_handle,
             known_hosts,
             report,
+            keeps_to_this_machine,
             presence_loop,
         })
     }
@@ -210,6 +213,11 @@ impl Node {
     #[must_use]
     pub const fn own_handle(&self) -> &LocalHandle {
         &self.own_handle
+    }
+
+    /// Whether no connection of this node leaves this machine, as in a network that named no host when the node started.
+    pub(super) const fn keeps_to_this_machine(&self) -> bool {
+        self.keeps_to_this_machine
     }
 
     /// Every other member this node knows now.
