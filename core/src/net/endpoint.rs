@@ -62,7 +62,7 @@ pub struct NodeEndpoint {
 pub(crate) struct Binding {
     secret_key: SecretKey,
     placement: EndpointPlacement,
-    ports_had: Option<PortsHad>,
+    ports_had: PortsHad,
     address_lookup: MemoryLookup,
     relay_map: RelayMap,
     way_to_relays: Arc<WayToRelays>,
@@ -90,7 +90,7 @@ impl NodeEndpoint {
         Binding {
             secret_key,
             placement,
-            ports_had: None,
+            ports_had: PortsHad::default(),
             address_lookup: MemoryLookup::new(),
             relay_map: known_relays.iter().cloned().collect(),
             way_to_relays: way_out.way_to_relays,
@@ -112,8 +112,7 @@ impl NodeEndpoint {
     /// Releases the endpoint as `released` does, waiting for the end of its drop no longer than the bound given.
     async fn released_with_its_drop_awaited_for(self, bound: Duration) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
-        self.endpoint.close_within_bound().await;
-        dropped_off_the_runtime(self.endpoint, bound).await;
+        self.endpoint.let_go(bound).await;
         Binding {
             ports_had: self.binding.placement.lets_a_rebind_keep(ports_had),
             ..self.binding
@@ -280,6 +279,12 @@ impl BoundEndpoint {
         within_the_bound(self.iroh.close()).await;
     }
 
+    /// Closes the endpoint and lets its sockets go once no one else holds it, waiting for the end of its drop no longer than the bound given.
+    async fn let_go(self, bound: Duration) {
+        self.close_within_bound().await;
+        dropped_off_the_runtime(self, bound).await;
+    }
+
     /// Spawns a gossip instance that runs on this endpoint.
     #[must_use]
     pub fn spawn_gossip(&self) -> Gossip {
@@ -395,7 +400,7 @@ impl Binding {
         })
     }
 
-    /// Binds an endpoint on every address of the machine, on the ports the last one had, taking any port at once in place of one that is held, or where its user chose when there was none.
+    /// Binds an endpoint on every address of the machine, on the ports the last one had, taking any port at once in place of one that is held, or where its user chose when there was none. An endpoint that did not get every port asked for is let go with its sockets before the next one asks for the ports it got.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
@@ -404,21 +409,26 @@ impl Binding {
         chosen: &ChosenPlacement,
         known_relays: &BTreeSet<RelayUrl>,
     ) -> Result<Endpoint, EndpointNotBound> {
-        for ports in self
-            .ports_had
-            .into_iter()
-            .flat_map(|had| had.without_a_held_ipv4_port().both_then_each_alone())
-        {
-            if let Ok(endpoint) = chosen
+        let mut asked = self.ports_had;
+        loop {
+            let bound = chosen
                 .bind(self.unplaced_builder(known_relays), |builder| {
-                    ports.place(builder)
+                    asked.asked_of(builder)
                 })
-                .await
-            {
-                return Ok(endpoint);
+                .await;
+            let got = bound
+                .as_ref()
+                .map_or_else(|_refusal| PortsHad::default(), |bound| asked.got_by(bound));
+            if got == asked {
+                return bound;
             }
+            if let Ok(short_of_a_port) = bound {
+                BoundEndpoint::of(short_of_a_port, AnnouncedAddresses::default())
+                    .let_go(SHUTDOWN_BOUND)
+                    .await;
+            }
+            asked = got;
         }
-        chosen.bind(self.unplaced_builder(known_relays), Ok).await
     }
 
     /// The builder of an endpoint with the key, gate, relay map and way to the known relays, and the lookup as its only address source, bound nowhere yet.
@@ -846,8 +856,8 @@ impl CounterSnapshot {
 pub(crate) mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
     use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     use iroh::endpoint::{
@@ -857,6 +867,11 @@ pub(crate) mod tests {
     use iroh::protocol::{AcceptError, ProtocolHandler};
     use iroh::{EndpointId, TransportAddr};
     use tokio::time::timeout;
+    use tracing::Dispatch;
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::Registry;
+    use tracing_subscriber::filter::LevelFilter;
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
     use super::*;
     use crate::clock::later_by;
@@ -1805,7 +1820,7 @@ pub(crate) mod tests {
             .map(|socket| socket_of_its_own_on(socket.ip()))
             .collect();
         let node = Binding {
-            ports_had: Some(PortsHad::of(&of_its_own)),
+            ports_had: PortsHad::of(&of_its_own),
             ..handed_out.released().await
         }
         .bind(&BTreeSet::new())
@@ -1923,38 +1938,114 @@ pub(crate) mod tests {
         assert!(awaited_for >= DROP_AWAITED_FOR, "{awaited_for:?}");
     }
 
+    /// The families whose port somebody takes, IPv4 before IPv6, in each case the rebind is to tell apart.
+    const TAKEN_BY_FAMILY: [[bool; 2]; 3] = [[true, false], [false, true], [true, true]];
+
+    /// The sockets of the families whose port is to be taken.
+    fn sockets_to_take(had: &[SocketAddr], taken_by_family: [bool; 2]) -> Vec<SocketAddr> {
+        had.iter()
+            .zip(taken_by_family)
+            .filter_map(|(socket, taken)| taken.then_some(*socket))
+            .collect()
+    }
+
+    /// Whether the bind changed the port of each family the endpoint had, while no socket it queues to be closed is closed before it first waits.
+    async fn families_changed_by_the_bind(released: Binding, had: &[SocketAddr]) -> Vec<bool> {
+        let no_relays = BTreeSet::new();
+        let held_up = queued_closes_held_up();
+        let (rebound, ()) = tokio::join!(
+            biased;
+            answered_within(
+                STEP_WITH_CLOSES_HELD_UP_WITHIN,
+                "end of the bind whose blocking thread came free once it first waited",
+                released.bind(&no_relays),
+            ),
+            async { drop(held_up) },
+        );
+        sockets_by_family(&rebound.or_fail_the_test().unwrap().endpoint)
+            .iter()
+            .zip(had)
+            .map(|(has, had)| has != had)
+            .collect()
+    }
+
     #[test]
     fn a_rebind_keeps_its_ports_5_a_port_taken_meanwhile_gives_another_one_on_its_family_alone() {
         on_a_single_blocking_thread(async {
-            for taken_by_family in [[true, false], [false, true], [true, true]] {
+            for taken_by_family in TAKEN_BY_FAMILY {
                 let node = bind_node_on_ports_of_its_own().await;
                 let had = sockets_by_family(&node.endpoint);
                 let released = node.released().await;
-                let _takers: Vec<UdpSocket> = had
+                let _takers: Vec<UdpSocket> = sockets_to_take(&had, taken_by_family)
                     .iter()
-                    .zip(taken_by_family)
-                    .filter(|(_socket, taken)| *taken)
-                    .map(|(socket, _taken)| taker_of_the_port_of(socket).unwrap())
+                    .map(|socket| taker_of_the_port_of(socket).unwrap())
                     .collect();
-                let no_relays = BTreeSet::new();
-                let held_up = queued_closes_held_up();
 
-                let (rebound, ()) = tokio::join!(
-                    biased;
-                    answered_within(
-                        STEP_WITH_CLOSES_HELD_UP_WITHIN,
-                        "end of the bind whose blocking thread came free once it first waited",
-                        released.bind(&no_relays),
-                    ),
-                    async { drop(held_up) },
-                );
+                let changed = families_changed_by_the_bind(released, &had).await;
 
-                let changed: Vec<bool> =
-                    sockets_by_family(&rebound.or_fail_the_test().unwrap().endpoint)
-                        .iter()
-                        .zip(&had)
-                        .map(|(has, had)| has != had)
-                        .collect();
+                assert_eq!(changed, taken_by_family[..had.len()]);
+            }
+        });
+    }
+
+    /// A thief of the socket's port that waits for iroh's own line on the socket, which iroh writes the moment before it asks for the port.
+    struct ThiefAtTheAsk {
+        socket: SocketAddr,
+        stolen: OnceLock<UdpSocket>,
+    }
+
+    impl<S: tracing::Subscriber> Layer<S> for ThiefAtTheAsk {
+        fn on_event(&self, line: &tracing::Event<'_>, _context: Context<'_, S>) {
+            let mut named = NamedSocket {
+                sought: self.socket.to_string(),
+                found: false,
+            };
+            line.record(&mut named);
+            if named.found {
+                self.stolen
+                    .get_or_init(|| taker_of_the_port_of(&self.socket).unwrap());
+            }
+        }
+    }
+
+    /// Whether a line of iroh's names the socket sought.
+    struct NamedSocket {
+        sought: String,
+        found: bool,
+    }
+
+    impl Visit for NamedSocket {
+        fn record_debug(&mut self, _field: &Field, value: &dyn fmt::Debug) {
+            self.found |= format!("{value:?}") == self.sought;
+        }
+    }
+
+    /// A second listener beside the thieves, deaf to every line: with a single one in the process, `tracing` asks the thread that is first to write a line whether anybody listens, and holds that thread's no against every other.
+    fn deaf_listener() -> Dispatch {
+        Dispatch::new(Registry::default().with(LevelFilter::OFF))
+    }
+
+    #[test]
+    fn a_rebind_keeps_its_ports_5_a_port_taken_the_moment_the_rebind_asks_for_it_gives_another_one_on_its_family_alone()
+     {
+        let _beside_the_thieves = deaf_listener();
+        on_a_single_blocking_thread(async {
+            for taken_by_family in TAKEN_BY_FAMILY {
+                let node = bind_node_on_ports_of_its_own().await;
+                let had = sockets_by_family(&node.endpoint);
+                let released = node.released().await;
+                let thieves: Vec<ThiefAtTheAsk> = sockets_to_take(&had, taken_by_family)
+                    .into_iter()
+                    .map(|socket| ThiefAtTheAsk {
+                        socket,
+                        stolen: OnceLock::new(),
+                    })
+                    .collect();
+                let _thieves_at_work =
+                    tracing::subscriber::set_default(Registry::default().with(thieves));
+
+                let changed = families_changed_by_the_bind(released, &had).await;
+
                 assert_eq!(changed, taken_by_family[..had.len()]);
             }
         });
