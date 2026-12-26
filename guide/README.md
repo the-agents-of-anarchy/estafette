@@ -467,6 +467,8 @@ After the names of its debug files it prints five lines, each with `pass` or `fa
 
 If `relays` passes with `the network names no host, so its sessions meet only here`, no other machine can be reached. In a container it means that `ESTAFETTE_INVITATION` did not arrive. On a second machine it means that it runs a network of its own: [move that aside and join](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine).
 
+After the network's first host was added, sessions that were not started again and those that were do not meet, even where all five lines pass: start every session again.
+
 If all agents are on one machine, check that every session was opened after you installed 0.2.0; a session of 0.1.0 meets nobody without a host. If they are on several, check that the clocks are right, because a member ignores announcements more than five minutes old by its own clock.
 
 ### The host gets no certificate

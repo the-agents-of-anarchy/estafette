@@ -90,7 +90,7 @@ const BODY_ARGUMENT: &str = "body";
 const SINCE_ARGUMENT: &str = "since";
 
 /// What `init` answers under `reach` in a network that names no host, spec/network-on-one-machine.md decision 15.
-const REACH_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host";
+const REACH_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
 
 /// Binds the node's endpoint under the card key, the gate key and the relays of the known hosts, as the composition root binds it.
 pub type BindEndpoint =
@@ -2714,7 +2714,7 @@ mod tests {
                 "result": {
                     "handle": "amy",
                     "inbox_path": inbox_path,
-                    "reach": "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host"
+                    "reach": "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again"
                 }
             })
         );
