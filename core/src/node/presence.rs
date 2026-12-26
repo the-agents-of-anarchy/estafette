@@ -451,7 +451,7 @@ impl NodeState {
             .change(|table| table.direct_contact_succeeded(card, now_ms, ContactSucceeded::Send));
     }
 
-    /// Whether the stop ended the request, its dial cut or the connection in hand closed before the request left whole, which tells nothing of the peer.
+    /// Whether the request failed as unreachable once a stop has begun, whatever ended it, which tells nothing of the peer.
     pub(super) fn was_ended_by_the_stop(&self, failure: &DirectError) -> bool {
         *failure == DirectError::Unreachable && self.stop.get().is_some()
     }

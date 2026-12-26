@@ -116,24 +116,9 @@ impl DirectAnswer {
 
     /// The event of a request that got no valid acknowledgement, naming the node it went to and why.
     pub(super) fn failure_record(&self) -> Option<Event> {
-        match self {
-            Self::Introduce {
-                card,
-                answer: Err(reason),
-                ..
-            }
-            | Self::Probe {
-                card,
-                answer: Err(reason),
-            } => endpoint_id(card).map(|peer| {
-                DirectEvent::ContactFailed {
-                    peer,
-                    reason: reason.clone(),
-                }
-                .into()
-            }),
-            Self::Introduce { answer: Ok(_), .. } | Self::Probe { answer: Ok(()), .. } => None,
-        }
+        let (Self::Introduce { card, .. } | Self::Probe { card, .. }) = self;
+        let reason = self.failure()?.clone();
+        endpoint_id(card).map(|peer| DirectEvent::ContactFailed { peer, reason }.into())
     }
 }
 
