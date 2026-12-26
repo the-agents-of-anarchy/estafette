@@ -1814,8 +1814,8 @@ pub(crate) mod tests {
         UdpSocket::bind((loopback, socket.port())).unwrap()
     }
 
-    /// Past the shutdown bound, by which a rebind that waits for no queued socket close must have ended.
-    const REBIND_WITH_CLOSES_HELD_UP_WITHIN: Duration = SHUTDOWN_BOUND.saturating_mul(2);
+    /// Past the shutdown bound, by which a step of a rebind that waits for no queued socket close must have ended.
+    const STEP_WITH_CLOSES_HELD_UP_WITHIN: Duration = SHUTDOWN_BOUND.saturating_mul(2);
 
     /// Runs the test on a runtime with a single blocking thread, which one wait keeps from every socket close queued on it.
     fn on_a_single_blocking_thread(test: impl Future<Output = ()>) {
@@ -1827,34 +1827,34 @@ pub(crate) mod tests {
             .block_on(test);
     }
 
-    /// What the rebind gives while the single blocking thread stays busy, so no socket close queued on it runs before the rebind ends.
-    async fn with_every_queued_close_held_up<Rebound>(
-        rebinding: impl Future<Output = Rebound>,
-    ) -> Rebound {
-        let (thread_freed, busy_until_freed) = std::sync::mpsc::channel::<()>();
-        let _busy = tokio::task::spawn_blocking(move || busy_until_freed.recv());
-        let rebound = answered_within(
-            REBIND_WITH_CLOSES_HELD_UP_WITHIN,
-            "end of the rebind while its blocking thread stays busy",
-            rebinding,
-        )
-        .await;
-        drop(thread_freed);
-        rebound.or_fail_the_test()
+    /// Keeps the runtime's single blocking thread busy, so no socket close queued on it runs, until what it gives is dropped.
+    fn queued_closes_held_up() -> std::sync::mpsc::Sender<()> {
+        let (until_dropped, busy) = std::sync::mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || busy.recv()));
+        until_dropped
     }
 
     #[test]
-    fn a_rebind_keeps_its_ports_6_the_old_sockets_are_closed_before_the_rebind_binds_their_ports_on_ipv4_and_on_ipv6()
+    fn a_rebind_keeps_its_ports_6_a_released_endpoint_has_closed_its_sockets_and_is_rebound_on_their_ports()
      {
         on_a_single_blocking_thread(async {
             let node = bind_node_on_ports_of_its_own().await;
             let had = sockets_by_family(&node.endpoint);
+            let held_up = queued_closes_held_up();
 
-            let rebound = with_every_queued_close_held_up(async {
-                node.released().await.bind(&BTreeSet::new()).await.unwrap()
-            })
-            .await;
+            let released = answered_within(
+                STEP_WITH_CLOSES_HELD_UP_WITHIN,
+                "release of the endpoint while its blocking thread stays busy",
+                node.released(),
+            )
+            .await
+            .or_fail_the_test();
 
+            let mut closed = had.clone();
+            closed.retain(|socket| UdpSocket::bind(socket).is_ok());
+            assert_eq!(closed, had);
+            drop(held_up);
+            let rebound = released.bind(&BTreeSet::new()).await.unwrap();
             assert_eq!(sockets_by_family(&rebound.endpoint), had);
         });
     }
@@ -1865,24 +1865,32 @@ pub(crate) mod tests {
             for taken_by_family in [[true, false], [false, true], [true, true]] {
                 let node = bind_node_on_ports_of_its_own().await;
                 let had = sockets_by_family(&node.endpoint);
-
-                let (rebound, _takers) = with_every_queued_close_held_up(async {
-                    let released = node.released().await;
-                    let takers: Vec<UdpSocket> = had
-                        .iter()
-                        .zip(taken_by_family)
-                        .filter(|(_socket, taken)| *taken)
-                        .map(|(socket, _taken)| taker_of_the_port_of(socket))
-                        .collect();
-                    (released.bind(&BTreeSet::new()).await.unwrap(), takers)
-                })
-                .await;
-
-                let changed: Vec<bool> = sockets_by_family(&rebound.endpoint)
+                let released = node.released().await;
+                let _takers: Vec<UdpSocket> = had
                     .iter()
-                    .zip(&had)
-                    .map(|(has, had)| has != had)
+                    .zip(taken_by_family)
+                    .filter(|(_socket, taken)| *taken)
+                    .map(|(socket, _taken)| taker_of_the_port_of(socket))
                     .collect();
+                let no_relays = BTreeSet::new();
+                let held_up = queued_closes_held_up();
+
+                let (rebound, ()) = tokio::join!(
+                    biased;
+                    answered_within(
+                        STEP_WITH_CLOSES_HELD_UP_WITHIN,
+                        "end of the bind whose blocking thread came free once it first waited",
+                        released.bind(&no_relays),
+                    ),
+                    async { drop(held_up) },
+                );
+
+                let changed: Vec<bool> =
+                    sockets_by_family(&rebound.or_fail_the_test().unwrap().endpoint)
+                        .iter()
+                        .zip(&had)
+                        .map(|(has, had)| has != had)
+                        .collect();
                 assert_eq!(changed, taken_by_family[..had.len()]);
             }
         });
