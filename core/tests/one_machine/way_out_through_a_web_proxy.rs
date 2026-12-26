@@ -9,14 +9,15 @@ use std::time::Duration;
 
 use estafette::wire::WirePublicKey;
 use estafette_trace_reader::TraceLine;
-use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
+use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
 use iroh_relay::server::{Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::announced_addresses_of_a_member::address_announced;
 use crate::chosen_port_of_a_member::{REBOUND_MOMENT, shares_a_port};
 use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
+use crate::host_behind_a_proxy::NEIGHBOR_UP_EVENT;
 use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
 use crate::member::Member;
@@ -182,6 +183,7 @@ fn url_past_every_proxy(name_of_this_machine: &str, front: &TlsFront) -> String 
 
 /// A network whose one host is reached at its relay alone, and that relay through a web proxy by its name, or past every proxy.
 struct NetworkBehindAWebProxy {
+    host_key: SecretKey,
     host: ScriptedNode,
     network: LocalNetwork,
     proxy: WebProxy,
@@ -210,7 +212,8 @@ impl NetworkBehindAWebProxy {
     ) -> Self {
         let relay = RunningRelay::start();
         let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
-        let host = network.stand_in_host_at_relay(relay.url_beside_it());
+        let host_key = SecretKey::generate();
+        let host = network.stand_in_host_at_relay(host_key.clone(), relay.url_beside_it());
         let authority = ProxyAuthority::certifying(relay_name);
         let front = TlsFront::started_before(relay.address, &authority);
         network.add_stand_in_host_reached_at(&host, &relay_url(&front));
@@ -219,12 +222,29 @@ impl NetworkBehindAWebProxy {
         fs::write(&authorities, &authority.pem).unwrap();
         network.set_variable(SSL_CERT_FILE, authorities.into_os_string());
         Self {
+            host_key,
             host,
             network,
             proxy,
             front,
             relay,
         }
+    }
+
+    /// Stops the host and its relay, runs what is handed in, and starts both again as they were.
+    fn with_its_host_stopped<Output>(
+        mut self,
+        meanwhile: impl FnOnce(&LocalNetwork) -> Output,
+    ) -> (Self, Output) {
+        let address = self.relay.address;
+        drop(self.host);
+        drop(self.relay);
+        let output = meanwhile(&self.network);
+        self.relay = RunningRelay::start_at(address);
+        self.host = self
+            .network
+            .stand_in_host_at_relay(self.host_key.clone(), self.relay.url_beside_it());
+        (self, output)
     }
 
     /// Names the proxy, with its password, in the machine's environment.
@@ -277,17 +297,28 @@ impl NetworkBehindAWebProxy {
     /// Starts a member that claims the card, the host taking it in at its relay.
     #[track_caller]
     fn member_claiming(&self, card: &Card) -> Member {
+        self.member_and_its_claim(card).0
+    }
+
+    /// Starts a member as `member_claiming` does, and returns with it the answer to its claim.
+    #[track_caller]
+    fn member_and_its_claim(&self, card: &Card) -> (Member, Value) {
         let mut member = self.network.start_member();
         let init = member
             .server_mut()
             .start_call(INIT_TOOL, &init_arguments(&card.name));
+        self.admit(card);
+        let claim = member.server().answer(&init);
+        assert!(call_succeeded(&claim), "{claim}");
+        (member, claim)
+    }
+
+    /// Has the host take in the card's member, at the relay.
+    fn admit(&self, card: &Card) {
         self.host.admit(EndpointAddr::from_parts(
             card.id,
             [TransportAddr::Relay(self.relay.url_beside_it())],
         ));
-        let claim = member.server().answer(&init);
-        assert!(call_succeeded(&claim), "{claim}");
-        member
     }
 
     /// Starts amy and bob and waits until each lists the other online.
@@ -644,7 +675,7 @@ fn session_from_what_it_is_handed_decision_16_a_member_whose_two_relays_are_name
     let second_relay = RunningRelay::start();
     let second_host = network
         .network
-        .stand_in_host_at_relay(second_relay.url_beside_it());
+        .stand_in_host_at_relay(SecretKey::generate(), second_relay.url_beside_it());
     let second_authority = ProxyAuthority::certifying(THIS_MACHINES_ADDRESS);
     let second_front = TlsFront::started_before(second_relay.address, &second_authority);
     network.network.add_stand_in_host_reached_at(
@@ -748,6 +779,7 @@ impl HeldUntilItsExemptRelayReturned {
             proxy,
             front,
             relay,
+            ..
         } = behind;
         let address = relay.address;
         drop(host);
@@ -822,6 +854,7 @@ fn members_without_a_host_7_two_members_whose_host_stopped_behind_a_proxy_that_g
     let NetworkBehindAWebProxy {
         host,
         relay,
+        host_key: _,
         network: _network,
         proxy: _proxy,
         front: _proxy_of_the_host,
@@ -1040,6 +1073,7 @@ fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whos
         proxy: _proxy,
         front: _front,
         relay,
+        ..
     } = network;
     drop(host);
     drop(relay);
@@ -1048,4 +1082,102 @@ fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whos
 
     assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tfail\t"));
     assert_eq!(line_of_check(&diagnosed, "peers"), NOBODY_ELSE_SEEN);
+}
+
+/// What a session that has met no member says of the network while no host answers.
+fn told_that_no_host_answers(network: &LocalNetwork) -> String {
+    let cards = network
+        .machine()
+        .directories()
+        .cards_directory(&NETWORK.parse().unwrap());
+    format!(
+        "no host of this network answers, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor {NETWORK} --cards-dir '{}'` in a shell tells more",
+        cards.parent().unwrap().display()
+    )
+}
+
+/// What a send to a handle that nobody has is refused with.
+const NO_PRESENT_MEMBER: &str =
+    "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.";
+/// The time between two rebinds of a member that is alone (20 s, spec 3.14), the look at the relays and the join, with slack.
+const JOINED_THROUGH_ITS_HOST_AGAIN_WITHIN: Duration = Duration::from_secs(60);
+
+/// How many rebinds the member has ended, once it has ended at least so many.
+#[track_caller]
+fn rebinds_ended(member: &Member, at_least: usize) -> usize {
+    member.wait_until(
+        &format!("{at_least} rebinds ended"),
+        JOINED_THROUGH_ITS_HOST_AGAIN_WITHIN,
+        |lines| {
+            let ended = lines
+                .iter()
+                .filter(|line| is_counters_snapshot_of_moment(line, REBOUND_MOMENT))
+                .count();
+            (ended >= at_least).then_some(ended)
+        },
+    )
+}
+
+/// The errors a send and a broadcast to the handle are answered with.
+#[track_caller]
+fn refusals_to(member: &mut Member, handle: &str) -> [Value; 2] {
+    let server = member.server_mut();
+    let sent = server.send(handle, BODY);
+    let broadcast = server.call("broadcast", &json!({"to": [handle], "body": BODY}));
+    [
+        sent["error"].clone(),
+        broadcast["result"]["results"][0]["error"].clone(),
+    ]
+}
+
+/// The error of a send to a handle that is not listed, in the words.
+fn unknown_handle(message: &str) -> Value {
+    json!({"code": "unknown_handle", "message": message})
+}
+
+#[test]
+fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_answers_until_one_does()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp32");
+    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let bob_card = network.network.create_card(BOB_CARD, BOB_HANDLE);
+
+    let (network, (mut amy, claimed_alone, refused_alone)) =
+        network.with_its_host_stopped(|network| {
+            let mut amy = network.start_member();
+            let claimed = amy
+                .server_mut()
+                .call(INIT_TOOL, &init_arguments(&amy_card.name));
+            let refused = refusals_to(&mut amy, BOB_HANDLE);
+            (amy, claimed, refused)
+        });
+    network.admit(&amy_card);
+    amy.wait_for_event(NEIGHBOR_UP_EVENT, JOINED_THROUGH_ITS_HOST_AGAIN_WITHIN);
+    let refused_beside_its_host = refusals_to(&mut amy, BOB_HANDLE);
+    let (mut bob, bob_claimed) = network.member_and_its_claim(&bob_card);
+    amy.server_mut()
+        .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
+    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+    let (network, refused_once_met) = network.with_its_host_stopped(|_network| {
+        let rebinds_before = rebinds_ended(&amy, 0);
+        bob.server_mut().kill();
+        rebinds_ended(&amy, rebinds_before.saturating_add(1));
+        refusals_to(&mut amy, "carol")
+    });
+
+    assert!(call_succeeded(&claimed_alone), "{claimed_alone}");
+    let no_host_answers = told_that_no_host_answers(&network.network);
+    assert_eq!(claimed_alone["result"]["reach"], json!(no_host_answers));
+    let alone = unknown_handle(&format!("Nothing was sent: {no_host_answers}."));
+    assert_eq!(refused_alone, [alone.clone(), alone]);
+    let not_listed = unknown_handle(NO_PRESENT_MEMBER);
+    assert_eq!(
+        refused_beside_its_host,
+        [not_listed.clone(), not_listed.clone()]
+    );
+    let fields_of_bobs_claim: Vec<&String> =
+        bob_claimed["result"].as_object().unwrap().keys().collect();
+    assert_eq!(fields_of_bobs_claim, ["handle", "inbox_path"]);
+    assert!(call_succeeded(&sent), "{sent}");
+    assert_eq!(refused_once_met, [not_listed.clone(), not_listed]);
 }

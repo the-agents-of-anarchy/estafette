@@ -32,7 +32,7 @@ use crate::crypto::GateKey;
 use crate::dirs::{
     Directories, InTheWay, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory,
 };
-use crate::errors::{CardsKeptAway, DoctorCommand, Envelope, ErrorCode, You};
+use crate::errors::{CardsKeptAway, DoctorCommand, Envelope, ErrorCode, NoHostAnswers, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
@@ -43,7 +43,7 @@ use crate::keys::render_public_key;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
-    ShutdownSignal, forward_standard_input, snapshot_due_after,
+    ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::{GONE_ENTRY_RETENTION_MS, Peer};
 use crate::sidecar::{self, HeldSidecar, SidecarError};
@@ -315,7 +315,28 @@ impl Server {
         let node = self.session.node()?;
         let delivery = node.send(&input.to.0, &input.body).await;
         (self.effects.node.report)(InboxEvent::send_answered(&input.to.0, &delivery).into());
-        Ok(ToolResult::Sent(SentMessage::of(delivery?)))
+        delivery
+            .map(|delivery| ToolResult::Sent(SentMessage::of(delivery)))
+            .map_err(|undelivered| self.why_undelivered(&node, undelivered))
+    }
+
+    /// The code of a message that was not delivered, or, for a handle that is not listed, that no host answers where that is why nobody is.
+    fn why_undelivered(&self, node: &Node, undelivered: Undelivered) -> ErrorCode {
+        match undelivered.into() {
+            ErrorCode::UnknownHandle => self
+                .no_host_answers(node)
+                .map_or(ErrorCode::UnknownHandle, ErrorCode::NoHostAnswers),
+            code => code,
+        }
+    }
+
+    /// What is told of a network that names a host while none answers and this session has met no member since its start, none in every other state.
+    fn no_host_answers(&self, node: &Node) -> Option<NoHostAnswers> {
+        (!self.served.config.hosts.is_empty() && node.has_met_nobody_and_no_host_answers()).then(
+            || NoHostAnswers {
+                doctor: self.doctor_command(),
+            },
+        )
     }
 
     /// Sends the body to each member the input names, one result per member.
@@ -329,7 +350,14 @@ impl Server {
             );
         }
         Ok(ToolResult::Broadcast {
-            results: results.into_iter().map(BroadcastOutcome::of).collect(),
+            results: results
+                .into_iter()
+                .map(|result| {
+                    BroadcastOutcome::of(result, |undelivered| {
+                        self.why_undelivered(&node, undelivered)
+                    })
+                })
+                .collect(),
         })
     }
 
@@ -539,8 +567,17 @@ impl Server {
         Ok(ToolResult::Claimed {
             handle: node.own_handle().as_str().to_owned(),
             inbox_path: self.effects.node.inbox.path().to_owned(),
-            reach: reach_in(&self.served.config),
+            reach: self.reach_of(&node),
         })
+    }
+
+    /// Whom the session can meet, told where its network names no host or none answers yet, and none where nothing keeps it from the others.
+    fn reach_of(&self, node: &Node) -> Option<String> {
+        if self.served.config.hosts.is_empty() {
+            return Some(REACH_WITHOUT_A_HOST.to_owned());
+        }
+        self.no_host_answers(node)
+            .map(|no_host_answers| no_host_answers.to_string())
     }
 
     /// Every card of the registry in name order, each with whether its sidecar lock is taken, read off the runtime's threads.
@@ -743,11 +780,6 @@ fn registry_card_at(
     Some((name, usable))
 }
 
-/// Whom a session of the network can meet, told where the network names no host and none where it names one.
-fn reach_in(config: &NetworkConfig) -> Option<&'static str> {
-    config.hosts.is_empty().then_some(REACH_WITHOUT_A_HOST)
-}
-
 /// The relays of the configuration's hosts, which the endpoint's relay map starts from (spec 3.8).
 fn known_host_relays(config: &NetworkConfig) -> Vec<RelayUrl> {
     config
@@ -876,7 +908,7 @@ enum ToolResult {
         handle: String,
         inbox_path: PathBuf,
         #[serde(skip_serializing_if = "Option::is_none")]
-        reach: Option<&'static str>,
+        reach: Option<String>,
     },
     Peers {
         peers: Vec<PresentPeer>,
@@ -1004,8 +1036,8 @@ enum BroadcastOutcome {
 }
 
 impl BroadcastOutcome {
-    /// The broadcast result of one recipient.
-    fn of(result: BroadcastResult) -> Self {
+    /// The broadcast result of one recipient, with the code the function gives a message that was not delivered.
+    fn of(result: BroadcastResult, why_undelivered: impl FnOnce(Undelivered) -> ErrorCode) -> Self {
         match result.outcome {
             Ok(delivery) => Self::Delivered {
                 to: result.to,
@@ -1014,7 +1046,7 @@ impl BroadcastOutcome {
             Err(undelivered) => Self::Failed {
                 to: shown_recipient(result.to),
                 delivered: false,
-                error: undelivered.into(),
+                error: why_undelivered(undelivered),
             },
         }
     }
@@ -1094,7 +1126,7 @@ impl ToolName {
                 "List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.",
             ),
             Self::Init => Cow::Borrowed(
-                "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
+                "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, something keeps some or all others from meeting you: `reach` says what, and what a person can do.",
             ),
             Self::Peers => Cow::Owned(format!(
                 "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, {doctor} in a shell tells why."
@@ -2729,7 +2761,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn network_on_one_machine_decision_15_init_answers_the_fields_it_had_where_the_network_names_a_host()
+    async fn told_at_a_refusal_decision_13_init_says_that_no_host_answers_where_the_one_of_the_network_does_not()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("init-with-host");
@@ -2749,7 +2781,8 @@ mod tests {
             claimed["result"],
             json!({
                 "handle": "amy",
-                "inbox_path": machine.directories().inbox_socket_file(FIRST_PROCESS_ID)
+                "inbox_path": machine.directories().inbox_socket_file(FIRST_PROCESS_ID),
+                "reach": "no host of this network answers, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more"
             })
         );
     }
@@ -3854,7 +3887,7 @@ mod tests {
                 },
                 {
                     "name": "init",
-                    "description": "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.",
+                    "description": "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, something keeps some or all others from meeting you: `reach` says what, and what a person can do.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "card": { "type": "string" }, "description": { "type": "string" } },

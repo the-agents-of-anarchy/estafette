@@ -232,6 +232,22 @@ impl Node {
             .read(|table| table.peers(now_ms).cloned().collect())
     }
 
+    /// Whether this node has met no member since its start and no host answers it now, by the relays it is connected to and its gossip neighbors.
+    pub(crate) fn has_met_nobody_and_no_host_answers(&self) -> bool {
+        let is_connected_to_a_relay = || {
+            self.client.endpoint().is_some_and(|endpoint| {
+                endpoint
+                    .home_relay_status()
+                    .get()
+                    .iter()
+                    .any(RelayStatus::is_connected)
+            })
+        };
+        !self.state.rows.has_listed_a_member()
+            && !self.state.may_hold_a_neighbor.load(Ordering::SeqCst)
+            && !is_connected_to_a_relay()
+    }
+
     /// The peer table of this node and the direct exchanges its tests read.
     #[cfg(test)]
     pub(crate) fn rows(&self) -> &PeerRows {
@@ -364,6 +380,7 @@ pub(super) struct NodeState {
     to_loop: mpsc::UnboundedSender<LoopEvent>,
     stop: SetOnce<Stop>,
     rows: PeerRows,
+    may_hold_a_neighbor: AtomicBool,
 }
 
 /// A stop once begun and whether its departure wait has ended, so that no wait ends before a stop begins.
@@ -401,6 +418,7 @@ impl NodeState {
             to_loop,
             stop: SetOnce::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
+            may_hold_a_neighbor: AtomicBool::new(false),
         }
     }
 
@@ -710,6 +728,9 @@ impl PresenceLoop {
     async fn run(mut self: Box<Self>) {
         self.record_state(SnapshotMoment::Start);
         loop {
+            self.state
+                .may_hold_a_neighbor
+                .store(self.neighbors.may_hold_one(), Ordering::SeqCst);
             let wake = self.next_wake().await;
             match self.take(wake).await {
                 ControlFlow::Continue(presence_loop) => self = presence_loop,

@@ -203,15 +203,10 @@ impl LocalNetwork {
             .push((name, value));
     }
 
-    /// Starts a node standing in for a bootstrap host as `stand_in_host` does, homed on the relay.
+    /// Starts a node standing in for a bootstrap host under the key, homed on the relay.
     #[cfg(feature = "relay")]
-    pub fn stand_in_host_at_relay(&self, relay: RelayUrl) -> ScriptedNode {
-        ScriptedNode::start_at_relay(
-            SecretKey::generate(),
-            *self.keys.gate_key(),
-            self.topic(),
-            relay,
-        )
+    pub fn stand_in_host_at_relay(&self, key: SecretKey, relay: RelayUrl) -> ScriptedNode {
+        ScriptedNode::start_at_relay(key, *self.keys.gate_key(), self.topic(), relay)
     }
 
     /// Starts amy and bob on cards requesting those handles, each claiming through the host, and waits until each lists the other online.
