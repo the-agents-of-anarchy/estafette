@@ -34,7 +34,7 @@ Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no
 3. These tool descriptions change:
 
    - `list_cards`: List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.
-   - `init`: Claim one card for this session. Returns the handle you must use. Call it once for each start of this server.
+   - `init`: Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, the network names no host, and `reach` says who can meet you and how a person lets you meet others.
    - `send`: Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.
    - `inbox`: Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones.
 
