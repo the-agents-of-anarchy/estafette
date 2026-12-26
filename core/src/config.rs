@@ -512,6 +512,13 @@ impl NetworkConfig {
         change
     }
 
+    /// This configuration naming the host as configured and at its relay, with every other host as it stands.
+    pub(crate) fn naming(&self, host: Host, now_unix_seconds: u64) -> Self {
+        let mut named = self.clone();
+        named.add_host(host, now_unix_seconds);
+        named.merged_with(None)
+    }
+
     /// This configuration grown by the other's hosts that it lacks, none where it lacks none, and each host it has that the other names at another relay, which stays as it is here.
     pub(crate) fn with_hosts_added_from(
         &self,

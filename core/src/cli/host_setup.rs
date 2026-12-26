@@ -20,7 +20,7 @@ use super::network::{
     Failure, NetworkCommandError, NetworkFilesystem, configured_host, create_parent_directory,
     invitation_naming_every_host, io_failure, read_network_config, rewrite_network_config,
 };
-use crate::config::{ConfigError, NetworkConfig, host_relay_url};
+use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, host_relay_url};
 use crate::crypto::{
     HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
     verify_host_certificate,
@@ -59,7 +59,7 @@ pub enum PreparedHostCommand {
 /// The long help of the run-prepared-host command.
 fn run_prepared_host_long_about() -> String {
     format!(
-        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} on the machine that runs the host; {KEEPING_A_SETUP_LINE}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, or a standing network file that cannot be read, writing nothing."
+        "Run the host that `network prepare-host` made, from its setup line, until interrupted.\n\nReads: the setup line in the environment variable {HOST_SETUP_VARIABLE}; the network configuration file, the host key and the host certificate, where they stand.\nProduces: those three files where none stand, readable by you alone, and then everything run-infrastructure produces for the line's network and domain; a standing network configuration file names this host at the line's domain from then on, and keeps every other host it names.\nWhoever reads the line is the host and holds the network's secret. It was shown once, by prepare-host, and goes in {HOST_SETUP_VARIABLE} on the machine that runs the host; {KEEPING_A_SETUP_LINE}.\nRefuses: a variable that is not set, or whose line does not decode, is of another version or holds a certificate that does not verify; a standing file that holds another secret, owner, key or certificate than the line, or a standing network file that cannot be read, writing nothing."
     )
 }
 
@@ -278,12 +278,31 @@ fn refuse_named_relay(
 pub struct PreparedHost {
     network: Handle,
     domain: RelayDomain,
-    config: NetworkConfig,
+    config_without_this_host: NetworkConfig,
     key: SecretKey,
     certificate: Signature,
 }
 
 impl PreparedHost {
+    /// This host as the network's file of every member names it.
+    fn as_configured(&self) -> Host {
+        Host {
+            id: WirePublicKey::from(self.key.public()),
+            relay: self.domain.wire_url().as_str().to_owned(),
+            ts: None,
+            origin: HostOrigin::Configured,
+        }
+    }
+
+    /// Whether the configuration is of the network this host serves.
+    fn serves_the_network_of(&self, standing: &NetworkConfig) -> bool {
+        (&standing.secret, &standing.owner)
+            == (
+                &self.config_without_this_host.secret,
+                &self.config_without_this_host.owner,
+            )
+    }
+
     /// The command that runs this host once its files stand.
     #[must_use]
     pub fn into_infrastructure_command(
@@ -391,7 +410,7 @@ pub fn prepared_host_in(handed: Option<&str>) -> Result<PreparedHost, SetupLineR
     Ok(PreparedHost {
         network,
         domain,
-        config: NetworkConfig {
+        config_without_this_host: NetworkConfig {
             secret: render_network_secret(&setup.secret),
             owner: render_public_key(&owner),
             hosts,
@@ -401,7 +420,7 @@ pub fn prepared_host_in(handed: Option<&str>) -> Result<PreparedHost, SetupLineR
     })
 }
 
-/// Writes the network's file, the host key and the certificate at their places where none stand.
+/// Writes the host key and the certificate at their places where none stand, and the network's file where none stands or the standing one does not name this host as it serves.
 ///
 /// # Errors
 ///
@@ -410,14 +429,57 @@ pub fn write_host_files(
     prepared: &PreparedHost,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
+    now_unix_seconds: u64,
 ) -> Result<(), NetworkCommandError> {
-    missing_host_files(prepared, directories, filesystem)
-        .and_then(|missing| {
-            missing
-                .iter()
-                .try_for_each(|(path, contents)| write_private_file(filesystem, path, contents))
-        })
+    place_host_files(prepared, directories, filesystem, now_unix_seconds)
         .map_err(NetworkCommandError)
+}
+
+/// Judges every standing file by the line, and then writes what is missing, the key first since it decides which host this machine is.
+fn place_host_files(
+    prepared: &PreparedHost,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    now_unix_seconds: u64,
+) -> Result<(), Failure> {
+    standing_network(prepared, directories, filesystem)?;
+    let missing = [HostFile::Key, HostFile::Certificate]
+        .into_iter()
+        .filter_map(|file| {
+            is_standing(file, prepared, directories, filesystem)
+                .map(|stands| (!stands).then_some(file))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for file in missing {
+        let path = file.path(&prepared.network, directories);
+        write_private_file(filesystem, &path, &file.contents(prepared))?;
+    }
+    name_host_in_network_file(prepared, directories, filesystem, now_unix_seconds)
+}
+
+/// Makes the network's file name this host as it serves, writing a new file where none stands and leaving one that names it so.
+fn name_host_in_network_file(
+    prepared: &PreparedHost,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+    now_unix_seconds: u64,
+) -> Result<(), Failure> {
+    let config_file = directories.network_config_file(&prepared.network);
+    let naming_this_host =
+        |config: &NetworkConfig| config.naming(prepared.as_configured(), now_unix_seconds);
+    let Some(standing) = standing_network(prepared, directories, filesystem)? else {
+        let text =
+            naming_this_host(&prepared.config_without_this_host).validated_text(&config_file)?;
+        return write_private_file(filesystem, &config_file, &text);
+    };
+    let named = naming_this_host(&standing);
+    if named == standing {
+        return Ok(());
+    }
+    filesystem
+        .replace_file(&config_file, &named.validated_text(&config_file)?)
+        .map_err(io_failure(&config_file))
 }
 
 /// What stands on this machine under the setup line's network name and is another than the line's.
@@ -476,72 +538,88 @@ impl fmt::Display for HostFile {
     }
 }
 
-/// The host files that do not stand yet with what each is to hold, refusing a standing one that holds another secret, owner, key or certificate than the line.
-fn missing_host_files(
+impl HostFile {
+    /// Where the file of the network's host stands.
+    fn path(self, network: &Handle, directories: &Directories) -> PathBuf {
+        match self {
+            Self::Key => directories.infrastructure_key_file(network),
+            Self::Certificate => directories.infrastructure_certificate_file(network),
+        }
+    }
+
+    /// What the file of the prepared host holds.
+    fn contents(self, prepared: &PreparedHost) -> String {
+        match self {
+            Self::Key => render_secret_key(&prepared.key),
+            Self::Certificate => {
+                format!("{}\n", render_host_certificate(&prepared.certificate))
+            }
+        }
+    }
+
+    /// Whether the text of a standing file is the prepared host's.
+    fn is_of(self, prepared: &PreparedHost, text: &str) -> bool {
+        match self {
+            Self::Key => parse_secret_key(text)
+                .is_ok_and(|standing| standing.to_bytes() == prepared.key.to_bytes()),
+            Self::Certificate => parse_host_certificate(text) == Some(prepared.certificate),
+        }
+    }
+}
+
+/// The configuration of the network's file, none where no file stands, refusing one of another secret or owner than the line's.
+fn standing_network(
     prepared: &PreparedHost,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-) -> Result<Vec<(PathBuf, String)>, Failure> {
-    let network = &prepared.network;
-    let config_file = directories.network_config_file(network);
-    let config = prepared.config.validated_text(&config_file)?;
-    let key = render_secret_key(&prepared.key);
-    let certificate = format!("{}\n", render_host_certificate(&prepared.certificate));
-    let another_network = StandsBesideSetupLine::AnotherNetwork {
-        network: network.clone(),
-        config_file: config_file.clone(),
+) -> Result<Option<NetworkConfig>, Failure> {
+    let config_file = directories.network_config_file(&prepared.network);
+    let Some(text) = standing_text(&config_file, filesystem)? else {
+        return Ok(None);
     };
-    let config_stands = is_standing(filesystem, &config_file, another_network, |text| {
-        NetworkConfig::from_read(&config_file, Ok(text.to_owned()))
-            .map(|standing| {
-                standing.secret == prepared.config.secret && standing.owner == prepared.config.owner
-            })
-            .map_err(Failure::StandingNetworkFileUnreadable)
-    })?;
-    let key_file = directories.infrastructure_key_file(network);
-    let another_host = |differing, path: &Path| StandsBesideSetupLine::AnotherHost {
-        network: network.clone(),
-        differing,
-        path: path.to_owned(),
-    };
-    let another_key = another_host(HostFile::Key, &key_file);
-    let key_stands = is_standing(filesystem, &key_file, another_key, |text| {
-        Ok(parse_secret_key(text)
-            .is_ok_and(|standing| standing.to_bytes() == prepared.key.to_bytes()))
-    })?;
-    let certificate_file = directories.infrastructure_certificate_file(network);
-    let another_certificate = another_host(HostFile::Certificate, &certificate_file);
-    let certificate_stands =
-        is_standing(filesystem, &certificate_file, another_certificate, |text| {
-            Ok(parse_host_certificate(text) == Some(prepared.certificate))
-        })?;
-    Ok([
-        (config_stands, config_file, config),
-        (key_stands, key_file, key),
-        (certificate_stands, certificate_file, certificate),
-    ]
-    .into_iter()
-    .filter(|(stands, _, _)| !stands)
-    .map(|(_, path, contents)| (path, contents))
-    .collect())
+    let standing = NetworkConfig::from_read(&config_file, Ok(text))
+        .map_err(Failure::StandingNetworkFileUnreadable)?;
+    if prepared.serves_the_network_of(&standing) {
+        Ok(Some(standing))
+    } else {
+        Err(Failure::BesideSetupLine(
+            StandsBesideSetupLine::AnotherNetwork {
+                network: prepared.network.clone(),
+                config_file,
+            },
+        ))
+    }
 }
 
-/// Whether a file stands at the path, refusing one that does not hold the line's value as told.
+/// Whether the file stands, refusing one that is another host's.
 fn is_standing(
+    file: HostFile,
+    prepared: &PreparedHost,
+    directories: &Directories,
     filesystem: &impl NetworkFilesystem,
-    path: &Path,
-    another_stands: StandsBesideSetupLine,
-    holds_the_lines_value: impl FnOnce(&str) -> Result<bool, Failure>,
 ) -> Result<bool, Failure> {
+    let path = file.path(&prepared.network, directories);
+    match standing_text(&path, filesystem)? {
+        None => Ok(false),
+        Some(text) if file.is_of(prepared, &text) => Ok(true),
+        Some(_of_another_host) => Err(Failure::BesideSetupLine(
+            StandsBesideSetupLine::AnotherHost {
+                network: prepared.network.clone(),
+                differing: file,
+                path,
+            },
+        )),
+    }
+}
+
+/// The text of the file at the path, none where no file stands.
+fn standing_text(
+    path: &Path,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<Option<String>, Failure> {
     match filesystem.read_text(path) {
-        Ok(text) => {
-            if holds_the_lines_value(&text)? {
-                Ok(true)
-            } else {
-                Err(Failure::BesideSetupLine(another_stands))
-            }
-        }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(text) => Ok(Some(text)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(io_failure(path)(source)),
     }
 }

@@ -16,9 +16,9 @@ use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
 use crate::member::{LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate};
 use crate::member_events::MemberEvents;
 use crate::payload_placeholders::wall_clock_reading;
-use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
+use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine};
 use crate::time_passing::wait_for_time_to_pass;
 use crate::web_proxy::{ProxyAuthority, WebProxy};
 
@@ -399,9 +399,22 @@ fn host_behind_a_proxy_decision_5_a_host_whose_proxy_never_answers_goes_on_servi
 }
 
 /// The event a member records for each gossip neighbor it gains (spec/observability.md decision 9).
-const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
+pub const NEIGHBOR_UP_EVENT: &str = "gossip.neighbor_up";
 /// How long a member may take to gain the host as its neighbor, one rebind of a host that was late to its relay included: chosen, not measured.
-const NEIGHBOR_GAINED_WITHIN: Duration = Duration::from_secs(60);
+pub const NEIGHBOR_GAINED_WITHIN: Duration = Duration::from_secs(60);
+
+/// Stands a web proxy before the relay at the port, holding a certificate of the relay's domain that every later run on the machine trusts and goes through.
+pub fn web_proxy_every_run_goes_through(machine: &ScratchMachine, port: u16) -> WebProxy {
+    let authority = ProxyAuthority::certifying(DOMAIN_LEADING_NOWHERE);
+    let proxy = WebProxy::started_before(SocketAddr::new(LOOPBACK, port), &authority);
+    let authorities = machine.root.join("authorities.pem");
+    fs::write(&authorities, &authority.pem).unwrap();
+    machine.given_variables.borrow_mut().extend([
+        ("SSL_CERT_FILE", authorities.into_os_string()),
+        ("ALL_PROXY", proxy.url_with_password().into()),
+    ]);
+    proxy
+}
 
 #[test]
 fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_relay_through_the_web_proxy_too()
@@ -410,14 +423,7 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
     let machine = host.network.machine();
     machine.run(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
     let port = free_tcp_port();
-    let authority = ProxyAuthority::certifying(DOMAIN_LEADING_NOWHERE);
-    let proxy = WebProxy::started_before(SocketAddr::new(LOOPBACK, port), &authority);
-    let authorities = machine.root.join("authorities.pem");
-    fs::write(&authorities, &authority.pem).unwrap();
-    host.network
-        .set_variable("SSL_CERT_FILE", authorities.into_os_string());
-    host.network
-        .set_variable("ALL_PROXY", proxy.url_with_password().into());
+    let _proxy = web_proxy_every_run_goes_through(machine, port);
     let _running = host.started_behind_a_proxy(LOOPBACK, port);
     let card = host.network.create_card(AMY_CARD, AMY_HANDLE);
     let mut amy = host.network.start_member();

@@ -1310,8 +1310,13 @@ fn run_prepared_host_command(
         stderr,
         setup,
         |directories, process| {
-            host_setup::write_host_files(&prepared, &directories, &filesystem)
-                .map_err(CommandLineFailure::Network)?;
+            host_setup::write_host_files(
+                &prepared,
+                &directories,
+                &filesystem,
+                unix_seconds_of(SystemTime::now())?,
+            )
+            .map_err(CommandLineFailure::Network)?;
             serve_infrastructure(
                 prepared.into_infrastructure_command(*bind_address, *behind_proxy, *debug),
                 &directories,
