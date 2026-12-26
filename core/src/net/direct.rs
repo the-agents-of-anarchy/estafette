@@ -5059,18 +5059,19 @@ pub(crate) mod tests {
 
     const MESSAGE_ID_REVERSED: [u8; 16] = reversed(MESSAGE_ID);
 
+    /// The acknowledgement of a peer that took the message of the id and has a client attached.
+    const fn accepting_ack(id: wire::MessageId) -> MessageAck {
+        MessageAck {
+            v: Version::CURRENT,
+            id,
+            accepted: true,
+            attached: true,
+            reason: None,
+        }
+    }
+
     fn sealed_accepting_message_ack(id: wire::MessageId) -> Vec<u8> {
-        seal_response(
-            &keys(),
-            Response::MessageAck(MessageAck {
-                v: Version::CURRENT,
-                id,
-                accepted: true,
-                attached: true,
-                reason: None,
-            }),
-        )
-        .unwrap()
+        seal_response(&keys(), Response::MessageAck(accepting_ack(id))).unwrap()
     }
 
     #[tokio::test]
@@ -6011,13 +6012,12 @@ pub(crate) mod tests {
     /// How many streams a peer lets this side hold open at once on one connection, the default of iroh's QUIC.
     const STREAMS_OPEN_AT_ONCE: usize = 100;
 
-    #[tokio::test]
-    async fn spec_3_10_a_message_a_rebind_ends_the_connection_of_before_it_has_left_goes_out_by_the_fresh_endpoint()
-     {
+    /// Asserts that a Message whose connection a rebind ends before it has left is answered by what the peer replies to it on the fresh endpoint.
+    async fn assert_answered_by_the_fresh_endpoint_alone(reply: MessageAck) {
         let mut script = vec![StreamScript::Silent; STREAMS_OPEN_AT_ONCE];
-        script.push(StreamScript::Reply(sealed_accepting_message_ack(
-            MESSAGE_ID,
-        )));
+        script.push(StreamScript::Reply(
+            seal_response(&keys(), Response::MessageAck(reply.clone())).unwrap(),
+        ));
         let server = ScriptedServer::following(script);
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
@@ -6040,8 +6040,19 @@ pub(crate) mod tests {
             rebound(&link.client, link.client_node).await
         });
 
-        assert_eq!(answered.map(|ack| ack.id), Ok(MESSAGE_ID));
+        assert_eq!(answered, Ok(reply));
         assert_eq!(server.streams_taken(), STREAMS_OPEN_AT_ONCE + 1);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_a_rebind_ends_the_connection_of_before_it_has_left_goes_out_by_the_fresh_endpoint()
+     {
+        assert_answered_by_the_fresh_endpoint_alone(accepting_ack(MESSAGE_ID)).await;
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_refused_that_had_not_left_before_the_rebind_is_told_refused() {
+        assert_answered_by_the_fresh_endpoint_alone(refusal_ack(&ErrorCode::Refused)).await;
     }
 
     #[tokio::test]
