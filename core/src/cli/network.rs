@@ -81,7 +81,21 @@ pub fn network_to_serve_help(command: ServingCommand) -> String {
         WhereNoneStands::End => ("look into", String::new(), String::new()),
     };
     format!(
-        "The network to {purpose}, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here{else_a_new_one}. With several and none named `{LOCAL_NETWORK}`, name one{where_none_is_here}. Where {INVITATION_VARIABLE} holds an invitation: the network it invites to and no other, joined here first"
+        "The network to {purpose}, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here{else_a_new_one}. With several and none named `{LOCAL_NETWORK}`, name one{where_none_is_here}. {}",
+        invitation_help()
+    )
+}
+
+/// The help of the name of the network a test message is sent on.
+#[must_use]
+pub fn network_to_send_on_help() -> String {
+    format!("The network to send on. {}", invitation_help())
+}
+
+/// What the help of a command's network says of the invitation.
+fn invitation_help() -> String {
+    format!(
+        "Where {INVITATION_VARIABLE} holds an invitation: the network it invites to and no other, joined here first"
     )
 }
 
@@ -540,6 +554,7 @@ pub enum ServingCommand {
     Mcp,
     Doctor,
     ShowPeers,
+    TestSend,
 }
 
 impl ServingCommand {
@@ -550,6 +565,7 @@ impl ServingCommand {
             Self::Mcp => "mcp",
             Self::Doctor => "doctor",
             Self::ShowPeers => "show-peers",
+            Self::TestSend => "test-send",
         }
     }
 
@@ -558,9 +574,26 @@ impl ServingCommand {
         match self {
             Self::Mcp => WhereNoneStands::MakeOne,
             Self::Doctor => WhereNoneStands::SayNoneIsHere,
-            Self::ShowPeers => WhereNoneStands::End,
+            Self::ShowPeers | Self::TestSend => WhereNoneStands::End,
         }
     }
+
+    /// Where the command keeps the network that an invitation gives it.
+    const fn invited_network_kept(self) -> InvitedNetworkKept {
+        match self {
+            Self::Mcp | Self::Doctor | Self::ShowPeers => InvitedNetworkKept::InItsFile,
+            Self::TestSend => InvitedNetworkKept::InMemoryAlone,
+        }
+    }
+}
+
+/// Where a command keeps the network that an invitation gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InvitedNetworkKept {
+    /// In the network's file, and in memory where that cannot be written.
+    InItsFile,
+    /// In memory alone, so that no network's file is written.
+    InMemoryAlone,
 }
 
 /// What a command that was told of no network does where none stands here.
@@ -705,6 +738,7 @@ pub enum NamelessCommand {
     Mcp(PluginWay),
     Doctor,
     ShowPeers,
+    TestSend,
 }
 
 impl NamelessCommand {
@@ -714,6 +748,7 @@ impl NamelessCommand {
             Self::Mcp(_) => ServingCommand::Mcp,
             Self::Doctor => ServingCommand::Doctor,
             Self::ShowPeers => ServingCommand::ShowPeers,
+            Self::TestSend => ServingCommand::TestSend,
         }
     }
 }
@@ -764,7 +799,9 @@ impl fmt::Display for NetworkToServeError {
                 )?;
                 match command {
                     NamelessCommand::Mcp(plugin_way) => write!(formatter, ". {plugin_way}"),
-                    NamelessCommand::Doctor | NamelessCommand::ShowPeers => Ok(()),
+                    NamelessCommand::Doctor
+                    | NamelessCommand::ShowPeers
+                    | NamelessCommand::TestSend => Ok(()),
                 }
             }
             Self::NoneStands => write!(
@@ -861,6 +898,7 @@ pub fn network_to_serve(
         return handed_invitation::network_of_invitation(
             &handed,
             named.as_ref(),
+            command.invited_network_kept(),
             directories,
             filesystem,
             record,
@@ -891,6 +929,7 @@ fn network_of_this_machine(
                 }
                 ServingCommand::Doctor => NamelessCommand::Doctor,
                 ServingCommand::ShowPeers => NamelessCommand::ShowPeers,
+                ServingCommand::TestSend => NamelessCommand::TestSend,
             },
             first: first.clone(),
             others: others.to_vec(),

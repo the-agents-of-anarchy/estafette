@@ -13,13 +13,14 @@ use estafette::dirs::TraceDirectory;
 use estafette_trace::Variable;
 use estafette_trace_reader::events_files_in;
 
-use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
+use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
 use crate::member::{
     LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate,
     wait_for_first_line_named,
 };
 use crate::member_events::MemberEvents;
+use crate::message_body::BODY;
 use crate::payload_placeholders::wall_clock_reading;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
@@ -497,4 +498,43 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
     let listed = machine.run(&["show-peers", NETWORK]);
 
     assert!(listed.starts_with(&format!("{AMY_HANDLE}\t")), "{listed}");
+}
+
+/// The variable that hands a command its network.
+const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+/// How long a sent message may take to stand in its receiver's inbox: chosen, not measured.
+const DELIVERED_WITHIN: Duration = Duration::from_secs(20);
+
+#[test]
+fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_alone_delivers_and_writes_no_network_file()
+ {
+    let host = CertifiedHost::on_a_fresh_machine("t7");
+    let machine = host.network.machine();
+    machine.run(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
+    let port = free_tcp_port();
+    let _proxy = web_proxy_every_run_goes_through(machine, port);
+    let _running = host.started_behind_a_proxy(LOOPBACK, port);
+    let card = host.network.create_card(BOB_CARD, BOB_HANDLE);
+    let mut bob = host.network.start_member();
+    let claim = bob
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&card.name));
+    assert!(call_succeeded(&claim), "{claim}");
+    bob.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+    let invitation = machine.run(&["network", "show-invitation", NETWORK]);
+    let elsewhere = ScratchMachine::fresh("t7s", NETWORK, &KeptFilesPolicy::from_environment());
+    let _other_proxy = web_proxy_every_run_goes_through(&elsewhere, port);
+    elsewhere
+        .given_variables
+        .borrow_mut()
+        .push((INVITATION_VARIABLE, invitation.trim_end().into()));
+
+    let printed = elsewhere.run(&["test-send", NETWORK, BOB_HANDLE, BODY]);
+
+    assert!(printed.starts_with("delivered\t"), "{printed}");
+    bob.wait_for_inbox_body(BODY, DELIVERED_WITHIN);
+    let config_file = elsewhere
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    assert!(!config_file.exists(), "a network's file was written");
 }

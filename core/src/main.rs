@@ -509,9 +509,8 @@ impl TracedCommand {
     const fn of_observer(command: &ObserverCommand) -> Self {
         match command {
             ObserverCommand::ShowPeers { .. } => Self::Serving(ServingCommand::ShowPeers),
-            ObserverCommand::Tail { .. } | ObserverCommand::TestSend { .. } => {
-                Self::NamingItsNetwork(command.name())
-            }
+            ObserverCommand::Tail { .. } => Self::NamingItsNetwork(command.name()),
+            ObserverCommand::TestSend { .. } => Self::Serving(ServingCommand::TestSend),
         }
     }
 
@@ -536,9 +535,8 @@ impl TracedCommand {
                 Self::Serving(ServingCommand::Mcp | ServingCommand::Doctor) => {
                     UnwritableBase::IsDoneWithout
                 }
-                Self::Serving(ServingCommand::ShowPeers) | Self::NamingItsNetwork(_) => {
-                    UnwritableBase::EndsTheCommand
-                }
+                Self::Serving(ServingCommand::ShowPeers | ServingCommand::TestSend)
+                | Self::NamingItsNetwork(_) => UnwritableBase::EndsTheCommand,
             },
         }
     }

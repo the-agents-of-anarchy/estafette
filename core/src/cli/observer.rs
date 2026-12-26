@@ -23,7 +23,7 @@ use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
 use crate::cli::network::{
     HandedInvitation, NetworkAsked, NetworkFilesystem, NetworkToServe, NetworkToServeError,
-    ServingCommand, network_to_serve, network_to_serve_help,
+    ServingCommand, network_to_send_on_help, network_to_serve, network_to_serve_help,
 };
 use crate::cli::placement::{placement_of, registry_reader_at};
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
@@ -59,7 +59,7 @@ use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_te
 /// The name the command line parses the tail command by and its trace writes.
 pub const TAIL_COMMAND: &str = "tail";
 /// The name the command line parses the test-send command by and its trace writes.
-pub const TEST_SEND_COMMAND: &str = "test-send";
+pub const TEST_SEND_COMMAND: &str = ServingCommand::TestSend.name();
 const OBSERVER_PUBLIC: &[u8] = b"{}";
 const OPERATOR_CARD: &str = "operator";
 const DELIVERED_KIND: &str = "delivered";
@@ -120,7 +120,7 @@ pub enum ObserverCommand {
     /// Send one test message to a member, from the name `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network with no file here, and a card `operator` that another process holds
     #[command(name = TEST_SEND_COMMAND)]
     TestSend {
-        /// The network to send on
+        #[arg(help = network_to_send_on_help())]
         network: Handle,
         /// The handle of the member to send to
         handle: LocalHandle,
@@ -307,7 +307,7 @@ impl ObserverCommandError {
     }
 }
 
-/// Runs one observer command that joins a network as a node, show-peers the one of the invitation handed over if any, writing the result to `stdout`.
+/// Runs one observer command that joins a network as a node, show-peers and test-send the one of the invitation handed over if any, writing the result to `stdout`.
 ///
 /// # Errors
 ///
@@ -346,25 +346,12 @@ async fn run_command(
 ) -> Result<(), Failure> {
     match command {
         ObserverCommand::ShowPeers { network, .. } => {
-            let served = network_to_serve(
-                NetworkAsked {
-                    command: ServingCommand::ShowPeers,
-                    named: network.clone(),
-                    handed,
-                },
-                directories,
-                filesystem,
-                &*effects.report,
-            )
-            .and_then(|settled| {
-                settled.made_where_new(
-                    directories,
-                    filesystem,
-                    |seed| (effects.fill_seed)(seed),
-                    &*effects.report,
-                )
-            })
-            .map_err(Failure::NetworkToServe)?;
+            let asked = NetworkAsked {
+                command: ServingCommand::ShowPeers,
+                named: network.clone(),
+                handed,
+            };
+            let served = served_network(asked, directories, filesystem, &effects)?;
             let observation =
                 join_served_network_as_observer(directories, &served, effects, filesystem).await?;
             print_peers_of(observation, stdout).await
@@ -379,7 +366,13 @@ async fn run_command(
             body,
             ..
         } => {
-            let setup = load_network_setup(directories, network, filesystem)?;
+            let asked = NetworkAsked {
+                command: ServingCommand::TestSend,
+                named: Some(network.clone()),
+                handed,
+            };
+            let served = served_network(asked, directories, filesystem, &effects)?;
+            let setup = served_network_setup(directories, &served, filesystem)?;
             let operator = claim_operator_card(
                 directories,
                 filesystem,
@@ -400,6 +393,25 @@ async fn run_command(
             write_line(stdout, &delivery_line(&delivery))
         }
     }
+}
+
+/// The network a command serves, made here where it is a new one.
+fn served_network(
+    asked: NetworkAsked,
+    directories: &Directories,
+    filesystem: &(impl NetworkFilesystem + CardRegistryReader),
+    effects: &ObserverEffects,
+) -> Result<NetworkToServe, Failure> {
+    network_to_serve(asked, directories, filesystem, &*effects.report)
+        .and_then(|settled| {
+            settled.made_where_new(
+                directories,
+                filesystem,
+                |seed| (effects.fill_seed)(seed),
+                &*effects.report,
+            )
+        })
+        .map_err(Failure::NetworkToServe)
 }
 
 /// What starting an observation gave: the observation, or what the operator must change.

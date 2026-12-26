@@ -31,6 +31,8 @@ const OWNER_ONLY_FILE_MODE: u32 = 0o600;
 const FAILED_CHECK_CODE: i32 = 3;
 /// The commands that serve the network of the invitation, by the same rules.
 const SERVING_COMMANDS: [&str; 3] = ["mcp", "doctor", "show-peers"];
+/// A test message to a handle that nobody has, on the network of the invitation.
+const TEST_SEND: [&str; 5] = ["test-send", INVITED, "nobody", "hello", NO_DEBUG];
 /// The characters of a secret's text that no output may hold in a row.
 const LEAKED_PART_LENGTH: usize = 12;
 /// How many characters lie between two ends at which a test cuts an invitation, fewer than a leaked part has.
@@ -621,7 +623,6 @@ fn spares_the_config_directory_to_the_commands_that_read_it_and_to_no_other_deci
         &["network", "create", LOCAL],
         &["network", "prepare-host", INVITED, NEW_HOST_DOMAIN],
         &["tail", LOCAL, NO_DEBUG],
-        &["test-send", LOCAL, LOCAL, "hello", NO_DEBUG],
     ] {
         let refused = home.run(arguments);
 
@@ -643,6 +644,19 @@ fn spares_the_config_directory_to_the_commands_that_read_it_and_to_no_other_deci
             "{command}: {told}"
         );
     }
+    assert_reached_its_send(&home.run(&TEST_SEND));
+}
+
+/// Requires the test send to have joined its network and tried its send, which nobody received.
+#[track_caller]
+fn assert_reached_its_send(ended: &Output) {
+    let told = told_by(ended);
+    assert!(
+        told.starts_with("delivery was not confirmed: unknown_handle")
+            || told.starts_with("the message was not delivered: "),
+        "{told}"
+    );
+    assert_eq!(told.lines().count(), 1, "{told}");
 }
 
 #[test]
@@ -1047,6 +1061,9 @@ fn that_is_served_or_refused_later_is_told_by_no_output_and_no_trace_decision_6(
         (&taken, &["mcp"]),
         (&taken, &["doctor"]),
         (&taken, &["show-peers"]),
+        (&served, &["test-send", INVITED, "nobody", "hello"]),
+        (&in_memory, &["test-send", INVITED, "nobody", "hello"]),
+        (&taken, &["test-send", INVITED, "nobody", "hello"]),
     ] {
         let ended = home.run(arguments);
 
@@ -1124,6 +1141,76 @@ fn is_joined_by_show_peers_which_lists_nobody_where_nobody_is_decision_7() {
 }
 
 #[test]
+fn of_another_network_or_of_none_is_answered_to_a_test_send_as_to_show_peers_decision_7() {
+    for (tag, text) in [
+        ("another", line_of(&invitation())),
+        ("unreadable", "no invitation".to_owned()),
+    ] {
+        let home = Home::empty(&format!("test-send-{tag}"));
+        home.create_network_told_by_its_card("garden");
+        let files_before = home.paths();
+        let home = home.handed(&text);
+        let listed = home.run(&["show-peers", "garden", NO_DEBUG]);
+
+        let sent = home.run(&["test-send", "garden", "nobody", "hello", NO_DEBUG]);
+
+        assert_eq!(sent.status.code(), Some(USAGE_ERROR_CODE), "{sent:?}");
+        assert_eq!(sent.status.code(), listed.status.code(), "{tag}");
+        assert_eq!(told_by(&sent), told_by(&listed), "{tag}");
+        assert!(sent.stdout.is_empty(), "{sent:?}");
+        assert_eq!(home.paths(), files_before, "{tag}");
+    }
+}
+
+#[test]
+fn has_a_test_send_leave_the_standing_file_that_lacks_an_invited_host_as_it_is_decision_7() {
+    let home = Home::empty("test-send-standing");
+    let joined = home.run(&["network", "join", &line_of(&invitation())]);
+    assert!(joined.status.success(), "{joined:?}");
+    let text_before = home.network_text(INVITED);
+    let later = Invitation {
+        hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
+        ..invitation()
+    };
+    let home = home.handed(&line_of(&later));
+
+    let sent = home.run(&TEST_SEND);
+
+    assert_reached_its_send(&sent);
+    assert_eq!(home.network_text(INVITED), text_before);
+}
+
+#[test]
+fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_create_card_does_decision_7()
+ {
+    for (tag, unwritable_in_cards) in [("cannot-create", ""), ("cannot-write", INVITED)] {
+        let home = Home::empty(&format!("test-send-{tag}"));
+        let cards = home.root.join("cards");
+        fs::create_dir(&cards).unwrap();
+        fs::set_permissions(&cards, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
+        let home = home.with_unwritable(cards.join(unwritable_in_cards));
+        let mut home = home.handed(&line_of(&invitation()));
+        home.variables
+            .push(("ESTAFETTE_CARDS_DIR", cards.to_str().unwrap().to_owned()));
+
+        let sent = home.run(&TEST_SEND);
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let refused = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
+        let answered = refused["error"]["message"].as_str().unwrap();
+
+        assert_eq!(sent.status.code(), Some(FAILURE_CODE), "{sent:?}");
+        let told = told_by(&sent);
+        let named = cards.join(INVITED);
+        assert!(told.contains(named.to_str().unwrap()), "{told}");
+        assert!(
+            answered.starts_with(&format!("{}; ", told.trim_end())),
+            "{told} and {answered}"
+        );
+    }
+}
+
+#[test]
 fn of_none_leaves_the_doctor_and_show_peers_the_network_a_session_would_serve_decision_7() {
     for command in ["doctor", "show-peers"] {
         let home = Home::empty(&format!("unhanded-{command}"));
@@ -1166,7 +1253,7 @@ fn of_none_has_show_peers_end_where_no_network_stands_and_make_none_decision_7()
 #[test]
 fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
     let home = Home::empty("handed-help");
-    for command in SERVING_COMMANDS {
+    for command in SERVING_COMMANDS.into_iter().chain([TEST_SEND[0]]) {
         let help = home.run(&[command, "--help"]);
 
         let words: Vec<String> = String::from_utf8(help.stdout)
