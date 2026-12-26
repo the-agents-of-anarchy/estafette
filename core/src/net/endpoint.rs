@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -306,12 +307,11 @@ impl BoundEndpoint {
     /// Closes the endpoint and with it every connection it has, which its peers learn at once, giving it up once the clock reads the bound past its reading now.
     pub(crate) async fn close_within(&self, bound: Duration, clock: &dyn MonotonicTime) {
         let deadline = later_by(clock.now(), bound);
-        before_deadline(clock, Some(deadline), async {
-            tokio::join!(
-                self.iroh.close(),
-                close_finder(self.session_finder.as_ref())
-            )
-        })
+        before_deadline(
+            clock,
+            Some(deadline),
+            ending_the_look(self.session_finder.as_ref(), self.iroh.close()),
+        )
         .await;
     }
 
@@ -378,13 +378,10 @@ impl StartedRouter {
     /// # Errors
     /// `RouterShutdownFailure` when the router's task failed or the shutdown was still running at the bound.
     pub async fn shut_down_within_bound(&self) -> Result<(), RouterShutdownFailure> {
-        within_the_bound(async {
-            tokio::join!(
-                self.router.shutdown(),
-                close_finder(self.session_finder.as_ref())
-            )
-            .0
-        })
+        within_the_bound(ending_the_look(
+            self.session_finder.as_ref(),
+            self.router.shutdown(),
+        ))
         .await
         .map_or_else(
             || Err(RouterShutdownFailure::left_at_its_bound()),
@@ -393,10 +390,21 @@ impl StartedRouter {
     }
 }
 
-/// Closes what finds the sessions of this machine for an endpoint, if anything does.
-async fn close_finder(session_finder: Option<&SessionFinder>) {
-    if let Some(finder) = session_finder {
-        finder.close().await;
+/// Awaits the end of an endpoint, closing first what finds the sessions of this machine for it, if anything does, and never waiting for that close, whose dials carry nothing a peer needs and drain for seconds where nobody answers.
+async fn ending_the_look<Ended>(
+    session_finder: Option<&SessionFinder>,
+    end: impl Future<Output = Ended>,
+) -> Ended {
+    let look_closing = async {
+        if let Some(finder) = session_finder {
+            finder.close().await;
+        }
+        std::future::pending::<Infallible>().await
+    };
+    tokio::select! {
+        biased;
+        never = look_closing => match never {},
+        ended = end => ended,
     }
 }
 
@@ -1281,6 +1289,116 @@ pub(crate) mod tests {
 
         router.shut_down_within_bound().await.unwrap();
         assert!(member.endpoint().is_closed());
+    }
+
+    const CLOSED_WHILE_ASKING_SEED: u8 = 131;
+    const SHUT_DOWN_WHILE_ASKING_SEED: u8 = 132;
+    const NEVER_ANSWERING_CARD_SEED: u8 = 133;
+    const SECOND_NEVER_ANSWERING_CARD_SEED: u8 = 134;
+    /// How long each step of a session that stops while it looks for another may take, more than iroh gives a dial nobody answers to drain.
+    const STOP_WHILE_ASKING_WITHIN: Duration = Duration::from_secs(10);
+
+    /// A session on loopback alone in the middle of a look for the session of a card at whose first port a program answers nothing.
+    struct AskingInVain {
+        session: NodeEndpoint,
+        asking: tokio::task::JoinHandle<Option<Connection>>,
+        _never_answers: tokio::net::UdpSocket,
+    }
+
+    impl AskingInVain {
+        async fn started(session_seed: u8, card_seed: u8) -> Self {
+            let session = Binding {
+                placement: EndpointPlacement::OnLoopbackAlone,
+                ..bind_node(session_seed, MEMBER_SECRET)
+                    .await
+                    .released()
+                    .await
+            }
+            .bind(&BTreeSet::new())
+            .await
+            .unwrap();
+            let card = SecretKey::from_bytes(&[card_seed; KEY_LEN]).public();
+            let first_port = crate::net::loopback::loopback_ports_of(&card)[0].socket();
+            let never_answers = tokio::net::UdpSocket::bind(first_port).await.unwrap();
+            let dialer = session.endpoint().clone();
+            let asking = tokio::spawn(async move {
+                let clock = StandingClock::standing_now().monotonic();
+                dialer
+                    .connect_to_session_here(card, DIRECT_ALPN, &clock)
+                    .await
+            });
+            answered_within(
+                STOP_WHILE_ASKING_WITHIN,
+                "first packet at the port that answers nothing",
+                never_answers.recv_from(&mut [0]),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            Self {
+                session,
+                asking,
+                _never_answers: never_answers,
+            }
+        }
+
+        /// Requires the stop to end the look, and to end itself with the session's own endpoint and before the sockets that looked are done.
+        async fn stops_without_waiting_for_its_look(self, stop: impl Future<Output = ()>) {
+            answered_within(STOP_WHILE_ASKING_WITHIN, "end of the stop", stop)
+                .await
+                .or_fail_the_test();
+            let finder = self.session.endpoint().session_finder.as_ref().unwrap();
+            assert!(self.session.endpoint().is_closed());
+            assert!(
+                !finder.is_closed(),
+                "the stop waited for the sockets that looked for a session"
+            );
+            let found = answered_within(
+                STOP_WHILE_ASKING_WITHIN,
+                "end of the look once the session stopped",
+                self.asking,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            assert!(found.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_session_that_closes_while_it_looks_for_another_ends_the_look_and_waits_for_none_of_it()
+     {
+        let asking =
+            AskingInVain::started(CLOSED_WHILE_ASKING_SEED, NEVER_ANSWERING_CARD_SEED).await;
+        let closing = asking.session.endpoint().clone();
+
+        asking
+            .stops_without_waiting_for_its_look(async move {
+                closing
+                    .close_within(SHUTDOWN_BOUND, &StandingClock::standing_now())
+                    .await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_router_shut_down_while_its_session_looks_for_another_ends_the_look_and_waits_for_none_of_it()
+     {
+        let asking = AskingInVain::started(
+            SHUT_DOWN_WHILE_ASKING_SEED,
+            SECOND_NEVER_ANSWERING_CARD_SEED,
+        )
+        .await;
+        let router = asking
+            .session
+            .endpoint()
+            .start_router(|protocols| protocols);
+
+        asking
+            .stops_without_waiting_for_its_look(async move {
+                router.shut_down_within_bound().await.unwrap();
+            })
+            .await;
     }
 
     const BOUND_CASES: u64 = 200;
