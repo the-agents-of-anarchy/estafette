@@ -29,8 +29,11 @@ use crate::cli::cards::{
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
-use crate::errors::{DoctorCommand, Envelope, ErrorCode, You};
+use crate::dirs::{
+    Directories, TrialFilesystem, closed_directory_above, is_out_of_reach,
+    tells_of_a_closed_directory,
+};
+use crate::errors::{CardsKeptAway, DoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
@@ -425,9 +428,17 @@ impl Server {
         )
         .err()
         .filter(RegistryFailure::is_of_a_closed_directory)
-        .map(|closed| ErrorCode::CardsOutOfReach {
-            reason: closed.to_string(),
+        .map(|closed| {
+            ErrorCode::CardsOutOfReach(self.cards_kept_away(closed.to_string(), &closed.path))
         })
+    }
+
+    /// The cards kept away for the reason, which names the directory, with the closed one above it, where one is.
+    fn cards_kept_away(&self, reason: String, directory: &Path) -> CardsKeptAway {
+        CardsKeptAway {
+            reason,
+            closed_above: closed_directory_above(directory, self.effects.registry.as_ref()),
+        }
     }
 
     /// The directory that keeps a card from being made, none where one can be made or none is tried, or where the directory is refused as one not private to the user.
@@ -439,9 +450,11 @@ impl Server {
             |seed| (self.effects.fill_card_seed)(seed),
         )?
         .err()
-        .filter(|failure| !failure.refuses_an_unsafe_directory())
-        .map(|failure| ErrorCode::CardsOutOfReach {
-            reason: failure.to_string(),
+        .and_then(|failure| {
+            let directory = failure.directory_that_takes_no_card()?;
+            Some(ErrorCode::CardsOutOfReach(
+                self.cards_kept_away(failure.to_string(), directory),
+            ))
         })
     }
 

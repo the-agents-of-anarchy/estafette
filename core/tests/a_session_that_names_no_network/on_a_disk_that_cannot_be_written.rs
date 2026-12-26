@@ -52,11 +52,24 @@ fn told_of_unreadable(cards: &Path) -> String {
     )
 }
 
+/// What a person does about cards kept away, by the directory above them that is closed, where one is.
+fn act_for(closed_above: Option<&Path>) -> String {
+    closed_above.map_or_else(
+        || "make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR".to_owned(),
+        |closed| {
+            format!(
+                "open {} to the user of this session, or give the cards another directory through ESTAFETTE_CARDS_DIR",
+                closed.display()
+            )
+        },
+    )
+}
+
 /// The error `init` answers with where the cause keeps the cards out of reach.
-fn not_found_for(cause: &str) -> Value {
+fn not_found_for(cause: &str, closed_above: Option<&Path>) -> Value {
     json!({
         "code": "card_not_found",
-        "message": format!("{cause}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR")
+        "message": format!("{cause}; {}", act_for(closed_above))
     })
 }
 
@@ -285,7 +298,8 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
 }
 
 #[test]
-fn answers_alike_wherever_its_way_to_the_cards_is_closed_and_names_the_directory_decision_3() {
+fn answers_alike_wherever_its_way_to_the_cards_is_closed_until_the_directory_it_names_is_open_decision_3()
+ {
     for (closed, mode) in EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS
         .into_iter()
         .flat_map(|closed| {
@@ -296,16 +310,25 @@ fn answers_alike_wherever_its_way_to_the_cards_is_closed_and_names_the_directory
         let home = Home::empty("closed-cards");
         home.create_network_told_by_its_card(LOCAL);
         let directory = home.root.join(closed);
-        let home = home.with_mode(directory, mode);
+        let home = home.with_mode(directory.clone(), mode);
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
 
         let listed = session.listed_cards();
         let refused = session.call("init", &json!({"card": LOCAL}));
+        fs::set_permissions(&directory, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
+        let claimed = session.call("init", &json!({"card": LOCAL}));
 
-        let cause = told_of_unreadable(&home.cards_directory());
+        let cards = home.cards_directory();
+        let cause = told_of_unreadable(&cards);
+        let closed_above = (directory != cards).then_some(directory.as_path());
         assert_eq!(listed, Vec::<String>::new(), "{state}");
-        assert_eq!(refused["error"], not_found_for(&cause), "{state}");
+        assert_eq!(
+            refused["error"],
+            not_found_for(&cause, closed_above),
+            "{state}"
+        );
+        assert_eq!(claimed["ok"], json!(true), "{state}: {claimed}");
         assert_eq!(
             session.standard_error(),
             format!("list_cards answered no card: {cause}\n"),
@@ -455,6 +478,13 @@ impl CardsState {
             .join(LOCAL)
     }
 
+    /// The directory that is closed above the one named, none where that one alone is at fault.
+    fn closed_above(&self, named: &Path, home: &Home) -> Option<PathBuf> {
+        let kept = home.root.join(self.kept_from_its_user);
+        let is_closed = [CLOSED_DIRECTORY_MODE, UNENTERABLE_DIRECTORY_MODE].contains(&self.mode);
+        (is_closed && named != kept && named.starts_with(&kept)).then_some(kept)
+    }
+
     /// The state in words, for a failing assertion.
     fn told(&self) -> String {
         format!(
@@ -592,9 +622,15 @@ fn has_init_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
                     json!({"code": "card_not_found", "message": NO_CARD_OF_THAT_NAME})
                 }
                 UNWRITABLE_DIRECTORY_MODE => {
-                    not_found_for(unmade["error"]["message"].as_str().unwrap())
+                    not_found_for(unmade["error"]["message"].as_str().unwrap(), None)
                 }
-                _ => not_found_for(&told_of_unreadable(&state.cards_directory_of(&home))),
+                _ => {
+                    let cards = state.cards_directory_of(&home);
+                    not_found_for(
+                        &told_of_unreadable(&cards),
+                        state.closed_above(&cards, &home).as_deref(),
+                    )
+                }
             };
             ["zed", "No Handle"]
                 .into_iter()
@@ -632,10 +668,13 @@ fn has_init_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
 
     assert_eq!(
         refused["error"],
-        not_found_for(&format!(
-            "cannot create {}: Permission denied (os error 13)",
-            missing.display()
-        ))
+        not_found_for(
+            &format!(
+                "cannot create {}: Permission denied (os error 13)",
+                missing.display()
+            ),
+            None
+        )
     );
     assert_eq!(answered["error"]["message"], json!(NO_CARD_OF_THAT_NAME));
 }

@@ -136,9 +136,22 @@ pub(crate) enum CardFailure {
 }
 
 impl CardFailure {
-    /// Whether a directory that stands was refused as not private to the user, where every other failure to make a card is the disk's.
-    pub(crate) fn refuses_an_unsafe_directory(&self) -> bool {
-        matches!(self, Self::CardsDirectoryUncreatable { source, .. } if is_unsafe_directory(source))
+    /// The directory whose disk or modes keep a card from being made, none where a directory that stands was refused as not private to the user, or where the failure is of no directory.
+    pub(crate) fn directory_that_takes_no_card(&self) -> Option<&Path> {
+        match self {
+            Self::CardsDirectoryUncreatable { path, source } if !is_unsafe_directory(source) => {
+                Some(path)
+            }
+            Self::CardUnwritable { directory, .. } => Some(directory),
+            Self::CardsDirectoryUncreatable { .. }
+            | Self::Directories(_)
+            | Self::Sidecar(_)
+            | Self::Unreadable { .. }
+            | Self::CardNameRefused { .. }
+            | Self::CardInvalid { .. }
+            | Self::CardUnusable { .. }
+            | Self::OutputUnwritable(_) => None,
+        }
     }
 }
 
@@ -552,7 +565,7 @@ fn describe_card_file(
 /// # Errors
 ///
 /// Fails when the file stem is not a handle.
-pub(crate) fn card_name_of(card_file: &Path) -> Result<Handle, HandleError> {
+fn card_name_of(card_file: &Path) -> Result<Handle, HandleError> {
     card_file
         .file_stem()
         .and_then(|stem| stem.to_str())

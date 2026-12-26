@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::handle::Handle;
 pub use estafette_private_entry::ProcessUserUnknown;
 use estafette_private_entry::{
-    EntryFacts, is_unsafe_directory, process_user_id, require_private_directory,
+    EntryFacts, ITSELF_FROM_INSIDE, is_unsafe_directory, process_user_id, require_private_directory,
 };
 #[cfg(test)]
 pub(crate) use estafette_trace::DATA_HOME_VARIABLE;
@@ -100,6 +100,18 @@ pub(crate) fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?
     filesystem
         .path_exists(path)
         .is_err_and(|failure| tells_of_a_closed_directory(&failure))
+}
+
+/// The first directory above the path, from the root down, that the user may not enter, none where nothing above it is closed.
+pub(crate) fn closed_directory_above(
+    path: &Path,
+    filesystem: &(impl FileTextReader + ?Sized),
+) -> Option<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .filter(|above| is_out_of_reach(&above.join(ITSELF_FROM_INSIDE), filesystem))
+        .last()
+        .map(Path::to_path_buf)
 }
 
 /// Whether the failure to read is that of a directory the user may not list or enter.
