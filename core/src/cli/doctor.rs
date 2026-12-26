@@ -20,7 +20,7 @@ use crate::cli::network::{
     SettledNetwork, configured_networks, names_of, network_to_serve, network_to_serve_help,
 };
 use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects};
-use crate::clock::{MonotonicTime, before_deadline, later_by};
+use crate::clock::MonotonicTime;
 use crate::config::ConfigError;
 use crate::dirs::{
     Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem, TrialFilesystem,
@@ -28,7 +28,7 @@ use crate::dirs::{
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::{AnnouncedHandle, Handle};
-use crate::net::relay_check::{RELAY_ANSWER_DEADLINE, RelayCheck, relay_failure};
+use crate::net::relay_check::{RelayCheck, answer_in_time, relay_failure};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
@@ -490,10 +490,11 @@ async fn known_relays_verdict(
         return Verdict::Passed(sessions_meet_only_here());
     }
     let web_proxy = way_to_relays.web_proxy_to(&relays);
-    let deadline = later_by(clock.now(), RELAY_ANSWER_DEADLINE);
-    let answers = join_all(relays.iter().map(|relay| {
-        before_deadline(clock, Some(deadline), check_relay(relay.clone(), web_proxy))
-    }))
+    let answers = join_all(
+        relays
+            .iter()
+            .map(|relay| answer_in_time(check_relay, relay.clone(), web_proxy, clock)),
+    )
     .await;
     let mut failures: Vec<String> = relays
         .iter()
@@ -596,7 +597,7 @@ mod tests {
         LAGGED_TOPIC_MESSAGE, LaggedObservation, SPEC_OBSERVER_WAIT, lagged_observation,
         outcome_after_the_topic_failure,
     };
-    use crate::clock::{MonotonicTime, RuntimeClock};
+    use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::dirs::CardsDirectoryOverride;
