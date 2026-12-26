@@ -766,11 +766,12 @@ pub(super) mod tests {
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED,
         Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_BROADCAST,
         PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
-        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
-        card, config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
-        idle_presence_loop, inbox_frames, joined_and_asked_for_presence, keys, lookup_entry,
-        member_that_learned_a_host, presence_from, presence_request_by, relay_url, short_peer_id,
-        spawn_member, start_members, start_members_reaching, status_within, unreachable_about,
+        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, UnansweredDial, WITNESS_HANDLE,
+        WITNESS_SEED, Witness, bind, card, config_with_hosts, entry_meeting_within,
+        entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
+        joined_and_asked_for_presence, keys, lookup_entry, member_that_learned_a_host,
+        presence_from, presence_request_by, relay_url, short_peer_id, spawn_member, start_members,
+        start_members_reaching, status_within, unreachable_about,
     };
     use crate::node::presence::{LoopEvent, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
@@ -3121,6 +3122,32 @@ pub(super) mod tests {
 
         assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(inbox_frames(&second.member, 1).await[0]["body"], SENT_BODY);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_send_called_while_its_own_sessions_rebind_closes_the_old_endpoint_goes_out_by_the_fresh_one()
+     {
+        let scratch = Scratch::new("send-at-close").await;
+        let (mut first, second) =
+            two_members_whose_only_host_has_gone(&scratch, &answering_only(DEAD_RELAY)).await;
+        let unanswered = UnansweredDial::begun_from(&first.member.endpoint).await;
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        first.rebinds_deaf().await;
+
+        let mut sending = Box::pin(first.member.node.send(SECOND_HANDLE, SENT_BODY));
+        begun_and_waiting(&mut sending).await;
+        assert!(
+            !first.member.endpoint.is_closed(),
+            "the old endpoint had closed before the send was called"
+        );
+        let sent = answered_within(REBIND_ENDS_WITHIN, "answer of the send", sending)
+            .await
+            .or_fail_the_test();
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(inbox_frames(&second.member, 1).await[0]["body"], SENT_BODY);
+        drop(unanswered);
         drop(scratch);
     }
 

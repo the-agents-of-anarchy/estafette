@@ -1866,6 +1866,41 @@ pub(super) mod tests {
         })
     }
 
+    /// A dial nobody answers, which holds the close of the endpoint it goes out from open for seconds.
+    pub(in crate::node) struct UnansweredDial {
+        pub(in crate::node) dial: tokio::task::JoinHandle<()>,
+        _never_answers: tokio::net::UdpSocket,
+    }
+
+    impl UnansweredDial {
+        /// Dials from the endpoint and returns once the dial's first packet has gone out.
+        pub(in crate::node) async fn begun_from(endpoint: &BoundEndpoint) -> Self {
+            let never_answers = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+                .await
+                .unwrap();
+            let nobody = EndpointAddr::from_parts(
+                secret_key(MARKER_SEED).public(),
+                [iroh::TransportAddr::Ip(never_answers.local_addr().unwrap())],
+            );
+            let dialing = endpoint.clone();
+            let dial = tokio::spawn(async move {
+                drop(dialing.connect(nobody, DIRECT_ALPN).await);
+            });
+            answered_within(
+                PAYLOAD_WAIT,
+                "first packet of the dial nobody answers",
+                never_answers.recv_from(&mut [0]),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            Self {
+                dial,
+                _never_answers: never_answers,
+            }
+        }
+    }
+
     /// A member's presence loop, built as `Node::start` builds it and not yet running, on the endpoint and effects of the plan and the network file of its seed with no host.
     pub(super) async fn idle_presence_loop(
         scratch: &Scratch,

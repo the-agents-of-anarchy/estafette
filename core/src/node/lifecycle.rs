@@ -351,7 +351,7 @@ mod tests {
         HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member, MemberPlan, NEIGHBOR_DOWN,
         PAYLOAD_BROADCAST, PAYLOAD_WAIT, PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX,
         SECOND_HANDLE, SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
-        WITNESS_HANDLE, WITNESS_SEED, Witness, bind, bind_holding, card,
+        UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, bind_holding, card,
         client_asking_for_every_frame, entry_held_now, host_saved_within, inbox_frames_at,
         infrastructure_of, joined_and_asked_for_presence, keys, listed_within, member_reaching,
         moved_to_the_next_try, saved_host, settable_clock, short_peer_id, start_members,
@@ -362,8 +362,8 @@ mod tests {
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
     use crate::test_relays::answered_by;
     use crate::test_waits::{
-        BUILT_CLAIM_LOOK_INTERVAL, LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent,
-        WaitMissed, answered_within, begun_and_waiting, found_within, next_recorded_meeting,
+        BUILT_CLAIM_LOOK_INTERVAL, OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed,
+        answered_within, begun_and_waiting, found_within, next_recorded_meeting,
         record_dropping_every_event, recorded_events, recorded_until, unexpectedly_found_within,
         wall_clock_ms,
     };
@@ -959,8 +959,7 @@ mod tests {
         held_by_a_peer: iroh::endpoint::Connection,
         _peer: NodeEndpoint,
         _held_by_the_member: iroh::endpoint::Connection,
-        _never_answers: tokio::net::UdpSocket,
-        dial: JoinHandle<()>,
+        unanswered: UnansweredDial,
     }
 
     /// The stopping second member and its peers placed as the members of a network are, on loopback alone where the network names no host.
@@ -1001,25 +1000,7 @@ mod tests {
             second.endpoint.connect(peer.endpoint().addr(), DIRECT_ALPN),
             async { peer.endpoint().accept().await.unwrap().await },
         );
-        let never_answers = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
-            .await
-            .unwrap();
-        let nobody = iroh::EndpointAddr::from_parts(
-            crate::test_waits::secret_key(MARKER_SEED).public(),
-            [iroh::TransportAddr::Ip(never_answers.local_addr().unwrap())],
-        );
-        let dialing = second.endpoint.clone();
-        let dial = tokio::spawn(async move {
-            drop(dialing.connect(nobody, DIRECT_ALPN).await);
-        });
-        answered_within(
-            CONNECTION_WAIT,
-            "first packet of the dial nobody answers",
-            never_answers.recv_from(&mut [0]),
-        )
-        .await
-        .or_fail_the_test()
-        .unwrap();
+        let unanswered = UnansweredDial::begun_from(&second.endpoint).await;
         let stopping = run(&second.session, departure_wait);
         stopping.input_ended.send(()).unwrap();
         second_gone_at_first_within(&second.first, SPEC_GONE_WITHIN)
@@ -1032,8 +1013,7 @@ mod tests {
             held_by_a_peer: held_by_a_peer.unwrap(),
             _peer: peer,
             _held_by_the_member: held_by_the_member.unwrap(),
-            _never_answers: never_answers,
-            dial,
+            unanswered,
         }
     }
 
@@ -1059,7 +1039,7 @@ mod tests {
             answered_within(
                 CONNECTION_WAIT,
                 "end of the dial nobody answers once the close began",
-                self.dial,
+                self.unanswered.dial,
             )
             .await
             .or_fail_the_test()
