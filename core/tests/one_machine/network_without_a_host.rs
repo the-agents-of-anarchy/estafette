@@ -14,7 +14,9 @@ use crate::mcp_server::{
     INIT_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, init_arguments, online,
 };
 use crate::member::{Member, internet_sockets_of};
-use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::bounded_command::{
+    COMMAND_ENDS_WITHIN, OutputWithinBound, SIGNAL_COMMAND,
+};
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scratch_machine::{Card, KeptFilesPolicy};
 
@@ -432,6 +434,41 @@ fn network_on_one_machine_decisions_12_and_13_the_doctor_passes_every_check_of_a
             "config\tpass\t{} has permissions 0600\ncards\tpass\tcards valid: 2\nsidecars\tpass\tkey files matching: 2\nrelays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host\npeers\tpass\tpeers seen by the observer: 2\n",
             config.display()
         )
+    );
+}
+
+/// Suspends the member's process, which goes on holding its card and answers nobody.
+#[track_caller]
+fn suspend(member: &Member) {
+    let sent = Command::new(SIGNAL_COMMAND)
+        .args(["-STOP", &member.process_id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "the member was not suspended: {sent}");
+}
+
+#[test]
+fn told_at_a_refusal_decision_9_the_doctor_of_a_network_without_a_host_keeps_its_words_beside_a_held_card()
+ {
+    let network = LocalNetwork::create("n9h", &KeptFilesPolicy::from_environment());
+    let amy = started_on(&network, &network.create_card(AMY_CARD, AMY_HANDLE));
+    suspend(&amy);
+
+    let diagnosed = network
+        .machine()
+        .command()
+        .args(["doctor", NETWORK, "--no-debug"])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    let printed = String::from_utf8(diagnosed.stdout).unwrap();
+    let relays_and_peers: Vec<&str> = printed.lines().skip(3).collect();
+    assert_eq!(
+        relays_and_peers,
+        [
+            "relays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host",
+            "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached",
+        ]
     );
 }
 
