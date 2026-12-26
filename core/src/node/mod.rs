@@ -22,9 +22,9 @@ pub(crate) use known_hosts::{
     HostUnparsed, KnownHostAddress, KnownHosts, RelayOfRecord, SkippedHost, known_host_addresses,
     seed_lookup_with_known_hosts,
 };
+pub(crate) use lifecycle::PORT_LET_GO_WITHIN;
 pub use lifecycle::{
-    ClaimedCard, DEPARTURE_WAIT, Exit, PORT_LET_GO_WITHIN, Session, ShutdownSignal,
-    forward_standard_input,
+    ClaimedCard, DEPARTURE_WAIT, Exit, Session, ShutdownSignal, forward_standard_input,
 };
 pub use node_error::NodeError;
 pub(crate) use payload_records::{
