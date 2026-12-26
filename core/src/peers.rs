@@ -128,6 +128,8 @@ pub enum Effect {
     SendProbe(WirePublicKey),
     /// Broadcast an Unreachable report about the card, observed now.
     BroadcastUnreachable(WirePublicKey),
+    /// Ask every member to announce itself.
+    RequestPresence,
 }
 
 /// The highest seq a node held for a card at one reading of its table.
@@ -462,7 +464,7 @@ impl PeerTable {
         self.receive_introduction(card, introduce, seq_followed, now_ms)
     }
 
-    /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, as a direct contact alone when a Presence newer than the seq held at the send of its Introduce was taken since, or as a lookup refresh alone while the card stands departed.
+    /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, as a direct contact alone when a Presence newer than the seq held at the send of its Introduce was taken since, or as a lookup refresh that changes no entry while the card stands departed.
     pub fn receive_introduce_ack(
         &mut self,
         card: WirePublicKey,
@@ -471,25 +473,6 @@ impl PeerTable {
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
         self.receive_introduction(card, ack, seq_held_at_send, now_ms)
-    }
-
-    /// Whether the `IntroduceAck` of `card` calls for asking every member to announce itself: a member's card that stands departed and answers is here and shows it by a Presence alone, asked for a bounded number of times for each Departure.
-    pub(crate) fn take_presence_ask(
-        &mut self,
-        card: WirePublicKey,
-        ack: &IntroduceAck,
-        now_ms: u64,
-    ) -> bool {
-        let answers_as_a_member = matches!(
-            admissible_introduction_handle(ack.handle.as_deref(), &ack.public),
-            Ok(Some(_))
-        );
-        answers_as_a_member
-            && self.stands_departed(card, now_ms)
-            && self
-                .tombstones
-                .get_mut(&card, now_ms)
-                .is_some_and(Tombstone::take_presence_ask)
     }
 
     /// The highest seq this node holds for `card`, or none when it holds no entry or an entry no Presence or Departure reached.
@@ -532,11 +515,11 @@ impl PeerTable {
         self.peers.values(now_ms)
     }
 
-    /// Takes what an Introduce or `IntroduceAck` from `card` carries, refreshing the lookup alone while the card stands departed, and taking the direct contact alone when the entry holds a seq above the one the introduction is known to follow.
-    fn receive_introduction(
+    /// Takes what an Introduce or `IntroduceAck` from `card` carries, or its direct contact alone when the entry holds a seq above the one it is known to follow; while the card stands departed it only refreshes the lookup, and when a member's card answers this node it also asks every member, a bounded number of times for each Departure, to announce itself, since that card is here and only a Presence lists it again.
+    fn receive_introduction<Request: Introduces>(
         &mut self,
         card: WirePublicKey,
-        request: &impl Introduces,
+        request: &Request,
         seq_followed: SeqHeld,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
@@ -547,8 +530,21 @@ impl PeerTable {
             else {
                 return Vec::new();
             };
-            let (false, Some(handle)) = (table.stands_departed(card, now_ms), handle) else {
-                return lookup_refresh_effects(card, introduction.addr);
+            let handle = match (table.stands_departed(card, now_ms), handle) {
+                (false, Some(handle)) => handle,
+                (true, Some(_member)) => {
+                    let mut effects = lookup_refresh_effects(card, introduction.addr);
+                    if Request::ANSWERS_THIS_NODE
+                        && table
+                            .tombstones
+                            .get_mut(&card, now_ms)
+                            .is_some_and(Tombstone::take_presence_ask)
+                    {
+                        effects.push(Effect::RequestPresence);
+                    }
+                    return effects;
+                }
+                (true | false, None) => return lookup_refresh_effects(card, introduction.addr),
             };
             if table.seq_held(card, now_ms) > seq_followed {
                 table.change_entry(changes, card, now_ms, request, |peer| {
@@ -761,11 +757,16 @@ struct Introduction<'request> {
 
 /// An Introduce or `IntroduceAck`: a request that moves the table by what it carries.
 trait Introduces: MovesTheTable {
+    /// Whether the card gives this in answer to a request of this node.
+    const ANSWERS_THIS_NODE: bool;
+
     /// What this request carries.
     fn introduction(&self) -> Introduction<'_>;
 }
 
 impl Introduces for Introduce {
+    const ANSWERS_THIS_NODE: bool = false;
+
     fn introduction(&self) -> Introduction<'_> {
         Introduction {
             handle: self.handle.as_deref(),
@@ -777,6 +778,8 @@ impl Introduces for Introduce {
 }
 
 impl Introduces for IntroduceAck {
+    const ANSWERS_THIS_NODE: bool = true;
+
     fn introduction(&self) -> Introduction<'_> {
         Introduction {
             handle: self.handle.as_deref(),
@@ -1072,6 +1075,13 @@ mod tests {
             },
             Effect::DropHeldConnection(card),
         ]
+    }
+
+    /// The effects of an ack that a departed member's card gives.
+    fn lookup_and_presence_ask(card: WirePublicKey) -> Vec<Effect> {
+        let mut effects = lookup_only(card);
+        effects.push(Effect::RequestPresence);
+        effects
     }
 
     fn unreachable_report(card: WirePublicKey, ts: u64) -> Unreachable {
@@ -1883,7 +1893,7 @@ mod tests {
                     LATER_MS
                 )
                 .value,
-            lookup_only(PEER_CARD)
+            lookup_and_presence_ask(PEER_CARD)
         );
         assert_eq!(
             table
@@ -1894,7 +1904,7 @@ mod tests {
                     LATER_MS
                 )
                 .value,
-            lookup_only(SECOND_MEMBER_CARD)
+            lookup_and_presence_ask(SECOND_MEMBER_CARD)
         );
         assert_eq!(snapshot(&table, LATER_MS), departed);
     }

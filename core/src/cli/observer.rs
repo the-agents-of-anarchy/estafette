@@ -1098,7 +1098,9 @@ impl Observation {
                     requests.push(DirectRequest::DropHeldConnection(card));
                 }
                 Effect::SendIntroduce(card) => requests.push(DirectRequest::SendIntroduce(card)),
-                Effect::SendProbe(_card) | Effect::BroadcastUnreachable(_card) => {}
+                Effect::SendProbe(_)
+                | Effect::BroadcastUnreachable(_)
+                | Effect::RequestPresence => {}
             }
         }
         #[cfg(test)]
