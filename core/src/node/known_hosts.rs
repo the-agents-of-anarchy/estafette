@@ -135,6 +135,15 @@ impl KnownHosts {
             .collect()
     }
 
+    /// Whether the node is a known host.
+    pub(super) fn names(&self, node: EndpointId) -> bool {
+        self.held()
+            .config
+            .hosts
+            .iter()
+            .any(|host| host.id == node.into())
+    }
+
     /// Every configured host a rebind leaves out because its id does not parse or its relay is refused.
     pub(super) fn skipped(&self) -> Vec<SkippedHost> {
         self.held()

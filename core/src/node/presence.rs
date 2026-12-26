@@ -793,6 +793,7 @@ impl PresenceLoop {
             GossipEvent::NeighborUp(node) => {
                 self.neighbors.up(node);
                 self.broadcast_held_departure().await;
+                self.ask_again_at_a_reunion(node).await;
                 self.introduce_to_met(node).await;
             }
             GossipEvent::NeighborDown(node) => {
@@ -2129,7 +2130,7 @@ pub(super) mod tests {
         introductions: Introductions,
         direct_connections: Arc<std::sync::atomic::AtomicUsize>,
         pub(in crate::node) accepted: Arc<std::sync::Mutex<Vec<iroh::endpoint::Connection>>>,
-        endpoint: BoundEndpoint,
+        pub(in crate::node) node_endpoint: NodeEndpoint,
         router: StartedRouter,
     }
 
@@ -2146,7 +2147,7 @@ pub(super) mod tests {
             )
             .await
             .or_fail_the_test();
-            Self::joined_on(&node_endpoint, handle, through).await
+            Self::joined_on(node_endpoint, handle, through).await
         }
 
         /// The witness holding the card on 127.0.0.1 alone, where a member of a network without a host dials that card.
@@ -2168,12 +2169,12 @@ pub(super) mod tests {
             )
             .await
             .or_fail_the_test();
-            Self::joined_on(&node_endpoint, handle, through).await
+            Self::joined_on(node_endpoint, handle, through).await
         }
 
         /// The witness on the endpoint, answering direct requests under the handle and on the topic through the other node.
         async fn joined_on(
-            node_endpoint: &NodeEndpoint,
+            node_endpoint: NodeEndpoint,
             handle: Option<&'static str>,
             through: &BoundEndpoint,
         ) -> Self {
@@ -2192,7 +2193,7 @@ pub(super) mod tests {
             let direct_connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let accepted = Arc::new(std::sync::Mutex::new(Vec::new()));
             let counting = CountingConnections {
-                server: DirectServer::new(keys(), host, node_endpoint),
+                server: DirectServer::new(keys(), host, &node_endpoint),
                 connections: Arc::clone(&direct_connections),
                 accepted: Arc::clone(&accepted),
             };
@@ -2228,9 +2229,23 @@ pub(super) mod tests {
                 introductions,
                 direct_connections,
                 accepted,
-                endpoint: node_endpoint.endpoint().clone(),
+                node_endpoint,
                 router,
             }
+        }
+
+        /// Has the witness, already on the topic, join it through another node too.
+        pub(in crate::node) async fn joins_through(&self, other: &BoundEndpoint) {
+            self.node_endpoint.replace_address(other.addr());
+            NetworkTopic::join(
+                &self.gossip,
+                keys(),
+                secret_key(OWNER_SEED).public(),
+                vec![other.id()],
+                Arc::new(RuntimeClock),
+            )
+            .await
+            .unwrap();
         }
 
         /// Answers every later Introduce under the handle.
@@ -2240,7 +2255,7 @@ pub(super) mod tests {
 
         /// The address the witness's endpoint is reached at.
         pub(in crate::node) fn address(&self) -> iroh::EndpointAddr {
-            self.endpoint.addr()
+            self.node_endpoint.endpoint().addr()
         }
 
         /// The first Introduce the witness took from the card of the seed, waiting for one within the wait.
@@ -2321,7 +2336,7 @@ pub(super) mod tests {
                     handle: handle.to_owned(),
                     public: WITNESS_PUBLIC.to_vec(),
                     attached: false,
-                    addr: self.endpoint.wire_addr(),
+                    addr: self.node_endpoint.endpoint().wire_addr(),
                     seq: wall_clock_ms(),
                     mac: ZERO_MAC,
                     sig: ZERO_SIGNATURE,
@@ -4116,7 +4131,7 @@ pub(super) mod tests {
             handle: WITNESS_HANDLE.to_owned(),
             public: WITNESS_PUBLIC.to_vec(),
             attached: false,
-            addr: witness.endpoint.wire_addr(),
+            addr: witness.node_endpoint.endpoint().wire_addr(),
             seq: wall_clock_ms(),
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
@@ -5991,7 +6006,11 @@ pub(super) mod tests {
 
         assert_eq!(
             held_of_the_witness(&presence_loop),
-            (witness.endpoint.wire_addr(), false, witness.address())
+            (
+                witness.node_endpoint.endpoint().wire_addr(),
+                false,
+                witness.address()
+            )
         );
         drop(scratch);
     }
