@@ -56,7 +56,7 @@ fn told_of_unreadable(cards: &Path) -> String {
 fn not_found_for(cause: &str) -> Value {
     json!({
         "code": "card_not_found",
-        "message": format!("{cause}; open that directory to the user of this session, or give the cards another one through ESTAFETTE_CARDS_DIR")
+        "message": format!("{cause}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR")
     })
 }
 
@@ -608,6 +608,36 @@ fn has_init_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
         .collect();
 
     assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+}
+
+#[test]
+fn has_init_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
+    let home = Home::empty("made-by-hand");
+    home.run(&["network", "create", LOCAL]);
+    let above = home.root.join(DEFAULT_CARDS);
+    fs::create_dir(&above).unwrap();
+    let missing = home.cards_directory();
+    let home = home.with_unwritable(above.clone());
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+
+    let refused = session.call("init", &json!({"card": "zed"}));
+    fs::set_permissions(&above, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
+    fs::DirBuilder::new()
+        .mode(PRIVATE_DIRECTORY_MODE)
+        .create(&missing)
+        .unwrap();
+    fs::set_permissions(&above, Permissions::from_mode(UNWRITABLE_DIRECTORY_MODE)).unwrap();
+    let answered = session.call("init", &json!({"card": "zed"}));
+
+    assert_eq!(
+        refused["error"],
+        not_found_for(&format!(
+            "cannot create {}: Permission denied (os error 13)",
+            missing.display()
+        ))
+    );
+    assert_eq!(answered["error"]["message"], json!(NO_CARD_OF_THAT_NAME));
 }
 
 #[test]
