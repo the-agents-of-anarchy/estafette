@@ -63,6 +63,7 @@ super::event_names! {
         HostPrepared => "process.host_prepared",
         NetworkServedFromMemory => "process.network_served_from_memory",
         InvitedHostsNotMoved => "process.invited_hosts_not_moved",
+        FirstHostInvited => "process.first_host_invited",
         ClockBeforeUnixEpoch => "process.clock_before_unix_epoch",
         ClaimLockTaskFailed => "process.claim_lock_task_failed",
         ClaimNetworkRefused => "process.claim_network_refused",
@@ -160,6 +161,8 @@ pub enum ProcessEvent {
         variable: Variable,
         moving_command: String,
     },
+    /// The invitation gave the network's file, which named no host, its first.
+    FirstHostInvited { network: Handle },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
     /// Init answered with the failure's own code.
@@ -349,6 +352,7 @@ impl AreaEvent for ProcessEvent {
             Self::HostPrepared { .. } => ProcessEventName::HostPrepared,
             Self::NetworkServedFromMemory { .. } => ProcessEventName::NetworkServedFromMemory,
             Self::InvitedHostsNotMoved { .. } => ProcessEventName::InvitedHostsNotMoved,
+            Self::FirstHostInvited { .. } => ProcessEventName::FirstHostInvited,
             Self::ClockBeforeUnixEpoch => ProcessEventName::ClockBeforeUnixEpoch,
             Self::ClaimFailed(ClaimFailure::LockTaskFailed(..)) => {
                 ProcessEventName::ClaimLockTaskFailed
@@ -431,6 +435,10 @@ impl AreaEvent for ProcessEvent {
                 relays_that_stay(hosts),
                 network = network.as_str()
             )),
+            Self::FirstHostInvited { network } => Some(told_of_the_first_host(&format!(
+                "network {}:",
+                network.as_str()
+            ))),
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
                 let code = failure.answered_code();
@@ -476,6 +484,7 @@ impl AreaEvent for ProcessEvent {
             | Self::HostPrepared { .. }
             | Self::NetworkServedFromMemory { .. }
             | Self::InvitedHostsNotMoved { .. }
+            | Self::FirstHostInvited { .. }
             | Self::ClockBeforeUnixEpoch
             | Self::TraceNotStarted(_)
             | Self::TraceNotDrained { .. }

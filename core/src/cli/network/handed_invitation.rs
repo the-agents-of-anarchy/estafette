@@ -212,6 +212,14 @@ pub(super) fn network_of_invitation(
             .into(),
         );
     }
+    if joined.gave_the_file_its_first_host {
+        record(
+            ProcessEvent::FirstHostInvited {
+                network: network.clone(),
+            }
+            .into(),
+        );
+    }
     match joined.unkept {
         None => Ok(NetworkToServe::configured_here(network)),
         Some(Unkept {
@@ -234,9 +242,10 @@ pub(super) fn network_of_invitation(
     }
 }
 
-/// What came of joining: the hosts that the network's file and the invitation name at different relays, and what the file lacks, none where it holds all.
+/// What came of joining: the hosts that the network's file and the invitation name at different relays, whether a file that stood without a host now names one, and what the file lacks, none where it holds all.
 struct Joined {
     hosts_not_moved: Vec<HostAtTwoRelays>,
+    gave_the_file_its_first_host: bool,
     unkept: Option<Unkept>,
 }
 
@@ -267,6 +276,7 @@ fn joined_configuration(
         }
         written => Ok(Joined {
             hosts_not_moved: Vec::new(),
+            gave_the_file_its_first_host: false,
             unkept: written.err().map(|failure| Unkept {
                 held: HeldInMemory::Network,
                 config: invited.config.clone(),
@@ -318,6 +328,7 @@ fn with_invited_hosts(
     };
     Ok(Joined {
         hosts_not_moved,
+        gave_the_file_its_first_host: standing.hosts.is_empty() && unkept.is_none(),
         unkept,
     })
 }
