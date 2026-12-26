@@ -534,7 +534,7 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
    ```
 
 4. Start the sessions again, and have each join under its old name. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
-5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
+5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
 
 Your configuration, cards, and keys stay where they are.
 
