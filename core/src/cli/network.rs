@@ -679,7 +679,7 @@ impl fmt::Display for PluginWay {
     }
 }
 
-/// Whether the network's file can be read and names a host, without which the network has no invitation.
+/// Whether `show-invitation` prints an invitation of the network.
 fn has_an_invitation(
     network: &Handle,
     directories: &Directories,
@@ -687,7 +687,7 @@ fn has_an_invitation(
 ) -> bool {
     let config_file = directories.network_config_file(network);
     NetworkConfig::from_read(&config_file, filesystem.read_text(&config_file))
-        .is_ok_and(|config| !config.hosts.is_empty())
+        .is_ok_and(|config| invitation_line(network, &config, &config_file).is_ok())
 }
 
 /// How a person has the Claude Code plugin serve the network, which has an invitation, whichever a session without a name serves.
@@ -1396,9 +1396,8 @@ fn show_invitation(
     result: &mut impl Write,
 ) -> Result<(), Failure> {
     let (config_file, config) = load_configured_network(network, directories, filesystem)?;
-    let invitation = invitation_of(network, &config, &config_file)?;
-    let text = render_invitation(&invitation).map_err(Failure::Invitation)?;
-    writeln!(result, "{text}").map_err(Failure::Output)
+    let line = invitation_line(network, &config, &config_file)?;
+    writeln!(result, "{line}").map_err(Failure::Output)
 }
 
 /// Writes the owner key's line to `result` and what it is to `record`.
@@ -1451,6 +1450,15 @@ fn host_public_key(address: &HostAddr) -> Result<PublicKey, Failure> {
 /// The key as an Ed25519 public key, none when its bytes are not one.
 fn public_key_of(key: &wire::WirePublicKey) -> Option<PublicKey> {
     PublicKey::from_bytes(key.as_bytes()).ok()
+}
+
+/// The one line that invites to the network of the configuration.
+fn invitation_line(
+    network: &Handle,
+    config: &NetworkConfig,
+    config_file: &Path,
+) -> Result<String, Failure> {
+    render_invitation(&invitation_of(network, config, config_file)?).map_err(Failure::Invitation)
 }
 
 /// The invitation of a configuration that names at least one host.

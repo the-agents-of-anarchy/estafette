@@ -57,6 +57,8 @@ mod a_session_that_names_no_network {
     const UNLISTABLE_MODE: u32 = 0o300;
     const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
     const UNWRITABLE_DIRECTORY_MODE: u32 = 0o500;
+    /// The hexadecimal text of 32 bytes that are no Ed25519 public key.
+    const NO_PUBLIC_KEY: &str = "0200000000000000000000000000000000000000000000000000000000000000";
     /// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
     const CLOSED_DIRECTORY_MODE: u32 = 0o000;
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
@@ -481,6 +483,32 @@ mod a_session_that_names_no_network {
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
             "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. To serve society in Claude Code with the estafette plugin, start it as `ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\" claude`\n"
+        );
+    }
+    #[test]
+    fn on_a_machine_with_several_networks_and_no_local_hands_the_plugin_a_line_that_serves_the_network()
+     {
+        let home = Home::empty("several-served");
+        for network in ["garden", "work"] {
+            home.create_network_told_by_its_card(network);
+            home.add_host_nobody_runs(network);
+        }
+        let garden = fs::read_to_string(home.network_file("garden")).unwrap();
+        let mut config_of_garden: toml::Table = garden.parse().unwrap();
+        config_of_garden["hosts"][0]["id"] = NO_PUBLIC_KEY.into();
+        fs::write(home.network_file("garden"), config_of_garden.to_string()).unwrap();
+
+        let refused = first_line_told(&home.run(&["mcp", NO_DEBUG]));
+        let with_a_stand_in = refused.replace(" claude`", &format!(" {BINARY} doctor {NO_DEBUG}`"));
+        let served = run_as_pasted(&home, &with_a_stand_in, "ESTAFETTE_INVITATION=");
+
+        let told = String::from_utf8(served.stdout).unwrap();
+        assert!(
+            told.starts_with(&format!(
+                "config\tpass\t{} ",
+                home.network_file("work").display()
+            )),
+            "{refused}\n{told}"
         );
     }
     /// The exit code of a doctor that found a failed check.
