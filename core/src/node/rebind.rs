@@ -257,9 +257,11 @@ impl Rebinding {
 }
 
 impl PresenceLoop {
-    /// Whether this member may rebind: it is not stopping, knows a host and does not meet the others by the registry, since silence in a network without a host means that nobody else is there, whatever host the member learns while it runs (`spec/network-on-one-machine.md` decision 5).
+    /// Whether this member may rebind: it is not stopping, knows a host and is not on loopback alone, since silence in a network without a host means that nobody else is there, whatever host the member learns while it runs (`spec/network-on-one-machine.md` decision 5).
     pub(super) fn may_rebind(&self) -> bool {
-        !self.state.is_stopping() && self.registry_meeting.is_none() && !self.known_hosts.is_empty()
+        !self.state.is_stopping()
+            && !self.endpoint.is_on_loopback_alone()
+            && !self.known_hosts.is_empty()
     }
 
     /// When this member next rebinds or looks at whether it may, and why: while another member is a gossip neighbor a rebind held back waits for its next look, and a look under way for its end; none for a member that may not rebind.
@@ -757,9 +759,9 @@ pub(super) mod tests {
         PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
         SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
         card, config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
-        idle_presence_loop, joined_and_asked_for_presence, keys, lookup_entry, presence_from,
-        presence_request_by, relay_url, short_peer_id, spawn_member, start_members,
-        start_members_reaching, status_within, unreachable_about,
+        idle_presence_loop, joined_and_asked_for_presence, keys, lookup_entry,
+        member_that_learned_a_host, presence_from, presence_request_by, relay_url, short_peer_id,
+        spawn_member, start_members, start_members_reaching, status_within, unreachable_about,
     };
     use crate::node::presence::{LoopEvent, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
@@ -2423,6 +2425,24 @@ pub(super) mod tests {
         }
         drop(neighbor);
         rebinds
+    }
+
+    /// Whether a member at the placement that heard of its first host while it runs may rebind.
+    async fn may_rebind_once_it_learned_a_host(tag: &str, placement: EndpointPlacement) -> bool {
+        let scratch = Scratch::new(tag).await;
+        let member = member_that_learned_a_host(&scratch, placement).await;
+        drop(scratch);
+        member.next_rebind().is_some()
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_5_a_member_that_learned_a_host_may_rebind_on_every_address_and_never_on_loopback()
+     {
+        let on_loopback = EndpointPlacement::OnLoopbackAlone;
+        let on_every_address = EndpointPlacement::default();
+
+        assert!(!may_rebind_once_it_learned_a_host("stays", on_loopback).await);
+        assert!(may_rebind_once_it_learned_a_host("moves", on_every_address).await);
     }
 
     #[tokio::test]
