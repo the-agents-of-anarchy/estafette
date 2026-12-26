@@ -47,3 +47,11 @@ What happened: Between 00:38 and 00:49 on 2026-12-25 the lead told the owner tha
 Mechanism: The research said that a departed entry leaves only after 3600 seconds; the lead read that line for the entry and not for the name it holds, and did not check the blueprint's rule on handles before offering the fix.
 
 Correction: Checked against the blueprint (lines 771 and the handle assignment of 3.8), withdrawn to the owner in the next answer, corrected in spec/session-from-what-it-is-handed.md and to lead-omega.
+
+## A recursive search passed over folders that hold secret files
+
+What happened: looking for the owner of a scratch folder at 05:08, the lead ran grep -rl over D/scratch and lead-omega's recon folder, both of which hold lab runs with *.private files. It printed file names alone and was stopped after some minutes with no name printed.
+
+Mechanism: the search root was chosen for its breadth and not checked against the list of files never to be opened.
+
+Correction: a search over recon names the reports, reviews, prompts and plans folders alone, never scratch or a lab run; whose a folder is, its own listing says.
