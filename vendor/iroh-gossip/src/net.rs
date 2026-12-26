@@ -2381,14 +2381,12 @@ pub(crate) mod tests {
 
     impl RunningMember {
         async fn start(rng: &mut rand::rngs::ChaCha12Rng, relay_map: RelayMap) -> Self {
-            let (gossip, endpoint, accepting, acting) = Gossip::t_new(
-                rng,
-                Default::default(),
-                relay_map,
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
+            let cancel = CancellationToken::new();
+            let starting = Gossip::t_new(rng, Default::default(), relay_map, &cancel);
+            let (gossip, endpoint, accepting, acting) =
+                within_close_bound("a gossip member to start", starting)
+                    .await
+                    .unwrap();
             Self {
                 gossip,
                 endpoint,
@@ -2410,6 +2408,18 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
         }
+
+        /// The member's subscription to the topic, with the others as its first peers.
+        async fn subscribed(
+            &self,
+            topic: TopicId,
+            others: Vec<EndpointId>,
+        ) -> crate::api::GossipTopic {
+            let subscribing = self.gossip.subscribe(topic, others);
+            within_close_bound("a member's subscription", subscribing)
+                .await
+                .unwrap()
+        }
     }
 
     /// Waits for what is named, failing under that name at the close bound.
@@ -2417,6 +2427,15 @@ pub(crate) mod tests {
         timeout(CLOSE_BOUND, waiting)
             .await
             .unwrap_or_else(|_| panic!("not within {CLOSE_BOUND:?}: {awaited}"))
+    }
+
+    /// A relay on this machine, which runs until its guard is dropped.
+    async fn relay_running() -> (RelayMap, impl Sized) {
+        let starting = iroh::test_utils::run_relay_server();
+        let (relay_map, _relay_url, guard) = within_close_bound("the relay server", starting)
+            .await
+            .unwrap();
+        (relay_map, guard)
     }
 
     /// A new endpoint that speaks gossip, once it is online.
@@ -2434,9 +2453,9 @@ pub(crate) mod tests {
     }
 
     async fn connected(from: &Endpoint, to: &Endpoint) -> Connection {
-        timeout(CLOSE_BOUND, from.connect(to.addr(), GOSSIP_ALPN))
+        let dialing = from.connect(to.addr(), GOSSIP_ALPN);
+        within_close_bound("a connection to be made", dialing)
             .await
-            .expect("no connection was made")
             .unwrap()
     }
 
@@ -2446,9 +2465,7 @@ pub(crate) mod tests {
     }
 
     async fn closed_within_the_bound(name: &str, connection: &Connection) {
-        timeout(CLOSE_BOUND, connection.closed())
-            .await
-            .unwrap_or_else(|_| panic!("still open after {CLOSE_BOUND:?}: {name}"));
+        within_close_bound(&format!("{name} to close"), connection.closed()).await;
     }
 
     async fn heard_within_the_bound(name: &str, receiver: &mut GossipReceiver, content: &[u8]) {
@@ -2461,9 +2478,7 @@ pub(crate) mod tests {
             false
         };
         assert!(
-            timeout(CLOSE_BOUND, heard)
-                .await
-                .unwrap_or_else(|_| panic!("not heard within {CLOSE_BOUND:?}: {name}")),
+            within_close_bound(&format!("{name} to be heard"), heard).await,
             "the topic ended before it was heard: {name}"
         );
     }
@@ -2471,21 +2486,23 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn replaced_connection_closes_and_the_two_stay_neighbors_on_the_new_one() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_REPLACED_CONNECTION_TEST);
         let topic: TopicId = blake3::hash(b"replaced_connection").into();
         let first = RunningMember::start(rng, relay_map.clone()).await;
         let second = RunningMember::start(rng, relay_map).await;
         let replaced = first.connected_anew(&second).await;
-        let [first_topic, second_topic] = [
+        let joining = [
             first
                 .gossip
                 .subscribe_and_join(topic, vec![second.endpoint.id()]),
             second.gossip.subscribe_and_join(topic, vec![]),
         ]
-        .try_join()
-        .await
-        .unwrap();
+        .try_join();
+        let [first_topic, second_topic] =
+            within_close_bound("the two members to join the topic", joining)
+                .await
+                .unwrap();
         let (sender, _first_receiver) = first_topic.split();
         let (_second_sender, mut receiver) = second_topic.split();
 
@@ -2493,8 +2510,8 @@ pub(crate) mod tests {
         closed_within_the_bound("the replaced connection", &replaced).await;
 
         assert_eq!(newer.close_reason(), None);
-        sender
-            .broadcast(Bytes::from_static(b"after"))
+        let broadcasting = sender.broadcast(Bytes::from_static(b"after"));
+        within_close_bound("the broadcast to be taken up", broadcasting)
             .await
             .unwrap();
         heard_within_the_bound("a broadcast on the new connection", &mut receiver, b"after").await;
@@ -2507,21 +2524,22 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn connection_to_a_peer_that_left_the_topic_closes_with_no_new_one_in_its_place() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_FORGOTTEN_PEER_TEST);
         let topic: TopicId = blake3::hash(b"forgotten_peer").into();
         let stays = RunningMember::start(rng, relay_map.clone()).await;
         let leaves = RunningMember::start(rng, relay_map).await;
         let connection = leaves.connected_anew(&stays).await;
-        let [stayed, left] = [
+        let joining = [
             stays.gossip.subscribe_and_join(topic, vec![]),
             leaves
                 .gossip
                 .subscribe_and_join(topic, vec![stays.endpoint.id()]),
         ]
-        .try_join()
-        .await
-        .unwrap();
+        .try_join();
+        let [stayed, left] = within_close_bound("the two members to join the topic", joining)
+            .await
+            .unwrap();
         assert_eq!(connection.close_reason(), None);
 
         drop(left);
@@ -2550,22 +2568,32 @@ pub(crate) mod tests {
             let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
             frame.extend(body);
             let rest = frame.split_off(frame.len() / 2);
-            stream.write_all(&frame).await.unwrap();
+            let writing = stream.write_all(&frame);
+            within_close_bound("the first half of a join request to be written", writing)
+                .await
+                .unwrap();
             Self { stream, rest }
         }
 
         async fn send_the_rest(&mut self) {
             let rest = std::mem::take(&mut self.rest);
-            self.stream.write_all(&rest).await.unwrap();
+            let writing = self.stream.write_all(&rest);
+            within_close_bound("the rest of a join request to be written", writing)
+                .await
+                .unwrap();
         }
     }
 
     /// A stream for the topic that has carried its header alone.
     async fn stream_begun(connection: &Connection, topic: TopicId) -> iroh::endpoint::SendStream {
-        let mut stream = connection.open_uni().await.unwrap();
+        let mut stream = within_close_bound("a stream to open", connection.open_uni())
+            .await
+            .unwrap();
         let largest = proto::Config::default().max_message_size;
-        util::StreamHeader { topic_id: topic }
-            .write(&mut stream, &mut Vec::new(), largest)
+        let mut buffer = Vec::new();
+        let writing =
+            util::StreamHeader { topic_id: topic }.write(&mut stream, &mut buffer, largest);
+        within_close_bound("the header of a stream to be written", writing)
             .await
             .unwrap();
         stream
@@ -2590,9 +2618,7 @@ pub(crate) mod tests {
             false
         };
         assert!(
-            timeout(CLOSE_BOUND, up)
-                .await
-                .expect("the peer's join did not make it a neighbor"),
+            within_close_bound("the peer's join to make it a neighbor", up).await,
             "the topic ended before the peer was a neighbor"
         );
     }
@@ -2600,18 +2626,13 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn replaced_connection_with_a_stream_under_way_stays_open_until_its_message_is_read() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_STREAM_UNDER_WAY_TEST);
         let topic: TopicId = blake3::hash(b"stream_under_way").into();
         let member = RunningMember::start(rng, relay_map.clone()).await;
-        let (_sender, mut receiver) = member
-            .gossip
-            .subscribe(topic, vec![])
-            .await
-            .unwrap()
-            .split();
-        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
-        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let (_sender, mut receiver) = member.subscribed(topic, vec![]).await.split();
+        let peer = endpoint_online(rng, relay_map.clone()).await;
+        let bystander = endpoint_online(rng, relay_map).await;
         let replaced = connected(&peer, &member.endpoint).await;
         let mut under_way =
             StreamUnderWay::begin(&replaced, peer.id(), member.endpoint.id(), topic).await;
@@ -2633,18 +2654,13 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn replaced_connection_the_peer_never_sent_on_stays_open_for_its_first_message() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_SILENT_PEER_TEST);
         let topic: TopicId = blake3::hash(b"silent_peer").into();
         let member = RunningMember::start(rng, relay_map.clone()).await;
-        let (_sender, mut receiver) = member
-            .gossip
-            .subscribe(topic, vec![])
-            .await
-            .unwrap()
-            .split();
-        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
-        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let (_sender, mut receiver) = member.subscribed(topic, vec![]).await.split();
+        let peer = endpoint_online(rng, relay_map.clone()).await;
+        let bystander = endpoint_online(rng, relay_map).await;
 
         let replaced = connected(&peer, &member.endpoint).await;
         let _newer = connected(&peer, &member.endpoint).await;
@@ -2660,22 +2676,17 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn connection_in_use_is_read_on_after_every_stream_on_it_ended() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_CONNECTION_IN_USE_TEST);
         let member = RunningMember::start(rng, relay_map.clone()).await;
-        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
-        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let peer = endpoint_online(rng, relay_map.clone()).await;
+        let bystander = endpoint_online(rng, relay_map).await;
         let connection = connected(&peer, &member.endpoint).await;
 
         let mut held = Vec::new();
         for topic in [b"ended_first", b"begun_later"] {
             let topic: TopicId = blake3::hash(topic).into();
-            let (sender, mut receiver) = member
-                .gossip
-                .subscribe(topic, vec![])
-                .await
-                .unwrap()
-                .split();
+            let (sender, mut receiver) = member.subscribed(topic, vec![]).await.split();
             let mut joining =
                 StreamUnderWay::begin(&connection, peer.id(), member.endpoint.id(), topic).await;
             joining.send_the_rest().await;
@@ -2690,13 +2701,11 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn every_stream_that_arrived_before_a_close_is_read_after_it() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_CLOSED_CONNECTION_TEST);
-        let member = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
-        let peer = create_endpoint(rng, relay_map, None).await.unwrap();
-        let (dialed, accepted) = (connected(&peer, &member), async {
-            member.accept().await.unwrap().await.unwrap()
-        })
+        let member = endpoint_online(rng, relay_map.clone()).await;
+        let peer = endpoint_online(rng, relay_map).await;
+        let (dialed, accepted) = (connected(&peer, &member), accepted_by(&member))
             .join()
             .await;
         for topic in 0..STREAMS_BEFORE_THE_CLOSE {
@@ -2704,27 +2713,35 @@ pub(crate) mod tests {
             let mut carrying = StreamUnderWay::begin(&dialed, peer.id(), member.id(), topic).await;
             carrying.send_the_rest().await;
             carrying.stream.finish().unwrap();
-            carrying.stream.stopped().await.unwrap();
+            within_close_bound("a stream to arrive whole", carrying.stream.stopped())
+                .await
+                .unwrap();
         }
         dialed.close(NEIGHBOR_CLOSE_CODE.into(), b"every stream has arrived");
         closed_within_the_bound("the peer's connection", &accepted).await;
 
         let (in_events, mut read) = mpsc::channel(IN_EVENT_CAP);
-        RecvLoop::new(
+        let mut receiving = RecvLoop::new(
             peer.id(),
             accepted,
             made_with_no_later_one(),
             in_events,
             proto::Config::default().max_message_size,
-        )
-        .run(std::future::pending())
-        .await
-        .unwrap();
+        );
+        let running = receiving.run(std::future::pending());
+        within_close_bound("the receive loop to end", running)
+            .await
+            .unwrap();
+        drop(receiving);
 
-        let mut messages = 0;
-        while read.recv().await.is_some() {
-            messages += 1;
-        }
+        let counting = async {
+            let mut messages = 0;
+            while read.recv().await.is_some() {
+                messages += 1;
+            }
+            messages
+        };
+        let messages = within_close_bound("every message the loop read", counting).await;
         assert_eq!(messages, usize::from(STREAMS_BEFORE_THE_CLOSE));
     }
 
@@ -2738,19 +2755,14 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn replaced_connection_stays_open_until_a_slow_peer_took_the_last_broadcast() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_SLOW_PEER_TEST);
         let topic: TopicId = blake3::hash(b"slow_peer").into();
         let member = RunningMember::start(rng, relay_map.clone()).await;
-        let (sender, mut receiver) = member
-            .gossip
-            .subscribe(topic, vec![])
-            .await
-            .unwrap()
-            .split();
-        let peer =
-            create_neighbor_endpoint_with_small_receive_windows(rng, relay_map.clone()).await;
-        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let (sender, mut receiver) = member.subscribed(topic, vec![]).await.split();
+        let starting = create_neighbor_endpoint_with_small_receive_windows(rng, relay_map.clone());
+        let peer = within_close_bound("an endpoint with small receive windows", starting).await;
+        let bystander = endpoint_online(rng, relay_map).await;
         let replaced = connected(&peer, &member.endpoint).await;
         let mut joining =
             StreamUnderWay::begin(&replaced, peer.id(), member.endpoint.id(), topic).await;
@@ -2759,8 +2771,8 @@ pub(crate) mod tests {
         neighbor_up_within_the_bound(&mut receiver, peer.id()).await;
         let past_the_peers_window =
             Bytes::from(vec![7; 4 * NEIGHBOR_STREAM_RECEIVE_WINDOW_BYTES as usize]);
-        sender
-            .broadcast(past_the_peers_window.clone())
+        let broadcasting = sender.broadcast(past_the_peers_window.clone());
+        within_close_bound("the broadcast to be taken up", broadcasting)
             .await
             .unwrap();
         yield_until("the broadcast is sent to the peer", || {
@@ -2773,15 +2785,13 @@ pub(crate) mod tests {
         an_unused_connection_closes(&bystander, &member, topic).await;
         assert_eq!(replaced.close_reason(), None);
 
-        let taken = timeout(CLOSE_BOUND, async {
+        let reading = async {
             let mut stream = replaced.accept_uni().await.unwrap();
-            stream
-                .read_to_end(8 * past_the_peers_window.len())
-                .await
-                .unwrap()
-        })
-        .await
-        .expect("the member did not end its stream");
+            stream.read_to_end(8 * past_the_peers_window.len()).await
+        };
+        let taken = within_close_bound("the end of the member's stream", reading)
+            .await
+            .unwrap();
         assert!(taken
             .windows(past_the_peers_window.len())
             .any(|window| window == past_the_peers_window));
@@ -2848,18 +2858,11 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn replaced_connection_stays_open_until_the_peer_acknowledged_the_last_broadcast() {
-        let relaying = iroh::test_utils::run_relay_server();
-        let (relay_map, _relay_url, _guard) = within_close_bound("the relay server", relaying)
-            .await
-            .unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_UNACKNOWLEDGED_TEST);
         let topic: TopicId = blake3::hash(b"unacknowledged_broadcast").into();
         let member = RunningMember::start(rng, relay_map.clone()).await;
-        let subscribing = member.gossip.subscribe(topic, vec![]);
-        let (sender, mut receiver) = within_close_bound("the member's subscription", subscribing)
-            .await
-            .unwrap()
-            .split();
+        let (sender, mut receiver) = member.subscribed(topic, vec![]).await.split();
         let bystander = endpoint_online(rng, relay_map.clone()).await;
         let peer = PeerHeldStill::start(member.endpoint.id(), topic, relay_map);
         let address = within_close_bound("the held peer's address", peer.address)
@@ -2910,19 +2913,14 @@ pub(crate) mod tests {
     #[tokio::test]
     #[traced_test]
     async fn connection_left_for_a_later_one_closes_though_the_peer_ends_no_stream() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng =
             &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_PEER_THAT_ENDS_NO_STREAM_TEST);
         let topic: TopicId = blake3::hash(b"peer_that_ends_no_stream").into();
         let member = RunningMember::start(rng, relay_map.clone()).await;
-        let (_sender, mut receiver) = member
-            .gossip
-            .subscribe(topic, vec![])
-            .await
-            .unwrap()
-            .split();
-        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
-        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let (_sender, mut receiver) = member.subscribed(topic, vec![]).await.split();
+        let peer = endpoint_online(rng, relay_map.clone()).await;
+        let bystander = endpoint_online(rng, relay_map).await;
         let first = connected(&peer, &member.endpoint).await;
         let mut on_the_first =
             StreamUnderWay::begin(&first, peer.id(), member.endpoint.id(), topic).await;
@@ -2967,8 +2965,8 @@ pub(crate) mod tests {
         within: Duration,
     ) -> BTreeSet<Bytes> {
         for place in 0..BROADCASTS_OF_A_ROUND {
-            topic
-                .broadcast(payload_of(number, round, place))
+            let broadcasting = topic.broadcast(payload_of(number, round, place));
+            within_close_bound("a broadcast of the round to be taken up", broadcasting)
                 .await
                 .unwrap();
         }
@@ -2991,7 +2989,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn ten_members_hear_every_broadcast_while_their_connections_are_replaced_and_closed() {
-        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let (relay_map, _relay) = relay_running().await;
         let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_SENDING_MEMBERS_TEST);
         let topic: TopicId = blake3::hash(b"sending_members").into();
         let mut members = Vec::new();
@@ -3015,7 +3013,7 @@ pub(crate) mod tests {
                 .map(|other| other.endpoint.id())
                 .filter(|other| *other != member.endpoint.id())
                 .collect();
-            topics.push(member.gossip.subscribe(topic, others).await.unwrap());
+            topics.push(member.subscribed(topic, others).await);
         }
         let mut round = 0;
         let settling = async {
@@ -3033,9 +3031,8 @@ pub(crate) mod tests {
                 }
             }
         };
-        timeout(CLOSE_BOUND, settling)
-            .await
-            .expect("the ten members never heard a whole round before a connection was replaced");
+        let whole_round = "a whole round heard by the ten members before a connection was replaced";
+        within_close_bound(whole_round, settling).await;
 
         let first_replaced_round = round + 1;
         for round in first_replaced_round..first_replaced_round + ROUNDS_OF_REPLACED_CONNECTIONS {
