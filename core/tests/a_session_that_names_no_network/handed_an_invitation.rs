@@ -253,6 +253,38 @@ fn adds_the_hosts_the_file_lacks_and_keeps_the_others_decision_2() {
 }
 
 #[test]
+fn says_once_that_running_sessions_must_be_started_again_where_it_gives_the_file_its_first_host_told_at_a_refusal_decision_8()
+ {
+    let home = Home::empty("first-host");
+    let line = line_of(&invitation());
+    let joined = home.run(&["network", "join", &line]);
+    assert!(joined.status.success(), "{joined:?}");
+    let text = home.network_text(INVITED);
+    let (above_the_host, _host) = text.split_once("[[hosts]]").unwrap();
+    fs::write(
+        home.network_file(INVITED),
+        format!("{above_the_host}hosts = []\n"),
+    )
+    .unwrap();
+    let home = home.handed(&line);
+
+    let told = ["first", "second"].map(|label| {
+        let mut session = home.start_session(label, &[]);
+        session.shake_hands();
+        session.standard_error()
+    });
+
+    assert_eq!(home.relays_of(INVITED), [FIRST_RELAY]);
+    assert_eq!(
+        told,
+        [
+            "network handed: this is its first host, so every running session of the network must be started again to reach it\n",
+            ""
+        ]
+    );
+}
+
+#[test]
 fn leaves_a_file_that_names_every_invited_host_as_it_stands_decision_2() {
     let both = Invitation {
         hosts: vec![
