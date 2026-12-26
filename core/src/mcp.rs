@@ -104,6 +104,14 @@ pub struct ServedNetwork {
     pub config_path: Option<PathBuf>,
 }
 
+impl ServedNetwork {
+    /// The command that checks the network.
+    #[must_use]
+    pub fn doctor_command(&self) -> DoctorCommand {
+        DoctorCommand::of(&self.network, &self.directories)
+    }
+}
+
 /// The side effects the server runs on, initialized by the composition root.
 pub struct ServerEffects {
     /// The node's own side effects, handed to the node at init and used by the server to write its own events through `node.report`.
@@ -410,7 +418,7 @@ impl Server {
 
     /// The command that checks the served network.
     fn doctor_command(&self) -> DoctorCommand {
-        DoctorCommand::of(&self.served.network, &self.served.directories)
+        self.served.doctor_command()
     }
 
     /// What `init` answers for a card that is not found: which directory keeps cards from being read or made, or, where none does, that no card has that name.
@@ -1718,6 +1726,7 @@ mod tests {
                 inbox,
                 probe_relay: every_relay_answers(),
                 read_registry_keys: None,
+                doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
             },
             bind_endpoint: plan.bind_endpoint,
             registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),

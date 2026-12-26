@@ -335,9 +335,14 @@ mod a_session_that_names_no_network {
                 .clone()
         }
 
-        /// Makes a card of the handle and claims it.
+        /// Completes the MCP handshake, makes a card of the handle and claims it.
         fn take_part_as(&mut self, handle: &str) {
             self.shake_hands();
+            self.take_a_new_card_as(handle);
+        }
+
+        /// Makes a card of the handle and claims it.
+        fn take_a_new_card_as(&mut self, handle: &str) {
             let made = self.call("create_card", &json!({"card": handle, "handle": handle}));
             assert_eq!(made["ok"], json!(true), "{made}");
             let claimed = self.call("init", &json!({"card": handle}));
@@ -1220,6 +1225,30 @@ mod a_session_that_names_no_network {
                 "{given:?}: {checks}"
             );
         }
+    }
+
+    #[test]
+    fn whose_host_does_not_answer_names_on_standard_error_the_doctor_run_that_finds_its_card_and_that_host_told_at_a_refusal_decision_5()
+     {
+        let mut home = Home::empty("own-cards-rebind");
+        home.run(&["network", "create", LOCAL]);
+        home.add_host_nobody_runs(LOCAL);
+        let mut session = CardsGiven::ByFlag.start_session(&mut home);
+        session.take_a_new_card_as("ben");
+        let standard_error = session.standard_error.clone();
+        let told = || fs::read_to_string(&standard_error).unwrap();
+        session.call_until("peers", "line of a rebind", |_listed| {
+            told().contains("connecting anew: ")
+        });
+
+        let found = run_as_pasted(&home, &told(), "estafette doctor ");
+
+        let checks = String::from_utf8(found.stdout).unwrap();
+        assert!(checks.contains("cards\tpass\tcards valid: 1\n"), "{checks}");
+        assert!(
+            checks.contains(&format!("relays\tfail\t{SILENT_RELAY} does not answer")),
+            "{checks}"
+        );
     }
 
     #[test]

@@ -913,6 +913,7 @@ fn serve_mcp(
             placement,
             filesystem,
             read_registry_keys,
+            &served,
         )?;
         Ok(mcp::serve(
             tokio::io::stdin(),
@@ -967,6 +968,7 @@ fn server_effects(
     placement: EndpointPlacement,
     filesystem: OperatingSystemFilesystem,
     read_registry_keys: Option<ReadRegistryKeys>,
+    served: &ServedNetwork,
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {
@@ -977,6 +979,7 @@ fn server_effects(
             inbox,
             probe_relay: relay_check_of(&process)?,
             read_registry_keys,
+            doctor: served.doctor_command(),
         },
         bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
             recorded_endpoint(

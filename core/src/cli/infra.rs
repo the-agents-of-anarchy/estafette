@@ -2648,6 +2648,7 @@ mod tests {
                 inbox: Arc::new(inbox),
                 probe_relay: every_relay_answers(),
                 read_registry_keys: None,
+                doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
             },
         )
         .await
