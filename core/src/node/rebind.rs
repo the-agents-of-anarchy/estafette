@@ -3080,9 +3080,14 @@ pub(super) mod tests {
         let ControlFlow::Continue(presence_loop) = flow else {
             panic!("the rebind stopped the loop");
         };
+        let sockets_held = old_endpoint_holding_its_ports.bound_sockets();
         assert!(
-            ports_bound(presence_loop.endpoint.endpoint())
-                .is_disjoint(&ports_bound(&old_endpoint_holding_its_ports))
+            presence_loop
+                .endpoint
+                .endpoint()
+                .bound_sockets()
+                .iter()
+                .all(|socket| !sockets_held.contains(socket))
         );
         let waited_for_a_port = kept
             .lock()
