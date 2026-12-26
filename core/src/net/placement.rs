@@ -353,23 +353,72 @@ pub mod tests {
     /// The lowest port the test's cards derive, above every port `udp_port_for_one_test` gives another test.
     const LOWEST_PORT_OF_A_TEST_CARD: u16 = 30_000;
 
-    /// The variable that has a run draw the cards of an earlier one, whose process id it holds.
-    const CARDS_OF_PROCESS: &str = "ESTAFETTE_TEST_CARDS_OF_PROCESS";
+    /// The start of the variable that has a run draw the card of a seed again, the seed ending it: it holds the id of the process that drew the card and which of its draws the card was, counted from 0.
+    const CARD_OF_SEED: &str = "ESTAFETTE_TEST_CARD_OF_SEED_";
 
     /// A card no other test has, of this run or of one beside it, drawn from this process's id and the seed, whose three ports nobody holds now and no test that chooses a port and no other card given out can hold; a test that fails shows what draws the card again.
     pub(crate) fn card_with_ports_of_its_own(seed: u64) -> SecretKey {
-        let process = std::env::var(CARDS_OF_PROCESS)
-            .map_or_else(|_unset| std::process::id(), |id| id.parse().unwrap());
-        let mut draws = Draws::seeded(u64::from(process).rotate_left(32) ^ seed);
-        let card =
-            std::iter::repeat_with(|| SecretKey::from_bytes(&[(); KEY_LEN].map(|()| draws.byte())))
-                .find(|card| ports_were_given_out(&card.public()))
-                .unwrap();
-        eprintln!(
-            "the card of seed {seed} has the UDP ports {:?}; {CARDS_OF_PROCESS}={process} draws it again while they are free",
-            loopback_ports_of(&card.public()).map(|port| port.socket().port())
+        let (card, line) = drawn_card(
+            seed,
+            std::process::id(),
+            |variable| std::env::var(variable).ok(),
+            ports_were_given_out,
         );
+        eprintln!("{line}");
         card
+    }
+
+    /// The first card of the process and the seed that is given out, or of the process and from the draw that the seed's variable names, with the line that draws it again.
+    fn drawn_card(
+        seed: u64,
+        process: u32,
+        value_of: impl FnOnce(&str) -> Option<String>,
+        mut is_given_out: impl FnMut(&PublicKey) -> bool,
+    ) -> (SecretKey, String) {
+        let variable = format!("{CARD_OF_SEED}{seed}");
+        let (process, earliest) = value_of(&variable).map_or((process, 0), |value| {
+            let (process, draw) = value.split_once(':').unwrap();
+            (process.parse().unwrap(), draw.parse().unwrap())
+        });
+        let mut draws = Draws::seeded(u64::from(process).rotate_left(32) ^ seed);
+        let (draw, card) =
+            std::iter::repeat_with(|| SecretKey::from_bytes(&[(); KEY_LEN].map(|()| draws.byte())))
+                .enumerate()
+                .skip(earliest)
+                .find(|(_draw, card)| is_given_out(&card.public()))
+                .unwrap();
+        let ports = loopback_ports_of(&card.public()).map(|port| port.socket().port());
+        let line = format!(
+            "the card of seed {seed} has the UDP ports {ports:?}; {variable}={process}:{draw} draws it again while they are free"
+        );
+        (card, line)
+    }
+
+    #[test]
+    fn the_line_of_a_card_draws_it_again_in_another_process_also_after_a_refused_draw() {
+        let mut asked = 0;
+        let (card, line) = drawn_card(
+            0,
+            7,
+            |_variable| None,
+            |_card| {
+                asked += 1;
+                asked > 2
+            },
+        );
+        let (variable, value) = line
+            .split_whitespace()
+            .find_map(|word| word.split_once('='))
+            .unwrap();
+
+        let (again, _line) = drawn_card(
+            0,
+            8,
+            |asked_for| (asked_for == variable).then(|| value.to_owned()),
+            |_card| true,
+        );
+
+        assert_eq!(again.public(), card.public());
     }
 
     /// Whether the card's three ports differ, no other test can hold one of them and nobody does now, and they are now given out to the card.
