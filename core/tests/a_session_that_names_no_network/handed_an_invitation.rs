@@ -1403,6 +1403,45 @@ fn given_to_a_tool_as_a_name_or_a_handle_is_refused_and_not_repeated_decision_6(
     assert_eq!(unclaimed.listed_cards(), ["ana"]);
 }
 
+/// The most characters a handle has before a suffix is assigned to it.
+const LONGEST_HANDLE: usize = 32;
+
+#[test]
+fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_6() {
+    let [_, _, secret] = text_forms_of(&bytes_of(SECRET_SEED));
+    let digits_from_a_letter = format!("a{secret}");
+    let longest_handle = digits_from_a_letter.get(..LONGEST_HANDLE).unwrap();
+    let past_the_longest_handle = digits_from_a_letter.get(..=LONGEST_HANDLE).unwrap();
+    let with_a_suffix = format!("{longest_handle}-2");
+    let handles = [
+        "agent-ab94b8c3c767b05ab",
+        "agent-0123456789abcdef0",
+        "zed",
+        longest_handle,
+        &with_a_suffix,
+    ];
+    let texts_that_are_none = [past_the_longest_handle, &secret, "0123456789ab"];
+    let recipients = [&handles[..], &texts_that_are_none].concat();
+    let home = Home::empty("recipients");
+    let mut session = home.start_session("session", &[]);
+    session.take_part_as("ana");
+
+    let answer = session.call("broadcast", &json!({"to": recipients, "body": "hello"}));
+
+    let shown: Vec<&str> = answer["result"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| result["to"].as_str().unwrap())
+        .collect();
+    let (shown_handles, shown_texts) = shown.split_at(handles.len());
+    assert_eq!(shown_handles, handles);
+    assert_eq!(
+        shown_texts,
+        ["<an argument which may hold a secret, not shown>"; 3]
+    );
+}
+
 #[test]
 fn given_to_create_card_as_a_name_is_refused_by_the_argument_and_the_rule_decision_6() {
     let home = Home::empty("words-to-a-tool");

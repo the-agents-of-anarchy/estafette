@@ -33,7 +33,7 @@ use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
 };
-use crate::handle::{AnnouncedHandle, Handle, MAX_LOCAL_LENGTH};
+use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
 use crate::keys::render_public_key;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
@@ -924,26 +924,28 @@ enum BroadcastOutcome {
 }
 
 impl BroadcastOutcome {
-    /// The broadcast result of one handle, which shows no text that may hold a secret where no member has it as a handle.
+    /// The broadcast result of one recipient.
     fn of(result: BroadcastResult) -> Self {
         match result.outcome {
             Ok(delivery) => Self::Delivered {
                 to: result.to,
                 sent: SentMessage::of(delivery),
             },
-            Err(undelivered) => {
-                let error = undelivered.into();
-                Self::Failed {
-                    to: if error == ErrorCode::UnknownHandle {
-                        shown_in_a_refusal(&result.to).to_owned()
-                    } else {
-                        result.to
-                    },
-                    delivered: false,
-                    error,
-                }
-            }
+            Err(undelivered) => Self::Failed {
+                to: shown_recipient(result.to),
+                delivered: false,
+                error: undelivered.into(),
+            },
         }
+    }
+}
+
+/// What a broadcast shows of a recipient it did not reach: its text where that is a handle, whatever digits it holds, else what a refusal shows of it.
+fn shown_recipient(recipient: String) -> String {
+    if recipient.parse::<LocalHandle>().is_ok() {
+        recipient
+    } else {
+        shown_in_a_refusal(&recipient).to_owned()
     }
 }
 
