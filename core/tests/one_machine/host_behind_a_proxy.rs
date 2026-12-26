@@ -506,8 +506,7 @@ const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
 const DELIVERED_WITHIN: Duration = Duration::from_secs(20);
 
 #[test]
-fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_alone_delivers_and_writes_no_network_file()
- {
+fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_alone_delivers() {
     let host = CertifiedHost::on_a_fresh_machine("t7");
     let machine = host.network.machine();
     machine.run(&["network", "add-host", NETWORK, host.address_line.trim_end()]);
@@ -533,8 +532,4 @@ fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_a
 
     assert!(printed.starts_with("delivered\t"), "{printed}");
     bob.wait_for_inbox_body(BODY, DELIVERED_WITHIN);
-    let config_file = elsewhere
-        .directories()
-        .network_config_file(&NETWORK.parse().unwrap());
-    assert!(!config_file.exists(), "a network's file was written");
 }

@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Failure, InvitedNetworkKept, NetworkFilesystem, NetworkToServe, NetworkToServeError,
+    Failure, NetworkFilesystem, NetworkToServe, NetworkToServeError,
     OR_AN_INVITATION_OF_THIS_VERSION, configuration_of_invitation, giving_a_network_up,
     invited_network, io_failure, write_new_network_file,
 };
@@ -190,24 +190,28 @@ impl fmt::Display for InvitationUnreadable {
     }
 }
 
-/// Joins the network of the invitation handed over, refusing a name that is not the invitation's, and holds it in memory where the command keeps it there or the disk cannot be written, the latter recorded.
+/// Joins the network of the invitation handed over, refusing a name that is not the invitation's, and holds it in memory where the disk cannot be written, which is recorded.
 pub(super) fn network_of_invitation(
     handed: &HandedInvitation,
     named: Option<&Handle>,
-    kept: InvitedNetworkKept,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
     record: &dyn Fn(Event),
 ) -> Result<NetworkToServe, NetworkToServeError> {
     let invited = handed.network(named)?;
-    if kept == InvitedNetworkKept::InMemoryAlone {
-        let (config, hosts_not_moved) = unwritten_configuration(&invited, directories, filesystem)?;
-        record_hosts_not_moved(&invited.network, hosts_not_moved, record);
-        return Ok(NetworkToServe::held_in_memory(invited.network, config));
-    }
     let joined = joined_configuration(&invited, directories, filesystem)?;
     let network = invited.network;
-    record_hosts_not_moved(&network, joined.hosts_not_moved, record);
+    if !joined.hosts_not_moved.is_empty() {
+        record(
+            ProcessEvent::InvitedHostsNotMoved {
+                network: network.clone(),
+                hosts: joined.hosts_not_moved,
+                variable: INVITATION_VARIABLE,
+                moving_command: add_host_command(&network),
+            }
+            .into(),
+        );
+    }
     if joined.gave_the_file_its_first_host {
         record(
             ProcessEvent::FirstHostInvited {
@@ -236,45 +240,6 @@ pub(super) fn network_of_invitation(
         }
         Some(unkept) => Err(unkept.failure.into()),
     }
-}
-
-/// Records each host that the network's file and the invitation name at different relays, if any.
-fn record_hosts_not_moved(network: &Handle, hosts: Vec<HostAtTwoRelays>, record: &dyn Fn(Event)) {
-    if !hosts.is_empty() {
-        record(
-            ProcessEvent::InvitedHostsNotMoved {
-                network: network.clone(),
-                hosts,
-                variable: INVITATION_VARIABLE,
-                moving_command: add_host_command(network),
-            }
-            .into(),
-        );
-    }
-}
-
-/// The configuration that the invitation and the network's file give together, with the hosts they name at different relays, writing nothing.
-fn unwritten_configuration(
-    invited: &InvitedNetwork,
-    directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<(NetworkConfig, Vec<HostAtTwoRelays>), NetworkToServeError> {
-    let config_file = directories.network_config_file(&invited.network);
-    let Some(standing) = standing_configuration(&config_file, filesystem)? else {
-        return Ok((invited.config.clone(), Vec::new()));
-    };
-    let (grown, hosts_not_moved) = grown_by_invitation(&standing, invited, directories)?;
-    Ok((grown.unwrap_or(standing), hosts_not_moved))
-}
-
-/// The standing configuration with the invited hosts it lacks, none where it lacks none, and the hosts at different relays, refusing a file of another secret or owner.
-fn grown_by_invitation(
-    standing: &NetworkConfig,
-    invited: &InvitedNetwork,
-    directories: &Directories,
-) -> Result<(Option<NetworkConfig>, Vec<HostAtTwoRelays>), InvitationRefused> {
-    invited.require_same_network(standing, directories)?;
-    Ok(standing.with_hosts_added_from(&invited.config))
 }
 
 /// What came of joining: the hosts that the network's file and the invitation name at different relays, whether a file that stood without a host now names one, and what the file lacks, none where it holds all.
@@ -343,7 +308,8 @@ fn with_invited_hosts(
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
 ) -> Result<Joined, NetworkToServeError> {
-    let (grown, hosts_not_moved) = grown_by_invitation(standing, invited, directories)?;
+    invited.require_same_network(standing, directories)?;
+    let (grown, hosts_not_moved) = standing.with_hosts_added_from(&invited.config);
     let unkept = match grown {
         None => None,
         Some(config) => {

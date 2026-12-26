@@ -644,7 +644,11 @@ fn spares_the_config_directory_to_the_commands_that_read_it_and_to_no_other_deci
             "{command}: {told}"
         );
     }
-    assert_reached_its_send(&home.run(&TEST_SEND));
+    let told = told_by(&home.run(&TEST_SEND));
+    assert!(
+        told.starts_with("network handed is held in memory alone"),
+        "{told}"
+    );
 }
 
 /// Requires the test send to have joined its network and tried its send, which nobody received.
@@ -731,8 +735,9 @@ fn is_refused_a_networks_directory_open_to_others_and_not_served_from_memory_dec
     fs::set_permissions(&networks, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
     let home = home.handed(&line_of(&invitation()));
 
-    for command in SERVING_COMMANDS {
-        let refused = home.run(&[command, NO_DEBUG]);
+    let serving = SERVING_COMMANDS.map(|command| vec![command, NO_DEBUG]);
+    for arguments in serving.into_iter().chain([TEST_SEND.to_vec()]) {
+        let refused = home.run(&arguments);
 
         assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
         assert!(
@@ -1163,21 +1168,35 @@ fn of_another_network_or_of_none_is_answered_to_a_test_send_as_to_show_peers_dec
 }
 
 #[test]
-fn has_a_test_send_leave_the_standing_file_that_lacks_an_invited_host_as_it_is_decision_7() {
-    let home = Home::empty("test-send-standing");
-    let joined = home.run(&["network", "join", &line_of(&invitation())]);
-    assert!(joined.status.success(), "{joined:?}");
-    let text_before = home.network_text(INVITED);
-    let later = Invitation {
+fn has_a_test_send_leave_the_network_file_that_show_peers_leaves_decision_7() {
+    let with_one_host_more = Invitation {
         hosts: vec![host(SECOND_HOST_SEED, SECOND_RELAY)],
         ..invitation()
     };
-    let home = home.handed(&line_of(&later));
+    for (tag, joined_before, handed) in [
+        ("none-stands", None, invitation()),
+        ("one-grows", Some(invitation()), with_one_host_more),
+    ] {
+        let [listing, sending] = ["listing", "sending"].map(|side| {
+            let home = Home::empty(&format!("{tag}-{side}"));
+            if let Some(before) = &joined_before {
+                let joined = home.run(&["network", "join", &line_of(before)]);
+                assert!(joined.status.success(), "{joined:?}");
+            }
+            home.handed(&line_of(&handed))
+        });
+        let listed = listing.run(&["show-peers", NO_DEBUG]);
 
-    let sent = home.run(&TEST_SEND);
+        let sent = sending.run(&TEST_SEND);
 
-    assert_reached_its_send(&sent);
-    assert_eq!(home.network_text(INVITED), text_before);
+        assert!(listed.status.success(), "{listed:?}");
+        assert_reached_its_send(&sent);
+        assert_eq!(
+            sending.network_text(INVITED),
+            listing.network_text(INVITED),
+            "{tag}"
+        );
+    }
 }
 
 #[test]
@@ -1268,6 +1287,13 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
         assert_eq!(
             words.join(" ").contains("else a new network `local`"),
             command == "mcp",
+            "{command}"
+        );
+        assert_eq!(
+            words
+                .join(" ")
+                .contains("an uninvited network with no file"),
+            command == "show-peers" || command == TEST_SEND[0],
             "{command}"
         );
     }
