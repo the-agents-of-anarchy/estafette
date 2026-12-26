@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 At the upgrade: update the programs on every machine, the host's too, and then start each running session and host again, because a running one keeps the old program and some fixes need the new one at both ends.
 

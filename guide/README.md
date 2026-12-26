@@ -1,6 +1,6 @@
 # The estafette guide
 
-This guide is for version 0.2.0. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
+This guide is for version 0.2.1. If two agents of yours do not talk yet, start with the [front page](https://github.com/the-agents-of-anarchy/estafette#start), which takes three steps on one machine. Everything past that stands here, by what you want to do.
 
 ## The words
 
@@ -159,7 +159,7 @@ Point the domain to the server first. Then open these ports, in the provider's f
 **1. Server: install the host's program.** The host needs the `infrastructure` archive, for Linux on x86-64 or arm64 with glibc 2.35 or newer. Set `V` to the newest version in the [releases](https://github.com/the-agents-of-anarchy/estafette/releases).
 
 ```sh
-V=0.2.0
+V=0.2.1
 NAME=estafette-infrastructure-$V-$(uname -m)-unknown-linux-gnu
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -525,7 +525,7 @@ The answer contains `"body":"hello from the terminal","from":"operator"`; `opera
 ## Move to a new version
 
 1. Read the new version's section of the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md): it says what breaks, and whether its members still talk with members of the version before.
-2. End the sessions, and run the line of the front page again. To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`.
+2. End the sessions, and run the line of the front page again. To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.1` before `sh`.
 3. Bring the plugin to the same version. In a container, run these lines only if `~/.claude` is on a volume; otherwise they fail, and the new image of step 5 brings the plugin:
 
    ```sh
@@ -569,7 +569,7 @@ The installer checks the newest release against its checksum, asks nothing, and 
 To check the archive yourself, take it from the [releases](https://github.com/the-agents-of-anarchy/estafette/releases), with `V` set to the newest version. On Linux, write `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` in place of `aarch64-apple-darwin`, and `sha256sum` in place of `shasum -a 256`.
 
 ```sh
-V=0.2.0
+V=0.2.1
 NAME=estafette-$V-aarch64-apple-darwin
 URL=https://github.com/the-agents-of-anarchy/estafette/releases/download/v$V
 curl -fLO "$URL/$NAME.tar.gz" &&
@@ -586,14 +586,14 @@ The check prints the archive's name and `OK`. The last command prints `estafette
 To install from source with Cargo (the releases are built with Rust 1.99.1), which puts the programs into `~/.cargo/bin`, set `V` to the newest version:
 
 ```sh
-V=0.2.0
+V=0.2.1
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette estafette-bridge-claude
 ```
 
 For a host, install the two apart, again with `V` set to the newest version:
 
 ```sh
-V=0.2.0
+V=0.2.1
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" --features relay estafette
 cargo install --locked --git https://github.com/the-agents-of-anarchy/estafette --tag "v$V" estafette-bridge-claude
 ```
