@@ -107,7 +107,7 @@ impl NodeEndpoint {
     pub(crate) async fn released(self) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
         self.endpoint.close_within_bound().await;
-        dropped_off_the_runtime(self.endpoint).await;
+        dropped_off_the_runtime(self.endpoint);
         Binding {
             ports_had: self.binding.placement.lets_a_rebind_keep(ports_had),
             ..self.binding
@@ -349,14 +349,11 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Drops the endpoint on a thread outside the runtime, where a socket it is the last to hold is closed before the drop returns and not queued to be closed later, waiting for that no longer than the shutdown bound.
-async fn dropped_off_the_runtime(endpoint: BoundEndpoint) {
-    let (dropped, once_dropped) = tokio::sync::oneshot::channel();
-    drop(std::thread::Builder::new().spawn(move || {
-        drop(endpoint);
-        dropped.send(())
-    }));
-    within_the_bound(once_dropped).await;
+/// Drops the endpoint on a thread outside the runtime and waits for it there, so a socket it is the last to hold is closed when this returns and not queued to be closed later.
+fn dropped_off_the_runtime(endpoint: BoundEndpoint) {
+    if let Ok(dropping) = std::thread::Builder::new().spawn(move || drop(endpoint)) {
+        drop(dropping.join());
+    }
 }
 
 impl Binding {
