@@ -1,6 +1,6 @@
 //! Which messages a member took so lately that their senders may be sending them again, so that each is queued once.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,22 +12,31 @@ const UNDER_WAY_AT_MOST: Duration = ClientTimeouts::SPEC
     .connect
     .saturating_add(ClientTimeouts::SPEC.ack);
 
-/// The messages taken from each sender while they may be under way still, with when each was taken.
+/// The messages taken from each sender for at least as long as they may be under way.
 #[derive(Default)]
-pub(super) struct TakenMessages(Mutex<BTreeMap<(WirePublicKey, MessageId), u64>>);
+pub(super) struct TakenMessages(Mutex<Spans>);
+
+/// The messages taken in the span that began last, which lasts as long as one may be under way, and those taken in the span before it.
+#[derive(Default)]
+struct Spans {
+    began_ms: u64,
+    current: BTreeSet<(WirePublicKey, MessageId)>,
+    previous: BTreeSet<(WirePublicKey, MessageId)>,
+}
 
 impl TakenMessages {
-    /// Notes the sender's message as taken and tells whether it had not been, forgetting every message no longer under way.
+    /// Notes the sender's message as taken and tells whether it had not been, beginning a new span once the last one is over.
     pub(super) fn is_taken_first(
         &self,
         sender: WirePublicKey,
         message: MessageId,
         now_ms: u64,
     ) -> bool {
-        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        taken.retain(|_message, taken_ms| {
-            Duration::from_millis(now_ms.saturating_sub(*taken_ms)) <= UNDER_WAY_AT_MOST
-        });
-        taken.insert((sender, message), now_ms).is_none()
+        let mut spans = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if Duration::from_millis(now_ms.saturating_sub(spans.began_ms)) > UNDER_WAY_AT_MOST {
+            spans.previous = std::mem::take(&mut spans.current);
+            spans.began_ms = now_ms;
+        }
+        !spans.previous.contains(&(sender, message)) && spans.current.insert((sender, message))
     }
 }
