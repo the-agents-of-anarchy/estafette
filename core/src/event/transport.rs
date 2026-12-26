@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::short_id::ShortId;
 use super::{AreaEvent, CAUSE_FIELD, CODE_FIELD, EventFields, KIND_FIELD};
+use crate::errors::DoctorCommand;
 use crate::net::endpoint::{
     Close, CloseReason, ConnectionId, Direction, GateFailure, GateFailureReason, Location,
     PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
@@ -58,8 +59,11 @@ super::event_names! {
 
 /// What a process records of its endpoint, its rebinds and the connections its gate closes.
 pub enum TransportEvent {
-    /// The node rebinds its endpoint: no gossip payload was heard for the deaf timeout, or the join gained no neighbor.
-    Rebinding(RebindCause),
+    /// The node rebinds its endpoint: no gossip payload was heard for the deaf timeout, or the join gained no neighbor; the command checks its network.
+    Rebinding {
+        cause: RebindCause,
+        doctor: DoctorCommand,
+    },
     /// The node began to hold a due rebind back: no known host's relay answers, and this many other members are gossip neighbors.
     RebindHeld { member_neighbors: NonZeroUsize },
     /// The gate let a connection through: this side dialed it or accepted it, for one protocol.
@@ -126,7 +130,7 @@ impl AreaEvent for TransportEvent {
 
     fn name(&self) -> TransportEventName {
         match self {
-            Self::Rebinding(_) => TransportEventName::Rebinding,
+            Self::Rebinding { .. } => TransportEventName::Rebinding,
             Self::RebindHeld { .. } => TransportEventName::RebindHeld,
             Self::ConnectionOpened { .. } => TransportEventName::ConnectionOpened,
             Self::ConnectionClosing { .. } => TransportEventName::ConnectionClosing,
@@ -163,7 +167,9 @@ impl AreaEvent for TransportEvent {
             | Self::RelayProbed { .. }
             | Self::RelayMapEdited { .. }
             | Self::KnownHostSkipped(_) => return None,
-            Self::Rebinding(_) => "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor <network>` tells whether the host answers".to_owned(),
+            Self::Rebinding { doctor, .. } => format!(
+                "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, {doctor} tells whether the host answers"
+            ),
             Self::RouterShutdownFailed(source) => format!(
                 "the old endpoint's listeners did not shut down cleanly before the rebind: {source}"
             ),
@@ -181,7 +187,12 @@ impl AreaEvent for TransportEvent {
                 "the router did not finish shutting down within {} ms",
                 bound.as_millis()
             ),
-            Self::GateClosed(GateFailure { reason: reason @ GateFailureReason::WrongProof, .. }) => format!("a connection was refused, since {reason}. This is unusual: it is no member of this network, or has the file of another network of the same name. It gets no messages"),
+            Self::GateClosed(GateFailure {
+                reason: reason @ GateFailureReason::WrongProof,
+                ..
+            }) => format!(
+                "a connection was refused, since {reason}. This is unusual: it is no member of this network, or has the file of another network of the same name. It gets no messages"
+            ),
             Self::GateClosed(failure) => format!(
                 "a connection ended before the other side showed that it holds this network's secret. This is usual for about half a minute after a host or another member starts again. It is unusual when it goes on while none does: then the other side is no member, or has another secret ({})",
                 failure.reason
@@ -191,7 +202,7 @@ impl AreaEvent for TransportEvent {
 
     fn fields(&self) -> EventFields {
         match self {
-            Self::Rebinding(cause) => vec![(CAUSE_FIELD, Value::from(cause_text(*cause)))],
+            Self::Rebinding { cause, .. } => vec![(CAUSE_FIELD, Value::from(cause_text(*cause)))],
             Self::RebindHeld { member_neighbors } => member_neighbors_fields(*member_neighbors),
             Self::RouterShutdownFailed(_) | Self::RebindFailed(_) => Vec::new(),
             Self::RouterShutdownLeftAtItsBound { bound } => bound_fields(*bound),
@@ -415,7 +426,7 @@ mod tests {
     use super::*;
     use crate::each_arm::assert_each_arm;
     use crate::event::test_fixtures::{
-        bind_failure_on_a_taken_socket, cancelled_task_failure, run_record_of,
+        bind_failure_on_a_taken_socket, cancelled_task_failure, rebinding, run_record_of,
     };
     use crate::net::direct::tests::test_salt;
     use crate::net::endpoint::{LocationHash, LocationKind};
@@ -428,7 +439,7 @@ mod tests {
     const RELAY_HOST_BYTE: u8 = 9;
     const SKIPPED_HOST_INDEX: usize = 7;
 
-    const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor <network>` tells whether the host answers\n";
+    const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor garden` tells whether the host answers\n";
     const ROUTER_SHUTDOWN_FAILED_PREFIX: &str =
         "the old endpoint's listeners did not shut down cleanly before the rebind: ";
     const REBIND_FAILED_PREFIX: &str =
@@ -442,7 +453,7 @@ mod tests {
             (RebindCause::Deaf, "deaf"),
             (RebindCause::JoinGainedNoNeighbor, "join_gained_no_neighbor"),
         ] {
-            let event: crate::event::Event = TransportEvent::Rebinding(cause).into();
+            let event = rebinding(cause);
 
             assert_eq!(run_record_of(&event), REBINDING_RUN_RECORD_LINE, "{word}");
             assert_eq!(event.fields(), [(CAUSE_FIELD, Value::from(word))], "{word}");

@@ -1,6 +1,8 @@
 use tokio::task::JoinError;
 
-use super::{Event, write_run_record};
+use super::{Event, TransportEvent, write_run_record};
+use crate::errors::tests::doctor_of_the_default_cards;
+use crate::net::endpoint::RebindCause;
 use crate::net::placement::EndpointNotBound;
 use crate::test_waits::LOOPBACK_ANY_PORT;
 use crate::wire::{EncodeError, WIRE_LIMIT_BYTES};
@@ -21,6 +23,15 @@ pub fn run_record_of(event: &Event) -> String {
     let mut standard_error = Vec::new();
     write_run_record(&mut standard_error, event).unwrap();
     String::from_utf8(standard_error).unwrap()
+}
+
+/// A rebind for the cause by a member of the network `garden`.
+pub fn rebinding(cause: RebindCause) -> Event {
+    TransportEvent::Rebinding {
+        cause,
+        doctor: doctor_of_the_default_cards("garden"),
+    }
+    .into()
 }
 
 /// The failure of a task that was cancelled before it finished.

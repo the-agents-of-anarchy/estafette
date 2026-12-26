@@ -30,7 +30,7 @@ use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached};
 use crate::config::ConfigError;
 use crate::crypto::GateKey;
 use crate::dirs::{CardsDirectoryOverride, Directories, FileTextReader};
-use crate::errors::ErrorCode;
+use crate::errors::{DoctorCommand, ErrorCode};
 use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
@@ -500,6 +500,7 @@ async fn send_as_operator(
                 &setup.placement,
                 registry_keys_of(setup.name.clone(), read_registry_keys),
             ),
+            doctor: DoctorCommand::of(&setup.name, directories),
         },
     )
     .await
@@ -1616,6 +1617,7 @@ pub(crate) mod tests {
                 inbox: Arc::clone(&inbox),
                 probe_relay: every_relay_answers(),
                 read_registry_keys: None,
+                doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK_NAME),
             },
         )
         .await

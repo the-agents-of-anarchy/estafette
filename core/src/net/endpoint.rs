@@ -2855,7 +2855,7 @@ pub(crate) mod tests {
         let bind_failure = bind_failure_on_a_taken_socket().await;
         let mut cases: Vec<(crate::event::Event, &str)> = vec![
             (
-                TransportEvent::Rebinding(RebindCause::Deaf).into(),
+                crate::event::test_fixtures::rebinding(RebindCause::Deaf),
                 "transport.rebinding",
             ),
             (

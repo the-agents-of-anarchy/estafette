@@ -32,6 +32,7 @@ use super::relay_loss::{RelayLossWatch, home_relays};
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
+use crate::errors::DoctorCommand;
 use crate::event::{ConfigurationRewrite, Event, ProcessEvent, RunRecord};
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::inbox::buffer::ReceivedMessage;
@@ -149,6 +150,8 @@ pub struct NodeEffects {
     pub probe_relay: RelayCheck,
     /// Reads the keys of this machine's cards of the network, for a node that meets the others by dialing those cards; none for a node that meets them through hosts.
     pub read_registry_keys: Option<ReadRegistryKeys>,
+    /// The command that checks the node's network, as a person types it.
+    pub doctor: DoctorCommand,
 }
 
 /// A running member: joined to the topic, serving the direct protocol, keeping its peer table by spec 3.8, and rebinding when it falls deaf.
@@ -626,6 +629,7 @@ struct PresenceLoop {
     fill_probe_nonce: ProbeNonceSource,
     monotonic: MonotonicClock,
     report: RunRecord,
+    doctor: DoctorCommand,
     snapshot_due: Instant,
 }
 
@@ -693,6 +697,7 @@ impl PresenceLoop {
             fill_probe_nonce: effects.fill_probe_nonce,
             monotonic: effects.monotonic,
             report: effects.report,
+            doctor: effects.doctor,
             snapshot_due: subscribed,
         };
         for card in seeded {
@@ -1815,6 +1820,7 @@ pub(super) mod tests {
                 inbox,
                 probe_relay: plan.probe_relay,
                 read_registry_keys: plan.read_registry_keys,
+                doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
             },
         )
         .await?;
@@ -1859,6 +1865,7 @@ pub(super) mod tests {
             inbox: scratch.inbox(plan.seed),
             probe_relay: plan.probe_relay,
             read_registry_keys: plan.read_registry_keys,
+            doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
         };
         let DirectParts {
             client,

@@ -330,7 +330,13 @@ impl PresenceLoop {
 
     /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, forgets the neighbors of the topic that ends, and closes the endpoint.
     async fn close_for_rebind(&mut self, cause: RebindCause) {
-        (self.report)(TransportEvent::Rebinding(cause).into());
+        (self.report)(
+            TransportEvent::Rebinding {
+                cause,
+                doctor: self.doctor.clone(),
+            }
+            .into(),
+        );
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.now());
@@ -873,7 +879,7 @@ pub(super) mod tests {
         fn sink(&self) -> RunRecord {
             let started = self.started.clone();
             Arc::new(move |event| {
-                if matches!(event, Event::Transport(TransportEvent::Rebinding(_))) {
+                if matches!(event, Event::Transport(TransportEvent::Rebinding { .. })) {
                     started.push(Instant::now());
                 }
             })
