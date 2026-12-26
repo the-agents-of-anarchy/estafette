@@ -356,7 +356,7 @@ Each session needs a port of its own. One that joins on a port within five secon
 
 ## Use more than one network
 
-`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if it is here, else the only network here. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. The Claude Code plugin gives no name: to have it serve `mynet`, start Claude Code as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`. That needs a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host) in `mynet`, since a network without one has no invitation. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other.
+`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if it is here, else the only network here. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other. The Claude Code plugin gives no name: to have it serve `mynet`, start Claude Code as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`. That needs a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host) in `mynet`, since a network without one has no invitation.
 
 ## Connect Claude Code by hand
 
