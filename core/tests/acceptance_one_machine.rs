@@ -225,6 +225,18 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::{MESSAGE_ID, send};
     use estafette_trace_reader::{TraceLine, WallMs};
 
+    /// The event of a connection the member let through (spec/observability.md decision 9).
+    const CONNECTION_OPENED_EVENT: &str = "transport.connection_opened";
+    /// The event of a connection that ended (spec/observability.md decision 9).
+    const CONNECTION_CLOSED_EVENT: &str = "transport.connection_closed";
+    /// The field of an events line naming a connection.
+    const CONNECTION_FIELD: &str = "connection";
+    /// The field of an events line naming who closed a connection.
+    const SIDE_FIELD: &str = "side";
+    /// The side of a connection that neither end closed, so it timed out.
+    const TIMED_OUT_SIDE: &str = "idle_timeout";
+    /// QUIC's idle timeout of 10 s (spec 3.14) and twice as much again for a loaded machine.
+    const SPEC_IDLE_TIMEOUT_WITH_SLACK: Duration = Duration::from_secs(30);
     /// The body of bob's Message stamped just before his Departure's seq (spec 3.8).
     const SENT_BEFORE_THE_DEPARTURE: &str = "sent before the departure";
     /// The body of bob's Message stamped just after his Departure's seq (spec 3.8).
@@ -817,6 +829,56 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             json!(true),
             "{first_send}"
         );
+    }
+
+    /// How each connection to or from the peer that the lines record was closed, none while one of them is still open.
+    fn sides_that_closed_every_connection_of(
+        lines: &[TraceLine],
+        peer: &str,
+    ) -> Option<Vec<Value>> {
+        lines
+            .iter()
+            .filter(|line| {
+                line.event == CONNECTION_OPENED_EVENT
+                    && line.value(PEER_FIELD) == Some(&json!(peer))
+            })
+            .map(|opened| {
+                lines
+                    .iter()
+                    .find(|line| {
+                        line.event == CONNECTION_CLOSED_EVENT
+                            && line.value(CONNECTION_FIELD) == opened.value(CONNECTION_FIELD)
+                    })?
+                    .value(SIDE_FIELD)
+                    .cloned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spec_3_8_a_member_that_stopped_closes_its_connections_and_leaves_none_for_its_peer_to_time_out()
+     {
+        let network = LocalNetwork::create("closes-its-own", &KeptFilesPolicy::from_environment());
+        let host = network.stand_in_host();
+        let MetPair {
+            amy,
+            mut bob,
+            bob_card,
+            ..
+        } = network.amy_and_bob_met(&host);
+
+        bob.server_mut().close_standard_input();
+        assert!(bob.server_mut().wait_for_exit().success());
+        let sides = amy.wait_until(
+            "the close of every connection to or from the stopped bob",
+            SPEC_IDLE_TIMEOUT_WITH_SLACK,
+            |lines| {
+                sides_that_closed_every_connection_of(&lines, &short_id_of_node(bob_card.id))
+                    .filter(|sides| !sides.is_empty())
+            },
+        );
+
+        assert!(!sides.contains(&json!(TIMED_OUT_SIDE)), "{sides:?}");
     }
 
     #[test]

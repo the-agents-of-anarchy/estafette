@@ -106,7 +106,7 @@ impl NodeEndpoint {
     /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and lets its sockets go once no one else holds it, keeping what the next one is bound with (spec 3.8, Rebind).
     pub(crate) async fn released(self) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
-        within_the_bound(self.endpoint.iroh.close()).await;
+        self.endpoint.close_within_bound().await;
         drop(self.endpoint);
         queued_socket_closes_started().await;
         Binding {
@@ -268,6 +268,11 @@ impl BoundEndpoint {
     #[must_use]
     pub(crate) fn socket_metrics(&self) -> &SocketMetrics {
         &self.iroh.metrics().socket
+    }
+
+    /// Closes the endpoint and with it every connection it has, which its peers learn at once, giving it up when the close outlasts the shutdown bound.
+    pub(crate) async fn close_within_bound(&self) {
+        within_the_bound(self.iroh.close()).await;
     }
 
     /// Spawns a gossip instance that runs on this endpoint.
