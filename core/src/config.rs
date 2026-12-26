@@ -348,6 +348,16 @@ impl std::error::Error for ConfigError {
 }
 
 impl Host {
+    /// The host at the relay as an operator configures it: no record of it accepted yet, and never expiring.
+    pub(crate) fn configured(id: wire::WirePublicKey, relay: &wire::WireRelayUrl) -> Self {
+        Self {
+            id,
+            relay: relay.as_str().to_owned(),
+            ts: None,
+            origin: HostOrigin::Configured,
+        }
+    }
+
     /// Reads the relay of the host at that index of `hosts` as the wire's relay URL, naming the file and the host's entry when it is refused.
     ///
     /// # Errors
