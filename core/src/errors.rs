@@ -1,10 +1,9 @@
 use crate::card::PUBLIC_MAX_BYTES;
-use crate::dirs::Directories;
+use crate::dirs::{Directories, have_cards_elsewhere};
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
 use crate::node::DEPARTURE_WAIT;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
-use estafette_trace::CARDS_DIRECTORY_VARIABLE;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
 use serde_json::Value;
@@ -63,17 +62,18 @@ impl fmt::Display for CardsKeptAway {
             reason,
             closed_above,
         } = self;
+        write!(formatter, "{reason}; ")?;
         match closed_above {
             Some(closed) => write!(
                 formatter,
-                "{reason}; open {} to the user of this session, or give the cards another directory through {CARDS_DIRECTORY_VARIABLE}",
+                "open {} to the user of this session",
                 closed.display()
             ),
-            None => write!(
-                formatter,
-                "{reason}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
+            None => formatter.write_str(
+                "make that directory if it is missing, and open it to the user of this session alone",
             ),
-        }
+        }?;
+        write!(formatter, "; or {}", have_cards_elsewhere())
     }
 }
 
@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(out_of_reach.code(), ErrorCode::CardNotFound.code());
         assert_eq!(
             out_of_reach.to_string(),
-            "the reason; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR"
+            "the reason; make that directory if it is missing, and open it to the user of this session alone; or give the cards another directory through ESTAFETTE_CARDS_DIR"
         );
     }
 

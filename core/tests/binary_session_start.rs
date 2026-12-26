@@ -902,7 +902,7 @@ mod a_session_that_names_no_network {
             refused["error"],
             json!({
                 "code": "card_not_created",
-                "message": format!("{told}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR")
+                "message": format!("{told}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another directory through ESTAFETTE_CARDS_DIR")
             })
         );
     }
