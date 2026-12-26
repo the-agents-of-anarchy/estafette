@@ -1193,7 +1193,7 @@ mod tests {
         let fifo = crate::test_waits::FifoWithNoWriter::made("doctor");
         let fifo_path = fifo.path();
 
-        let (status, lines) = crate::test_waits::ended_on_a_thread_within_once_begun(
+        let ((status, lines), sidecar) = crate::test_waits::ended_on_a_thread_within_once_begun(
             "end of a doctor run whose sidecar is a FIFO",
             crate::test_waits::FIFO_WORK_ENDS_WITHIN,
             &fifo,
@@ -1211,15 +1211,17 @@ mod tests {
                 std::os::unix::fs::symlink(&fifo_path, &sidecar).unwrap();
                 let diagnosed = lab.diagnose().await;
                 drop(lab);
-                diagnosed
+                (diagnosed, sidecar)
             },
         );
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
-        assert_eq!(verdict_word_of_check(&lines, "sidecars"), "fail");
-        assert!(
-            detail_of_check(&lines, "sidecars").contains("is not a regular file"),
-            "{lines:?}"
+        assert_eq!(
+            line_of_check(&lines, "sidecars"),
+            format!(
+                "sidecars\tfail\t{}: the card's key file is not a regular file",
+                sidecar.display()
+            )
         );
     }
 

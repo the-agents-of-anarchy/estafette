@@ -328,6 +328,24 @@ fn create_card_refuses_a_key_others_may_read_naming_it_and_leaves_its_mode_of_se
 }
 
 #[test]
+fn create_card_names_once_a_directory_that_stands_at_the_key_files_name() {
+    let root = common::scratch_root(SCRATCH_PREFIX, "directory_at_the_key").unwrap();
+    let key = key_left_without_its_card(&root, 7).unwrap();
+    fs::rename(&key, key.with_extension("set-aside")).unwrap();
+    fs::create_dir(&key).unwrap();
+
+    let refused = execute(&root, create_card("ana-card", "ana", None).unwrap(), 9);
+
+    assert_eq!(
+        refused.stderr,
+        format!(
+            "cannot use the key file {}, which stands without its card: the card's key file is not a regular file\n",
+            key.display()
+        )
+    );
+}
+
+#[test]
 fn create_card_keeps_a_file_whose_whole_key_other_bytes_surround_and_names_it_of_session_handed_decision_19()
  {
     let whole_key = "07".repeat(SEED_BYTES);

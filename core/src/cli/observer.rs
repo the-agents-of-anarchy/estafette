@@ -2132,7 +2132,7 @@ pub(crate) mod tests {
         let fifo = crate::test_waits::FifoWithNoWriter::made("test-send");
         let fifo_path = fifo.path();
 
-        let (refusal, output) = crate::test_waits::ended_on_a_thread_within_once_begun(
+        let ((refusal, key_file), output) = crate::test_waits::ended_on_a_thread_within_once_begun(
             "end of a test-send whose operator sidecar is a FIFO",
             crate::test_waits::FIFO_WORK_ENDS_WITHIN,
             &fifo,
@@ -2157,11 +2157,17 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .to_string();
                 drop(lab);
-                (refusal, output)
+                ((refusal, sidecar_file), output)
             },
         );
 
-        assert!(refusal.ends_with("is not a regular file"), "{refusal}");
+        assert_eq!(
+            refusal,
+            format!(
+                "{}: the card's key file is not a regular file",
+                key_file.display()
+            )
+        );
         assert_eq!(String::from_utf8(output).unwrap(), "");
     }
 
