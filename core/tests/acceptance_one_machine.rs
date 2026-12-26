@@ -3244,6 +3244,24 @@ mod observability_decision_6_on_one_machine {
     }
 
     #[test]
+    fn observability_decision_6_a_path_hashed_two_ways_in_the_second_connection_of_an_id_keeps_both_hashes()
+     {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            connection_closed(7),
+            connection_opened(7),
+            path_selected(7, "hash-b"),
+            path_selected(7, "hash-c"),
+        ];
+
+        assert_eq!(
+            hashes_of_each_path(&lines),
+            [hashed(&["hash-a"]), hashed(&["hash-b", "hash-c"])]
+        );
+    }
+
+    #[test]
     fn observability_decision_6_a_path_after_the_close_of_its_id_is_of_another_connection_though_no_line_opens_it()
      {
         let lines = [
@@ -3271,6 +3289,22 @@ mod observability_decision_6_on_one_machine {
             path_selected(7, "hash-a"),
             lines_lost(1),
             lines_lost(1),
+            path_selected(7, "hash-b"),
+        ];
+
+        assert_eq!(
+            hashes_of_each_path(&lines),
+            [hashed(&["hash-a"]), hashed(&["hash-b"])]
+        );
+    }
+
+    #[test]
+    fn observability_decision_6_paths_either_side_of_a_report_of_two_lost_lines_may_be_of_two_connections()
+     {
+        let lines = [
+            connection_opened(7),
+            path_selected(7, "hash-a"),
+            lines_lost(2),
             path_selected(7, "hash-b"),
         ];
 

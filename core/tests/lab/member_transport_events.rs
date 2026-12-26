@@ -890,6 +890,27 @@ mod tests {
 
     /// Proves the judge of spec 3.15 test 3.
     #[test]
+    fn lab_support_a_direct_path_of_a_second_connection_under_the_same_id_refuses_the_send() {
+        let verdict = path_verdict_of(
+            "second-direct",
+            &[
+                connection_opened(1, SERVING_CONNECTION),
+                connection_closed(2, SERVING_CONNECTION),
+                connection_opened(3, SERVING_CONNECTION),
+                path_selected(4, SERVING_CONNECTION, "direct"),
+                path_selected(5, SERVING_CONNECTION, "relay"),
+                message_served(6, MESSAGE, SERVING_CONNECTION),
+            ],
+        );
+
+        assert_eq!(
+            verdict,
+            Err(not_every_path_is_relay(served_line(), &["direct", "relay"]))
+        );
+    }
+
+    /// Proves the judge of spec 3.15 test 3.
+    #[test]
     fn lab_support_a_send_recorded_as_served_after_its_connection_closed_is_judged_by_its_paths() {
         let verdict = path_verdict_of(
             "served-after-close",
