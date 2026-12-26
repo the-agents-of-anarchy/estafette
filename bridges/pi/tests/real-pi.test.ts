@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import { findProgram } from "../program.ts";
 import { Member, RealPi } from "./real-pi.ts";
-import { StandInModel } from "./stand-in-model.ts";
+import { HELD_ANSWER, StandInModel } from "./stand-in-model.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../..");
 
@@ -90,6 +90,20 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.equal(brought.length, 1);
   });
 
+  await t.test("a message waiting when Escape cuts the model's answer is kept without a turn", async () => {
+    const after = await prompt(HELD_ANSWER);
+    await after("message_update");
+    const asked = model.requests.length;
+    await anna.send("ben", "four");
+    await pi.askDoctor();
+    await pi.command("clear_queue");
+    await pi.command("abort");
+    await after("agent_settled");
+
+    assert.match((await pi.messagesOfPeers()).at(-1)!, /\nfour\n/);
+    assert.equal(model.requests.length, asked);
+  });
+
   await t.test("/estafette says that all is well, and once the server is gone it says so and what to do", async () => {
     const well = await pi.askDoctor();
     assert.equal(well.notifyType, "info");
@@ -99,18 +113,18 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     const told = pi.mark();
     process.kill(Number(server));
     const warning = await told("extension_ui_request", ({ method, notifyType }) => method === "notify" && notifyType === "warning");
-    assert.match(String(warning["message"]), /pi runs no estafette server\. `\/mcp reconnect estafette` starts a new one/);
-    assert.match((await pi.askDoctor()).message, /^server: none runs$/m);
+    assert.match(String(warning["message"]), /the estafette server does not run\. `\/reload` starts a new server/);
+    assert.match((await pi.askDoctor()).message, /^server: does not run$/m);
   });
 
-  await t.test("`/mcp reconnect estafette` brings the messages back, by a server whose numbers begin again", async () => {
+  await t.test("a new server, whose numbers begin again, brings the messages back", async () => {
     await pi.command("prompt", { message: "/mcp reconnect estafette" });
     await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
     const after = pi.mark();
-    await anna.send("ben", "four");
+    await anna.send("ben", "five");
     await after("agent_settled");
 
     const kept = await pi.messagesOfPeers();
-    assert.deepEqual(kept.map((text) => text.split("\n")[1]), ["one", "two", "three", "four"]);
+    assert.deepEqual(kept.map((text) => text.split("\n")[1]), ["one", "two", "three", "four", "five"]);
   });
 });

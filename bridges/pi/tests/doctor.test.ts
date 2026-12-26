@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { rename } from "node:fs/promises";
 import { test } from "node:test";
 
 import { Scene } from "./scene.ts";
@@ -60,7 +61,7 @@ test("while all is well nothing is said unasked, and /estafette names program, s
 
 test("a server that is gone is told once as a warning, again after it was back, and by /estafette with what to do", async (t) => {
   const scene = await Scene.of(t);
-  const gone = /pi runs no estafette server\. `\/mcp reconnect estafette` starts a new one/;
+  const gone = /^No message from other agents can be shown: the estafette server does not run\. `\/reload` starts a new server/;
   const first = await scene.connected();
 
   await first.end();
@@ -71,8 +72,7 @@ test("a server that is gone is told once as a warning, again after it was back, 
   assert.equal(scene.warnings().length, 1);
   assert.match(scene.warnings()[0]!, gone);
   await scene.pi.type("estafette");
-  assert.match(scene.pi.notices.at(-1)!.text, /^server: none runs\nmessages: not shown\. /m);
-  assert.match(scene.pi.notices.at(-1)!.text, gone);
+  assert.match(scene.pi.notices.at(-1)!.text, /^server: does not run\nmessages: not shown\. `\/reload` starts a new server/m);
   assert.equal(scene.pi.notices.at(-1)!.level, "warning");
 
   const second = await scene.startServer();
@@ -92,7 +92,7 @@ test("a server whose inbox refuses is told with the cause", async (t) => {
   await scene.lookFor(LONGER_THAN_A_START_MS);
 
   assert.equal(scene.warnings().length, 1);
-  assert.match(scene.warnings()[0]!, new RegExp(`server ${server.pid} gives no connection \\(connect E`));
+  assert.match(scene.warnings()[0]!, new RegExp(`runs as process ${server.pid}, but its inbox gives no connection \\(connect E`));
 });
 
 test("a line that cannot be read as a message is told and counted, and what follows it is not lost", async (t) => {
@@ -152,4 +152,16 @@ test("a session that ends during a look is told nothing any more", async (t) => 
   await look;
 
   assert.equal(scene.pi.notices.length, 0);
+});
+
+test("a program that no longer runs is named by /estafette, with the line that installs it", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.connected();
+  await rename(`${scene.home}/.local/bin/estafette`, `${scene.home}/moved`);
+
+  await scene.pi.type("estafette");
+
+  const [{ text, level } = { text: "", level: "" }] = scene.pi.notices;
+  assert.equal(level, "warning");
+  assert.ok(text.startsWith(`program: does not run, at ${scene.home}/.local/bin/estafette; the line that installs it is \`curl `), text);
 });

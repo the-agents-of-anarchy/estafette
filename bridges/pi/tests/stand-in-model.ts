@@ -8,9 +8,11 @@ export interface ModelRequest {
   readonly tools: readonly string[];
 }
 
+/** The prompt whose answer the model begins and never ends. */
+export const HELD_ANSWER = "begin an answer";
 const TOOL_ORDER = /^call (\S+) (.*)$/;
 
-/** Stands in for a model over OpenAI's chat completions: it calls the tool a person's prompt orders and else answers `noted`. */
+/** Stands in for a model over OpenAI's chat completions: it calls the tool a person's prompt orders and else answers `noted`, to which one prompt alone sees no end. */
 export class StandInModel {
   readonly requests: ModelRequest[] = [];
   readonly #server: Server;
@@ -31,6 +33,7 @@ export class StandInModel {
       for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: name === undefined ? "stop" : "tool_calls" }]) {
         const chunk = { id: "stand-in", object: "chat.completion.chunk", created: 0, model: "stand-in", choices: [{ index: 0, ...choice }] };
         response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        if (role === "user" && text === HELD_ANSWER) return;
       }
       response.end("data: [DONE]\n\n");
     });

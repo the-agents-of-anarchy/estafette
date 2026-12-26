@@ -54,8 +54,8 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   pi.registerCommand(DOCTOR.name, {
     description: DOCTOR.description,
     handler: async () => {
-      const { stdout } = await pi.exec(program, ["--version"]);
-      session?.report(program, stdout.trim());
+      const { code, stdout } = await pi.exec(program, ["--version"]);
+      session?.report({ program, version: code === 0 ? stdout.trim() : undefined });
     },
   });
 }

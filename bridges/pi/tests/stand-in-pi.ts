@@ -55,7 +55,11 @@ export class StandInPi {
       this.#commands.set(name, command),
     registerMessageRenderer: (type: string, renderer: MessageRenderer<unknown>) => this.#renderers.set(type, renderer),
     sendMessage: (message: SentMessage, options?: SendOptions) => this.#take(message, options),
-    exec: async (command: string, args: string[]) => ({ code: 0, killed: false, ...(await promisify(execFile)(command, args)) }),
+    exec: (command: string, args: string[]) =>
+      promisify(execFile)(command, args).then(
+        (output) => ({ ...output, code: 0, killed: false }),
+        () => ({ stdout: "", stderr: "", code: 1, killed: false }),
+      ),
     getAllTools: () =>
       this.serverInstructions === undefined
         ? []

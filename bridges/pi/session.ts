@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { Alarm } from "./alarm.ts";
 import { Delivery } from "./delivery.ts";
-import { faultOfReach, leftOutByLimits, leftOutUnreadable, report } from "./doctor.ts";
+import { type Findings, faultOfReach, leftOutByLimits, leftOutUnreadable, report } from "./doctor.ts";
 import type { Frame } from "./inbox.ts";
 import { Limits } from "./limits.ts";
 import type { Machine } from "./machine.ts";
@@ -41,10 +41,9 @@ export class Session {
   }
 
   /** Reports how the messages fare, with the program that was found and its version. */
-  report(program: string, version: string): void {
-    const reach = this.#watch.reach();
-    const level = faultOfReach(reach) === undefined ? "info" : "warning";
-    this.#ui.notify(report({ program, version, reach, leftOut: this.#leftOut }), level);
+  report({ program, version }: Pick<Findings, "program" | "version">): void {
+    const { text, allIsWell } = report({ program, version, reach: this.#watch.reach(), leftOut: this.#leftOut });
+    this.#ui.notify(text, allIsWell ? "info" : "warning");
   }
 
   /** Lets go of every server and stops looking. */
