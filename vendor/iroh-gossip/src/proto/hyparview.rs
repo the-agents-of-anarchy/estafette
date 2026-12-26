@@ -360,6 +360,13 @@ where
             self.alive_disconnect_peers.insert(peer);
             if asked {
                 self.refused.insert(peer);
+                if self
+                    .passive_view
+                    .iter()
+                    .all(|known| self.refused.contains(known))
+                {
+                    self.wait_to_ask_refused_peers_again(io);
+                }
             }
         }
     }
@@ -653,15 +660,22 @@ where
                 self.config.neighbor_request_timeout,
                 Timer::PendingNeighborRequest(node),
             ));
-        } else if !self.refused.is_empty() && !self.asks_refused_peers_again {
-            self.asks_refused_peers_again = true;
-            io.push(OutEvent::ScheduleTimer(
-                self.wait_after_refusals,
-                Timer::AskRefusedPeersAgain,
-            ));
-            self.wait_after_refusals =
-                (self.wait_after_refusals * 2).min(LONGEST_WAIT_AFTER_REFUSALS);
+        } else if !self.refused.is_empty() {
+            self.wait_to_ask_refused_peers_again(io);
         }
+    }
+
+    /// Schedules the timer that has the refused peers asked again, unless it is.
+    fn wait_to_ask_refused_peers_again(&mut self, io: &mut impl IO<PI>) {
+        if self.asks_refused_peers_again {
+            return;
+        }
+        self.asks_refused_peers_again = true;
+        io.push(OutEvent::ScheduleTimer(
+            self.wait_after_refusals,
+            Timer::AskRefusedPeersAgain,
+        ));
+        self.wait_after_refusals = (self.wait_after_refusals * 2).min(LONGEST_WAIT_AFTER_REFUSALS);
     }
 
     /// Asks the passive peers anew, those that refused us included.
@@ -995,6 +1009,37 @@ mod tests {
                 member.state.active_view.contains(&7),
                 "seed {seed}: the place free after {refused_for:?} was not found within {LONGEST_WAIT_AFTER_REFUSALS:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_member_refused_by_its_last_candidate_finds_the_place_it_frees_within_one_wait() {
+        for seed in 0..SEEDS {
+            for neighbors_left in [3, 4] {
+                let mut member = ShortMember::new(seed, 1..2 + neighbors_left, 6..7);
+                member.loses(1);
+                member.runs_until(FIRST_WAIT_AFTER_REFUSALS / 2);
+                member.with_room.insert(6);
+
+                member.runs_until(FIRST_WAIT_AFTER_REFUSALS + MESSAGE_TAKES * 10);
+
+                assert!(
+                    member.state.active_view.contains(&6),
+                    "seed {seed}, {neighbors_left} neighbors left"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_member_with_four_neighbors_asks_one_of_its_candidates_and_no_more_at_a_refusal() {
+        for seed in 0..SEEDS {
+            let mut member = ShortMember::new(seed, 1..6, 6..11);
+            member.loses(1);
+
+            member.runs_until(FIRST_WAIT_AFTER_REFUSALS * 10);
+
+            assert_eq!(member.asked.len(), 1, "seed {seed}");
         }
     }
 
