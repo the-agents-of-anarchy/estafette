@@ -107,10 +107,12 @@ mod tests {
 
     use super::*;
     use crate::scratch_removal::remove_when_the_test_ends;
+    use crate::test_waits::kept_apart_from_child_spawns;
     use crate::this_process_directory::fresh_directory_of_this_process_in;
 
     #[test]
     fn a_port_of_one_run_is_given_to_no_other_until_that_run_ends() {
+        let _apart_from_child_spawns = kept_apart_from_child_spawns();
         let directory =
             fresh_directory_of_this_process_in(&std::env::temp_dir(), "ports-of-a-run").unwrap();
         let mut first = PortsOfARun::begun_in(&directory, "first");
