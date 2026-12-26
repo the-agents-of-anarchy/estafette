@@ -6594,13 +6594,16 @@ pub(super) mod tests {
         }
     }
 
-    /// Whether the loop's table lists the card of the seed with a client attached to its inbox, none when it lists no such card.
-    fn attached_listed(presence_loop: &PresenceLoop, seed: u8) -> Option<bool> {
+    /// Whether the loop's table lists the card of the seed with a client attached to its inbox, and at which address, none when it lists no such card.
+    fn inbox_and_address_listed(
+        presence_loop: &PresenceLoop,
+        seed: u8,
+    ) -> Option<(bool, Option<Addr>)> {
         presence_loop.state.rows.read(|table| {
             table
                 .peers(wall_clock_ms())
                 .find(|peer| peer.card == card(seed))
-                .map(|peer| peer.attached)
+                .map(|peer| (peer.attached, peer.addr.clone()))
         })
     }
 
@@ -6643,6 +6646,8 @@ pub(super) mod tests {
         .or_fail_the_test()
         .unwrap();
 
+        let moved_to = bind(THIRD_SEED).await;
+        sender.node.client.follow(moved_to.endpoint().clone());
         let _client = attached_client(&sender).await;
         let Payload::Presence(newer) = witness
             .payload_where(
@@ -6654,10 +6659,15 @@ pub(super) mod tests {
         else {
             panic!("the witness picks a Presence alone");
         };
+        assert_ne!(newer.addr, sender.endpoint.wire_addr());
+        let as_the_presence_told = Some((true, Some(newer.addr.clone())));
         receiver
             .take_payload(OpenedPayload::Presence(newer), wall_clock_ms())
             .await;
-        assert_eq!(attached_listed(&receiver, FIRST_SEED), Some(true));
+        assert_eq!(
+            inbox_and_address_listed(&receiver, FIRST_SEED),
+            as_the_presence_told
+        );
         held_back.open.send(()).unwrap();
         sender
             .node
@@ -6670,7 +6680,10 @@ pub(super) mod tests {
             .rows()
             .exchanges_with(card(SECOND_SEED), DirectContact::Introduce);
         assert_eq!(answered, [DirectOutcome::Acknowledged]);
-        assert_eq!(attached_listed(&receiver, FIRST_SEED), Some(true));
+        assert_eq!(
+            inbox_and_address_listed(&receiver, FIRST_SEED),
+            as_the_presence_told
+        );
         drop(scratch);
     }
 
