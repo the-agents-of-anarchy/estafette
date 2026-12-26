@@ -1287,6 +1287,7 @@ pub(super) mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::every_relay_answers;
+    use crate::test_vanished::Vanished;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
         answered_within, found_within, next_recorded_described, next_recorded_meeting,
@@ -5793,12 +5794,6 @@ pub(super) mod tests {
         vanished: tokio::task::JoinHandle<(tokio::runtime::Runtime, Member)>,
     }
 
-    /// A member whose runtime is no longer driven, gone the way a killed process is: its connections fall silent and none is closed.
-    struct VanishedMember {
-        runtime: tokio::runtime::Runtime,
-        member: Member,
-    }
-
     impl MemberOnItsOwnRuntime {
         /// Starts the member of the plan on a runtime of its own, joined through the running nodes, and returns once it has assigned its handle.
         async fn start(
@@ -5837,23 +5832,10 @@ pub(super) mod tests {
         }
 
         /// Stops driving the member's runtime and returns it gone.
-        async fn vanish(self) -> VanishedMember {
+        async fn vanish(self) -> Vanished<Member> {
             self.vanish.send(()).unwrap();
-            let (runtime, member) = self.vanished.await.unwrap();
-            VanishedMember { runtime, member }
-        }
-    }
-
-    impl VanishedMember {
-        /// Drops the member inside its runtime, then the runtime, off the test's own runtime.
-        async fn forget(self) {
-            tokio::task::spawn_blocking(move || {
-                let Self { runtime, member } = self;
-                runtime.block_on(async move { drop(member) });
-                drop(runtime);
-            })
-            .await
-            .unwrap();
+            let (runtime, held) = self.vanished.await.unwrap();
+            Vanished { runtime, held }
         }
     }
 

@@ -1160,6 +1160,7 @@ mod tests {
     #[cfg(feature = "relay")]
     use crate::test_relays::RelayBehindAPort;
     use crate::test_relays::every_relay_answers;
+    use crate::test_vanished::Vanished;
     use crate::test_waits::{
         KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED,
         WaitMissed, answered_within, events_kept, found_within, gossip_events_recorded_until,
@@ -2513,38 +2514,19 @@ mod tests {
         );
     }
 
-    /// A peer whose runtime is no longer driven, gone the way a killed process is: its connections fall silent and none is closed.
-    struct VanishedPeer {
-        runtime: tokio::runtime::Runtime,
-        peer: Peer,
-    }
-
-    impl VanishedPeer {
-        /// Joins a peer through the host from a runtime of its own and stops driving that runtime.
-        async fn once_joined_through(seed: u8, host: &BoundEndpoint) -> Self {
-            let host = host.clone();
-            tokio::task::spawn_blocking(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                let peer = runtime.block_on(Peer::joined_through(seed, &host));
-                Self { runtime, peer }
-            })
-            .await
-            .unwrap()
-        }
-
-        /// Drops the peer inside its runtime, then the runtime, off the test's own runtime.
-        async fn forget(self) {
-            tokio::task::spawn_blocking(move || {
-                let Self { runtime, peer } = self;
-                runtime.block_on(async move { drop(peer) });
-                drop(runtime);
-            })
-            .await
-            .unwrap();
-        }
+    /// Joins a peer through the host from a runtime of its own and stops driving that runtime.
+    async fn peer_vanished_once_joined_through(seed: u8, host: &BoundEndpoint) -> Vanished<Peer> {
+        let host = host.clone();
+        tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let held = runtime.block_on(Peer::joined_through(seed, &host));
+            Vanished { runtime, held }
+        })
+        .await
+        .unwrap()
     }
 
     /// How many times a test moves the host's clock by a record interval for a killed peer to read as gone: once for the last of what it sent to be noted, once for the silence to pass.
@@ -2568,7 +2550,7 @@ mod tests {
         let ((_printed, outcome), (introduced, heard_after_the_introduce)) =
             tokio::join!(run_planned(&scratch, plan, &seen), async {
                 let host = host_on_a_clock_standing_off_its_join_timeout(&seen, &clock).await;
-                let killed = VanishedPeer::once_joined_through(PEER_SEED, &host).await;
+                let killed = peer_vanished_once_joined_through(PEER_SEED, &host).await;
                 let mut restarted = Peer::joined_through(PEER_SEED, &host).await;
                 for _ in 0..MOVES_THAT_MAKE_A_KILLED_PEER_SILENT {
                     clock_moved_to_the_next_record_due(&clock).await;

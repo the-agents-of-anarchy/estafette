@@ -39,6 +39,8 @@ mod test_clocks;
 #[cfg(test)]
 mod test_relays;
 #[cfg(test)]
+mod test_vanished;
+#[cfg(test)]
 mod test_waits;
 #[cfg(test)]
 #[path = "../tests/common/this_process_directory.rs"]
