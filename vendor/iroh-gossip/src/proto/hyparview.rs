@@ -262,7 +262,7 @@ pub struct State<PI, RG = ThreadRng> {
     /// The peers whose active view was full when we asked them, which no request of low priority goes to until all are asked again
     refused: HashSet<PI>,
     /// Whether the timer that has the refused peers asked again is scheduled
-    asks_refused_peers_again: bool,
+    refused_peers_timer_scheduled: bool,
     /// The wait before the refused peers are next asked again, doubled after each that brought no neighbor
     wait_after_refusals: Duration,
 }
@@ -287,7 +287,7 @@ where
             peer_data: Default::default(),
             alive_disconnect_peers: Default::default(),
             refused: Default::default(),
-            asks_refused_peers_again: false,
+            refused_peers_timer_scheduled: false,
         }
     }
 
@@ -667,10 +667,10 @@ where
 
     /// Schedules the timer that has the refused peers asked again, unless it is.
     fn wait_to_ask_refused_peers_again(&mut self, io: &mut impl IO<PI>) {
-        if self.asks_refused_peers_again {
+        if self.refused_peers_timer_scheduled {
             return;
         }
-        self.asks_refused_peers_again = true;
+        self.refused_peers_timer_scheduled = true;
         io.push(OutEvent::ScheduleTimer(
             self.wait_after_refusals,
             Timer::AskRefusedPeersAgain,
@@ -682,7 +682,7 @@ where
 
     /// Asks the passive peers anew, those that refused us included.
     fn ask_refused_peers_again(&mut self, io: &mut impl IO<PI>) {
-        self.asks_refused_peers_again = false;
+        self.refused_peers_timer_scheduled = false;
         self.refused.clear();
         self.refill_active_from_passive(&[], io);
     }
@@ -835,6 +835,8 @@ mod tests {
     const SEEDS: u64 = 50;
     const MESSAGE_TAKES: Duration = Duration::from_millis(15);
     const MOST_ASKS_OF_ONE_PEER_IN_THE_FIRST_MINUTE: usize = 7;
+    const MOST_ASKINGS_IN_TEN_MINUTES: usize = 17;
+    const FULL_PEERS: std::ops::Range<u32> = 5..10;
 
     /// The first wait after refusals under the default config.
     fn first_wait() -> Duration {
@@ -1098,7 +1100,7 @@ mod tests {
     #[test]
     fn news_of_members_brings_a_short_member_that_waits_no_more_askings() {
         for seed in 0..SEEDS {
-            let mut member = ShortMember::new(seed, 1..5, 5..10);
+            let mut member = ShortMember::new(seed, 1..5, FULL_PEERS);
             member.loses(1);
             member.runs_until(first_wait() / 2);
             for _ in 0..50 {
@@ -1108,9 +1110,9 @@ mod tests {
 
             member.runs_until(LONGEST_WAIT_AFTER_REFUSALS * 10);
 
-            let askings = member.asked.len() / 5;
+            let askings = member.asked.len() / FULL_PEERS.count();
             assert!(
-                askings <= MOST_ASKS_OF_ONE_PEER_IN_THE_FIRST_MINUTE + 10,
+                askings <= MOST_ASKINGS_IN_TEN_MINUTES,
                 "the full peers were asked {askings} times in ten minutes"
             );
         }
