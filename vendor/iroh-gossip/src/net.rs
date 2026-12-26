@@ -24,13 +24,13 @@ use n0_future::{
 };
 use rand::{rngs::StdRng, SeedableRng};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, error_span, trace, warn, Instrument};
 
 use self::{
     address_lookup::GossipAddressLookup,
-    util::{RecvLoop, SendLoop, Timers},
+    util::{Made, RecvLoop, SendLoop, Timers},
 };
 use crate::{
     api::{self, Command, Event, GossipApi, RpcMessage},
@@ -293,6 +293,8 @@ struct Actor {
     topics: HashMap<TopicId, TopicState>,
     /// Map of peers to their state.
     peers: HashMap<EndpointId, PeerState>,
+    /// When the latest connection with each remote was made.
+    latest_made: HashMap<EndpointId, watch::Sender<Instant>>,
     /// Stream of commands from topic handles.
     command_rx: stream_group::Keyed<TopicCommandStream>,
     /// Internal queue of topic to close because all handles were dropped.
@@ -339,6 +341,7 @@ impl Actor {
             timers: Timers::new(),
             command_rx: StreamGroup::new().keyed(),
             peers: Default::default(),
+            latest_made: Default::default(),
             topics: Default::default(),
             quit_queue: Default::default(),
             connection_tasks: Default::default(),
@@ -538,10 +541,16 @@ impl Actor {
             }
         };
 
+        let made = Made::just_now(
+            self.latest_made
+                .entry(peer_id)
+                .or_insert_with(|| watch::Sender::new(Instant::now())),
+        );
         let max_message_size = self.state.max_message_size();
         let recv_loop = RecvLoop::new(
             peer_id,
             conn.clone(),
+            made,
             self.in_event_tx.clone(),
             max_message_size,
         );
@@ -2308,6 +2317,7 @@ pub(crate) mod tests {
         let mut neighbor_recv_loop = RecvLoop::new(
             actor_id,
             scene.neighbor_connection.clone(),
+            made_with_no_later_one(),
             neighbor_events_tx,
             max_message_size,
         );
@@ -2345,12 +2355,17 @@ pub(crate) mod tests {
     const SEED_OF_THE_FORGOTTEN_PEER_TEST: u64 = 5;
     const SEED_OF_THE_STREAM_UNDER_WAY_TEST: u64 = 6;
     const SEED_OF_THE_SENDING_MEMBERS_TEST: u64 = 7;
+    const SEED_OF_THE_PEER_THAT_ENDS_NO_STREAM_TEST: u64 = 8;
     const SEED_OF_THE_CLOSED_CONNECTION_TEST: u64 = 9;
     const SEED_OF_THE_SLOW_PEER_TEST: u64 = 10;
     const SEED_OF_THE_CONNECTION_IN_USE_TEST: u64 = 11;
     const SEED_OF_THE_SILENT_PEER_TEST: u64 = 12;
     const STREAMS_BEFORE_THE_CLOSE: u8 = 16;
     const A_SLOW_PEER_TAKES_NOTHING_FOR: Duration = Duration::from_secs(20);
+    /// The span after which nothing is under way on a connection both sides left.
+    const NOTHING_UNDER_WAY_AFTER: Duration = Duration::from_secs(30);
+    const MOST_OF_THE_SPAN: Duration = Duration::from_secs(20);
+    const REST_OF_THE_SPAN: Duration = Duration::from_secs(10);
 
     /// A gossip instance with its actor running and its endpoint accepting.
     struct RunningMember {
@@ -2392,6 +2407,11 @@ pub(crate) mod tests {
             .await
             .expect("no connection was made")
             .unwrap()
+    }
+
+    /// The making of a connection no later one can follow.
+    fn made_with_no_later_one() -> Made {
+        Made::just_now(&watch::Sender::new(Instant::now()))
     }
 
     async fn closed_within_the_bound(name: &str, connection: &Connection) {
@@ -2662,6 +2682,7 @@ pub(crate) mod tests {
         RecvLoop::new(
             peer.id(),
             accepted,
+            made_with_no_later_one(),
             in_events,
             proto::Config::default().max_message_size,
         )
@@ -2734,6 +2755,53 @@ pub(crate) mod tests {
             .windows(past_the_peers_window.len())
             .any(|window| window == past_the_peers_window));
         closed_within_the_bound("the replaced connection once all was taken", &replaced).await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn connection_left_for_a_later_one_closes_though_the_peer_ends_no_stream() {
+        let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
+        let rng =
+            &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_PEER_THAT_ENDS_NO_STREAM_TEST);
+        let topic: TopicId = blake3::hash(b"peer_that_ends_no_stream").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let (_sender, mut receiver) = member
+            .gossip
+            .subscribe(topic, vec![])
+            .await
+            .unwrap()
+            .split();
+        let peer = create_endpoint(rng, relay_map.clone(), None).await.unwrap();
+        let bystander = create_endpoint(rng, relay_map, None).await.unwrap();
+        let first = connected(&peer, &member.endpoint).await;
+        let mut on_the_first =
+            StreamUnderWay::begin(&first, peer.id(), member.endpoint.id(), topic).await;
+        let made_with_the_first = connected(&peer, &member.endpoint).await;
+        let _never_ended = stream_begun(&made_with_the_first, topic).await;
+
+        time_passes(2 * NOTHING_UNDER_WAY_AFTER).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(first.close_reason(), None);
+        assert_eq!(made_with_the_first.close_reason(), None);
+
+        let later = connected(&peer, &member.endpoint).await;
+        let _never_ended_either = stream_begun(&later, topic).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        time_passes(MOST_OF_THE_SPAN).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(made_with_the_first.close_reason(), None);
+        on_the_first.send_the_rest().await;
+        neighbor_up_within_the_bound(&mut receiver, peer.id()).await;
+
+        time_passes(REST_OF_THE_SPAN).await;
+        closed_within_the_bound("the silent one made with the first", &made_with_the_first).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(first.close_reason(), None);
+
+        time_passes(MOST_OF_THE_SPAN).await;
+        closed_within_the_bound("the first, silent since its last message", &first).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(later.close_reason(), None);
     }
 
     /// The payload the member of the number broadcasts at the place among its broadcasts of the round.
