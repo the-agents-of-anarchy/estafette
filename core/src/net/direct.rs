@@ -1701,7 +1701,7 @@ impl DirectClient {
             .collect()
     }
 
-    /// Empties the peer's slot at once when it still holds the failed connection, leaving a newer connection in place, also one that took a freed one's id.
+    /// Empties the peer's slot at once when it still holds the failed connection, leaving a newer connection in place, whose id is another as long as the failed one's weak handle lives.
     fn forget_connection(&self, to: EndpointId, failed: &WeakConnectionHandle) {
         if let Some(failed) = failed.upgrade() {
             self.slot_of(to)
@@ -2391,8 +2391,8 @@ pub(crate) mod tests {
         bytes
     }
     const SENDER_DIRECT_ADDRESS: &str = "127.0.0.1:4000";
-    /// How many dials one after another, each connection freed as the next takes its slot, put some connection where an earlier one stood in memory.
-    const DIALS_UNTIL_A_PLACE_IN_MEMORY_COMES_AGAIN: usize = 300;
+    /// How many failed requests one after another, each on a connection of its own, bring some connection's id again where nothing keeps the freed one's.
+    const REQUESTS_UNTIL_AN_ID_COMES_AGAIN: usize = 300;
     pub const SPEC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
     const SPEC_ACK_TIMEOUT: Duration = Duration::from_secs(10);
     pub const SPEC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -5795,20 +5795,34 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_a_failure_on_a_freed_connection_leaves_held_a_later_one_in_its_place_in_memory()
-     {
-        let link = link_to(ScriptedServer::replying(None), ClientTimeouts::SPEC).await;
+    async fn spec_3_10_no_later_connection_takes_the_id_of_one_that_a_failed_request_still_tells() {
+        let server = ScriptedServer::following(vec![StreamScript::Reset]);
+        let link = link_to(server, ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
-        let slot = link.client.slot_of(peer);
-        let mut failed = Vec::new();
+        let mut failed: Vec<CarriedRequest> = Vec::new();
 
-        for _dial in 0..DIALS_UNTIL_A_PLACE_IN_MEMORY_COMES_AGAIN {
-            let connection = link.client.dialed_into(&slot, peer).await.unwrap();
-            for earlier in &failed {
-                link.client.forget_connection(peer, earlier);
-            }
-            assert!(slot.held().is_some());
-            failed.push(connection.weak_handle());
+        for _request in 0..REQUESTS_UNTIL_AN_ID_COMES_AGAIN {
+            let probe = Request::Probe(Probe {
+                v: Version::CURRENT,
+                nonce: PROBE_NONCE,
+                mac: ZERO_MAC,
+            });
+            let request = link
+                .client
+                .exchange_over_a_connection(
+                    peer,
+                    Outgoing::Written(probe),
+                    AckDue::FromTheCall(SPEC_PROBE_TIMEOUT),
+                )
+                .await
+                .unwrap();
+            assert_eq!(request.response, Err(DirectError::Refused));
+            assert!(
+                failed
+                    .iter()
+                    .all(|earlier| earlier.connection_id != request.connection_id)
+            );
+            failed.push(request);
         }
     }
 
