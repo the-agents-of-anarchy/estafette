@@ -110,7 +110,7 @@ pub struct Peer {
     /// When this node, by its own clock, last took a Presence, Introduce, `IntroduceAck` or Message from the card.
     pub last_seen: u64,
     seq: Option<u64>,
-    /// When the Presence or Message that last set `attached` was sent, by its sender's clock.
+    /// When the last Presence or Message whose `attached` the entry took was sent, by its sender's clock; an Introduce or `IntroduceAck` sets `attached` too and leaves this, since it carries no time.
     attached_told_at: Option<u64>,
     last_direct_contact_ms: Option<u64>,
 }
