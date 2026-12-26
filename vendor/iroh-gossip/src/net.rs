@@ -1092,7 +1092,7 @@ impl Dialer {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::time::Duration;
+    use std::{future::IntoFuture, time::Duration};
 
     use bytes::Bytes;
     use futures_concurrency::future::{Join, TryJoin};
@@ -2366,6 +2366,11 @@ pub(crate) mod tests {
     const NOTHING_UNDER_WAY_AFTER: Duration = Duration::from_secs(30);
     const MOST_OF_THE_SPAN: Duration = Duration::from_secs(20);
     const REST_OF_THE_SPAN: Duration = Duration::from_secs(10);
+    const SEED_OF_THE_UNACKNOWLEDGED_TEST: u64 = 13;
+    const SEED_OF_THE_PEER_HELD_STILL: u64 = 14;
+    const PAST_THE_CUT_OF_THE_OLDER_SEND_LOOP: Duration = Duration::from_secs(6);
+    const THE_LAST_BROADCAST: &[u8] = b"the last broadcast";
+    const MOST_BYTES_OF_A_HELD_STREAM: usize = 4096;
 
     /// A gossip instance with its actor running and its endpoint accepting.
     struct RunningMember {
@@ -2394,12 +2399,38 @@ pub(crate) mod tests {
         /// A new connection to the member, handed to both gossip instances, which send on it from then on.
         async fn connected_anew(&self, to: &Self) -> Connection {
             let connection = connected(&self.endpoint, &to.endpoint).await;
-            self.gossip
-                .handle_connection(connection.clone())
-                .await
-                .unwrap();
+            self.takes(connection.clone()).await;
             connection
         }
+
+        /// Hands the member's gossip the connection, which it sends on from then on.
+        async fn takes(&self, connection: Connection) {
+            let taking = self.gossip.handle_connection(connection);
+            within_close_bound("the member's gossip to take a connection", taking)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Waits for what is named, failing under that name at the close bound.
+    async fn within_close_bound<T>(awaited: &str, waiting: impl IntoFuture<Output = T>) -> T {
+        timeout(CLOSE_BOUND, waiting)
+            .await
+            .unwrap_or_else(|_| panic!("not within {CLOSE_BOUND:?}: {awaited}"))
+    }
+
+    /// A new endpoint that speaks gossip, once it is online.
+    async fn endpoint_online(rng: &mut rand::rngs::ChaCha12Rng, relay_map: RelayMap) -> Endpoint {
+        let starting = create_endpoint(rng, relay_map, None);
+        within_close_bound("an endpoint to come online", starting)
+            .await
+            .unwrap()
+    }
+
+    /// The next connection made to the endpoint.
+    async fn accepted_by(endpoint: &Endpoint) -> Connection {
+        let accepting = async { endpoint.accept().await.unwrap().await.unwrap() };
+        within_close_bound("a connection to accept", accepting).await
     }
 
     async fn connected(from: &Endpoint, to: &Endpoint) -> Connection {
@@ -2755,6 +2786,125 @@ pub(crate) mod tests {
             .windows(past_the_peers_window.len())
             .any(|window| window == past_the_peers_window));
         closed_within_the_bound("the replaced connection once all was taken", &replaced).await;
+    }
+
+    /// Blocks the whole runtime of the calling task until released, so that nothing it runs reads or acknowledges.
+    fn stand_still_until(released: std::sync::mpsc::Receiver<()>) {
+        released
+            .recv_timeout(CLOSE_BOUND)
+            .unwrap_or_else(|error| panic!("the held peer was not released: {error}"));
+    }
+
+    /// The test's ends of a peer on a thread and runtime of its own, which can stand still while the member runs on.
+    struct PeerHeldStill {
+        address: oneshot::Receiver<EndpointAddr>,
+        held: oneshot::Receiver<()>,
+        release: std::sync::mpsc::Sender<()>,
+        taken: oneshot::Receiver<Vec<u8>>,
+    }
+
+    impl PeerHeldStill {
+        /// Starts a peer that joins the topic on the member's first connection, stands still once it has a second, and once released tells what the first one carried.
+        fn start(member: EndpointId, topic: TopicId, relay_map: RelayMap) -> Self {
+            let (address_told, address) = oneshot::channel();
+            let (held_told, held) = oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let (taken_told, taken) = oneshot::channel();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            std::thread::spawn(move || {
+                runtime.block_on(async move {
+                    let rng =
+                        &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_PEER_HELD_STILL);
+                    let peer = endpoint_online(rng, relay_map).await;
+                    address_told.send(peer.addr()).unwrap();
+                    let first = accepted_by(&peer).await;
+                    let mut joining = StreamUnderWay::begin(&first, peer.id(), member, topic).await;
+                    joining.send_the_rest().await;
+                    joining.stream.finish().unwrap();
+                    let _second = accepted_by(&peer).await;
+                    held_told.send(()).unwrap();
+                    stand_still_until(released);
+                    let reading = async {
+                        let mut stream = first.accept_uni().await.unwrap();
+                        stream.read_to_end(MOST_BYTES_OF_A_HELD_STREAM).await
+                    };
+                    let carried = within_close_bound("the end of the member's stream", reading);
+                    taken_told.send(carried.await.unwrap()).unwrap();
+                    within_close_bound("the member to close the connection", first.closed()).await;
+                });
+            });
+            Self {
+                address,
+                held,
+                release,
+                taken,
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn replaced_connection_stays_open_until_the_peer_acknowledged_the_last_broadcast() {
+        let relaying = iroh::test_utils::run_relay_server();
+        let (relay_map, _relay_url, _guard) = within_close_bound("the relay server", relaying)
+            .await
+            .unwrap();
+        let rng = &mut rand::rngs::ChaCha12Rng::seed_from_u64(SEED_OF_THE_UNACKNOWLEDGED_TEST);
+        let topic: TopicId = blake3::hash(b"unacknowledged_broadcast").into();
+        let member = RunningMember::start(rng, relay_map.clone()).await;
+        let subscribing = member.gossip.subscribe(topic, vec![]);
+        let (sender, mut receiver) = within_close_bound("the member's subscription", subscribing)
+            .await
+            .unwrap()
+            .split();
+        let bystander = endpoint_online(rng, relay_map.clone()).await;
+        let peer = PeerHeldStill::start(member.endpoint.id(), topic, relay_map);
+        let address = within_close_bound("the held peer's address", peer.address)
+            .await
+            .unwrap();
+        let dialing = member.endpoint.connect(address.clone(), GOSSIP_ALPN);
+        let replaced = within_close_bound("the first connection to the held peer", dialing)
+            .await
+            .unwrap();
+        member.takes(replaced.clone()).await;
+        neighbor_up_within_the_bound(&mut receiver, address.id).await;
+        let dialing = member.endpoint.connect(address, GOSSIP_ALPN);
+        let second = within_close_bound("the second connection to the held peer", dialing)
+            .await
+            .unwrap();
+        within_close_bound("the peer to stand still", peer.held)
+            .await
+            .unwrap();
+
+        let broadcasting = sender.broadcast(Bytes::from_static(THE_LAST_BROADCAST));
+        within_close_bound("the broadcast to be taken up", broadcasting)
+            .await
+            .unwrap();
+        yield_until("the broadcast is sent to the peer", || {
+            member.gossip.metrics().msgs_data_sent.get() == 1
+        })
+        .await;
+        member.takes(second).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        time_passes(PAST_THE_CUT_OF_THE_OLDER_SEND_LOOP).await;
+        an_unused_connection_closes(&bystander, &member, topic).await;
+        assert_eq!(
+            replaced.close_reason(),
+            None,
+            "closed over an unacknowledged broadcast"
+        );
+
+        peer.release.send(()).unwrap();
+        let taken = within_close_bound("the broadcast at the released peer", peer.taken)
+            .await
+            .unwrap();
+        assert!(taken
+            .windows(THE_LAST_BROADCAST.len())
+            .any(|window| window == THE_LAST_BROADCAST));
+        closed_within_the_bound("the replaced connection once acknowledged", &replaced).await;
     }
 
     #[tokio::test]
