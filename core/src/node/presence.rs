@@ -793,7 +793,7 @@ impl PresenceLoop {
             GossipEvent::NeighborUp(node) => {
                 self.neighbors.up(node);
                 self.broadcast_held_departure().await;
-                self.ask_again_at_a_reunion(node).await;
+                self.ask_again_where_a_separation_ends(node).await;
                 self.introduce_to_met(node).await;
             }
             GossipEvent::NeighborDown(node) => {
@@ -3230,6 +3230,74 @@ pub(super) mod tests {
         .await
         .or_fail_the_test()
         .0
+    }
+
+    /// Every event the member recorded until its neighbor of the seed went.
+    async fn recorded_until_neighbor_went(
+        recorded: &mut UnboundedReceiver<RecordedEvent>,
+        seed: u8,
+    ) -> Vec<RecordedEvent> {
+        recorded_until(
+            recorded,
+            NEIGHBOR_DOWN,
+            |fields| fields.contains(&(PEER, short_peer_id(seed))),
+            NEIGHBOR_UP_RECORDED_WITHIN,
+        )
+        .await
+        .or_fail_the_test()
+        .0
+    }
+
+    #[tokio::test]
+    async fn spec_d18_a_member_asks_for_presence_and_announces_itself_at_the_next_neighbor_once_its_last_one_went_and_not_beside_one()
+     {
+        let scratch = Scratch::new("cut-off").await;
+        let (record, mut events) = recorded_events();
+        let (member, first_neighbor) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_report(record),
+            None,
+        )
+        .await;
+        let second_neighbor =
+            Witness::joined_through(SECOND_MARKER_SEED, None, &member.endpoint).await;
+        first_neighbor.close().await;
+        let mut beside_a_neighbor = recorded_until_neighbor_went(&mut events, WITNESS_SEED).await;
+        let last_neighbor =
+            Witness::joined_through(SECOND_REQUESTER_SEED, None, &member.endpoint).await;
+        for (neighbor, seed) in [
+            (second_neighbor, SECOND_MARKER_SEED),
+            (last_neighbor, SECOND_REQUESTER_SEED),
+        ] {
+            neighbor.close().await;
+            beside_a_neighbor.extend(recorded_until_neighbor_went(&mut events, seed).await);
+        }
+
+        let mut next_neighbor = Witness::joined_through(MARKER_SEED, None, &member.endpoint).await;
+
+        for (awaited, heard) in [
+            (
+                "a presence request of the member",
+                next_neighbor
+                    .payload_where(PAYLOAD_WAIT, presence_request_by(FIRST_SEED))
+                    .await,
+            ),
+            (
+                "a Presence of the member",
+                next_neighbor
+                    .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+                    .await,
+            ),
+        ] {
+            assert!(heard.is_ok(), "{awaited} at its next neighbor: {heard:?}");
+        }
+        let asked_beside_a_neighbor = broadcasts_of(&beside_a_neighbor, PRESENCE_REQUEST_KIND);
+        assert_eq!(
+            asked_beside_a_neighbor.len(),
+            1,
+            "besides the ask at the join: {asked_beside_a_neighbor:?}"
+        );
+        drop(scratch);
     }
 
     /// Every event the member recorded until it reported its topic joined and asked for presence at that join, by when it has read its clock for the join, failing by name when either does not come within the wait for a payload.

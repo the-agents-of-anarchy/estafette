@@ -441,14 +441,16 @@ impl PresenceLoop {
         }
     }
 
-    /// Asks every member to announce itself and announces this one, once for each rebind, at the neighbor that joins the two parts of the network, since the ask and the Presence of the join reached one part alone.
-    pub(super) async fn ask_again_at_a_reunion(&mut self, neighbor: EndpointId) {
+    /// Asks every member to announce itself and announces this one at a neighbor that ends a separation: the first after the last one went, and, once for each rebind, the one that joins the two parts of the network, of which the ask and the Presence of the join reached one alone.
+    pub(super) async fn ask_again_where_a_separation_ends(&mut self, neighbor: EndpointId) {
         let neighbor = if self.known_hosts.names(neighbor) {
             MetNeighbor::KnownHost
         } else {
             MetNeighbor::Other(neighbor)
         };
-        if self.rebinding.reunion.take_neighbor(neighbor) {
+        let joins_the_parts = self.rebinding.reunion.take_neighbor(neighbor);
+        let was_cut_off = self.neighbors.take_cut_off();
+        if joins_the_parts || was_cut_off {
             self.request_presence().await;
             self.announce_presence().await;
         }
