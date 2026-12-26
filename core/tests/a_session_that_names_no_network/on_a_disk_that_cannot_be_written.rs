@@ -7,6 +7,8 @@ use super::*;
 const SOCKET_PATH_TOO_LONG: usize = 120;
 /// The mode of a directory whose owner may list it but reach nothing in it.
 const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
+/// How the name of a trace's file of events ends.
+const EVENTS_FILE_ENDING: &str = ".events.jsonl";
 /// Every directory on the way from the home to the cards of the network `local`.
 const EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS: [&str; 5] = [
     ".local",
@@ -296,6 +298,58 @@ fn answers_alike_wherever_its_way_to_the_cards_is_closed_and_names_the_directory
             "{state}"
         );
     }
+}
+
+/// The events of the one trace that stands in the data directory, in order.
+fn traced_events(data: &Path) -> Vec<Value> {
+    fs::read_dir(data.join("traces"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().ends_with(EVENTS_FILE_ENDING))
+        .flat_map(|path| {
+            fs::read_to_string(path)
+                .unwrap()
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect::<Vec<Value>>()
+        })
+        .collect()
+}
+
+#[test]
+fn traces_no_error_code_where_it_answered_no_card_decision_3() {
+    let home = Home::empty("closed-trace");
+    home.create_network_told_by_its_card(LOCAL);
+    let cards = home.cards_directory();
+    let home = home.with_closed(cards);
+    let data = home.data_directory();
+    let mut session = home.start_session("session", &[DEBUG]);
+    session.shake_hands();
+
+    session.call_until("list_cards", "answered call in the trace", |_answer| {
+        traced_events(&data)
+            .iter()
+            .any(|event| event["event"] == json!("tool.answered"))
+    });
+
+    let told: Vec<Value> = traced_events(&data)
+        .into_iter()
+        .filter(|event| {
+            event["event"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("tool."))
+        })
+        .take(2)
+        .collect();
+    assert_eq!(
+        told[0]["event"],
+        json!("tool.list_cards_registry_unreadable"),
+        "{told:?}"
+    );
+    assert_eq!(told[0].get("code"), None, "{told:?}");
+    assert_eq!(told[1]["tool"], json!("list_cards"), "{told:?}");
+    assert_eq!(told[1]["outcome"], json!("ok"), "{told:?}");
 }
 
 #[test]

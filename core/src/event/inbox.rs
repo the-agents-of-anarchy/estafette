@@ -64,6 +64,8 @@ pub enum InboxEvent {
     },
     /// `list_cards` answered with the failure's own code.
     ListCardsFailed(ListCardsFailure),
+    /// `list_cards` answered no card, the cards directory being closed to the user.
+    CardsOutOfReach(RegistryFailure),
     /// The MCP handshake failed.
     HandshakeFailed(Box<ServerInitializeError>),
     /// The MCP server stopped answering.
@@ -159,7 +161,8 @@ impl AreaEvent for InboxEvent {
             Self::ClientGone { .. } => InboxEventName::ClientGone,
             Self::ToolAnswered { .. } => InboxEventName::ToolAnswered,
             Self::SendAnswered { .. } => InboxEventName::SendAnswered,
-            Self::ListCardsFailed(ListCardsFailure::RegistryUnreadable(..)) => {
+            Self::CardsOutOfReach(_)
+            | Self::ListCardsFailed(ListCardsFailure::RegistryUnreadable(..)) => {
                 InboxEventName::ListCardsRegistryUnreadable
             }
             Self::ListCardsFailed(ListCardsFailure::TaskFailed(..)) => {
@@ -184,9 +187,6 @@ impl AreaEvent for InboxEvent {
             Self::ListCardsFailed(failure) => {
                 let code = failure.answered_code();
                 Some(match failure {
-                    ListCardsFailure::RegistryUnreadable(_, source) if source.is_out_of_reach() => {
-                        format!("list_cards answered no card: {source}")
-                    }
                     ListCardsFailure::RegistryUnreadable(_, source) => {
                         format!("list_cards answered {}: {source}", code.code())
                     }
@@ -196,6 +196,7 @@ impl AreaEvent for InboxEvent {
                     ),
                 })
             }
+            Self::CardsOutOfReach(source) => Some(format!("list_cards answered no card: {source}")),
             Self::HandshakeFailed(source) => Some(format!(
                 "the MCP handshake failed: {}",
                 handshake_failure_reason(source)
@@ -249,6 +250,7 @@ impl AreaEvent for InboxEvent {
                 .concat()
             }
             Self::AcceptFailed(_)
+            | Self::CardsOutOfReach(_)
             | Self::HandshakeFailed(_)
             | Self::AnsweringFailed(_)
             | Self::StandardInputFailed(_) => Vec::new(),
