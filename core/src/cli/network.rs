@@ -698,15 +698,34 @@ fn served_through_the_plugin(network: &Handle) -> String {
     )
 }
 
+/// A command that several networks leave in need of a name, with what it alone has to say.
+#[derive(Debug)]
+pub enum NamelessCommand {
+    /// `mcp`, which the plugin starts without a name.
+    Mcp(PluginWay),
+    Doctor,
+    ShowPeers,
+}
+
+impl NamelessCommand {
+    /// The command as the command line knows it.
+    const fn typed(&self) -> ServingCommand {
+        match self {
+            Self::Mcp(_) => ServingCommand::Mcp,
+            Self::Doctor => ServingCommand::Doctor,
+            Self::ShowPeers => ServingCommand::ShowPeers,
+        }
+    }
+}
+
 /// Why the network of a command could not be settled.
 #[derive(Debug)]
 pub enum NetworkToServeError {
     /// The command names no network, and the machine has several and none of the default name.
     NameNeeded {
-        command: ServingCommand,
+        command: NamelessCommand,
         first: Handle,
         others: Vec<Handle>,
-        plugin_way: Option<PluginWay>,
     },
     /// The command names no network, and none stands here for it to look into.
     NoneStands,
@@ -735,18 +754,18 @@ impl fmt::Display for NetworkToServeError {
                 command,
                 first,
                 others,
-                plugin_way,
             } => {
                 write!(
                     formatter,
                     "there are several networks here and none is named {LOCAL_NETWORK}: {}; name one, as in `estafette {} {}`",
                     names_of(std::iter::once(first).chain(others)),
-                    command.name(),
+                    command.typed().name(),
                     first.as_str()
                 )?;
-                plugin_way
-                    .as_ref()
-                    .map_or(Ok(()), |way| write!(formatter, ". {way}"))
+                match command {
+                    NamelessCommand::Mcp(plugin_way) => write!(formatter, ". {plugin_way}"),
+                    NamelessCommand::Doctor | NamelessCommand::ShowPeers => Ok(()),
+                }
             }
             Self::NoneStands => write!(
                 formatter,
@@ -866,13 +885,15 @@ fn network_of_this_machine(
         [only] => Ok(SettledNetwork::standing(only.clone())),
         several if several.contains(&local) => Ok(SettledNetwork::standing(local)),
         [first, others @ ..] => Err(NetworkToServeError::NameNeeded {
-            command,
+            command: match command {
+                ServingCommand::Mcp => {
+                    NamelessCommand::Mcp(PluginWay::among(&configured, directories, filesystem))
+                }
+                ServingCommand::Doctor => NamelessCommand::Doctor,
+                ServingCommand::ShowPeers => NamelessCommand::ShowPeers,
+            },
             first: first.clone(),
             others: others.to_vec(),
-            plugin_way: match command {
-                ServingCommand::Mcp => Some(PluginWay::among(&configured, directories, filesystem)),
-                ServingCommand::Doctor | ServingCommand::ShowPeers => None,
-            },
         }),
         [] => match command.where_none_stands() {
             WhereNoneStands::End => Err(NetworkToServeError::NoneStands),
