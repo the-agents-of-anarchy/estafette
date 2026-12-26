@@ -642,11 +642,13 @@ fn event_without_relays(
             answer:
                 DirectAnswer::Introduce {
                     card,
+                    seq_held_at_send,
                     answer: Ok(ack),
                 },
         } if ack.handle.is_some() || is_listed(&card) => LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card,
+                seq_held_at_send,
                 answer: Ok(IntroduceAck {
                     addr: carried_address_without_relays(&ack.addr, down),
                     ..ack
@@ -3292,6 +3294,7 @@ pub(super) mod tests {
         presence_loop.state.hand_to_loop(LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card: card(PEER_SEED),
+                seq_held_at_send: None,
                 answer: Ok(IntroduceAck::from(peer_introduction(
                     Addr::from_endpoint_report(both_relays, [direct_address]),
                 ))),
@@ -3351,6 +3354,7 @@ pub(super) mod tests {
             QueuedIn::IntroduceAck => presence_loop.state.hand_to_loop(LoopEvent::Answered {
                 answer: DirectAnswer::Introduce {
                     card: card(seed),
+                    seq_held_at_send: None,
                     answer: Ok(IntroduceAck::from(introduction)),
                 },
             }),

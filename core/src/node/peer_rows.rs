@@ -210,13 +210,17 @@ impl PeerRows {
         match answer {
             DirectAnswer::Introduce {
                 card,
+                seq_held_at_send,
                 answer: Ok(ack),
-            } => sparing_the_answering_connection(
-                self.change(|table| table.receive_introduce_ack(card, &ack, now_ms)),
-            ),
+            } => {
+                sparing_the_answering_connection(self.change(|table| {
+                    table.receive_introduce_ack(card, &ack, seq_held_at_send, now_ms)
+                }))
+            }
             DirectAnswer::Introduce {
                 card,
                 answer: Err(_),
+                ..
             } => self.change(|table| {
                 table.direct_contact_failed(card, now_ms, FailedContactKind::Introduce)
             }),
