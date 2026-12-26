@@ -1024,6 +1024,22 @@ fn judge_message(
 
 type PeerSlot = Arc<AsyncMutex<Option<Connection>>>;
 
+/// A request on its way out: written before its connection is in hand, or an Introduce composed once it is, so nothing this node said during the dial is newer than it.
+enum Outgoing<'compose> {
+    Written(Request),
+    ComposedOnceConnected(Box<dyn FnOnce() -> wire::Introduce + Send + 'compose>),
+}
+
+impl Outgoing<'_> {
+    /// The kind and message id of the request.
+    const fn summary(&self) -> RequestSummary {
+        match self {
+            Self::Written(request) => RequestSummary::of(request),
+            Self::ComposedOnceConnected(_) => RequestSummary::Introduce,
+        }
+    }
+}
+
 /// The endpoint a client dials from, or none between the close of a rebind's old endpoint and the bind of its fresh one, with the address the old one was reached at.
 enum ClientEndpoint {
     Bound(BoundEndpoint),
@@ -1104,7 +1120,7 @@ impl DirectClient {
         let id = message.id;
         self.exchange(
             to,
-            Request::Message(message),
+            Outgoing::Written(Request::Message(message)),
             AckDue::FromTheConnection(self.timeouts.ack),
             |response| match response {
                 Response::MessageAck(ack) if ack.id == id => {
@@ -1131,7 +1147,7 @@ impl DirectClient {
         };
         self.exchange(
             to,
-            Request::Probe(probe),
+            Outgoing::Written(Request::Probe(probe)),
             AckDue::FromTheCall(self.timeouts.probe),
             |response| match response {
                 Response::ProbeAck(ack) if ack.nonce == nonce => {
@@ -1146,18 +1162,18 @@ impl DirectClient {
         .await
     }
 
-    /// Introduces this node to the peer and returns the peer's introduction.
+    /// Introduces this node to the peer by what the closure composes once a connection is in hand, and returns the peer's introduction.
     ///
     /// # Errors
     /// `DirectError` when no valid acknowledgement arrives within the connect and ack timeouts.
-    pub async fn introduce(
+    pub async fn introduce_once_connected(
         &self,
         to: EndpointId,
-        introduce: wire::Introduce,
+        compose: impl FnOnce() -> wire::Introduce + Send,
     ) -> Result<IntroduceAck, DirectError> {
         self.exchange(
             to,
-            Request::Introduce(introduce),
+            Outgoing::ComposedOnceConnected(Box::new(compose)),
             AckDue::FromTheConnection(self.timeouts.ack),
             |response| match response {
                 Response::IntroduceAck(ack) => Ok((SentOutcome::Acknowledged, ack)),
@@ -1171,11 +1187,11 @@ impl DirectClient {
     async fn exchange<Acknowledgement>(
         &self,
         to: EndpointId,
-        request: Request,
+        request: Outgoing<'_>,
         due: AckDue,
         acknowledgement_of: impl FnOnce(Response) -> Result<(SentOutcome, Acknowledgement), DirectError>,
     ) -> Result<Acknowledgement, DirectError> {
-        let summary = RequestSummary::of(&request);
+        let summary = request.summary();
         let peer = ShortId::from(to);
         let started = self.register.monotonic.now();
         let (sent, acknowledged) = match self.exchange_over_a_connection(to, request, due).await {
@@ -1224,7 +1240,7 @@ impl DirectClient {
     async fn exchange_over_a_connection(
         &self,
         to: EndpointId,
-        request: Request,
+        request: Outgoing<'_>,
         due: AckDue,
     ) -> Result<
         (
@@ -1234,11 +1250,17 @@ impl DirectClient {
         ),
         DirectError,
     > {
-        let sealed = seal_request(&self.keys, request).map_err(DirectError::UnsealableRequest)?;
+        let seal =
+            |request| seal_request(&self.keys, request).map_err(DirectError::UnsealableRequest);
         let called = self.register.monotonic.now();
-        let (connection, source) = self
-            .connection_to(to, due.connection_due(called, self.timeouts.connect))
-            .await?;
+        let connecting = self.connection_to(to, due.connection_due(called, self.timeouts.connect));
+        let (sealed, (connection, source)) = match request {
+            Outgoing::Written(request) => (seal(request)?, connecting.await?),
+            Outgoing::ComposedOnceConnected(compose) => {
+                let connected = connecting.await?;
+                (seal(Request::Introduce(compose()))?, connected)
+            }
+        };
         let response = self
             .round_trip(
                 &connection,
@@ -2088,6 +2110,17 @@ pub(crate) mod tests {
         assert_eq!(ack.nonce, PROBE_NONCE);
         assert!(ack.attached);
         assert_ne!(ack.mac, ZERO_MAC);
+    }
+
+    impl DirectClient {
+        /// Introduces this node to the peer by an Introduce written before the dial.
+        pub(crate) async fn introduce(
+            &self,
+            to: EndpointId,
+            introduce: wire::Introduce,
+        ) -> Result<IntroduceAck, DirectError> {
+            self.introduce_once_connected(to, || introduce).await
+        }
     }
 
     fn introduction_from_client() -> wire::Introduce {
