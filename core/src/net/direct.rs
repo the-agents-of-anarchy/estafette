@@ -1598,14 +1598,20 @@ impl DirectClient {
     async fn held_or_dialed_connection(
         &self,
         to: EndpointId,
-        LockedSlot { slot, _dialing }: LockedSlot<'_>,
+        locked: LockedSlot<'_>,
         leaving: Leaving,
     ) -> Result<InHand, DirectError> {
-        slot.held().take_if(|connection| !is_reusable(connection));
-        let reusable = slot.held().clone();
+        locked
+            .slot
+            .held()
+            .take_if(|connection| !is_reusable(connection));
+        let reusable = locked.slot.held().clone();
         let (connection, source) = match reusable {
             Some(connection) => (connection, ConnectionSource::Held),
-            None => (self.dialed_into(slot, to).await?, ConnectionSource::Dialed),
+            None => (
+                self.dialed_into(&locked, to).await?,
+                ConnectionSource::Dialed,
+            ),
         };
         Ok(InHand {
             connection,
@@ -1614,14 +1620,14 @@ impl DirectClient {
         })
     }
 
-    /// A new connection to the peer, held in its slot unless the client winds down, whose slots are emptied after that has begun.
+    /// A new connection to the peer, held in its locked slot unless the client winds down, whose slots are emptied after that has begun.
     async fn dialed_into(
         &self,
-        slot: &PeerSlot,
+        locked: &LockedSlot<'_>,
         to: EndpointId,
     ) -> Result<Connection, DirectError> {
         let dialed = self.dialed(to).await?;
-        let mut held = slot.held();
+        let mut held = locked.slot.held();
         if !self.winding_down.initialized() {
             *held = Some(dialed.clone());
         }
@@ -5832,12 +5838,14 @@ pub(crate) mod tests {
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
         let slot = link.client.slot_of(peer);
-        let mut dialing = Box::pin(link.client.dialed_into(&slot, peer));
+        let locked = slot.lock().await;
+        let mut dialing = Box::pin(link.client.dialed_into(&locked, peer));
         begun_and_waiting(&mut dialing).await;
 
         link.client.wind_down();
         link.client.drop_all_held_connections();
         dialing.await.unwrap();
+        drop(locked);
 
         assert!(slot.held().is_none());
     }
