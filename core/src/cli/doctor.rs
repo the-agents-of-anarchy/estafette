@@ -624,6 +624,7 @@ mod tests {
         wall_clock_ms,
     };
     use crate::wire::Nonce;
+    use estafette_trace::Variable;
 
     const SPEC_FIELD_SEPARATOR: char = '\t';
     const PEERS_CHECK_NAME: &str = "peers";
@@ -729,7 +730,7 @@ mod tests {
             )
             .unwrap();
             let base = root.clone();
-            let environment = move |name: &str| match name {
+            let environment = move |variable: Variable| match variable.name() {
                 "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),
                 "XDG_DATA_HOME" => Some(base.join("d").into_os_string()),
                 "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),

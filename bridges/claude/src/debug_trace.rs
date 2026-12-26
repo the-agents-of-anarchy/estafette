@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use estafette_trace::{
     BridgeRun, FileTrace, RUN_ID_BYTES, RunId, TraceBounds, TraceDirectory, TraceEffects,
-    TraceStop, Tracing,
+    TraceStop, Tracing, Variable,
 };
 
 use crate::CommandError;
@@ -14,7 +14,7 @@ use crate::event::BridgeEvent;
 /// What a run's debug trace starts from, built at the composition root and read under `--debug` alone.
 pub struct TraceInputs<'inputs> {
     /// Reads an environment variable, for the data directory the trace directory sits under.
-    pub environment: &'inputs dyn Fn(&str) -> Option<OsString>,
+    pub environment: &'inputs dyn Fn(Variable) -> Option<OsString>,
     /// Draws the run id's bytes from the operating system's secure random source.
     pub draw_run_id: &'inputs dyn Fn() -> io::Result<[u8; RUN_ID_BYTES]>,
     /// Creates a directory readable by its owner alone, with its missing parents.

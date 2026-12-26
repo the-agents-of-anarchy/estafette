@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use estafette_trace::{
-    EstafetteRun, RunId, TraceBounds, TraceClocks, TraceDirectory, TraceEffects,
+    EstafetteRun, RunId, TraceBounds, TraceClocks, TraceDirectory, TraceEffects, Variable,
 };
 
 use crate::frozen_run::{
@@ -42,8 +42,8 @@ pub fn scratch_run(test_name: &str, effects: &TraceEffects, bounds: TraceBounds)
     )
     .unwrap();
     let data_home = root.join("data");
-    let directory = TraceDirectory::resolve(&move |name: &str| {
-        (name == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
+    let directory = TraceDirectory::resolve(&move |variable: Variable| {
+        (variable.name() == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
     })
     .unwrap();
     let run = EstafetteRun::begin(

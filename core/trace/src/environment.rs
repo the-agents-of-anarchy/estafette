@@ -1,29 +1,92 @@
-//! Every environment variable that estafette or its bridge reads, or has a library read, with what it holds, and the refusal of a line with a secret in it where another thing belongs.
+//! Every environment variable that estafette and its bridge ask for themselves, and the two by which a library of theirs finds certificate authorities, with what each holds, and the refusal of a line with a secret in it where another thing belongs.
 
 use std::ffi::OsString;
 use std::fmt;
 
-pub const HOME_VARIABLE: &str = "HOME";
-pub const CONFIG_HOME_VARIABLE: &str = "XDG_CONFIG_HOME";
-pub const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
-pub const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
-pub const TEMPORARY_DIRECTORY_VARIABLE: &str = "TMPDIR";
-pub const CARDS_DIRECTORY_VARIABLE: &str = "ESTAFETTE_CARDS_DIR";
+/// Declares the environment variables from one list, so that a variable the list lacks has no value to be read by.
+macro_rules! listed_variables {
+    ($($variable:ident = $name:literal holds $content:ident,)+) => {
+        /// An environment variable of the one list, the only thing the environment is asked for.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Variable {
+            $($variable),+
+        }
+
+        /// Every variable of the list.
+        pub const VARIABLES: [Variable; [$(Variable::$variable),+].len()] = [$(Variable::$variable),+];
+
+        impl Variable {
+            /// The name the variable has in the environment.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variable => $name),+
+                }
+            }
+
+            /// What the variable holds when nothing is amiss.
+            const fn content(self) -> VariableContent {
+                match self {
+                    $(Self::$variable => VariableContent::$content),+
+                }
+            }
+        }
+    };
+}
+
+listed_variables! {
+    Home = "HOME" holds Path,
+    ConfigHome = "XDG_CONFIG_HOME" holds Path,
+    DataHome = "XDG_DATA_HOME" holds Path,
+    RuntimeDirectory = "XDG_RUNTIME_DIR" holds Path,
+    TemporaryDirectory = "TMPDIR" holds Path,
+    CardsDirectory = "ESTAFETTE_CARDS_DIR" holds Path,
+    CertificateAuthoritiesFile = "SSL_CERT_FILE" holds Path,
+    CertificateAuthoritiesDirectories = "SSL_CERT_DIR" holds Path,
+    ClaudeConfigDirectory = "CLAUDE_CONFIG_DIR" holds Path,
+    MessagingSocket = "CLAUDE_CODE_MESSAGING_SOCKET" holds Path,
+    MessagingToken = "CLAUDE_CODE_MESSAGING_TOKEN" holds SessionToken,
+    Invitation = "ESTAFETTE_INVITATION" holds SecretLine,
+    OwnerKey = "ESTAFETTE_OWNER_KEY" holds SecretLine,
+    HostSetup = "ESTAFETTE_HOST_SETUP" holds SecretLine,
+    HttpsProxy = "HTTPS_PROXY" holds WebProxy,
+    HttpsProxyInLowercase = "https_proxy" holds WebProxy,
+    AllProxy = "ALL_PROXY" holds WebProxy,
+    AllProxyInLowercase = "all_proxy" holds WebProxy,
+    NoProxy = "NO_PROXY" holds WebProxy,
+    NoProxyInLowercase = "no_proxy" holds WebProxy,
+}
+
+impl fmt::Display for Variable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+pub const HOME_VARIABLE: Variable = Variable::Home;
+pub const CONFIG_HOME_VARIABLE: Variable = Variable::ConfigHome;
+pub const DATA_HOME_VARIABLE: Variable = Variable::DataHome;
+pub const RUNTIME_DIRECTORY_VARIABLE: Variable = Variable::RuntimeDirectory;
+pub const TEMPORARY_DIRECTORY_VARIABLE: Variable = Variable::TemporaryDirectory;
+pub const CARDS_DIRECTORY_VARIABLE: Variable = Variable::CardsDirectory;
 /// The variable that hands a command the invitation of the network it serves or prepares a host for.
-pub const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
+pub const INVITATION_VARIABLE: Variable = Variable::Invitation;
 /// The variable that stands for the owner key's file where none stands.
-pub const OWNER_KEY_VARIABLE: &str = "ESTAFETTE_OWNER_KEY";
+pub const OWNER_KEY_VARIABLE: Variable = Variable::OwnerKey;
 /// The variable a new host takes its setup line from.
-pub const HOST_SETUP_VARIABLE: &str = "ESTAFETTE_HOST_SETUP";
-pub const CLAUDE_CONFIG_DIRECTORY_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
-pub const MESSAGING_SOCKET_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
-pub const MESSAGING_TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
+pub const HOST_SETUP_VARIABLE: Variable = Variable::HostSetup;
+pub const CLAUDE_CONFIG_DIRECTORY_VARIABLE: Variable = Variable::ClaudeConfigDirectory;
+pub const MESSAGING_SOCKET_VARIABLE: Variable = Variable::MessagingSocket;
+pub const MESSAGING_TOKEN_VARIABLE: Variable = Variable::MessagingToken;
 /// The variables that name the web proxy, the first that names one of the web proxy scheme deciding.
-pub const WEB_PROXY_VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+pub const WEB_PROXY_VARIABLES: [Variable; 4] = [
+    Variable::HttpsProxy,
+    Variable::HttpsProxyInLowercase,
+    Variable::AllProxy,
+    Variable::AllProxyInLowercase,
+];
 /// The variables that name the hosts reached without the web proxy, those of both counting.
-pub const EXEMPT_HOSTS_VARIABLES: [&str; 2] = ["NO_PROXY", "no_proxy"];
-/// The variables that name the system's certificate authorities, read by the library that loads them.
-const CERTIFICATE_AUTHORITIES_VARIABLES: [&str; 2] = ["SSL_CERT_FILE", "SSL_CERT_DIR"];
+pub const EXEMPT_HOSTS_VARIABLES: [Variable; 2] = [Variable::NoProxy, Variable::NoProxyInLowercase];
 
 /// The text an invitation starts with.
 pub const INVITATION_PREFIX: &str = "estafette-invite-1:";
@@ -38,7 +101,7 @@ const VERSION_END: char = ':';
 
 /// What an environment variable holds when nothing is amiss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VariableContent {
+enum VariableContent {
     /// Something a path is built from, which messages name.
     Path,
     /// The token of the harness's session.
@@ -49,38 +112,10 @@ pub enum VariableContent {
     WebProxy,
 }
 
-/// Every environment variable that is read, with what it holds.
-pub const VARIABLES: [(&str, VariableContent); 20] = [
-    (HOME_VARIABLE, VariableContent::Path),
-    (CONFIG_HOME_VARIABLE, VariableContent::Path),
-    (DATA_HOME_VARIABLE, VariableContent::Path),
-    (RUNTIME_DIRECTORY_VARIABLE, VariableContent::Path),
-    (TEMPORARY_DIRECTORY_VARIABLE, VariableContent::Path),
-    (CARDS_DIRECTORY_VARIABLE, VariableContent::Path),
-    (CERTIFICATE_AUTHORITIES_VARIABLES[0], VariableContent::Path),
-    (CERTIFICATE_AUTHORITIES_VARIABLES[1], VariableContent::Path),
-    (CLAUDE_CONFIG_DIRECTORY_VARIABLE, VariableContent::Path),
-    (MESSAGING_SOCKET_VARIABLE, VariableContent::Path),
-    (MESSAGING_TOKEN_VARIABLE, VariableContent::SessionToken),
-    (INVITATION_VARIABLE, VariableContent::SecretLine),
-    (OWNER_KEY_VARIABLE, VariableContent::SecretLine),
-    (HOST_SETUP_VARIABLE, VariableContent::SecretLine),
-    (WEB_PROXY_VARIABLES[0], VariableContent::WebProxy),
-    (WEB_PROXY_VARIABLES[1], VariableContent::WebProxy),
-    (WEB_PROXY_VARIABLES[2], VariableContent::WebProxy),
-    (WEB_PROXY_VARIABLES[3], VariableContent::WebProxy),
-    (EXEMPT_HOSTS_VARIABLES[0], VariableContent::WebProxy),
-    (EXEMPT_HOSTS_VARIABLES[1], VariableContent::WebProxy),
-];
-
-/// Reads a variable of this process, none for one that `VARIABLES` lacks, so that no variable is read without being listed there.
+/// Reads a variable of this process, the one place where a program asks its environment for one.
 #[must_use]
-pub fn process_variable(name: &str) -> Option<OsString> {
-    VARIABLES
-        .iter()
-        .any(|(listed, _content)| *listed == name)
-        .then(|| std::env::var_os(name))
-        .flatten()
+pub fn process_variable(variable: Variable) -> Option<OsString> {
+    std::env::var_os(variable.name())
 }
 
 /// A line with a secret in it stands where another thing belongs, told by its place alone.
@@ -126,14 +161,15 @@ pub fn require_path_without_a_secret_line(
 ///
 /// Returns the first such variable.
 pub fn require_no_misplaced_secret_line(
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
 ) -> Result<(), MisplacedSecretLine> {
-    VARIABLES.into_iter().try_for_each(|(place, content)| {
-        let Some(value) = environment(place) else {
+    VARIABLES.into_iter().try_for_each(|variable| {
+        let Some(value) = environment(variable) else {
             return Ok(());
         };
         let value = value.to_string_lossy();
-        match content {
+        let place = variable.name();
+        match variable.content() {
             VariableContent::Path => require_path_without_a_secret_line(place, &value),
             VariableContent::SessionToken if holds_a_secret_line(&value) => {
                 Err(MisplacedSecretLine {
@@ -177,14 +213,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_from_what_it_is_handed_decision_6_a_variable_left_out_of_the_list_is_never_read() {
-        let unlisted = "PATH";
-        assert!(std::env::var_os(unlisted).is_some());
-
-        assert_eq!(process_variable(unlisted), None);
+    fn session_from_what_it_is_handed_decision_6_the_list_holds_each_variable_that_is_read_with_what_it_holds()
+     {
         assert_eq!(
-            process_variable(HOME_VARIABLE),
-            std::env::var_os(HOME_VARIABLE)
+            VARIABLES
+                .map(|variable| (variable.name(), variable.content()))
+                .as_slice(),
+            [
+                ("HOME", VariableContent::Path),
+                ("XDG_CONFIG_HOME", VariableContent::Path),
+                ("XDG_DATA_HOME", VariableContent::Path),
+                ("XDG_RUNTIME_DIR", VariableContent::Path),
+                ("TMPDIR", VariableContent::Path),
+                ("ESTAFETTE_CARDS_DIR", VariableContent::Path),
+                ("SSL_CERT_FILE", VariableContent::Path),
+                ("SSL_CERT_DIR", VariableContent::Path),
+                ("CLAUDE_CONFIG_DIR", VariableContent::Path),
+                ("CLAUDE_CODE_MESSAGING_SOCKET", VariableContent::Path),
+                ("CLAUDE_CODE_MESSAGING_TOKEN", VariableContent::SessionToken),
+                ("ESTAFETTE_INVITATION", VariableContent::SecretLine),
+                ("ESTAFETTE_OWNER_KEY", VariableContent::SecretLine),
+                ("ESTAFETTE_HOST_SETUP", VariableContent::SecretLine),
+                ("HTTPS_PROXY", VariableContent::WebProxy),
+                ("https_proxy", VariableContent::WebProxy),
+                ("ALL_PROXY", VariableContent::WebProxy),
+                ("all_proxy", VariableContent::WebProxy),
+                ("NO_PROXY", VariableContent::WebProxy),
+                ("no_proxy", VariableContent::WebProxy),
+            ]
         );
     }
 

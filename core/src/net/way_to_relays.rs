@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use estafette_trace::{EXEMPT_HOSTS_VARIABLES, WEB_PROXY_VARIABLES};
+use estafette_trace::{EXEMPT_HOSTS_VARIABLES, Variable, WEB_PROXY_VARIABLES};
 use iroh::dns::DnsResolver;
 use iroh::endpoint::Builder;
 use iroh::{RelayUrl, SecretKey};
@@ -41,7 +41,7 @@ const IPV6_BRACKETS: [char; 2] = ['[', ']'];
 #[derive(Debug, Clone, Default)]
 pub struct WayToRelays {
     web_proxy: Option<WebProxy>,
-    passed_over: Vec<&'static str>,
+    passed_over: Vec<Variable>,
     exempt_hosts: Vec<String>,
     authorities: CaTlsConfig,
     authorities_unread: Vec<String>,
@@ -58,7 +58,7 @@ pub struct WayOut {
 #[derive(Clone)]
 pub struct WebProxy {
     address: Url,
-    variable: &'static str,
+    variable: Variable,
 }
 
 impl fmt::Display for WebProxy {
@@ -81,7 +81,7 @@ impl fmt::Debug for WebProxy {
 /// The variable that names the web proxy by an address that cannot be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadableWebProxy {
-    variable: &'static str,
+    variable: Variable,
 }
 
 impl fmt::Display for UnreadableWebProxy {
@@ -102,7 +102,7 @@ impl WayToRelays {
     /// # Errors
     /// `UnreadableWebProxy` when the variable that decides the web proxy holds an address that cannot be read.
     pub fn named_by(
-        environment: impl Fn(&str) -> Option<OsString>,
+        environment: impl Fn(Variable) -> Option<OsString>,
         system_authorities: CertificateResult,
     ) -> Result<Self, UnreadableWebProxy> {
         let mut named = WEB_PROXY_VARIABLES
@@ -140,7 +140,7 @@ impl WayToRelays {
 
     /// The variables passed over because the proxy each names is of another scheme.
     #[must_use]
-    pub fn passed_over(&self) -> &[&'static str] {
+    pub fn passed_over(&self) -> &[Variable] {
         &self.passed_over
     }
 
@@ -191,7 +191,7 @@ impl WayToRelays {
 
 impl WebProxy {
     /// The web proxy at the address the variable holds, with or without its scheme.
-    fn at(value: OsString, variable: &'static str) -> Result<Self, UnreadableWebProxy> {
+    fn at(value: OsString, variable: Variable) -> Result<Self, UnreadableWebProxy> {
         value
             .into_string()
             .ok()
@@ -316,19 +316,23 @@ mod tests {
     const PROXY_PASSWORD: &str = "planted-password";
     const PORTS_DRAWN: NonZeroUsize = NonZeroUsize::new(60_000).unwrap();
     /// The variables in the order the decision gives them.
-    const SPEC_PROXY_VARIABLES: [&str; 4] =
-        ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+    const SPEC_PROXY_VARIABLES: [Variable; 4] = [
+        Variable::HttpsProxy,
+        Variable::HttpsProxyInLowercase,
+        Variable::AllProxy,
+        Variable::AllProxyInLowercase,
+    ];
 
-    fn environment(variables: &[(&str, OsString)]) -> impl Fn(&str) -> Option<OsString> {
+    fn environment(variables: &[(Variable, OsString)]) -> impl Fn(Variable) -> Option<OsString> {
         |wanted| {
             variables
                 .iter()
-                .find(|(name, _value)| *name == wanted)
-                .map(|(_name, value)| value.clone())
+                .find(|(variable, _value)| *variable == wanted)
+                .map(|(_variable, value)| value.clone())
         }
     }
 
-    fn way_named_by(variables: &[(&str, OsString)]) -> Result<WayToRelays, UnreadableWebProxy> {
+    fn way_named_by(variables: &[(Variable, OsString)]) -> Result<WayToRelays, UnreadableWebProxy> {
         WayToRelays::named_by(environment(variables), CertificateResult::default())
     }
 
@@ -518,10 +522,10 @@ mod tests {
             let entries = if is_named { naming } else { near };
             let entry = entries[draws.usize_through(entries.len().saturating_sub(1))];
             let list = draws.pick(&["{}", "other.test,{}", "{} other.test", " , {} ,"]);
-            let variable = draws.pick(&["NO_PROXY", "no_proxy"]);
+            let variable = draws.pick(&EXEMPT_HOSTS_VARIABLES);
             let second_relay = draws.pick(&[None, Some("elsewhere.test"), Some("other.test")]);
             let way = way_named_by(&[
-                ("HTTPS_PROXY", "http://proxy.example:3128".into()),
+                (Variable::HttpsProxy, "http://proxy.example:3128".into()),
                 (variable, list.replace("{}", entry).into()),
             ])
             .unwrap();
@@ -548,8 +552,8 @@ mod tests {
     fn session_from_what_it_is_handed_decision_8_a_node_that_knows_no_relay_yet_goes_through_the_proxy_whatever_is_exempt()
      {
         let way = way_named_by(&[
-            ("HTTPS_PROXY", "http://proxy.example:3128".into()),
-            ("NO_PROXY", "*".into()),
+            (Variable::HttpsProxy, "http://proxy.example:3128".into()),
+            (Variable::NoProxy, "*".into()),
         ])
         .unwrap();
 

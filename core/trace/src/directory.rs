@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::environment::{DATA_HOME_VARIABLE, HOME_VARIABLE};
+use crate::environment::{DATA_HOME_VARIABLE, HOME_VARIABLE, Variable};
 use crate::files::PRODUCT_NAME;
 
 const DATA_HOME_UNDER_HOME: &str = ".local/share";
@@ -15,7 +15,7 @@ pub const ROLLED_OVER_TRACE_SUFFIX: &str = ".1";
 /// Neither the variable a base directory is read from nor the home directory variable names a directory.
 #[derive(Debug)]
 pub struct BaseDirectoryUnresolvable {
-    variable: &'static str,
+    variable: Variable,
 }
 
 impl fmt::Display for BaseDirectoryUnresolvable {
@@ -33,10 +33,10 @@ impl std::error::Error for BaseDirectoryUnresolvable {}
 /// The value of the environment variable as a path, an empty value counting as unset.
 #[must_use]
 pub fn non_empty_variable(
-    environment: &impl Fn(&str) -> Option<OsString>,
-    name: &str,
+    environment: &impl Fn(Variable) -> Option<OsString>,
+    variable: Variable,
 ) -> Option<PathBuf> {
-    environment(name)
+    environment(variable)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
@@ -47,8 +47,8 @@ pub fn non_empty_variable(
 ///
 /// `BaseDirectoryUnresolvable` when neither the variable nor the home directory variable is set and not empty.
 pub fn xdg_base_directory(
-    environment: &impl Fn(&str) -> Option<OsString>,
-    variable: &'static str,
+    environment: &impl Fn(Variable) -> Option<OsString>,
+    variable: Variable,
     default_under_home: &str,
 ) -> Result<PathBuf, BaseDirectoryUnresolvable> {
     non_empty_variable(environment, variable)
@@ -64,7 +64,7 @@ pub fn xdg_base_directory(
 ///
 /// `BaseDirectoryUnresolvable` when neither the data home variable nor the home directory variable is set and not empty.
 pub fn data_base_directory(
-    environment: &impl Fn(&str) -> Option<OsString>,
+    environment: &impl Fn(Variable) -> Option<OsString>,
 ) -> Result<PathBuf, BaseDirectoryUnresolvable> {
     xdg_base_directory(environment, DATA_HOME_VARIABLE, DATA_HOME_UNDER_HOME)
         .map(|data_home| data_home.join(PRODUCT_NAME))
@@ -92,7 +92,7 @@ impl TraceDirectory {
     ///
     /// Fails when the data base directory cannot be resolved.
     pub fn resolve(
-        environment: &impl Fn(&str) -> Option<OsString>,
+        environment: &impl Fn(Variable) -> Option<OsString>,
     ) -> Result<Self, BaseDirectoryUnresolvable> {
         Ok(Self {
             data: data_base_directory(environment)?,

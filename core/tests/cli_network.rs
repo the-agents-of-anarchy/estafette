@@ -39,6 +39,7 @@ mod network_commands {
     use estafette::keys::{parse_public_key, parse_secret_key, render_public_key};
     use estafette::wire::{self, HostAddr, Invitation, Version, WireRelayUrl};
     use estafette_private_entry::write_new_file_atomically;
+    use estafette_trace::Variable;
     use iroh::{PublicKey, SecretKey, Signature};
 
     const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
@@ -1386,7 +1387,7 @@ mod network_commands {
     fn directories_of(machine: &Machine) -> Directories {
         let root = machine.root.clone();
         Directories::establish(
-            move |name| match name {
+            move |variable: Variable| match variable.name() {
                 "XDG_CONFIG_HOME" => Some(root.join("config").into_os_string()),
                 "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
                 "XDG_RUNTIME_DIR" => Some(root.join("runtime").into_os_string()),

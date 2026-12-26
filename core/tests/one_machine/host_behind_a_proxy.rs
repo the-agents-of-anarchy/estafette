@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
 use estafette::dirs::TraceDirectory;
+use estafette_trace::Variable;
 
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
@@ -107,10 +108,10 @@ impl CertifiedHost {
     /// The events this host records in its machine's trace directory.
     fn events(&self) -> MemberEvents {
         let command = self.network.machine().command();
-        let traces = TraceDirectory::resolve(&|name: &str| {
+        let traces = TraceDirectory::resolve(&|wanted: Variable| {
             command
                 .get_envs()
-                .find(|(variable, _)| *variable == name)
+                .find(|(variable, _)| *variable == wanted.name())
                 .and_then(|(_, value)| value.map(ToOwned::to_owned))
         })
         .unwrap();

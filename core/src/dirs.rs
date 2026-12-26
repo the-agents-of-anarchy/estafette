@@ -12,8 +12,8 @@ use estafette_private_entry::{
 #[cfg(test)]
 pub(crate) use estafette_trace::DATA_HOME_VARIABLE;
 use estafette_trace::{
-    BaseDirectoryUnresolvable, PRODUCT_NAME, TEMPORARY_DIRECTORY_VARIABLE, non_empty_variable,
-    xdg_base_directory,
+    BaseDirectoryUnresolvable, PRODUCT_NAME, TEMPORARY_DIRECTORY_VARIABLE, Variable,
+    non_empty_variable, xdg_base_directory,
 };
 pub(crate) use estafette_trace::{
     CARDS_DIRECTORY_VARIABLE, CONFIG_HOME_VARIABLE, ROLLED_OVER_TRACE_SUFFIX,
@@ -198,7 +198,7 @@ impl Directories {
     ///
     /// Fails when a base cannot be resolved or created.
     pub fn establish(
-        environment: impl Fn(&str) -> Option<OsString>,
+        environment: impl Fn(Variable) -> Option<OsString>,
         filesystem: &impl DirectoryFilesystem,
         cards_directory_override: CardsDirectoryOverride,
     ) -> Result<Self, DirectoriesError> {
@@ -219,7 +219,7 @@ impl Directories {
     ///
     /// Fails when a base cannot be resolved, or cannot be created and is needed.
     pub fn establish_where_writable(
-        environment: impl Fn(&str) -> Option<OsString>,
+        environment: impl Fn(Variable) -> Option<OsString>,
         filesystem: &impl DirectoryFilesystem,
         cards_directory_override: CardsDirectoryOverride,
         unwritable: UnwritableBases,
@@ -358,7 +358,7 @@ pub(crate) fn shell_word(path: &Path) -> String {
 }
 
 /// The directory that holds the runtime directory, by the environment's variables in their order of precedence.
-fn runtime_parent(environment: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
+fn runtime_parent(environment: &impl Fn(Variable) -> Option<OsString>) -> PathBuf {
     non_empty_variable(environment, RUNTIME_DIRECTORY_VARIABLE)
         .or_else(|| non_empty_variable(environment, TEMPORARY_DIRECTORY_VARIABLE))
         .unwrap_or_else(|| PathBuf::from(SYSTEM_TEMPORARY_DIRECTORY))
@@ -583,20 +583,20 @@ mod tests {
         }
     }
 
-    fn environment_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
-        let owned: Vec<(String, String)> = pairs
+    fn environment_of(pairs: &[(Variable, &str)]) -> impl Fn(Variable) -> Option<OsString> {
+        let owned: Vec<(Variable, String)> = pairs
             .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .map(|(variable, value)| (*variable, (*value).to_owned()))
             .collect();
-        move |name| {
+        move |variable| {
             owned
                 .iter()
-                .find(|(candidate, _)| candidate == name)
+                .find(|(candidate, _)| *candidate == variable)
                 .map(|(_, value)| OsString::from(value))
         }
     }
 
-    fn established(pairs: &[(&str, &str)]) -> (Directories, Vec<PathBuf>) {
+    fn established(pairs: &[(Variable, &str)]) -> (Directories, Vec<PathBuf>) {
         let filesystem = RecordingFilesystem::new();
         let directories = Directories::establish(
             environment_of(pairs),

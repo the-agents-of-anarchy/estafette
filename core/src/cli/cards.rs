@@ -10,7 +10,7 @@ use std::sync::Arc;
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Subcommand};
 use estafette_private_entry::OWNER_ONLY_FILE_MODE;
-use estafette_trace::require_path_without_a_secret_line;
+use estafette_trace::{Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
 use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
@@ -182,7 +182,7 @@ impl CardRegistryReader for OperatingSystemFilesystem {
 /// Returns [`CardCommandError`] naming what the operator must change.
 pub fn run(
     command: CardCommand,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     filesystem: &(impl DirectoryFilesystem + CardRegistryReader),
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
     stdout: &mut impl Write,
@@ -193,7 +193,7 @@ pub fn run(
 /// Runs a card command, failing with the crate-private failure that `run` wraps.
 fn execute(
     command: CardCommand,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     filesystem: &(impl DirectoryFilesystem + CardRegistryReader),
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
     stdout: &mut impl Write,
@@ -231,7 +231,7 @@ fn execute(
 
 /// Establishes the directories of this program, offering the cards directory override.
 fn establish_directories(
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     filesystem: &impl DirectoryFilesystem,
     cards_dir: Option<PathBuf>,
 ) -> Result<Directories, CardFailure> {

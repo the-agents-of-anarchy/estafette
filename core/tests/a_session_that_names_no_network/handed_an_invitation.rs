@@ -12,7 +12,7 @@ use super::*;
 use estafette::crypto::NetworkSecret;
 use estafette::invite::{INVITATION_PREFIX, render_invitation};
 use estafette::wire::{HostAddr, Invitation, Version, WirePublicKey, WireRelayUrl};
-use estafette_trace::VARIABLES;
+use estafette_trace::{VARIABLES, Variable};
 use iroh::SecretKey;
 
 const INVITATION_VARIABLE: &str = "ESTAFETTE_INVITATION";
@@ -1198,7 +1198,7 @@ fn belongs_in(variable: &str) -> Option<&'static str> {
 fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_name_decision_6() {
     let secret = bytes_of(SECRET_SEED);
     let texts = lines_put_where_a_path_belongs();
-    for (variable, _content) in VARIABLES {
+    for variable in VARIABLES.map(Variable::name) {
         for (case, text) in texts.iter().enumerate() {
             let mut home = Home::empty("line-as-value");
             home.variables = vec![(variable, text.clone())];

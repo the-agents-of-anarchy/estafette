@@ -4,7 +4,7 @@ use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use estafette_trace::{TraceRefused, VERSION_FIELD};
+use estafette_trace::{TraceRefused, VERSION_FIELD, Variable};
 use iroh::RelayUrl;
 use serde_json::Value;
 use tokio::task::JoinError;
@@ -109,7 +109,7 @@ pub enum ProcessEvent {
     HostPrepared {
         network: Handle,
         relay: RelayUrl,
-        variable: &'static str,
+        variable: Variable,
         command: &'static str,
         is_named_in_a_file_here: bool,
     },
@@ -124,7 +124,7 @@ pub enum ProcessEvent {
     InvitedHostsNotMoved {
         network: Handle,
         hosts: Vec<HostAtTwoRelays>,
-        variable: &'static str,
+        variable: Variable,
         moving_command: String,
     },
     /// The machine's clock read a time before the Unix epoch.
@@ -151,7 +151,7 @@ pub enum ProcessEvent {
     /// The process started the command of that name, which starts an endpoint.
     Started { command: &'static str },
     /// The environment variable names a proxy that is no web proxy, so the way to the relays is chosen without it.
-    ProxyPassedOver { variable: &'static str },
+    ProxyPassedOver { variable: Variable },
     /// The process ends with the exit status.
     Exited { status: ExitStatus },
     /// A thread panicked at the source location, its message left out.
@@ -459,7 +459,9 @@ impl AreaEvent for ProcessEvent {
                 (VERSION_FIELD, Value::from(env!("CARGO_PKG_VERSION"))),
                 (COMMAND_FIELD, Value::from(*command)),
             ],
-            Self::ProxyPassedOver { variable } => vec![(VARIABLE_FIELD, Value::from(*variable))],
+            Self::ProxyPassedOver { variable } => {
+                vec![(VARIABLE_FIELD, Value::from(variable.name()))]
+            }
             Self::Exited { status } => vec![(STATUS_FIELD, Value::from(u8::from(*status)))],
             Self::Panicked(location) => vec![
                 (FILE_FIELD, Value::from(location.file.as_str())),

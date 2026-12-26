@@ -17,7 +17,7 @@ use common::{
 use estafette_bridge_claude::discover::Pid;
 use estafette_bridge_claude::doctor::dropped_frames_path;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file};
-use estafette_trace::{Program, TraceDirectory, VARIABLES, events_trace_file_name};
+use estafette_trace::{Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use serde_json::json;
@@ -443,7 +443,7 @@ fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_to
  {
     let harness_pid = exited_harness_pid().unwrap();
     let line = format!("estafette-invite-1:0103{SECRET_DIGITS}");
-    for (variable, _content) in VARIABLES {
+    for variable in VARIABLES.map(Variable::name) {
         for text in [&line, &line.to_ascii_uppercase()] {
             for words in [
                 &["doctor"][..],

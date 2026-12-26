@@ -140,7 +140,7 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
 
-    use estafette_trace::{StoredFile, TRACE_FILE_SIZED_AHEAD_BYTES, TraceAction};
+    use estafette_trace::{StoredFile, TRACE_FILE_SIZED_AHEAD_BYTES, TraceAction, Variable};
     use iroh::SecretKey;
     use serde_json::Value;
 
@@ -203,8 +203,8 @@ pub(crate) mod tests {
         )
         .unwrap();
         let data_home = root.join("data");
-        let directory = TraceDirectory::resolve(&move |name: &str| {
-            (name == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
+        let directory = TraceDirectory::resolve(&move |variable: Variable| {
+            (variable.name() == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
         })
         .unwrap();
         (root, directory)

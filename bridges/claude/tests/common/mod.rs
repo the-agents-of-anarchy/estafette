@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use estafette_trace::{Program, TraceDirectory, TraceFileKind, trace_file_of};
+use estafette_trace::{Program, TraceDirectory, TraceFileKind, Variable, trace_file_of};
 use estafette_trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
 use serde_json::{Value, json};
 
@@ -195,8 +195,8 @@ impl Fixture {
 
 /// The trace directory of a program that keeps its data under the data home.
 pub fn traces_directory_under(data_home: &Path) -> io::Result<PathBuf> {
-    TraceDirectory::resolve(&|name: &str| {
-        (name == DATA_HOME_VARIABLE).then(|| data_home.as_os_str().to_owned())
+    TraceDirectory::resolve(&|variable: Variable| {
+        (variable.name() == DATA_HOME_VARIABLE).then(|| data_home.as_os_str().to_owned())
     })
     .map(|directory| directory.path())
     .map_err(io::Error::other)
