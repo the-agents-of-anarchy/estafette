@@ -5839,16 +5839,26 @@ pub(super) mod tests {
         });
     }
 
-    /// The answer to the one direct request the loop has under way, not yet applied to its table.
-    async fn answer_not_yet_applied(presence_loop: &mut PresenceLoop) -> LoopEvent {
-        answered_within(
+    /// The ack of the one Introduce the loop has under way, not yet applied to its table, failing on any other event.
+    async fn ack_not_yet_applied(presence_loop: &mut PresenceLoop) -> LoopEvent {
+        let answered = answered_within(
             ANY_DIRECT_ANSWER_WITHIN,
-            "answer to the direct request under way",
+            "answer to the Introduce under way",
             presence_loop.from_hosts.recv(),
         )
         .await
         .or_fail_the_test()
-        .unwrap()
+        .unwrap();
+        assert!(
+            matches!(
+                answered,
+                LoopEvent::Answered {
+                    answer: DirectAnswer::Introduce { answer: Ok(_), .. }
+                }
+            ),
+            "the Introduce under way was not acknowledged"
+        );
+        answered
     }
 
     /// The address and the attached flag the loop's table holds for the witness, and the address its endpoint dials the witness by.
@@ -5893,7 +5903,10 @@ pub(super) mod tests {
         );
 
         presence_loop.introduce_to(vec![card(WITNESS_SEED)]);
-        let acked_before_the_move = answer_not_yet_applied(&mut presence_loop).await;
+        witness
+            .first_introduce_from(FIRST_SEED, INTRODUCED_WAIT)
+            .await
+            .or_fail_the_test();
         let moved_at_ms = wall_clock_ms();
         presence_loop
             .take_payload(
@@ -5912,6 +5925,7 @@ pub(super) mod tests {
             )
             .await;
         let announced = held_of_the_witness(&presence_loop);
+        let acked_before_the_move = ack_not_yet_applied(&mut presence_loop).await;
         presence_loop.take_loop_event(acked_before_the_move).await;
 
         assert_eq!(
@@ -5922,7 +5936,7 @@ pub(super) mod tests {
         assert_eq!(held_of_the_witness(&presence_loop), announced);
 
         presence_loop.introduce_to(vec![card(WITNESS_SEED)]);
-        let acked_after_the_presence = answer_not_yet_applied(&mut presence_loop).await;
+        let acked_after_the_presence = ack_not_yet_applied(&mut presence_loop).await;
         presence_loop
             .take_loop_event(acked_after_the_presence)
             .await;
