@@ -1952,7 +1952,15 @@ pub(super) mod tests {
         member: &Member,
         count: usize,
     ) -> Vec<serde_json::Value> {
-        let client = client_asking_for_every_frame(&member.inbox_path).await;
+        inbox_frames_at(&member.inbox_path, count).await
+    }
+
+    /// The first frames of the inbox served at the path, as many as counted.
+    pub(in crate::node) async fn inbox_frames_at(
+        inbox_path: &Path,
+        count: usize,
+    ) -> Vec<serde_json::Value> {
+        let client = client_asking_for_every_frame(inbox_path).await;
         let mut reader = tokio::io::BufReader::new(client);
         let mut frames = Vec::new();
         for _ in 0..count {
@@ -5716,8 +5724,8 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    const RESTARTED_SECOND_INBOX: u8 = 162;
-    const FIRST_TO_THE_RESTARTED_SECOND: &str = "amy to the restarted bob";
+    pub(in crate::node) const RESTARTED_SECOND_INBOX: u8 = 162;
+    pub(in crate::node) const FIRST_TO_THE_RESTARTED_SECOND: &str = "amy to the restarted bob";
     const THE_RESTARTED_SECOND_TO_FIRST: &str = "the restarted bob to amy";
     const RESTARTED_LISTED_WAIT: Duration = Duration::from_secs(5);
 
@@ -6147,7 +6155,7 @@ pub(super) mod tests {
     }
 
     /// Starts the member of the plan on this runtime, its endpoint reaching the address, with its inbox and network file under the scratch index given.
-    async fn member_reaching(
+    pub(in crate::node) async fn member_reaching(
         scratch: &Scratch,
         plan: MemberPlan,
         reaching: &iroh::EndpointAddr,

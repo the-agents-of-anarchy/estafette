@@ -401,6 +401,12 @@ pub const FIFO_WORK_ENDS_WITHIN: Duration = Duration::from_secs(30);
 /// The pause the card claim takes between two tries of the card's lock as built, which spec:450 leaves to the implementer.
 pub const BUILT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 
+/// The pause a stopping process takes between two looks at its card's lock as built.
+pub const BUILT_CLAIM_LOOK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How many looks in a row that find the lock taken a stopping process takes for a claim as built.
+pub const BUILT_LOOKS_THAT_TELL_A_CLAIM: u32 = 2;
+
 /// How many pauses the card claim takes in its lock retry window as built.
 pub const BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW: u32 = 20;
 
