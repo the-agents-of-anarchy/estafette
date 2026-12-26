@@ -29,7 +29,7 @@ Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no
 
    Where a message carries a detail today, such as the reason of a refusal, the detail stays.
 
-   `init` answers `unreachable` too, when it cannot open this session's endpoint or join, and there the message speaks of no member: `This session could not join the network {network}. estafette doctor {network} in a shell tells why (the installer puts it at ~/.local/bin/estafette).`, with `{network}` the network the server serves and backticks around the command and the path.
+   `init` answers `unreachable` too, when it cannot open this session's endpoint or join, and there the message speaks of no member: `This session could not join the network {network}. estafette doctor {network} in a shell tells why (the installer puts it at ~/.local/bin/estafette).`, with `{network}` the network the server serves and backticks around the command and the path. Where the server was given a cards directory, the command carries it, `estafette doctor {network} --cards-dir '{directory}'`, here and in what the tool `peers` answers, because a shell knows nothing of it.
 
 3. These tool descriptions change:
 
