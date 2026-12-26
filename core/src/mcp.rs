@@ -453,6 +453,7 @@ impl Server {
         CardsKeptAway {
             reason,
             closed_above: closed_directory_above(directory, self.effects.registry.as_ref()),
+            elsewhere: self.served.directories.have_cards_elsewhere(),
         }
     }
 

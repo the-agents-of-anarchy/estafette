@@ -25,7 +25,7 @@ use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
 use crate::dirs::{
     Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem, TrialFilesystem,
-    have_cards_elsewhere, tells_of_a_closed_directory,
+    tells_of_a_closed_directory,
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::{AnnouncedHandle, Handle};
@@ -200,7 +200,7 @@ pub async fn run(
     let registry = read_registry(filesystem, directories, network);
     report.record(
         Check::Cards,
-        &cards_verdict(&registry, || {
+        &cards_verdict(&registry, directories, || {
             trial_of_a_card(directories, filesystem, network, &*effects.fill_seed)
                 .unwrap_or_else(|| require_data_directory_of_cards(directories, filesystem))
         }),
@@ -405,6 +405,7 @@ fn require_data_directory_of_cards(
 /// Fails naming each invalid card file, and, where no valid card stands, saying why none can be made or else why the registry cannot be read.
 fn cards_verdict(
     registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
+    directories: &Directories,
     require_card_can_be_made: impl FnOnce() -> Result<(), CardFailure>,
 ) -> Verdict {
     let a_valid_card_stands = registry
@@ -419,7 +420,7 @@ fn cards_verdict(
         format!(
             "no card can be made here: {failure}; {}{}",
             if failure.names_a_chmod() { "or " } else { "" },
-            have_cards_elsewhere()
+            directories.have_cards_elsewhere()
         )
     });
     let (valid, problems) = match registry {

@@ -1089,6 +1089,7 @@ mod tests {
             ErrorCode::CardsOutOfReach(CardsKeptAway {
                 reason: String::new(),
                 closed_above: None,
+                elsewhere: String::new(),
             }),
             ErrorCode::CardHeld,
             ErrorCode::CardInvalid {
