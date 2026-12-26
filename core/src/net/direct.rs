@@ -1119,6 +1119,17 @@ impl CarriedRequest {
             Err(DirectError::Unreachable | DirectError::AnswerLost)
         )
     }
+
+    /// Whether the peer answered that it did not take the Message.
+    const fn was_refused(&self) -> bool {
+        matches!(
+            self.response,
+            Ok(Response::MessageAck(MessageAck {
+                accepted: false,
+                ..
+            }))
+        )
+    }
 }
 
 /// The endpoint a client dials from: bound, closed by a rebind under way, or let go by that rebind until it binds a fresh one, with the address the old one was reached at.
@@ -1352,7 +1363,7 @@ impl DirectClient {
         )
     }
 
-    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile is sent once more, to the card's next process.
+    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection a rebind of this session ended, is sent once more.
     async fn exchange_over_a_connection(
         &self,
         to: EndpointId,
@@ -1426,7 +1437,7 @@ impl DirectClient {
         }
     }
 
-    /// Sends the sealed Message once more, its acknowledgement due when the first one's was, and gives the first one's end when this one did not leave whole, since the receiver may have taken the first.
+    /// Sends the sealed Message once more, its acknowledgement due when the first one's was, and gives the first one's end when this one did not leave whole or was refused after the first had left, since the receiver may have taken the first.
     async fn carried_once_more(
         &self,
         to: EndpointId,
@@ -1448,7 +1459,10 @@ impl DirectClient {
             return first;
         };
         let again = self.carried(to, sealed, connected, ack_due).await;
-        if again.response == Err(DirectError::Unreachable) {
+        let first_may_have_been_taken = first.response == Err(DirectError::AnswerLost);
+        if again.response == Err(DirectError::Unreachable)
+            || (again.was_refused() && first_may_have_been_taken)
+        {
             first
         } else {
             again
@@ -6056,6 +6070,39 @@ pub(crate) mod tests {
         .unwrap();
 
         assert_eq!(answered.map(|ack| ack.id), Ok(MESSAGE_ID));
+        assert_eq!(server.streams_taken(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_refused_once_sent_again_fails_as_the_one_that_may_have_been_taken()
+    {
+        let refusing = seal_response(
+            &keys(),
+            Response::MessageAck(refusal_ack(&ErrorCode::Refused)),
+        )
+        .unwrap();
+        let UnderWay {
+            server,
+            client,
+            sending,
+            _nodes: [client_node, _server_node],
+            _router,
+            ..
+        } = message_under_way_to(vec![StreamScript::Silent, StreamScript::Reply(refusing)]).await;
+
+        client.begin_rebind();
+        closed_within_the_documented_latency(client_node.endpoint().close()).await;
+        let _fresh = rebound(&client, client_node).await;
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose repeat is refused",
+            sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::AnswerLost));
         assert_eq!(server.streams_taken(), 2);
     }
 
