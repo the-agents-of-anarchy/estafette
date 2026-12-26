@@ -1323,6 +1323,42 @@ pub(crate) mod tests {
     /// How long each step of a session that stops while it looks for another may take, more than iroh gives a dial nobody answers to drain.
     const STOP_WHILE_ASKING_WITHIN: Duration = Duration::from_secs(10);
 
+    /// Waits until a datagram from one of the senders reaches the socket, whatever any other process sends there, and gives its sender.
+    async fn first_heard_from(
+        socket: &tokio::net::UdpSocket,
+        senders: &[SocketAddr],
+    ) -> SocketAddr {
+        loop {
+            let (_bytes, from) = socket.recv_from(&mut [0]).await.unwrap();
+            if senders.contains(&from) {
+                return from;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_that_waits_for_a_session_hears_no_stranger_that_sends_to_its_port_first() {
+        let program = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+            .await
+            .unwrap();
+        let [stranger, session] =
+            [(); 2].map(|()| std::net::UdpSocket::bind(LOOPBACK_ANY_PORT).unwrap());
+        for sender in [&stranger, &session] {
+            sender.send_to(&[0], program.local_addr().unwrap()).unwrap();
+        }
+        let session = session.local_addr().unwrap();
+
+        let heard = answered_within(
+            STOP_WHILE_ASKING_WITHIN,
+            "datagram of the session",
+            first_heard_from(&program, &[session]),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(heard, session);
+    }
+
     /// A session on loopback alone in the middle of a look for the session of a card at whose first port a program answers nothing.
     struct AskingInVain {
         session: NodeEndpoint,
@@ -1355,10 +1391,7 @@ pub(crate) mod tests {
             answered_within(
                 STOP_WHILE_ASKING_WITHIN,
                 "first packet of the session at the port that answers nothing",
-                async {
-                    let sockets = session.endpoint().sockets_dialed_from();
-                    while !sockets.contains(&never_answers.recv_from(&mut [0]).await.unwrap().1) {}
-                },
+                first_heard_from(&never_answers, &session.endpoint().sockets_dialed_from()),
             )
             .await
             .or_fail_the_test();

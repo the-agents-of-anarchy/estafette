@@ -102,6 +102,9 @@ fn turn_in(directory: &Path) -> File {
 }
 
 mod tests {
+    use std::sync::Barrier;
+    use std::thread;
+
     use super::*;
     use crate::scratch_removal::remove_when_the_test_ends;
     use crate::this_process_directory::fresh_directory_of_this_process_in;
@@ -127,6 +130,37 @@ mod tests {
         assert!(!second.give(&sharing_one, || false));
         assert!(second.give(&sharing_one, || true));
 
+        remove_when_the_test_ends(&directory);
+    }
+
+    #[test]
+    fn of_the_runs_that_ask_for_the_same_ports_at_once_one_alone_is_given_them() {
+        let directory =
+            fresh_directory_of_this_process_in(&std::env::temp_dir(), "ports-of-a-run").unwrap();
+        let mut runs = ["first", "second", "third", "fourth"]
+            .map(|name| PortsOfARun::begun_in(&directory, name));
+        let ports = BTreeSet::from([30_001, 30_002, 30_003]);
+        let turn_is_taken = || {
+            let turn = File::open(directory.join(TURN)).unwrap();
+            matches!(turn.try_lock(), Err(TryLockError::WouldBlock))
+        };
+        let at_once = Barrier::new(runs.len());
+
+        let given = thread::scope(|scope| {
+            runs.each_mut()
+                .map(|run| {
+                    scope.spawn(|| {
+                        at_once.wait();
+                        run.give(&ports, || {
+                            assert!(turn_is_taken(), "another run can read and take ports now");
+                            true
+                        })
+                    })
+                })
+                .map(|asking| asking.join().unwrap())
+        });
+
+        assert_eq!(given.into_iter().filter(|is_given| *is_given).count(), 1);
         remove_when_the_test_ends(&directory);
     }
 }
