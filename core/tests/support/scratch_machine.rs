@@ -396,9 +396,14 @@ impl ScratchMachine {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    /// Creates a card requesting the handle by the binary's own command.
-    pub fn create_card(&self, name: &str, handle: &str) -> Card {
-        let printed_key = self.run(&["create-card", self.network(), name, handle]);
+    /// Creates a card of the name by the binary's own command.
+    pub fn create_card(&self, name: &str) -> Card {
+        self.create_card_with(name, &[])
+    }
+
+    /// Creates a card of the name as `create_card` does, the flags given after it.
+    pub fn create_card_with(&self, name: &str, flags: &[&str]) -> Card {
+        let printed_key = self.run(&[&["create-card", self.network(), name, name], flags].concat());
         Card {
             name: name.to_owned(),
             id: parse_public_key(printed_key.trim_end()).unwrap(),

@@ -203,9 +203,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         OUTCOME_FIELD, PAYLOAD_ACCEPTED_EVENT, PEER_FIELD, PRESENCE_PAYLOAD_KIND,
         REQUEST_SENT_EVENT, SEQ_FIELD, short_id_of_node,
     };
-    use crate::local_network::{
-        AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, CAROL_HANDLE, LocalNetwork, MetPair,
-    };
+    use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, MetPair};
     use crate::mcp_server::{
         PRESENCE_WAIT, SEND_TOOL, UNREACHABLE_CODE, UNREACHABLE_MESSAGE, UNREACHABLE_STATUS, gone,
         online, send_arguments, unreachable,
@@ -282,10 +280,8 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     const DEPARTURE_CAUSE: &str = "departure";
     /// The status of a departed entry (spec 3.8).
     const GONE_STATUS: &str = "gone";
-    /// The card name of the witness, a member started only to take the observer wait of its own claim.
-    const WITNESS_CARD: &str = "witness-card";
-    /// The handle the witness's card requests.
-    const WITNESS_HANDLE: &str = "wit";
+    /// The name of the witness, a member started only to take the observer wait of its own claim.
+    const WITNESS: &str = "wit";
 
     /// A member, amy, who listed a scripted bob, then took bob's Departure of that seq and lists bob gone.
     struct ScriptedBobDeparted {
@@ -298,7 +294,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     /// A member, amy, claimed through a scripted bob who announced a Presence and then a Departure, once amy lists bob gone.
     #[track_caller]
     fn amy_after_scripted_bob_departed(network: &LocalNetwork) -> ScriptedBobDeparted {
-        let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let amy_card = network.create_card(AMY);
         let bob_key = SecretKey::generate();
         let bob = ScriptedNode::start(
             bob_key.clone(),
@@ -311,15 +307,14 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         bob.broadcast(presence_signed_by(
             network.keys(),
             &bob_key,
-            BOB_HANDLE,
+            BOB,
             &bob.addr(),
         ));
         amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, |_listed| true);
+            .peer_within(BOB, PRESENCE_WAIT, |_listed| true);
         let departure_seq = wall_clock_ms();
         bob.broadcast(departure_signed_by(network.keys(), &bob_key, departure_seq));
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, gone);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, gone);
         ScriptedBobDeparted {
             amy,
             amy_card,
@@ -346,7 +341,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             v: Version::CURRENT,
             id: uuid::Uuid::now_v7().into_bytes(),
             to: estafette::wire::WirePublicKey::from(to),
-            handle: BOB_HANDLE.to_owned(),
+            handle: BOB.to_owned(),
             attached: false,
             sent_at,
             body: body.to_owned(),
@@ -414,12 +409,10 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     ) -> u64 {
         node.wait_for_neighbor_up(member_card);
         let sent_ms = wall_clock_ms();
-        node.broadcast(presence_signed_by(network.keys(), key, BOB_HANDLE, address));
-        member
-            .server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, |bob| {
-                bob["last_seen"].as_u64().unwrap() >= sent_ms
-            });
+        node.broadcast(presence_signed_by(network.keys(), key, BOB, address));
+        member.server_mut().peer_within(BOB, PRESENCE_WAIT, |bob| {
+            bob["last_seen"].as_u64().unwrap() >= sent_ms
+        });
         sent_ms
     }
 
@@ -433,7 +426,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
                 let accepted = lines.iter().position(|line| {
                     line.event == PAYLOAD_ACCEPTED_EVENT
                         && line.value(KIND_FIELD) == Some(&json!(PRESENCE_PAYLOAD_KIND))
-                        && line.value(HANDLE_FIELD) == Some(&json!(BOB_HANDLE))
+                        && line.value(HANDLE_FIELD) == Some(&json!(BOB))
                         && line.value(SEQ_FIELD).and_then(Value::as_u64) >= Some(sent_ms)
                 })?;
                 lines
@@ -441,7 +434,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
                     .skip(accepted)
                     .any(|line| {
                         line.event == LOOKUP_REPLACED_EVENT
-                            && line.value(HANDLE_FIELD) == Some(&json!(BOB_HANDLE))
+                            && line.value(HANDLE_FIELD) == Some(&json!(BOB))
                     })
                     .then_some(())
             },
@@ -600,7 +593,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         silence_began: Instant,
     ) -> (ScriptedNode, Member) {
         let witness_host = network.stand_in_host();
-        let witness_card = network.create_card(WITNESS_CARD, WITNESS_HANDLE);
+        let witness_card = network.create_card(WITNESS);
         let mut witness = network.start_member();
         timed(
             "a witness claims through its own host, which takes the spec 3.14 observer wait, past the silence that judges a process gone",
@@ -652,7 +645,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         let new_presence = timed("amy accepts the restarted bob's new presence", || {
             new_presence_accepted(amy.server().events(), bob_card.id, killed_ms)
         });
-        let sent = timed("amy's send to the restarted bob", || send(amy, BOB_HANDLE));
+        let sent = timed("amy's send to the restarted bob", || send(amy, BOB));
         require_both_sends_delivered_the_second_within_1_s_of_the_new_presence(
             amy,
             first_send,
@@ -676,9 +669,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         } = timed("amy and bob list each other online", || {
             network.amy_and_bob_met(&first_host)
         });
-        let first_send = timed("amy's send to bob before the kill", || {
-            send(&mut amy, BOB_HANDLE)
-        });
+        let first_send = timed("amy's send to bob before the kill", || send(&mut amy, BOB));
 
         bob.server_mut().kill();
         let killed_ms = wall_clock_reading();
@@ -697,10 +688,10 @@ mod spec_3_15_restart_and_departure_on_one_machine {
      {
         let network =
             LocalNetwork::create("restart-gossip-held", &KeptFilesPolicy::from_environment());
-        let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-        let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+        let amy_card = network.create_card(AMY);
+        let bob_card = network.create_card(BOB);
         let bob_key = network.card_key(&bob_card);
-        let first_session = network.scripted_member(&bob_key, BOB_HANDLE);
+        let first_session = network.scripted_member(&bob_key, BOB);
         let mut amy = timed("amy starts", || network.start_member());
         timed(
             "amy claims its card through the first bob, who links amy over gossip",
@@ -710,17 +701,14 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             first_session.broadcast(presence_signed_by(
                 network.keys(),
                 &bob_key,
-                BOB_HANDLE,
+                BOB,
                 &loopback_address_of(&first_session),
             ));
         });
         timed("amy lists the first bob online", || {
-            amy.server_mut()
-                .peer_within(BOB_HANDLE, PRESENCE_WAIT, online)
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online)
         });
-        let first_send = timed("amy's send to bob before the kill", || {
-            send(&mut amy, BOB_HANDLE)
-        });
+        let first_send = timed("amy's send to bob before the kill", || send(&mut amy, BOB));
 
         timed("the first bob is killed with its connections open", || {
             first_session.vanish();
@@ -741,10 +729,10 @@ mod spec_3_15_restart_and_departure_on_one_machine {
      {
         let network =
             LocalNetwork::create("restart-dials-first", &KeptFilesPolicy::from_environment());
-        let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-        let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+        let amy_card = network.create_card(AMY);
+        let bob_card = network.create_card(BOB);
         let bob_key = network.card_key(&bob_card);
-        let first_session = network.scripted_member(&bob_key, BOB_HANDLE);
+        let first_session = network.scripted_member(&bob_key, BOB);
         let mut amy = timed("amy starts", || network.start_member());
         timed(
             "amy claims its card through the first bob, who links amy over gossip",
@@ -754,24 +742,21 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             first_session.broadcast(presence_signed_by(
                 network.keys(),
                 &bob_key,
-                BOB_HANDLE,
+                BOB,
                 &loopback_address_of(&first_session),
             ));
         });
         timed("amy lists the first bob online", || {
-            amy.server_mut()
-                .peer_within(BOB_HANDLE, PRESENCE_WAIT, online)
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online)
         });
-        let first_send = timed("amy's send to bob before the kill", || {
-            send(&mut amy, BOB_HANDLE)
-        });
+        let first_send = timed("amy's send to bob before the kill", || send(&mut amy, BOB));
 
         timed("the first bob is killed with its connections open", || {
             first_session.vanish();
         });
         let killed = Instant::now();
         let killed_ms = wall_clock_reading();
-        let restarted = network.scripted_member(&bob_key, BOB_HANDLE);
+        let restarted = network.scripted_member(&bob_key, BOB);
         timed("the restarted bob connects to amy over gossip", || {
             restarted.admit(loopback_address(amy_card.id, &amy.bound_udp_ports()));
             restarted.wait_for_neighbor_up(amy_card.id);
@@ -781,16 +766,14 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             restarted.broadcast(presence_signed_by(
                 network.keys(),
                 &bob_key,
-                BOB_HANDLE,
+                BOB,
                 &loopback_address_of(&restarted),
             ));
         });
         let new_presence = timed("amy accepts the restarted bob's new presence", || {
             new_presence_accepted(amy.server().events(), bob_card.id, killed_ms)
         });
-        let sent = timed("amy's send to the restarted bob", || {
-            send(&mut amy, BOB_HANDLE)
-        });
+        let sent = timed("amy's send to the restarted bob", || send(&mut amy, BOB));
 
         require_both_sends_delivered_the_second_within_1_s_of_the_new_presence(
             &amy,
@@ -809,7 +792,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         let MetPair {
             mut amy, mut bob, ..
         } = network.amy_and_bob_met(&host);
-        let first_send = send(&mut amy, BOB_HANDLE);
+        let first_send = send(&mut amy, BOB);
 
         let input_closed = Instant::now();
         bob.server_mut().close_standard_input();
@@ -817,7 +800,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         assert_stopped_member_is_gone_then_unreachable(
             amy.server_mut(),
             bob.server_mut(),
-            BOB_HANDLE,
+            BOB,
             input_closed,
         );
         assert_eq!(
@@ -951,18 +934,17 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         } = network.amy_and_bob_met(&host);
         let carol_key = SecretKey::generate();
         let (carol, held_from_bob) =
-            network.scripted_member_holding_connections_of(&carol_key, CAROL_HANDLE, bob_card.id);
+            network.scripted_member_holding_connections_of(&carol_key, CAROL, bob_card.id);
         host.broadcast(presence_signed_by(
             network.keys(),
             &carol_key,
-            CAROL_HANDLE,
+            CAROL,
             &loopback_address_of(&carol),
         ));
-        bob.server_mut()
-            .peer_within(CAROL_HANDLE, PRESENCE_WAIT, online);
+        bob.server_mut().peer_within(CAROL, PRESENCE_WAIT, online);
 
         bob.server_mut()
-            .start_call(SEND_TOOL, &send_arguments(CAROL_HANDLE, BODY));
+            .start_call(SEND_TOOL, &send_arguments(CAROL, BODY));
         held_from_bob.wait_for_one(carol.runtime());
         let input_closed = Instant::now();
         bob.server_mut().close_standard_input();
@@ -972,7 +954,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         assert_stopped_member_is_gone_then_unreachable(
             amy.server_mut(),
             bob.server_mut(),
-            BOB_HANDLE,
+            BOB,
             input_closed,
         );
         assert_send_answered_after_input_ended(bob.server().events());
@@ -996,8 +978,8 @@ mod spec_3_15_restart_and_departure_on_one_machine {
 
         require_one_neighbor_down_and_one_failed_probe_before_bob_is_unreachable(&amy, &bob_card);
         amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, unreachable);
-        let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+            .peer_within(BOB, PRESENCE_WAIT, unreachable);
+        let sent = amy.server_mut().send(BOB, BODY);
         assert_eq!(
             sent["error"],
             json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
@@ -1191,7 +1173,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             ),
         );
         let statuses_after_the_earlier_message =
-            statuses_from_the_departure_once_served(&amy, BOB_HANDLE, MESSAGE_KIND);
+            statuses_from_the_departure_once_served(&amy, BOB, MESSAGE_KIND);
         let bodies = amy.inbox_bodies();
         let sent_after = request_directly(
             &network,
@@ -1203,8 +1185,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
                 SENT_AFTER_THE_DEPARTURE,
             ),
         );
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
 
         assert!(is_accepted_message_ack(&sent_before), "{sent_before:?}");
         assert_eq!(statuses_after_the_earlier_message, [json!("gone")]);
@@ -1226,7 +1207,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             amy_card.id,
             Request::Introduce(Introduce {
                 v: Version::CURRENT,
-                handle: Some(BOB_HANDLE.to_owned()),
+                handle: Some(BOB.to_owned()),
                 public: b"{}".to_vec(),
                 attached: false,
                 addr: Addr::from_endpoint_report(
@@ -1237,7 +1218,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             }),
         );
         let statuses_after_the_introduce =
-            statuses_from_the_departure_once_served(&amy, BOB_HANDLE, INTRODUCE_KIND);
+            statuses_from_the_departure_once_served(&amy, BOB, INTRODUCE_KIND);
 
         assert!(matches!(answer, Response::IntroduceAck(_)), "{answer:?}");
         assert_eq!(statuses_after_the_introduce, [json!("gone")]);
@@ -1248,9 +1229,9 @@ mod spec_3_15_restart_and_departure_on_one_machine {
      {
         let network =
             LocalNetwork::create("restart-kept-link", &KeptFilesPolicy::from_environment());
-        let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let amy_card = network.create_card(AMY);
         let bob_key = SecretKey::generate();
-        let first_session = network.scripted_member(&bob_key, BOB_HANDLE);
+        let first_session = network.scripted_member(&bob_key, BOB);
         let mut amy = timed("amy starts", || network.start_member());
         timed("amy claims its card through the first bob", || {
             amy.init_through(&amy_card, &first_session)
@@ -1259,17 +1240,16 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             first_session.broadcast(presence_signed_by(
                 network.keys(),
                 &bob_key,
-                BOB_HANDLE,
+                BOB,
                 &loopback_address_of(&first_session),
             ));
         });
         timed("amy lists the first bob online", || {
-            amy.server_mut()
-                .peer_within(BOB_HANDLE, PRESENCE_WAIT, online)
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online)
         });
         drop(first_session);
 
-        let restarted = network.scripted_member(&bob_key, BOB_HANDLE);
+        let restarted = network.scripted_member(&bob_key, BOB);
         timed("the restarted bob links amy", || {
             restarted.admit(loopback_address(amy_card.id, &amy.bound_udp_ports()));
         });
@@ -1309,9 +1289,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             )
         });
         let bodies = timed("amy's inbox tool answers", || amy.inbox_bodies());
-        let sent = timed("amy's send to the restarted bob", || {
-            send(&mut amy, BOB_HANDLE)
-        });
+        let sent = timed("amy's send to the restarted bob", || send(&mut amy, BOB));
 
         assert!(
             before_presence
@@ -1340,9 +1318,9 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             "live-unannounced-path",
             &KeptFilesPolicy::from_environment(),
         );
-        let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let amy_card = network.create_card(AMY);
         let bob_key = SecretKey::generate();
-        let bob = network.scripted_member(&bob_key, BOB_HANDLE);
+        let bob = network.scripted_member(&bob_key, BOB);
         let mut amy = timed("amy starts", || network.start_member());
         timed("amy claims its card through bob", || {
             amy.init_through(&amy_card, &bob)
@@ -1405,7 +1383,7 @@ mod spec_3_15_test_1_on_one_machine {
     use serde_json::json;
 
     use crate::inbox_client::{FRAME_WAIT, InboxClient, NO_FURTHER_FRAME_WINDOW};
-    use crate::local_network::{AMY_HANDLE, BOB_HANDLE, LocalNetwork, MetPair};
+    use crate::local_network::{AMY, BOB, LocalNetwork, MetPair};
     use crate::message_body::BODY;
     use crate::payload_placeholders::wall_clock_reading;
     use crate::scratch_machine::KeptFilesPolicy;
@@ -1430,7 +1408,7 @@ mod spec_3_15_test_1_on_one_machine {
         let mut inbox = InboxClient::connect(&bob_inbox_path, 0);
         bob.wait_for_event(CLIENT_CONNECTED_EVENT, CLIENT_CONNECTED_WITHIN);
 
-        let sent = send(&mut amy, BOB_HANDLE);
+        let sent = send(&mut amy, BOB);
 
         let id = sent["result"]["id"].as_str().unwrap();
         assert_eq!(
@@ -1441,7 +1419,7 @@ mod spec_3_15_test_1_on_one_machine {
         bob.wait_for_time_to_pass(wall_clock_reading(), NO_FURTHER_FRAME_WINDOW);
         assert_eq!(frame["seq"], json!(1));
         assert_eq!(frame["id"], json!(id));
-        assert_eq!(frame["from"], json!(AMY_HANDLE));
+        assert_eq!(frame["from"], json!(AMY));
         assert_eq!(frame["body"], json!(BODY));
         assert_eq!(inbox.frame_already_emitted(), None);
     }
@@ -1456,7 +1434,7 @@ mod spec_3_15_test_19_on_one_machine {
     use iroh_gossip::api::Event;
 
     use crate::SPEC_OBSERVER_WAIT;
-    use crate::local_network::{CAROL_HANDLE, LocalNetwork, MetPair};
+    use crate::local_network::{CAROL, LocalNetwork, MetPair};
     use crate::mcp_server::online;
     use crate::member::{loopback_address, loopback_address_of};
     use crate::payloads::presence_signed_by;
@@ -1489,19 +1467,19 @@ mod spec_3_15_test_19_on_one_machine {
             ..
         } = network.amy_and_bob_met(&host);
         let carol_key = SecretKey::generate();
-        let carol = network.scripted_member(&carol_key, CAROL_HANDLE);
+        let carol = network.scripted_member(&carol_key, CAROL);
         carol.admit(loopback_address(bob_card.id, &bob.bound_udp_ports()));
         carol.wait_for_neighbor_up(bob_card.id);
 
         carol.broadcast(presence_signed_by(
             network.keys(),
             &carol_key,
-            CAROL_HANDLE,
+            CAROL,
             &loopback_address_of(&carol),
         ));
         let presence_sent = Instant::now();
         amy.server_mut()
-            .peer_within(CAROL_HANDLE, SPEC_OBSERVER_WAIT, online);
+            .peer_within(CAROL, SPEC_OBSERVER_WAIT, online);
         let listed_after = presence_sent.elapsed();
         let carol_gossip_neighbors = nodes_ever_gossip_neighbors(&carol);
 
@@ -1517,15 +1495,19 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
     use serde_json::json;
 
     use crate::SPEC_OBSERVER_WAIT;
-    use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, MetPair};
+    use crate::local_network::{AMY, BOB, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, gone, online};
     use crate::member::{Member, loopback_address};
     use crate::payload_placeholders::wall_clock_ms;
     use crate::scratch_machine::{Card, KeptFilesPolicy};
     use crate::timed_step::timed;
 
-    /// Spec 3.15 test 7: the handle the first member holds and the second member's card requests too.
-    const TAKEN: &str = AMY_HANDLE;
+    /// The directory of the machine that holds the cards of a member who keeps them apart from the others.
+    const OTHER_CARDS_DIRECTORY: &str = "other-cards";
+    /// The flag that names a cards directory.
+    const CARDS_DIRECTORY_FLAG: &str = "--cards-dir";
+    /// Spec 3.15 test 7: the name the first member holds, and the second member's card in another cards directory too.
+    const TAKEN: &str = AMY;
     /// Spec 3.15 test 7: what follows the taken handle in the effective handle `<h>-2` every node gives the second member that requests it (spec 3.1).
     const SECOND_MEMBER_HANDLE_SUFFIX: &str = "-2";
 
@@ -1535,9 +1517,11 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         let network = LocalNetwork::create("t7c", &KeptFilesPolicy::from_environment());
         let second_effective = format!("{TAKEN}{SECOND_MEMBER_HANDLE_SUFFIX}");
         let host = network.stand_in_host();
-        let amy_card = network.create_card(AMY_CARD, TAKEN);
-        let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
-        let ann_card = network.create_card("ann-card", TAKEN);
+        let amy_card = network.create_card(TAKEN);
+        let bob_card = network.create_card(BOB);
+        let other_cards = network.machine().root.join(OTHER_CARDS_DIRECTORY);
+        let kept_apart = [CARDS_DIRECTORY_FLAG, other_cards.to_str().unwrap()];
+        let ann_card = network.machine().create_card_with(TAKEN, &kept_apart);
         let mut amy = timed("amy joins and claims its card", || {
             let mut amy = network.start_member();
             amy.init_through(&amy_card, &host);
@@ -1549,14 +1533,13 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
             bob
         });
         timed("amy and bob list each other online", || {
-            amy.server_mut()
-                .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
             bob.server_mut().peer_within(TAKEN, PRESENCE_WAIT, online);
         });
 
-        let mut ann = network.start_member();
+        let mut ann = network.start_member_with(&kept_apart);
         let ann_claim = timed(
-            "ann joins through the host without a card and claims a card requesting amy's handle",
+            "ann joins through the host and claims a card of amy's name",
             || ann.init_through(&ann_card, &host),
         );
         timed("amy lists ann online as <h>-2", || {
@@ -1634,17 +1617,16 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         timed(
             "amy lists the restarted bob online, seen after it went",
             || {
-                amy.server_mut()
-                    .peer_within(BOB_HANDLE, PRESENCE_WAIT, |bob| {
-                        online(bob) && bob["last_seen"].as_u64().unwrap() > gone_ms
-                    })
+                amy.server_mut().peer_within(BOB, PRESENCE_WAIT, |bob| {
+                    online(bob) && bob["last_seen"].as_u64().unwrap() > gone_ms
+                })
             },
         );
         timed(
             "the restarted bob lists amy online within the observer wait of its init",
             || {
                 restarted.server_mut().peer_within(
-                    AMY_HANDLE,
+                    AMY,
                     SPEC_OBSERVER_WAIT.saturating_sub(init_returned.elapsed()),
                     online,
                 )
@@ -1701,8 +1683,7 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         );
         let stopped_ms = wall_clock_ms();
         timed("amy lists bob gone", || {
-            amy.server_mut()
-                .peer_within(BOB_HANDLE, PRESENCE_WAIT, gone)
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, gone)
         });
         restarted_bob_lists_amy_within_the_observer_wait_of_its_init(
             &network, &mut amy, &amy_card, &bob_card, stopped_ms,
@@ -1725,7 +1706,7 @@ mod spec_3_15_with_one_member {
         PAYLOAD_DROPPED_EVENT, PEER_FIELD, PRESENCE_PAYLOAD_KIND, is_dropped_payload_of_seq,
         short_id_text,
     };
-    use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork};
+    use crate::local_network::{AMY, LocalNetwork};
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments};
     use crate::member::{Member, loopback_address};
     use crate::member_events::COUNTERS_EVENT;
@@ -1973,7 +1954,7 @@ mod spec_3_15_with_one_member {
     #[test]
     fn spec_3_15_test_6_two_processes_init_one_card_within_100_ms_and_exactly_one_claims_it() {
         let network = LocalNetwork::create("t6", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let mut first = network.start_member();
         let mut second = network.start_member();
 
@@ -2000,7 +1981,7 @@ mod spec_3_15_with_one_member {
             .filter(|answer| answer["ok"] == json!(false))
             .collect();
         assert_eq!(claimed.len(), 1, "{answers:?}");
-        assert_eq!(claimed[0]["result"]["handle"], json!(AMY_HANDLE));
+        assert_eq!(claimed[0]["result"]["handle"], json!(AMY));
         assert_eq!(claimed[0]["you"]["status"], json!("claimed"));
         assert_eq!(refused.len(), 1, "{answers:?}");
         assert_eq!(refused[0]["error"]["code"], json!("card_held"));
@@ -2010,7 +1991,7 @@ mod spec_3_15_with_one_member {
     #[test]
     fn spec_3_15_test_9_a_message_with_a_wrong_mac_is_dropped_with_no_response() {
         let network = LocalNetwork::create("t9", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let attacker = network.stand_in_host();
         let mut amy = network.start_member();
         amy.init_through(&card, &attacker);
@@ -2050,7 +2031,7 @@ mod spec_3_15_with_one_member {
     fn spec_3_15_test_10_a_gossip_payload_whose_signature_does_not_verify_against_its_card_is_dropped()
      {
         let network = LocalNetwork::create("t10", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut amy = network.start_member();
         amy.init_through(&card, &host);
@@ -2090,7 +2071,7 @@ mod spec_3_15_with_one_member {
     #[test]
     fn spec_3_15_test_12_the_mcp_tool_list_is_identical_before_and_after_init() {
         let network = LocalNetwork::create("t12", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let mut amy = network.start_member();
 
         let before = amy.server_mut().request("tools/list", &json!({}));
@@ -2112,9 +2093,9 @@ mod spec_3_15_with_one_member {
     fn spec_3_15_test_13_every_tool_response_contains_you_with_the_current_status_before_and_after_init()
      {
         let network = LocalNetwork::create("t13", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let mut amy = network.start_member();
-        let claimed = json!({ "card": card.name, "handle": AMY_HANDLE, "status": "claimed" });
+        let claimed = json!({ "card": card.name, "handle": AMY, "status": "claimed" });
 
         let before: Vec<Value> = every_tool_call("no-such-card")
             .into_iter()
@@ -2139,7 +2120,7 @@ mod spec_3_15_with_one_member {
     fn spec_3_15_test_16_a_card_whose_sidecar_has_permissions_0644_fails_init_with_sidecar_invalid()
     {
         let network = LocalNetwork::create("t16", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         network.set_sidecar_mode(&card, LOOSE_SIDECAR_MODE);
         let mut amy = network.start_member();
 
@@ -2154,7 +2135,7 @@ mod spec_3_15_with_one_member {
     fn spec_3_5_a_card_whose_public_key_decodes_from_upper_case_hex_is_claimed_through_init_though_spec_3_1_writes_it_lowercase()
      {
         let network = LocalNetwork::create("upper-key", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         network.uppercase_public_key(&card);
         let mut amy = network.start_member();
 
@@ -2165,7 +2146,7 @@ mod spec_3_15_with_one_member {
         assert!(call_succeeded(&claim), "{claim}");
         assert_eq!(
             claim["you"],
-            json!({ "card": card.name, "handle": AMY_HANDLE, "status": "claimed" })
+            json!({ "card": card.name, "handle": AMY, "status": "claimed" })
         );
     }
 
@@ -2173,7 +2154,7 @@ mod spec_3_15_with_one_member {
     fn spec_3_15_test_21_a_node_with_the_topic_id_but_not_the_secret_gets_no_neighbor_and_no_payload_dialing_or_dialed()
      {
         let network = LocalNetwork::create("t21", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         network.add_host_that_never_answers();
         let host = network.stand_in_host();
         let mut amy = network.start_member();
@@ -2232,9 +2213,7 @@ mod spec_3_16_absences_on_one_machine {
     use iroh_gossip::api::Event;
     use serde_json::{Value, json};
 
-    use crate::local_network::{
-        AMY_CARD, AMY_HANDLE, BOB_HANDLE, CAROL_HANDLE, LocalNetwork, MetPair,
-    };
+    use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, gone, online};
     use crate::member::{loopback_address, loopback_address_of};
     use crate::message_body::BODY;
@@ -2315,7 +2294,7 @@ mod spec_3_16_absences_on_one_machine {
     #[test]
     fn spec_3_16_no_file_under_the_base_directories_announces_the_inbox_socket() {
         let network = LocalNetwork::create("n1", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut amy = network.start_member();
 
@@ -2346,7 +2325,7 @@ mod spec_3_16_absences_on_one_machine {
             bob_card,
             ..
         } = network.amy_and_bob_met(&host);
-        let delivered = send(&mut amy, BOB_HANDLE);
+        let delivered = send(&mut amy, BOB);
         let before_exit = bob.inbox_bodies();
         bob.server_mut().close_standard_input();
         assert!(bob.server_mut().wait_for_exit().success());
@@ -2376,19 +2355,17 @@ mod spec_3_16_absences_on_one_machine {
         } = network.amy_and_bob_met(&host);
         bob.server_mut().close_standard_input();
         assert!(bob.server_mut().wait_for_exit().success());
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, gone);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, gone);
         let stopped_ms = wall_clock_ms();
 
-        let refused = send(&mut amy, BOB_HANDLE);
+        let refused = send(&mut amy, BOB);
         let second_host = network.stand_in_host();
         second_host.admit(loopback_address(amy_card.id, &amy.bound_udp_ports()));
         let mut restarted = network.start_member();
         restarted.init_through(&bob_card, &second_host);
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, |bob| {
-                online(bob) && bob["last_seen"].as_u64().unwrap() > stopped_ms
-            });
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, |bob| {
+            online(bob) && bob["last_seen"].as_u64().unwrap() > stopped_ms
+        });
         restarted.wait_for_time_to_pass(wall_clock_reading(), REDELIVERY_WATCH);
 
         assert_eq!(
@@ -2439,7 +2416,7 @@ mod spec_3_16_absences_on_one_machine {
     fn spec_3_16_a_member_with_nothing_to_announce_sends_no_presence_for_longer_than_every_interval_of_spec_3_14()
      {
         let network = LocalNetwork::create("n4", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut amy = network.start_member();
         amy.init_through(&card, &host);
@@ -2458,7 +2435,7 @@ mod spec_3_16_absences_on_one_machine {
     #[test]
     fn spec_3_16_a_send_whose_ack_never_comes_reaches_the_receiver_once() {
         let network = LocalNetwork::create("n5", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut amy = network.start_member();
         amy.init_through(&card, &host);
@@ -2477,14 +2454,14 @@ mod spec_3_16_absences_on_one_machine {
         host.broadcast(presence_signed_by(
             network.keys(),
             &carol_key,
-            CAROL_HANDLE,
+            CAROL,
             &loopback_address_of(&carol),
         ));
         amy.server_mut()
-            .peer_within(CAROL_HANDLE, PRESENCE_WAIT, |_carol| true);
+            .peer_within(CAROL, PRESENCE_WAIT, |_carol| true);
 
         let sent_at = Instant::now();
-        let sent = send(&mut amy, CAROL_HANDLE);
+        let sent = send(&mut amy, CAROL);
         let answered_after = sent_at.elapsed();
         amy.wait_for_time_to_pass(wall_clock_reading(), RETRY_WATCH);
 
@@ -2499,23 +2476,22 @@ mod spec_3_16_absences_on_one_machine {
     #[test]
     fn spec_3_16_thirty_sends_in_a_row_are_all_delivered() {
         let network = LocalNetwork::create("n6", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut amy = network.start_member();
         amy.init_through(&card, &host);
         let carol_key = SecretKey::generate();
-        let carol = network.scripted_member(&carol_key, CAROL_HANDLE);
+        let carol = network.scripted_member(&carol_key, CAROL);
         host.broadcast(presence_signed_by(
             network.keys(),
             &carol_key,
-            CAROL_HANDLE,
+            CAROL,
             &loopback_address_of(&carol),
         ));
-        amy.server_mut()
-            .peer_within(CAROL_HANDLE, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(CAROL, PRESENCE_WAIT, online);
 
         let outcomes: Vec<Value> = (0..SENDS_IN_A_ROW)
-            .map(|_| send(&mut amy, CAROL_HANDLE)["result"]["delivered"].clone())
+            .map(|_| send(&mut amy, CAROL)["result"]["delivered"].clone())
             .collect();
 
         assert_eq!(outcomes, vec![json!(true); SENDS_IN_A_ROW]);
@@ -2531,7 +2507,7 @@ mod kept_run_records {
 
     use serde_json::json;
 
-    use crate::local_network::{BOB_HANDLE, LocalNetwork, MetPair, NETWORK};
+    use crate::local_network::{BOB, LocalNetwork, MetPair, NETWORK};
     use crate::mcp_server::SERVER_EXITS_WITHIN;
     use crate::scratch_machine::remove_scratch::remove_scratch;
     use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
@@ -2616,7 +2592,7 @@ mod kept_run_records {
         let MetPair {
             mut amy, mut bob, ..
         } = network.amy_and_bob_met(&host);
-        let sent = send(&mut amy, BOB_HANDLE);
+        let sent = send(&mut amy, BOB);
         let received = bob.inbox_bodies();
         amy.server_mut().close_standard_input();
         bob.server_mut().close_standard_input();
@@ -2733,7 +2709,7 @@ mod observability_decision_6_on_one_machine {
         CONNECTION_CLOSED_EVENT, CONNECTION_FIELD, CONNECTION_OPENED_EVENT, ConnectionLife,
         connection_lives,
     };
-    use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, MetPair};
+    use crate::local_network::{AMY, BOB, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, online};
     use crate::member::LOOPBACK;
     use crate::scratch_machine::KeptFilesPolicy;
@@ -2893,9 +2869,7 @@ mod observability_decision_6_on_one_machine {
         let MetPair {
             mut amy, mut bob, ..
         } = network.amy_and_bob_met(&host);
-        assert!(call_succeeded(
-            &amy.server_mut().send(BOB_HANDLE, BODY_MARKER)
-        ));
+        assert!(call_succeeded(&amy.server_mut().send(BOB, BODY_MARKER)));
         bob.wait_for_inbox_body(BODY_MARKER, DELIVERY_WAIT);
         let sockets: Vec<String> = network
             .base_directory_files()
@@ -3140,9 +3114,7 @@ mod observability_decision_6_on_one_machine {
         let MetPair {
             mut amy, mut bob, ..
         } = network.amy_and_bob_met(&host);
-        assert!(call_succeeded(
-            &amy.server_mut().send(BOB_HANDLE, BODY_MARKER)
-        ));
+        assert!(call_succeeded(&amy.server_mut().send(BOB, BODY_MARKER)));
         bob.wait_for_inbox_body(BODY_MARKER, DELIVERY_WAIT);
         amy.server_mut().close_standard_input();
         bob.server_mut().close_standard_input();
@@ -3448,16 +3420,14 @@ mod observability_decision_6_on_one_machine {
      {
         let network = LocalNetwork::create("o6", &KeptFilesPolicy::from_environment());
         let host = network.stand_in_host();
-        let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-        let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+        let amy_card = network.create_card(AMY);
+        let bob_card = network.create_card(BOB);
         let mut amy = network.start_member();
         let amy_claim = amy.init_through(&amy_card, &host);
         let mut bob = network.start_member();
         let bob_claim = bob.init_through(&bob_card, &host);
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
-        bob.server_mut()
-            .peer_within(AMY_HANDLE, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
         let host_address = host.addr();
         let host_ports: BTreeSet<u16> = host_address.ip_addrs().map(SocketAddr::port).collect();
         let mut markers = secrets_and_paths_of(&network.base_directory_files());
@@ -3474,7 +3444,7 @@ mod observability_decision_6_on_one_machine {
         }
         markers.insert(MARKER_BODY.to_owned());
 
-        let sent = amy.server_mut().send(BOB_HANDLE, MARKER_BODY);
+        let sent = amy.server_mut().send(BOB, MARKER_BODY);
         assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
         assert!(
             bob.inbox_bodies().contains(&json!(MARKER_BODY)),
@@ -3553,7 +3523,7 @@ mod observability_decision_9_on_one_machine {
 
     use serde_json::{Value, json};
 
-    use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork};
+    use crate::local_network::{AMY, BOB, LocalNetwork};
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
     use crate::member::Member;
     use crate::scratch_machine::KeptFilesPolicy;
@@ -3687,26 +3657,24 @@ mod observability_decision_9_on_one_machine {
     /// Runs amy and bob through a host: a send before bob's inbox client attaches and one after, the client gone, a broadcast to nobody and bob, a second init and an inbox call below any seq, then amy's input ended and bob sent SIGTERM.
     fn recorded_exchange(network: &LocalNetwork) -> RecordedExchange {
         let host = network.stand_in_host();
-        let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-        let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+        let amy_card = network.create_card(AMY);
+        let bob_card = network.create_card(BOB);
         let (mut amy, amy_number, _amy_socket) = claimed_member(network, &host, &amy_card);
         let (mut bob, bob_number, bob_socket) = claimed_member(network, &host, &bob_card);
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
-        bob.server_mut()
-            .peer_within(AMY_HANDLE, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
 
-        let unattached_id = sent_id(&amy.server_mut().send(BOB_HANDLE, UNATTACHED_BODY));
+        let unattached_id = sent_id(&amy.server_mut().send(BOB, UNATTACHED_BODY));
         let mut client = UnixStream::connect(&bob_socket).unwrap();
         client.set_read_timeout(Some(EVENT_WAIT)).unwrap();
         client.write_all(SPEC_SINCE_EVERY_FRAME.as_bytes()).unwrap();
         bob.wait_for_event("inbox.client_connected", EVENT_WAIT);
-        let attached_id = sent_id(&amy.server_mut().send(BOB_HANDLE, ATTACHED_BODY));
+        let attached_id = sent_id(&amy.server_mut().send(BOB, ATTACHED_BODY));
         let frame_ids = frame_ids_read(client, FRAMES_THE_CLIENT_READS);
         bob.wait_for_event("inbox.client_gone", EVENT_WAIT);
         let broadcast = amy.server_mut().call(
             "broadcast",
-            &json!({ "to": [NO_MEMBER, BOB_HANDLE], "body": BROADCAST_BODY }),
+            &json!({ "to": [NO_MEMBER, BOB], "body": BROADCAST_BODY }),
         );
         let broadcast_id = broadcast["result"]["results"][1]["id"]
             .as_str()
@@ -3761,11 +3729,11 @@ mod observability_decision_9_on_one_machine {
         );
         assert_eq!(
             fields_named(amy_lines, "process.claimed"),
-            [json!([["card", AMY_CARD], ["handle", AMY_HANDLE]])]
+            [json!([["card", AMY], ["handle", AMY]])]
         );
         assert_eq!(
             fields_named(bob_lines, "process.claimed"),
-            [json!([["card", BOB_CARD], ["handle", BOB_HANDLE]])]
+            [json!([["card", BOB], ["handle", BOB]])]
         );
         assert_eq!(
             fields_named(amy_lines, "process.claim_refused"),
@@ -3860,26 +3828,14 @@ mod observability_decision_9_on_one_machine {
         assert_eq!(
             fields_named(amy_lines, "tool.send_answered"),
             [
-                json!([
-                    ["to", BOB_HANDLE],
-                    ["outcome", "ok"],
-                    ["message", unattached_id]
-                ]),
-                json!([
-                    ["to", BOB_HANDLE],
-                    ["outcome", "ok"],
-                    ["message", attached_id]
-                ]),
+                json!([["to", BOB], ["outcome", "ok"], ["message", unattached_id]]),
+                json!([["to", BOB], ["outcome", "ok"], ["message", attached_id]]),
                 json!([
                     ["to", NO_MEMBER],
                     ["outcome", "error"],
                     ["code", "unknown_handle"]
                 ]),
-                json!([
-                    ["to", BOB_HANDLE],
-                    ["outcome", "ok"],
-                    ["message", broadcast_id]
-                ]),
+                json!([["to", BOB], ["outcome", "ok"], ["message", broadcast_id]]),
             ]
         );
         let requests_sent: Vec<Value> = amy_lines

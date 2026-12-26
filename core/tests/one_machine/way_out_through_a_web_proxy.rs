@@ -18,7 +18,7 @@ use crate::chosen_port_of_a_member::{REBOUND_MOMENT, shares_a_port};
 use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
 use crate::host_behind_a_proxy::NEIGHBOR_UP_EVENT;
-use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
 use crate::member::Member;
 use crate::message_body::BODY;
@@ -326,18 +326,16 @@ impl NetworkBehindAWebProxy {
     /// Starts amy and bob and waits until each lists the other online.
     #[track_caller]
     fn amy_and_bob_met(&self) -> (Member, Member) {
-        self.bob_met_by(&self.network.create_card(AMY_CARD, AMY_HANDLE))
+        self.bob_met_by(&self.network.create_card(AMY))
     }
 
     /// Starts amy under the card and bob, and waits until each lists the other online.
     #[track_caller]
     fn bob_met_by(&self, amy_card: &Card) -> (Member, Member) {
         let mut amy = self.member_claiming(amy_card);
-        let mut bob = self.member_claiming(&self.network.create_card(BOB_CARD, BOB_HANDLE));
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
-        bob.server_mut()
-            .peer_within(AMY_HANDLE, PRESENCE_WAIT, online);
+        let mut bob = self.member_claiming(&self.network.create_card(BOB));
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
         (amy, bob)
     }
 }
@@ -348,7 +346,7 @@ fn session_from_what_it_is_handed_decisions_8_and_9_members_whose_only_way_to_th
     let network = NetworkBehindAWebProxy::start("wp1").with_the_proxy_named();
 
     let (mut amy, mut bob) = network.amy_and_bob_met();
-    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+    let sent = amy.server_mut().send(BOB, BODY);
 
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(bob.inbox_bodies(), [BODY]);
@@ -377,7 +375,7 @@ fn session_from_what_it_is_handed_decision_8_members_whose_environment_names_a_s
         .set_variable(ALL_PROXY, socks_proxy_address());
 
     let (mut amy, mut bob) = network.amy_and_bob_met();
-    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+    let sent = amy.server_mut().send(BOB, BODY);
 
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(bob.inbox_bodies(), [BODY]);
@@ -504,7 +502,7 @@ fn session_from_what_it_is_handed_decision_8_a_proxy_named_by_an_http_address_th
         &["doctor", NETWORK],
         &["show-peers", NETWORK],
         &["tail", NETWORK],
-        &["test-send", NETWORK, AMY_HANDLE, BODY],
+        &["test-send", NETWORK, AMY, BODY],
         &["run-infrastructure", NETWORK, "127.0.0.1", RELAY_NAME],
     ];
     for command in commands {
@@ -540,16 +538,16 @@ fn session_from_what_it_is_handed_decision_8_a_command_that_starts_no_endpoint_r
     let network = LocalNetwork::create("wp5", &KeptFilesPolicy::from_environment());
     network.set_variable(HTTPS_PROXY, "http://127.0.0.1:port".into());
 
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
 
-    assert_eq!(card.name, AMY_CARD);
+    assert_eq!(card.name, AMY);
 }
 
 #[test]
 fn session_from_what_it_is_handed_decision_8_the_rebinds_relay_probe_finds_a_relay_alive_that_only_the_proxy_reaches()
  {
     let network = NetworkBehindAWebProxy::start("wp6").with_the_proxy_named();
-    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.network.create_card(AMY);
     let mut amy = network.network.start_member();
 
     let claim = amy
@@ -565,7 +563,7 @@ fn session_from_what_it_is_handed_decision_8_the_rebinds_relay_probe_finds_a_rel
 fn session_from_what_it_is_handed_decision_8_a_member_behind_a_proxy_rebinds_on_its_old_ports_and_reaches_its_relay_through_the_proxy_again()
  {
     let network = NetworkBehindAWebProxy::start("wp17").with_the_proxy_named();
-    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.network.create_card(AMY);
     let mut amy = network.network.start_member();
     let init = amy
         .server_mut()
@@ -623,7 +621,7 @@ fn member_that_told_its_home_relay(
     for (variable, value) in variables {
         network.network.set_variable(variable, value.clone());
     }
-    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.network.create_card(AMY);
     let amy = network.member_claiming(&card);
     assert_finds_its_home_relay(&amy);
     let relay = url_past_every_proxy(THIS_MACHINE, &network.front);
@@ -694,7 +692,7 @@ fn session_from_what_it_is_handed_decision_16_a_member_whose_two_relays_are_name
     network
         .network
         .set_variable(NO_PROXY_IN_LOWER_CASE, THIS_MACHINES_ADDRESS.into());
-    let card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.network.create_card(AMY);
 
     let amy = network.member_claiming(&card);
     second_host.admit(EndpointAddr::from_parts(
@@ -773,7 +771,7 @@ impl HeldUntilItsExemptRelayReturned {
             NetworkBehindAWebProxy::start_reached_directly(test_tag).with_the_proxy_named();
         behind.network.set_variable(NO_PROXY, THIS_MACHINE.into());
         behind.proxy.open_tunnels(false);
-        let amy_card = behind.network.create_card(AMY_CARD, AMY_HANDLE);
+        let amy_card = behind.network.create_card(AMY);
         let (amy, bob) = behind.bob_met_by(&amy_card);
         let NetworkBehindAWebProxy {
             host,
@@ -873,7 +871,7 @@ fn members_without_a_host_7_two_members_whose_host_stopped_behind_a_proxy_that_g
         member.wait_for_time_to_pass(held_since, HELD_THROUGH);
     }
 
-    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+    let sent = amy.server_mut().send(BOB, BODY);
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(bob.inbox_bodies(), [BODY]);
     for member in [&amy, &bob] {
@@ -1042,7 +1040,7 @@ fn told_at_a_refusal_decision_9_the_doctor_names_the_card_of_a_session_from_befo
     let with_its_host = fs::read_to_string(&config_file).unwrap();
     let (above_the_host, _host) = with_its_host.split_once("[[hosts]]").unwrap();
     fs::write(&config_file, format!("{above_the_host}hosts = []\n")).unwrap();
-    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = network.network.create_card(AMY);
     let mut amy = network.network.start_member();
     let claimed = amy
         .server_mut()
@@ -1067,7 +1065,7 @@ fn told_at_a_refusal_decision_9_the_doctor_names_the_card_of_a_session_from_befo
 fn told_at_a_refusal_decision_9_the_doctor_says_the_same_of_a_session_that_joined_through_a_host_since_restarted()
  {
     let network = NetworkBehindAWebProxy::start_reached_directly("wp33");
-    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = network.network.create_card(AMY);
     let amy = network.member_claiming(&amy_card);
     amy.wait_for_event(NEIGHBOR_UP_EVENT, HOME_RELAY_CONNECTED_WITHIN);
     let (network, ()) = network.with_its_host_stopped(|_network| ());
@@ -1085,7 +1083,7 @@ fn told_at_a_refusal_decision_9_the_doctor_says_the_same_of_a_session_that_joine
 fn told_at_a_refusal_decision_9_the_doctor_names_the_held_card_where_one_host_answers_and_another_does_not()
  {
     let network = NetworkBehindAWebProxy::start_reached_directly("wp35");
-    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = network.network.create_card(AMY);
     let _amy = network.member_claiming(&amy_card);
     let host_nobody_runs = network
         .network
@@ -1112,7 +1110,7 @@ fn told_at_a_refusal_decision_9_the_doctor_names_the_held_card_where_one_host_an
 fn told_at_a_refusal_decision_9_the_doctor_keeps_its_words_beside_a_session_whose_host_does_not_answer()
  {
     let network = NetworkBehindAWebProxy::start_reached_directly("wp31");
-    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = network.network.create_card(AMY);
     let _amy = network.member_claiming(&amy_card);
     let NetworkBehindAWebProxy {
         host,
@@ -1186,8 +1184,8 @@ fn unknown_handle(message: &str) -> Value {
 fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_answers_until_one_does()
  {
     let network = NetworkBehindAWebProxy::start_reached_directly("wp32");
-    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
-    let bob_card = network.network.create_card(BOB_CARD, BOB_HANDLE);
+    let amy_card = network.network.create_card(AMY);
+    let bob_card = network.network.create_card(BOB);
 
     let (network, (mut amy, claimed_alone, refused_alone)) =
         network.with_its_host_stopped(|network| {
@@ -1195,16 +1193,15 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
             let claimed = amy
                 .server_mut()
                 .call(INIT_TOOL, &init_arguments(&amy_card.name));
-            let refused = refusals_to(&mut amy, BOB_HANDLE);
+            let refused = refusals_to(&mut amy, BOB);
             (amy, claimed, refused)
         });
     network.admit(&amy_card);
     amy.wait_for_event(NEIGHBOR_UP_EVENT, JOINED_THROUGH_ITS_HOST_AGAIN_WITHIN);
-    let refused_beside_its_host = refusals_to(&mut amy, BOB_HANDLE);
+    let refused_beside_its_host = refusals_to(&mut amy, BOB);
     let (mut bob, bob_claimed) = network.member_and_its_claim(&bob_card);
-    amy.server_mut()
-        .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
-    let sent = amy.server_mut().send(BOB_HANDLE, BODY);
+    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+    let sent = amy.server_mut().send(BOB, BODY);
     let (network, refused_once_met) = network.with_its_host_stopped(|_network| {
         let rebinds_before = rebinds_ended(&amy, 0);
         bob.server_mut().kill();
@@ -1233,13 +1230,13 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
 fn told_at_a_refusal_decision_13_a_session_with_no_neighbor_and_no_member_met_keeps_the_old_words_where_a_relay_answers()
  {
     let network = NetworkBehindAWebProxy::start_reached_directly("wp34");
-    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = network.network.create_card(AMY);
     let mut amy = network.network.start_member();
 
     let claimed = amy
         .server_mut()
         .call(INIT_TOOL, &init_arguments(&amy_card.name));
-    let refused = refusals_to(&mut amy, BOB_HANDLE);
+    let refused = refusals_to(&mut amy, BOB);
 
     let neighbors_gained = amy.wait_until(
         "home relay connected",

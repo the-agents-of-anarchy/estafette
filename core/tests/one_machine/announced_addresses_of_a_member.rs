@@ -7,7 +7,7 @@ use iroh::SecretKey;
 use iroh_gossip::TopicId;
 use iroh_gossip::api::Event;
 
-use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, LocalNetwork, NETWORK};
 use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scripted_node::ScriptedNode;
@@ -58,7 +58,7 @@ pub fn address_announced(event: &Event, card: WirePublicKey) -> Option<Addr> {
 fn direct_addresses_of_a_member_started_with(test_tag: &str, flags: &[&str]) -> Vec<SocketAddr> {
     let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
     network.add_host_that_never_answers();
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
     let host = network.stand_in_host();
     let mut amy = network.start_member_with(flags);
     amy.init_through(&card, &host);

@@ -7,9 +7,7 @@ use std::time::{Duration, Instant};
 
 use estafette::net::loopback::loopback_address_of;
 
-use crate::local_network::{
-    AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, CAROL_HANDLE, LocalNetwork, NETWORK,
-};
+use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, NETWORK};
 use crate::mcp_server::{
     INIT_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, init_arguments, online,
 };
@@ -23,11 +21,8 @@ use crate::scratch_machine::{Card, KeptFilesPolicy};
 /// The exit code of a usage error.
 const USAGE_ERROR_CODE: i32 = 2;
 
-/// The card name of the member carol.
-const CAROL_CARD: &str = "carol-card";
-/// The card name and the handle of the member dave.
-const DAVE_CARD: &str = "dave-card";
-const DAVE_HANDLE: &str = "dave";
+/// The name of the member dave.
+const DAVE: &str = "dave";
 /// How long a delivered message may take to stand in its receiver's inbox.
 const INBOX_WAIT: Duration = Duration::from_secs(20);
 
@@ -91,12 +86,11 @@ const CARDS_TRIED: usize = 10;
 fn card_with_held_ports<Holder>(
     network: &LocalNetwork,
     tag: &str,
-    handle: &str,
     hold_ports: impl Fn(&[SocketAddr]) -> Option<Holder>,
 ) -> (Card, Holder) {
     (0..CARDS_TRIED)
         .find_map(|tried| {
-            let card = network.create_card(&format!("{tag}-{tried}"), handle);
+            let card = network.create_card(&format!("{tag}-{tried}"));
             hold_ports(&sockets_of(&card)).map(|holder| (card, holder))
         })
         .unwrap_or_else(|| panic!("another test held a port of each of {CARDS_TRIED} cards"))
@@ -114,7 +108,7 @@ fn silently_held(sockets: &[SocketAddr]) -> Option<Vec<UdpSocket>> {
 fn network_on_one_machine_decision_1_a_session_listens_at_one_port_of_its_card_and_looks_for_others_from_three_udp_sockets_all_on_127_0_0_1()
  {
     let network = LocalNetwork::create("n1", &KeptFilesPolicy::from_environment());
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
 
     let amy = started_on(&network, &card);
 
@@ -153,7 +147,7 @@ fn network_on_one_machine_decision_7_a_session_of_a_network_with_a_host_listens_
  {
     let network = LocalNetwork::create("n7", &KeptFilesPolicy::from_environment());
     network.add_host_that_never_answers();
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
 
     let amy = started_on(&network, &card);
 
@@ -175,9 +169,8 @@ fn network_on_one_machine_decision_7_a_session_of_a_network_with_a_host_dials_no
  {
     let network = LocalNetwork::create("n7r", &KeptFilesPolicy::from_environment());
     network.add_host_that_never_answers();
-    let (_bob_card, in_place_of_bob) =
-        card_with_held_ports(&network, BOB_CARD, BOB_HANDLE, silently_held);
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let (_bob_card, in_place_of_bob) = card_with_held_ports(&network, BOB, silently_held);
+    let amy_card = network.create_card(AMY);
 
     let _amy = started_on(&network, &amy_card);
 
@@ -225,82 +218,79 @@ fn network_on_one_machine_decision_6_a_port_or_an_announced_address_is_a_usage_e
 #[test]
 fn network_on_one_machine_decision_3_two_sessions_started_one_after_the_other_meet() {
     let network = LocalNetwork::create("n3s", &KeptFilesPolicy::from_environment());
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let amy_card = network.create_card(AMY);
+    let bob_card = network.create_card(BOB);
 
     let mut amy = started_on(&network, &amy_card);
     let mut bob = started_on(&network, &bob_card);
 
-    require_met((&mut amy, AMY_HANDLE), (&mut bob, BOB_HANDLE));
+    require_met((&mut amy, AMY), (&mut bob, BOB));
 }
 
 #[test]
 fn network_on_one_machine_decision_3_two_sessions_started_together_meet() {
     let network = LocalNetwork::create("n3t", &KeptFilesPolicy::from_environment());
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let amy_card = network.create_card(AMY);
+    let bob_card = network.create_card(BOB);
 
     let (mut amy, claimed_by_amy) = start_claiming(&network, &amy_card);
     let (mut bob, claimed_by_bob) = start_claiming(&network, &bob_card);
     require_claimed(&amy, &claimed_by_amy);
     require_claimed(&bob, &claimed_by_bob);
 
-    require_met((&mut amy, AMY_HANDLE), (&mut bob, BOB_HANDLE));
+    require_met((&mut amy, AMY), (&mut bob, BOB));
 }
 
 #[test]
 fn network_on_one_machine_decision_3_a_session_nobody_can_find_finds_one_on_a_card_made_after_it_began()
  {
     let network = LocalNetwork::create("n3c", &KeptFilesPolicy::from_environment());
-    let (amy_card, _strangers_that_hide_amy) =
-        card_with_held_ports(&network, AMY_CARD, AMY_HANDLE, silently_held);
+    let (amy_card, _strangers_that_hide_amy) = card_with_held_ports(&network, AMY, silently_held);
     let mut amy = started_on(&network, &amy_card);
 
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let bob_card = network.create_card(BOB);
     let mut bob = started_on(&network, &bob_card);
 
-    require_met((&mut amy, AMY_HANDLE), (&mut bob, BOB_HANDLE));
+    require_met((&mut amy, &amy_card.name), (&mut bob, &bob_card.name));
 }
 
 #[test]
 fn network_on_one_machine_decision_3_when_the_first_of_three_sessions_is_killed_the_others_still_deliver_and_a_newcomer_joins()
  {
     let network = LocalNetwork::create("n3k", &KeptFilesPolicy::from_environment());
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
-    let carol_card = network.create_card(CAROL_CARD, CAROL_HANDLE);
+    let amy_card = network.create_card(AMY);
+    let bob_card = network.create_card(BOB);
+    let carol_card = network.create_card(CAROL);
     let mut amy = started_on(&network, &amy_card);
     let mut bob = started_on(&network, &bob_card);
     let mut carol = started_on(&network, &carol_card);
-    require_met((&mut bob, BOB_HANDLE), (&mut carol, CAROL_HANDLE));
+    require_met((&mut bob, BOB), (&mut carol, CAROL));
 
     amy.server_mut().kill();
 
-    require_delivered(&mut bob, &mut carol, CAROL_HANDLE, "after the first went");
-    require_delivered(&mut carol, &mut bob, BOB_HANDLE, "after the first went");
-    let dave_card = network.create_card(DAVE_CARD, DAVE_HANDLE);
+    require_delivered(&mut bob, &mut carol, CAROL, "after the first went");
+    require_delivered(&mut carol, &mut bob, BOB, "after the first went");
+    let dave_card = network.create_card(DAVE);
     let mut dave = started_on(&network, &dave_card);
-    require_met((&mut dave, DAVE_HANDLE), (&mut bob, BOB_HANDLE));
-    require_met((&mut dave, DAVE_HANDLE), (&mut carol, CAROL_HANDLE));
+    require_met((&mut dave, DAVE), (&mut bob, BOB));
+    require_met((&mut dave, DAVE), (&mut carol, CAROL));
 }
 
 #[test]
 fn network_on_one_machine_decision_2_sessions_meet_however_many_ports_of_one_silent_strangers_hold()
 {
     let network = LocalNetwork::create("n2h", &KeptFilesPolicy::from_environment());
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let bob_card = network.create_card(BOB);
     for held in 1..=3 {
-        let (amy_card, _silent_strangers) = card_with_held_ports(
-            &network,
-            &format!("{AMY_CARD}-{held}"),
-            AMY_HANDLE,
-            |sockets| silently_held(&sockets[..held]),
-        );
+        let (amy_card, _silent_strangers) =
+            card_with_held_ports(&network, &format!("{AMY}-{held}"), |sockets| {
+                silently_held(&sockets[..held])
+            });
 
         let mut amy = started_on(&network, &amy_card);
         let mut bob = started_on(&network, &bob_card);
 
-        require_met((&mut amy, AMY_HANDLE), (&mut bob, BOB_HANDLE));
+        require_met((&mut amy, &amy_card.name), (&mut bob, &bob_card.name));
     }
 }
 
@@ -320,7 +310,7 @@ fn stranger_at(sockets: &[SocketAddr], test_tag: &str) -> Option<(LocalNetwork, 
         &KeptFilesPolicy::from_environment(),
     );
     network.add_host_that_never_answers();
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
     let mut stranger = network.start_member_with(&["--udp-port", &port.to_string()]);
     let claimed = stranger
         .server_mut()
@@ -351,22 +341,19 @@ fn network_on_one_machine_decision_4_two_sessions_meet_though_another_estafette_
                     &format!("n4-{pair}"),
                     &KeptFilesPolicy::from_environment(),
                 );
-                let (amy_card, _at_amys) =
-                    card_with_held_ports(&network, AMY_CARD, AMY_HANDLE, |sockets| {
-                        stranger_at(sockets, &format!("n4a-{pair}"))
-                    });
-                let (bob_card, _at_bobs) =
-                    card_with_held_ports(&network, BOB_CARD, BOB_HANDLE, |sockets| {
-                        stranger_at(sockets, &format!("n4b-{pair}"))
-                    });
-                let (_absent, silent) =
-                    card_with_held_ports(&network, CAROL_CARD, CAROL_HANDLE, silently_held);
+                let (amy_card, _at_amys) = card_with_held_ports(&network, AMY, |sockets| {
+                    stranger_at(sockets, &format!("n4a-{pair}"))
+                });
+                let (bob_card, _at_bobs) = card_with_held_ports(&network, BOB, |sockets| {
+                    stranger_at(sockets, &format!("n4b-{pair}"))
+                });
+                let (_absent, silent) = card_with_held_ports(&network, CAROL, silently_held);
 
                 let mut amy = started_on(&network, &amy_card);
                 wait_for_a_dial_past(&silent[0], Instant::now(), SECOND_SESSION_STARTS_AFTER);
                 let mut bob = started_on(&network, &bob_card);
 
-                require_met((&mut amy, AMY_HANDLE), (&mut bob, BOB_HANDLE));
+                require_met((&mut amy, &amy_card.name), (&mut bob, &bob_card.name));
             });
         }
     });
@@ -377,12 +364,11 @@ const OPERATOR_BODY: &str = "from the operator";
 
 /// Two sessions of real processes that hold a card each on a network without a host and have met.
 fn amy_and_bob_met_on(network: &LocalNetwork) -> (Member, Member) {
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let amy_card = network.create_card(AMY);
+    let bob_card = network.create_card(BOB);
     let mut amy = started_on(network, &amy_card);
     let bob = started_on(network, &bob_card);
-    amy.server_mut()
-        .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
+    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
     (amy, bob)
 }
 
@@ -408,10 +394,7 @@ fn network_on_one_machine_decision_12_show_peers_lists_every_session_of_a_networ
         .machine()
         .run(&["show-peers", NETWORK, "--no-debug"]);
 
-    assert_eq!(
-        members_listed(&printed),
-        [(AMY_HANDLE, "online"), (BOB_HANDLE, "online")]
-    );
+    assert_eq!(members_listed(&printed), [(AMY, "online"), (BOB, "online")]);
 }
 
 #[test]
@@ -420,13 +403,9 @@ fn network_on_one_machine_decision_12_test_send_delivers_to_a_session_of_a_netwo
     let network = LocalNetwork::create("n12t", &KeptFilesPolicy::from_environment());
     let (_amy, mut bob) = amy_and_bob_met_on(&network);
 
-    let printed = network.machine().run(&[
-        "test-send",
-        NETWORK,
-        BOB_HANDLE,
-        OPERATOR_BODY,
-        "--no-debug",
-    ]);
+    let printed = network
+        .machine()
+        .run(&["test-send", NETWORK, BOB, OPERATOR_BODY, "--no-debug"]);
 
     assert!(printed.starts_with("delivered\t"), "{printed}");
     bob.wait_for_inbox_body(OPERATOR_BODY, INBOX_WAIT);
@@ -467,7 +446,7 @@ fn suspend(member: &Member) {
 fn told_at_a_refusal_decision_9_the_doctor_of_a_network_without_a_host_keeps_its_words_beside_a_held_card()
  {
     let network = LocalNetwork::create("n9h", &KeptFilesPolicy::from_environment());
-    let amy = started_on(&network, &network.create_card(AMY_CARD, AMY_HANDLE));
+    let amy = started_on(&network, &network.create_card(AMY));
     suspend(&amy);
 
     let diagnosed = network
@@ -515,7 +494,7 @@ fn network_on_one_machine_decision_12_show_peers_finds_sessions_whose_cards_anot
         command.arg("--cards-dir").arg(cards.parent().unwrap());
     });
 
-    let both = [(AMY_HANDLE, "online"), (BOB_HANDLE, "online")];
+    let both = [(AMY, "online"), (BOB, "online")];
     assert_eq!(
         (
             members_listed(&by_the_variable),
@@ -555,7 +534,7 @@ fn tail_that_met_amy_on(network: &LocalNetwork) -> (OwnedProcess, Receiver<(Inst
         "tail",
         PRESENCE_PRINTED_WITHIN,
     );
-    require_presence_printed(&printed, AMY_HANDLE);
+    require_presence_printed(&printed, AMY);
     (tail, printed)
 }
 
@@ -563,7 +542,7 @@ fn tail_that_met_amy_on(network: &LocalNetwork) -> (OwnedProcess, Receiver<(Inst
 fn network_on_one_machine_decision_12_a_command_that_looks_at_a_network_without_a_host_listens_on_127_0_0_1_alone()
  {
     let network = LocalNetwork::create("n12o", &KeptFilesPolicy::from_environment());
-    let _amy = started_on(&network, &network.create_card(AMY_CARD, AMY_HANDLE));
+    let _amy = started_on(&network, &network.create_card(AMY));
 
     let (tail, _printed) = tail_that_met_amy_on(&network);
 
@@ -599,8 +578,8 @@ fn require_dialed_then_left_quiet(silent: &UdpSocket, session_on: &Card) {
 #[test]
 fn network_on_one_machine_decision_12_tail_dials_no_card_once_it_has_met_a_session() {
     let network = LocalNetwork::create("n12q", &KeptFilesPolicy::from_environment());
-    let (_absent, silent) = card_with_held_ports(&network, CAROL_CARD, CAROL_HANDLE, silently_held);
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let (_absent, silent) = card_with_held_ports(&network, CAROL, silently_held);
+    let amy_card = network.create_card(AMY);
     let _amy = started_on(&network, &amy_card);
 
     let (_tail, _printed) = tail_that_met_amy_on(&network);
@@ -612,13 +591,13 @@ fn network_on_one_machine_decision_12_tail_dials_no_card_once_it_has_met_a_sessi
 fn network_on_one_machine_decision_12_tail_finds_a_session_on_a_card_made_after_the_only_one_it_had_met_was_gone()
  {
     let network = LocalNetwork::create("n12l", &KeptFilesPolicy::from_environment());
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = network.create_card(AMY);
     let mut amy = started_on(&network, &amy_card);
     let (_tail, printed) = tail_that_met_amy_on(&network);
 
     amy.server_mut().kill();
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let bob_card = network.create_card(BOB);
     let _bob = started_on(&network, &bob_card);
 
-    require_presence_printed(&printed, BOB_HANDLE);
+    require_presence_printed(&printed, BOB);
 }

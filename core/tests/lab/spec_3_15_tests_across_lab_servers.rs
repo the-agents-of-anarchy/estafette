@@ -138,7 +138,7 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
     });
     let bob_machine = LabMachine::joined("t3-bob", &network);
     let bob_handle = unique_handle(BOB);
-    let bob_card = bob_machine.scratch().create_card(&bob_handle, &bob_handle);
+    let bob_card = bob_machine.scratch().create_card(&bob_handle);
     let mut bob = bob_machine.start_server();
     let claim = timed("bob claims his card on this machine", || {
         bob.call(INIT_TOOL, &init_arguments(&bob_card.name))
@@ -214,7 +214,7 @@ impl Member {
     /// Creates a card named for the handle and requesting it on the machine, then serves and claims it, requiring the claim to succeed.
     #[track_caller]
     fn claimed_on(machine: ScratchMachine, handle: String) -> Self {
-        let card = machine.create_card(&handle, &handle);
+        let card = machine.create_card(&handle);
         Self::serving(machine, card, handle)
     }
 

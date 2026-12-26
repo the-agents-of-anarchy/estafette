@@ -27,7 +27,7 @@ use crate::dirs::{
     tells_of_a_closed_directory,
 };
 use crate::event::{Event, ExitStatus};
-use crate::handle::{AnnouncedHandle, Handle};
+use crate::handle::Handle;
 use crate::net::relay_check::{RelayCheck, answer_in_time, relay_failure};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
@@ -346,7 +346,6 @@ struct RegistryCard {
 /// A card of the registry that parses and is usable on the network.
 struct ValidCard {
     name: Handle,
-    handle: AnnouncedHandle,
     public_key: PublicKey,
 }
 
@@ -390,12 +389,10 @@ fn validate_card_file(
     file: &Path,
     network: &Handle,
 ) -> Result<ValidCard, CardFailure> {
-    let ReadCard { name, usable, .. } = read_card_file(filesystem, file, network)?;
-    Ok(ValidCard {
-        name,
-        handle: usable.requested_handle,
-        public_key: usable.public_key,
-    })
+    let ReadCard {
+        name, public_key, ..
+    } = read_card_file(filesystem, file, network)?;
+    Ok(ValidCard { name, public_key })
 }
 
 /// Requires that the data directory can stand where the cards stand beneath it, which is all that is asked where no card is tried.
@@ -481,7 +478,7 @@ async fn sidecars_verdict(
             Err(problem) => failures.push(format!(
                 "{}: {}",
                 sidecar.display(),
-                key_file_refusal(&problem, directories, network, &valid.name, &valid.handle)
+                key_file_refusal(&problem, directories, network, &valid.name)
             )),
         }
     }
@@ -1072,11 +1069,7 @@ mod tests {
         let cards = lab
             .directories
             .cards_directory(&NETWORK_NAME.parse().unwrap());
-        fs::write(
-            cards.join("long-handle.yaml"),
-            format!("handle: abcdefghijklmnopqrstuvwxyzabcdef-2\npublic_key: {public_key}\n"),
-        )
-        .unwrap();
+        fs::write(cards.join("no-key.yaml"), "handle: ada\npublic_key: 00ff\n").unwrap();
         fs::write(
             cards.join("other-network.yaml"),
             format!("handle: ada\npublic_key: {public_key}\nnetwork: acme\n"),
@@ -1089,7 +1082,7 @@ mod tests {
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict_word_of_check(&lines, "cards"), "fail");
         let detail = detail_of_check(&lines, "cards");
-        assert!(detail.contains("long-handle.yaml"), "{lines:?}");
+        assert!(detail.contains("no-key.yaml"), "{lines:?}");
         assert!(detail.contains("other-network.yaml"), "{lines:?}");
     }
 

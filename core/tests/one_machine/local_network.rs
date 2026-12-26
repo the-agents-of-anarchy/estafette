@@ -29,16 +29,12 @@ use crate::scripted_node::ScriptedNode;
 
 /// The name of the network every local test creates.
 pub const NETWORK: &str = "acme";
-/// The card name of the member amy.
-pub const AMY_CARD: &str = "amy-card";
-/// The handle amy's card requests.
-pub const AMY_HANDLE: &str = "amy";
-/// The card name of the member bob.
-pub const BOB_CARD: &str = "bob-card";
-/// The handle bob's card requests.
-pub const BOB_HANDLE: &str = "bob";
-/// The handle the third member, carol, announces.
-pub const CAROL_HANDLE: &str = "carol";
+/// The name of the first member.
+pub const AMY: &str = "amy";
+/// The name of the second member.
+pub const BOB: &str = "bob";
+/// The name of the third member.
+pub const CAROL: &str = "carol";
 /// A relay URL no resolver answers, for a host that is never reached.
 const SILENT_RELAY: &str = "https://relay.estafette.invalid/";
 
@@ -69,9 +65,9 @@ impl LocalNetwork {
         }
     }
 
-    /// Creates a card requesting the handle by the binary's own command.
-    pub fn create_card(&self, name: &str, handle: &str) -> Card {
-        self.machine.create_card(name, handle)
+    /// Creates a card of the name by the binary's own command.
+    pub fn create_card(&self, name: &str) -> Card {
+        self.machine.create_card(name)
     }
 
     /// Starts the binary's MCP server for this network, handshaken and with no card claimed, its events awaited in the trace directory it writes in.
@@ -209,19 +205,17 @@ impl LocalNetwork {
         ScriptedNode::start_at_relay(key, *self.keys.gate_key(), self.topic(), relay)
     }
 
-    /// Starts amy and bob on cards requesting those handles, each claiming through the host, and waits until each lists the other online.
+    /// Starts amy and bob on cards of those names, each claiming through the host, and waits until each lists the other online.
     #[track_caller]
     pub fn amy_and_bob_met(&self, host: &ScriptedNode) -> MetPair {
-        let amy_card = self.create_card(AMY_CARD, AMY_HANDLE);
-        let bob_card = self.create_card(BOB_CARD, BOB_HANDLE);
+        let amy_card = self.create_card(AMY);
+        let bob_card = self.create_card(BOB);
         let mut amy = self.start_member();
         amy.init_through(&amy_card, host);
         let mut bob = self.start_member();
         let bob_inbox_path = bob.init_through(&bob_card, host)["result"]["inbox_path"].clone();
-        amy.server_mut()
-            .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
-        bob.server_mut()
-            .peer_within(AMY_HANDLE, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
         MetPair {
             amy,
             amy_card,

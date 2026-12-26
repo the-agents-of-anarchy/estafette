@@ -32,7 +32,7 @@ use crate::crypto::GateKey;
 use crate::dirs::{CardsDirectoryOverride, Directories, FileTextReader};
 use crate::errors::{DoctorCommand, ErrorCode};
 use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
-use crate::handle::{AnnouncedHandle, Handle, LocalHandle};
+use crate::handle::{Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
 use crate::mcp::RegistryFailure;
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost};
@@ -463,11 +463,10 @@ pub(crate) async fn count_peers_seen(
         .map_err(ObserverCommandError)
 }
 
-/// The reserved operator card as claimed: its held lock, its requested handle and its public mapping.
+/// The reserved operator card as claimed: its name, its held lock and its public mapping.
 struct OperatorCard {
     name: Handle,
     held: HeldSidecar,
-    handle: AnnouncedHandle,
     public: Vec<u8>,
 }
 
@@ -500,7 +499,7 @@ async fn send_as_operator(
         endpoint,
         Identity {
             card_key,
-            requested_handle: operator.handle,
+            requested_handle: operator.name.clone().into(),
             public: operator.public,
         },
         setup.network,
@@ -572,23 +571,16 @@ async fn claim_operator_card(
         .map_err(|failure| Failure::CardNotMade(failure.with_its_act(directories, filesystem)))?;
     }
     let text = filesystem.read_text(&card_file).map_err(unreadable)?;
-    let (card, usable) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;
-    let held = claim(&sidecar_file, usable.public_key.as_bytes(), clock)
+    let (card, public_key) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;
+    let held = claim(&sidecar_file, public_key.as_bytes(), clock)
         .await
         .map_err(|problem| Failure::KeyFile {
-            refusal: key_file_refusal(
-                &problem,
-                directories,
-                network,
-                &name,
-                &usable.requested_handle,
-            ),
+            refusal: key_file_refusal(&problem, directories, network, &name),
             path: sidecar_file,
         })?;
     Ok(OperatorCard {
         name,
         held,
-        handle: usable.requested_handle,
         public: card.public_json(),
     })
 }

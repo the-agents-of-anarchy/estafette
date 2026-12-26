@@ -10,7 +10,7 @@ use yaml_rust2::Yaml;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
 use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
 
-use crate::handle::{AnnouncedHandle, Handle, HandleError};
+use crate::handle::HandleError;
 use crate::keys::{KeyError, parse_public_key};
 
 /// The most bytes a card's `public` mapping takes as compact JSON.
@@ -138,10 +138,10 @@ impl fmt::Display for CardInvalid {
 
 impl std::error::Error for CardInvalid {}
 
-/// A parsed card: the four keys the binary reads, with `public` held as a JSON mapping under the cap.
+/// A parsed card: the keys the binary reads, with `public` held as a JSON mapping under the cap, and the `handle` the file holds, which names nobody.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Card {
-    handle: String,
+    handle: Option<String>,
     public_key: String,
     network: Option<String>,
     public: Map<String, Value>,
@@ -155,7 +155,7 @@ impl FromStr for Card {
         let root = read_single_document(text)?;
         let entries = mapping_entries(&root)?;
         Ok(Self {
-            handle: required_scalar_text(entries, HANDLE_FIELD)?,
+            handle: first_scalar_text(entries, HANDLE_FIELD),
             public_key: required_scalar_text(entries, PUBLIC_KEY_FIELD)?,
             network: optional_scalar_text(entries, NETWORK_FIELD)?,
             public: public_mapping(entries)?,
@@ -164,10 +164,10 @@ impl FromStr for Card {
 }
 
 impl Card {
-    /// The handle the card requests, as the card file wrote it.
+    /// The `handle` the card file holds, passed over by all but the listing of cards, since a card's name is its file's name.
     #[must_use]
-    pub const fn handle(&self) -> &str {
-        self.handle.as_str()
+    pub fn handle(&self) -> Option<&str> {
+        self.handle.as_deref()
     }
 
     /// The public key the card names, as the card file wrote it.
@@ -182,23 +182,18 @@ impl Card {
         compact_json(&self.public)
     }
 
-    /// The handle the card requests and its public key, once the card is usable on the network.
+    /// The card's public key, once the card is usable on the network.
     ///
     /// # Errors
     ///
-    /// Returns [`CardUnusable`] when the handle breaks the handle grammar, the public key is not an Ed25519 key, or the card names another network.
-    pub fn check_usable_on(&self, network: &str) -> Result<UsableCard, CardUnusable> {
-        let handle: Handle = self.handle.parse().map_err(CardUnusable::Handle)?;
-        let requested_handle = AnnouncedHandle::from(handle);
+    /// Returns [`CardUnusable`] when the public key is not an Ed25519 key, or the card names another network.
+    pub fn check_usable_on(&self, network: &str) -> Result<iroh::PublicKey, CardUnusable> {
         let public_key = parse_public_key(&self.public_key).map_err(CardUnusable::PublicKey)?;
         match &self.network {
             Some(named) if named != network => Err(CardUnusable::OtherNetwork {
                 named: named.clone(),
             }),
-            Some(_) | None => Ok(UsableCard {
-                requested_handle,
-                public_key,
-            }),
+            Some(_) | None => Ok(public_key),
         }
     }
 
@@ -215,13 +210,6 @@ impl Card {
         self.public = refuse_over_cap(self.public).map_err(|bytes| DescriptionOverCap { bytes })?;
         Ok(self)
     }
-}
-
-/// What a card holds once it is usable on a network.
-#[derive(Debug)]
-pub struct UsableCard {
-    pub requested_handle: AnnouncedHandle,
-    pub public_key: iroh::PublicKey,
 }
 
 /// Why a card cannot be used on a network, mapped to `card_invalid` by the MCP server.
@@ -581,6 +569,14 @@ fn value_of_unique_key<'card>(
         None => Ok(first),
         Some(_) => Err(CardInvalid::DuplicateCardKey(name)),
     }
+}
+
+/// The text of the first scalar under the key, None when no scalar stands there.
+fn first_scalar_text(entries: &[Entry], name: &str) -> Option<String> {
+    entries
+        .iter()
+        .filter(|(key, _)| scalar_text_of(key) == Some(name))
+        .find_map(|(_, value)| scalar_text_of(value).map(str::to_owned))
 }
 
 /// The text of the scalar under the key, None when the key is absent, refusing a non-scalar value.
@@ -999,7 +995,7 @@ pub mod tests {
     fn parse_reads_the_four_keys_and_renders_public_as_compact_json_spec_3_5() {
         let text = "handle: ada\npublic_key: abc\nnetwork: lab\nignored: [1, 2]\npublic:\n  role: builder\n  tags: [a, 2]\n";
         let card = parse_card(text).unwrap();
-        assert_eq!(card.handle(), "ada");
+        assert_eq!(card.handle(), Some("ada"));
         assert_eq!(card.public_key(), "abc");
         assert_eq!(card.network.as_deref(), Some("lab"));
         assert_eq!(card.public_json(), br#"{"role":"builder","tags":["a",2]}"#);
@@ -1011,49 +1007,29 @@ pub mod tests {
 
     const VALID_PUBLIC_KEY: &str =
         "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
-    const HANDLE_OF_32_CHARACTERS: &str = "abcdefghijklmnopqrstuvwxyzabcdef";
-    const HANDLE_OF_34_CHARACTERS: &str = "abcdefghijklmnopqrstuvwxyzabcdef-2";
-
-    fn card_with_key_and(card_lines: &str) -> Card {
-        parse_card(&format!("public_key: {VALID_PUBLIC_KEY}\n{card_lines}")).unwrap()
-    }
-
-    fn usable_on(network: &str, card_lines: &str) -> Result<UsableCard, CardUnusable> {
-        card_with_key_and(card_lines).check_usable_on(network)
-    }
-
-    #[test]
-    fn check_usable_on_refuses_a_handle_past_the_32_characters_of_the_handle_grammar_though_it_is_a_suffixed_announced_handle_spec_3_1()
-     {
-        let card_lines = format!("handle: {HANDLE_OF_34_CHARACTERS}\n");
-        assert!(matches!(
-            usable_on("lab", &card_lines),
-            Err(CardUnusable::Handle(_))
-        ));
-        let at_the_limit = format!("handle: {HANDLE_OF_32_CHARACTERS}\n");
-        usable_on("lab", &at_the_limit).unwrap();
-    }
 
     const USABLE_CASES: u64 = 500;
     const PASSES_OR_FAILS: NonZeroU64 = NonZeroU64::new(2).unwrap();
-    const USABLE_HANDLES: [&str; 3] = ["ada", HANDLE_OF_32_CHARACTERS, "a-b-9"];
-    const UNUSABLE_HANDLES: [&str; 4] = ["9ada", "Ada", "a_b", HANDLE_OF_34_CHARACTERS];
+    const HANDLE_LINES_PASSED_OVER: [&str; 6] = [
+        "",
+        "handle: ada\n",
+        "handle: Ada Lovelace\n",
+        "handle: 9ada\n",
+        "handle: [ada]\n",
+        "handle: ada\nhandle: bob\n",
+    ];
     const UNUSABLE_KEYS: [&str; 2] = ["abc", "not hex at all"];
     const NETWORK_LINES_OF_THIS_NETWORK: [&str; 2] = ["", "network: lab\n"];
     const NETWORK_LINE_OF_ANOTHER_NETWORK: &str = "network: acme\n";
 
     #[test]
-    fn check_usable_on_is_ok_exactly_when_handle_key_and_network_all_pass_spec_3_5() {
+    fn five_tools_decision_19_a_card_is_usable_exactly_when_its_key_and_network_pass_whatever_handle_its_file_holds()
+     {
         for case in 0..USABLE_CASES {
             let mut draws = Draws::seeded(case);
-            let handle_passes = draws.below(PASSES_OR_FAILS) == 0;
             let key_passes = draws.below(PASSES_OR_FAILS) == 0;
             let network_passes = draws.below(PASSES_OR_FAILS) == 0;
-            let handle = if handle_passes {
-                draws.pick(&USABLE_HANDLES)
-            } else {
-                draws.pick(&UNUSABLE_HANDLES)
-            };
+            let handle_line = draws.pick(&HANDLE_LINES_PASSED_OVER);
             let key = if key_passes {
                 VALID_PUBLIC_KEY
             } else {
@@ -1064,28 +1040,24 @@ pub mod tests {
             } else {
                 NETWORK_LINE_OF_ANOTHER_NETWORK
             };
-            let card = parse_card(&format!(
-                "public_key: {key}\nhandle: {handle}\n{network_line}"
-            ))
-            .unwrap();
+            let card =
+                parse_card(&format!("public_key: {key}\n{handle_line}{network_line}")).unwrap();
 
             let outcome = card.check_usable_on("lab");
 
-            match (handle_passes, key_passes, network_passes, outcome) {
-                (true, true, true, Ok(usable)) => {
-                    assert_eq!(usable.requested_handle.as_str(), handle);
+            match (key_passes, network_passes, outcome) {
+                (true, true, Ok(public_key)) => {
                     assert_eq!(
-                        crate::keys::render_public_key(&usable.public_key),
+                        crate::keys::render_public_key(&public_key),
                         VALID_PUBLIC_KEY
                     );
                 }
-                (false, _, _, Err(CardUnusable::Handle(_)))
-                | (true, false, _, Err(CardUnusable::PublicKey(_))) => {}
-                (true, true, false, Err(CardUnusable::OtherNetwork { named })) => {
+                (false, _, Err(CardUnusable::PublicKey(_))) => {}
+                (true, false, Err(CardUnusable::OtherNetwork { named })) => {
                     assert_eq!(named, "acme");
                 }
-                (_, _, _, outcome) => {
-                    panic!("case {case}: {handle} {key} {network_line}: {outcome:?}")
+                (_, _, outcome) => {
+                    panic!("case {case}: {handle_line} {key} {network_line}: {outcome:?}")
                 }
             }
         }
@@ -1210,7 +1182,7 @@ pub mod tests {
             replaced.public_json(),
             br#"{"description":"new","role":"builder"}"#
         );
-        assert_eq!((replaced.handle(), replaced.public_key()), ("ada", "abc"));
+        assert_eq!(replaced.public_key(), "abc");
     }
 
     #[test]
@@ -1378,20 +1350,8 @@ pub mod tests {
             );
         }
         assert_eq!(
-            parse_card("public_key: abc\n"),
-            Err(CardInvalid::MissingKey("handle"))
-        );
-        assert_eq!(
             parse_card("handle: ada\n"),
             Err(CardInvalid::MissingKey("public_key"))
-        );
-        assert_eq!(
-            parse_card("handle: ada\nhandle: bob\npublic_key: abc\n"),
-            Err(CardInvalid::DuplicateCardKey("handle"))
-        );
-        assert_eq!(
-            parse_card("handle: [ada]\npublic_key: abc\n"),
-            Err(CardInvalid::KeyNotScalar("handle"))
         );
         assert_eq!(
             parse_card("handle: ada\npublic_key: abc\nnetwork: [lab]\n"),

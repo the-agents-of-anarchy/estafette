@@ -23,7 +23,7 @@ use crate::host_behind_a_proxy::{
     RunningHost, USAGE_ERROR_EXIT_CODE, free_tcp_port, status_line_of,
     web_proxy_every_run_goes_through,
 };
-use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
 use crate::member::{LOOPBACK, Member, loopback_address, terminate};
 use crate::payload_placeholders::wall_clock_ms;
@@ -270,7 +270,7 @@ fn host_from_one_line_decision_5_a_fresh_machine_given_the_line_serves_a_relay_a
         host_id,
         &running.udp_ports_once_its_endpoint_is_bound(),
     ));
-    let amy_card = prepared.owner.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = prepared.owner.create_card(AMY);
     let mut amy = prepared.owner.start_member();
     amy.init_through(&amy_card, &stand_in);
     let host_named = Value::from(short_id_of_node(host_id));
@@ -294,7 +294,7 @@ fn network_on_one_machine_decision_13_an_agent_on_the_hosts_own_machine_reaches_
     let port = free_tcp_port();
     let _proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
     let _running = prepared.started(port);
-    let amy_card = prepared.machine.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = prepared.machine.create_card(AMY);
     let (server, events) = prepared.machine.spawn_recorded_mcp_server(&[]);
     let mut amy = Member::start(server, events);
 
@@ -798,7 +798,7 @@ fn host_from_one_line_decision_3_no_secret_part_of_the_line_stands_in_an_output_
         prepared.host_id(),
         &running.udp_ports_once_its_endpoint_is_bound(),
     ));
-    let amy_card = prepared.owner.create_card(AMY_CARD, AMY_HANDLE);
+    let amy_card = prepared.owner.create_card(AMY);
     let mut amy = prepared.owner.start_member();
     amy.init_through(&amy_card, &stand_in);
     let mut printed_by_the_host = running.printed.recv().unwrap().1;

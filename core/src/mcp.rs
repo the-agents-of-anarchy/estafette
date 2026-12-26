@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::argument_shown::shown_in_a_refusal;
-use crate::card::{Card, UsableCard};
+use crate::card::Card;
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
     CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
@@ -387,14 +387,12 @@ impl Server {
             .parse()
             .map_err(|_no_card_has_this_name| self.why_no_card_is_found())?;
         let card = self.registry_card(&name)?;
-        let usable = card
+        let public_key = card
             .check_usable_on(self.served.network.as_str())
             .map_err(|_unusable| self.card_invalid())?;
         let public = public_with_description(card, input.description.as_deref())?;
-        let lock = self.lock_sidecar(&name, usable.public_key).await?;
-        let node = self
-            .start_node(&lock, usable.requested_handle, public)
-            .await?;
+        let lock = self.lock_sidecar(&name, public_key).await?;
+        let node = self.start_node(&lock, name.clone().into(), public).await?;
         Ok((name, node, lock))
     }
 
@@ -697,11 +695,11 @@ fn listed_cards(
 ) -> Result<Vec<ListedCard>, RegistryFailure> {
     let mut cards: Vec<ListedCard> = registry_cards(directories, network, registry)?
         .into_iter()
-        .map(|(name, usable)| ListedCard {
+        .map(|(name, _public_key)| ListedCard {
             held: claimed == Some(&name)
                 || is_card_held(&directories.card_sidecar_file(network, &name)),
             name: name.as_str().to_owned(),
-            handle: usable.requested_handle.as_str().to_owned(),
+            handle: name.as_str().to_owned(),
         })
         .collect();
     cards.sort_by(|first, second| first.name.cmp(&second.name));
@@ -713,7 +711,7 @@ fn registry_cards(
     directories: &Directories,
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
-) -> Result<Vec<(Handle, UsableCard)>, RegistryFailure> {
+) -> Result<Vec<(Handle, PublicKey)>, RegistryFailure> {
     Ok(card_files_in(directories, network, registry)?
         .iter()
         .filter_map(|path| registry_card_at(registry, path, network.as_str()))
@@ -745,20 +743,20 @@ pub fn registry_keys(
     };
     Ok(cards
         .into_iter()
-        .map(|(_name, usable)| usable.public_key)
+        .map(|(_name, public_key)| public_key)
         .collect())
 }
 
-/// What the card in the file holds, with the card's name, when the file's stem is a card name and its text is a card usable on the network.
+/// The name and the public key of the card in the file, when the file's stem is a card name and its text is a card usable on the network.
 fn registry_card_at(
     registry: &(dyn CardRegistryReader + Send + Sync),
     path: &Path,
     network: &str,
-) -> Option<(Handle, UsableCard)> {
+) -> Option<(Handle, PublicKey)> {
     let name = path.file_stem()?.to_str()?.parse().ok()?;
     let card: Card = registry.read_text(path).ok()?.parse().ok()?;
-    let usable = card.check_usable_on(network).ok()?;
-    Some((name, usable))
+    let public_key = card.check_usable_on(network).ok()?;
+    Some((name, public_key))
 }
 
 /// The relays of the configuration's hosts, which the endpoint's relay map starts from (spec 3.8).
@@ -1426,7 +1424,7 @@ mod tests {
             .unwrap()
         }
 
-        fn create_card(&self, name: &str, handle: &str, seed: u8) {
+        fn create_card(&self, name: &str, seed: u8) {
             let directories = self.directories();
             OperatingSystemFilesystem::of_this_process()
                 .unwrap()
@@ -1435,7 +1433,7 @@ mod tests {
             sidecar::create_card(
                 &directories.card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
                 &directories.card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
-                &handle.parse().unwrap(),
+                &name.parse().unwrap(),
                 [seed; KEY_BYTES],
             )
             .unwrap();
@@ -1671,8 +1669,8 @@ mod tests {
         amy_record: RunRecord,
         amy_clock: Clock,
     ) -> (Client, Client) {
-        machine.create_card("amy-card", "amy", AMY_SEED);
-        machine.create_card("bob-card", "bob", BOB_SEED);
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("bob", BOB_SEED);
         let meeting = Meeting::of(2);
         let mut amy = start_server(
             machine,
@@ -1690,10 +1688,10 @@ mod tests {
         amy.initialize().await;
         bob.initialize().await;
         let (amy_claim, bob_claim) = tokio::join!(
-            amy.envelope("init", json!({ "card": "amy-card" })),
+            amy.envelope("init", json!({ "card": "amy" })),
             bob.envelope(
                 "init",
-                json!({ "card": "bob-card", "description": BOB_DESCRIPTION })
+                json!({ "card": "bob", "description": BOB_DESCRIPTION })
             ),
         );
         assert_eq!(amy_claim["ok"], json!(true), "{amy_claim}");
@@ -2110,7 +2108,7 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("claimed-counters");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let (record, mut recorded) = recorded_events();
         let mut client = start_server(
             &machine,
@@ -2120,7 +2118,7 @@ mod tests {
             },
         );
         client.initialize().await;
-        let claim = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let claim = client.envelope("init", json!({ "card": "amy" })).await;
         assert_eq!(claim["ok"], json!(true), "{claim}");
 
         let is_node_interval = |fields: &crate::event::EventFields| {
@@ -2334,10 +2332,10 @@ mod tests {
     #[tokio::test]
     async fn spec_3_10_list_cards_names_each_card_with_its_handle_and_whether_its_lock_is_taken() {
         let machine = Machine::new("list-cards");
-        machine.create_card("zed-card", "zed", ZED_SEED);
-        machine.create_card("amy-card", "amy", AMY_SEED);
-        machine.create_card("bob-card", "bob", BOB_SEED);
-        let _held_by_another_process = machine.hold_card("bob-card", BOB_SEED).await;
+        machine.create_card("zed", ZED_SEED);
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("bob", BOB_SEED);
+        let _held_by_another_process = machine.hold_card("bob", BOB_SEED).await;
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
@@ -2349,9 +2347,9 @@ mod tests {
                 "ok": true,
                 "you": unclaimed(),
                 "result": { "cards": [
-                    { "name": "amy-card", "handle": "amy", "held": false },
-                    { "name": "bob-card", "handle": "bob", "held": true },
-                    { "name": "zed-card", "handle": "zed", "held": false }
+                    { "name": "amy", "handle": "amy", "held": false },
+                    { "name": "bob", "handle": "bob", "held": true },
+                    { "name": "zed", "handle": "zed", "held": false }
                 ] }
             })
         );
@@ -2368,22 +2366,22 @@ mod tests {
             &fifo,
             async move || {
                 let machine = Machine::new("list-cards-fifo");
-                machine.create_card("zed-card", "zed", ZED_SEED);
-                machine.create_card("amy-card", "amy", AMY_SEED);
-                machine.create_card("bob-card", "bob", BOB_SEED);
-                machine.create_card("cal-card", "cal", CAL_SEED);
-                machine.create_card("dee-card", "dee", DEE_SEED);
-                let _held_by_another_process = machine.hold_card("bob-card", BOB_SEED).await;
-                let amy_sidecar = machine.sidecar_path("amy-card");
+                machine.create_card("zed", ZED_SEED);
+                machine.create_card("amy", AMY_SEED);
+                machine.create_card("bob", BOB_SEED);
+                machine.create_card("cal", CAL_SEED);
+                machine.create_card("dee", DEE_SEED);
+                let _held_by_another_process = machine.hold_card("bob", BOB_SEED).await;
+                let amy_sidecar = machine.sidecar_path("amy");
                 fs::rename(&amy_sidecar, machine.root.join("amy-set-aside")).unwrap();
                 std::os::unix::fs::symlink(&fifo_path, &amy_sidecar).unwrap();
                 fs::rename(
-                    machine.sidecar_path("cal-card"),
+                    machine.sidecar_path("cal"),
                     machine.root.join("cal-set-aside"),
                 )
                 .unwrap();
                 fs::set_permissions(
-                    machine.sidecar_path("dee-card"),
+                    machine.sidecar_path("dee"),
                     fs::Permissions::from_mode(UNREADABLE_SIDECAR_MODE),
                 )
                 .unwrap();
@@ -2399,11 +2397,11 @@ mod tests {
                 "ok": true,
                 "you": unclaimed(),
                 "result": { "cards": [
-                    { "name": "amy-card", "handle": "amy", "held": false },
-                    { "name": "bob-card", "handle": "bob", "held": true },
-                    { "name": "cal-card", "handle": "cal", "held": false },
-                    { "name": "dee-card", "handle": "dee", "held": false },
-                    { "name": "zed-card", "handle": "zed", "held": false }
+                    { "name": "amy", "handle": "amy", "held": false },
+                    { "name": "bob", "handle": "bob", "held": true },
+                    { "name": "cal", "handle": "cal", "held": false },
+                    { "name": "dee", "handle": "dee", "held": false },
+                    { "name": "zed", "handle": "zed", "held": false }
                 ] }
             })
         );
@@ -2412,12 +2410,8 @@ mod tests {
     #[tokio::test]
     async fn spec_3_5_list_cards_leaves_out_a_card_init_would_refuse_as_card_invalid() {
         let machine = Machine::new("list-unusable");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let key = render_public_key(&SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public());
-        machine.write_card_text(
-            "announced-only",
-            &format!("handle: {}-2\npublic_key: {key}\n", "a".repeat(32)),
-        );
         machine.write_card_text(
             "other-network",
             &format!("handle: amy\npublic_key: {key}\nnetwork: other\n"),
@@ -2429,14 +2423,14 @@ mod tests {
 
         assert_eq!(
             listed["result"]["cards"],
-            json!([{ "name": "amy-card", "handle": "amy", "held": false }])
+            json!([{ "name": "amy", "handle": "amy", "held": false }])
         );
     }
 
     #[tokio::test]
     async fn spec_3_10_list_cards_whose_listing_task_fails_answers_card_invalid_and_records_why() {
         let machine = Machine::new("listing-task");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let records = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&records);
         let mut client = start_server(
@@ -2528,13 +2522,13 @@ mod tests {
             &fifo,
             async move || {
                 let machine = Machine::new("fifo-sidecar");
-                machine.create_card("amy-card", "amy", AMY_SEED);
-                let sidecar = machine.sidecar_path("amy-card");
+                machine.create_card("amy", AMY_SEED);
+                let sidecar = machine.sidecar_path("amy");
                 fs::rename(&sidecar, machine.root.join("sidecar-set-aside")).unwrap();
                 std::os::unix::fs::symlink(&fifo_path, &sidecar).unwrap();
                 let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
                 client.initialize().await;
-                let refused = client.envelope("init", json!({ "card": "amy-card" })).await;
+                let refused = client.envelope("init", json!({ "card": "amy" })).await;
                 let listed = client.request("tools/list", json!({})).await;
                 (refused, listed)
             },
@@ -2548,16 +2542,16 @@ mod tests {
     #[tokio::test]
     async fn spec_3_15_test_16_a_sidecar_with_permissions_0644_fails_init_with_sidecar_invalid() {
         let machine = Machine::new("test-16");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         fs::set_permissions(
-            machine.sidecar_path("amy-card"),
+            machine.sidecar_path("amy"),
             fs::Permissions::from_mode(LOOSE_SIDECAR_MODE),
         )
         .unwrap();
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let refused = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let refused = client.envelope("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             refused,
@@ -2576,11 +2570,11 @@ mod tests {
     async fn network_on_one_machine_decision_11_init_of_a_name_the_registry_does_not_hold_names_the_tool_that_makes_the_card()
      {
         let machine = Machine::new("not-found");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        for name in ["nobody-card", "../acme/amy-card", "Amy-card"] {
+        for name in ["nobody", "../acme/amy", "Amy"] {
             let refused = client.envelope("init", json!({ "card": name })).await;
 
             assert_eq!(
@@ -2599,12 +2593,12 @@ mod tests {
     async fn member_wishes_decision_2_init_of_a_card_another_session_holds_says_to_ask_the_user_for_another_name()
      {
         let machine = Machine::new("card-held");
-        machine.create_card("amy-card", "amy", AMY_SEED);
-        let _held = machine.hold_card("amy-card", AMY_SEED).await;
+        machine.create_card("amy", AMY_SEED);
+        let _held = machine.hold_card("amy", AMY_SEED).await;
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let refused = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let refused = client.envelope("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             refused["error"],
@@ -2618,15 +2612,10 @@ mod tests {
     #[tokio::test]
     async fn spec_3_5_init_of_a_card_that_fails_validation_is_card_invalid() {
         let machine = Machine::new("invalid");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let key = render_public_key(&SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public());
         let cases = [
             ("unparsable", "handle: [amy\n".to_owned()),
-            ("not-a-handle", format!("handle: Amy\npublic_key: {key}\n")),
-            (
-                "announced-only",
-                format!("handle: {}-2\npublic_key: {key}\n", "a".repeat(32)),
-            ),
             ("not-a-key", "handle: amy\npublic_key: 00ff\n".to_owned()),
             (
                 "other-network",
@@ -2635,7 +2624,7 @@ mod tests {
         ];
         for (name, text) in &cases {
             machine.write_card_text(name, text);
-            fs::copy(machine.sidecar_path("amy-card"), machine.sidecar_path(name)).unwrap();
+            fs::copy(machine.sidecar_path("amy"), machine.sidecar_path(name)).unwrap();
         }
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -2659,17 +2648,14 @@ mod tests {
     async fn spec_3_10_a_description_that_takes_public_past_3072_bytes_is_bad_request_before_the_lock()
      {
         let machine = Machine::new("over-cap");
-        machine.create_card("amy-card", "amy", AMY_SEED);
-        let _held_by_another_process = machine.hold_card("amy-card", AMY_SEED).await;
+        machine.create_card("amy", AMY_SEED);
+        let _held_by_another_process = machine.hold_card("amy", AMY_SEED).await;
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let description = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
 
         let refused = client
-            .envelope(
-                "init",
-                json!({ "card": "amy-card", "description": description }),
-            )
+            .envelope("init", json!({ "card": "amy", "description": description }))
             .await;
 
         assert_eq!(
@@ -2683,21 +2669,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn five_tools_decision_19_a_session_goes_by_the_name_of_its_cards_file_whatever_handle_the_file_holds()
+     {
+        let _slot = node_slot().await;
+        let key = render_public_key(&SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public());
+        for (case, handle_line) in ["handle: someone-else\n", "handle: Not A Name\n", ""]
+            .into_iter()
+            .enumerate()
+        {
+            let machine = Machine::new(&format!("name-of-the-file-{case}"));
+            machine.create_card("amy", AMY_SEED);
+            machine.write_card_text("amy", &format!("{handle_line}public_key: {key}\n"));
+            let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+            client.initialize().await;
+
+            let claimed = client.envelope("init", json!({ "card": "amy" })).await;
+
+            assert_eq!(claimed["result"]["handle"], json!("amy"), "{handle_line}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_second_init_is_told_that_the_session_has_joined_and_how_to_go_on() {
         let _slot = node_slot().await;
         let machine = Machine::new("second-init");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        client.envelope("init", json!({ "card": "amy-card" })).await;
+        client.envelope("init", json!({ "card": "amy" })).await;
 
-        let again = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let again = client.envelope("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             again,
             json!({
                 "ok": false,
-                "you": { "card": "amy-card", "handle": "amy", "status": "claimed" },
+                "you": { "card": "amy", "handle": "amy", "status": "claimed" },
                 "error": {
                     "code": "bad_request",
                     "message": "This session has already joined, as the handle in `you`. Go on with `peers`, `send` and `inbox`."
@@ -2711,16 +2718,13 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("init");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let started = Instant::now();
 
         let claimed = client
-            .envelope(
-                "init",
-                json!({ "card": "amy-card", "description": "tester" }),
-            )
+            .envelope("init", json!({ "card": "amy", "description": "tester" }))
             .await;
 
         assert!(
@@ -2731,7 +2735,7 @@ mod tests {
             claimed,
             json!({
                 "ok": true,
-                "you": { "card": "amy-card", "handle": "amy", "status": "claimed" },
+                "you": { "card": "amy", "handle": "amy", "status": "claimed" },
                 "result": {
                     "handle": "amy",
                     "inbox_path": inbox_path,
@@ -2746,7 +2750,7 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("init-with-host");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(
             &machine,
             ServerPlan {
@@ -2756,7 +2760,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let claimed = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let claimed = client.envelope("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             claimed["result"],
@@ -2772,17 +2776,17 @@ mod tests {
     async fn spec_3_10_list_cards_reports_the_card_this_process_holds_as_held_without_trying_it() {
         let _slot = node_slot().await;
         let machine = Machine::new("own-held");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        client.envelope("init", json!({ "card": "amy-card" })).await;
-        fs::remove_file(machine.sidecar_path("amy-card")).unwrap();
+        client.envelope("init", json!({ "card": "amy" })).await;
+        fs::remove_file(machine.sidecar_path("amy")).unwrap();
 
         let listed = client.envelope("list_cards", json!({})).await;
 
         assert_eq!(
             listed["result"],
-            json!({ "cards": [{ "name": "amy-card", "handle": "amy", "held": true }] })
+            json!({ "cards": [{ "name": "amy", "handle": "amy", "held": true }] })
         );
     }
 
@@ -2791,7 +2795,7 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("host-relays");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let bound_with = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut client = start_server(
             &machine,
@@ -2807,7 +2811,7 @@ mod tests {
         );
         client.initialize().await;
 
-        client.envelope("init", json!({ "card": "amy-card" })).await;
+        client.envelope("init", json!({ "card": "amy" })).await;
 
         let expected: Vec<RelayUrl> = vec![
             FIRST_HOST_RELAY.parse().unwrap(),
@@ -2821,8 +2825,8 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("two-inits");
-        machine.create_card("amy-card", "amy", AMY_SEED);
-        machine.create_card("bob-card", "bob", BOB_SEED);
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("bob", BOB_SEED);
         let binds = Arc::new(AtomicUsize::new(0));
         let mut client = start_server(
             &machine,
@@ -2835,8 +2839,8 @@ mod tests {
 
         let answers = client
             .envelopes_of_calls_at_once(&[
-                ("init", json!({ "card": "amy-card" })),
-                ("init", json!({ "card": "bob-card" })),
+                ("init", json!({ "card": "amy" })),
+                ("init", json!({ "card": "bob" })),
             ])
             .await;
 
@@ -2870,7 +2874,7 @@ mod tests {
         let machine = Machine::new("not-started");
         let _apart_from_child_spawns =
             crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let records = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&records);
         let mut client = start_server(
@@ -2888,7 +2892,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let refused = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let refused = client.envelope("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             refused["error"],
@@ -2906,14 +2910,14 @@ mod tests {
             ),
             "{records:?}"
         );
-        drop(machine.hold_card("amy-card", AMY_SEED).await);
+        drop(machine.hold_card("amy", AMY_SEED).await);
     }
 
     #[tokio::test]
     async fn spec_3_15_test_6_two_servers_init_one_card_at_once_and_exactly_one_claims_it() {
         let _slot = node_slot().await;
         let machine = Machine::new("test-6");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let mut first = start_server(
             &machine,
@@ -2937,8 +2941,8 @@ mod tests {
                 tokio::select! {
                     answers = async {
                         tokio::join!(
-                            first.envelope("init", json!({ "card": "amy-card" })),
-                            second.envelope("init", json!({ "card": "amy-card" })),
+                            first.envelope("init", json!({ "card": "amy" })),
+                            second.envelope("init", json!({ "card": "amy" })),
                         )
                     } => answers,
                     never = clock.moved_through_the_waits_of_the_two_inits() => match never {},
@@ -3035,13 +3039,13 @@ mod tests {
         const LISTINGS_BESIDE_THE_INIT: usize = 8;
         let _slot = node_slot().await;
         let machine = Machine::new("init-and-probes");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let mut calls: Vec<(&str, Value)> = (0..LISTINGS_BESIDE_THE_INIT)
             .map(|_listing| ("list_cards", json!({})))
             .collect();
-        calls.push(("init", json!({ "card": "amy-card" })));
+        calls.push(("init", json!({ "card": "amy" })));
 
         let answers = client.envelopes_of_calls_at_once(&calls).await;
 
@@ -3051,7 +3055,7 @@ mod tests {
             assert_eq!(listing["ok"], json!(true), "{listing}");
             let cards = listing["result"]["cards"].as_array().unwrap();
             assert_eq!(cards.len(), 1, "{listing}");
-            assert_eq!(cards[0]["name"], json!("amy-card"));
+            assert_eq!(cards[0]["name"], json!("amy"));
         }
         let after = client.envelope("list_cards", json!({})).await;
         assert_eq!(after["result"]["cards"][0]["held"], json!(true));
@@ -3120,7 +3124,7 @@ mod tests {
         machine: &Machine,
         relays: Vec<RelayUrl>,
     ) -> (Client, iroh::EndpointAddr) {
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let (bound, mut addresses) = mpsc::unbounded_channel();
         let bind: BindEndpoint = Arc::new(move |card_key, gate_key, _relays, monotonic| {
             let bound = bound.clone();
@@ -3163,7 +3167,7 @@ mod tests {
             },
         );
         amy.initialize().await;
-        let claim = amy.envelope("init", json!({ "card": "amy-card" })).await;
+        let claim = amy.envelope("init", json!({ "card": "amy" })).await;
         assert_eq!(claim["ok"], json!(true), "{claim}");
         let address = addresses.recv().await.unwrap();
         (amy, address)
@@ -3433,7 +3437,7 @@ mod tests {
      {
         const CLAIM_EVENTS: &str = "process.claim";
         let machine = Machine::new("claim-failed-once");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let (recorded, mut received) = mpsc::unbounded_channel();
         let record: RunRecord = Arc::new(move |event: Event| {
             if event.name().starts_with(CLAIM_EVENTS) {
@@ -3450,7 +3454,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let answer = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let answer = client.envelope("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             answer["error"],
@@ -3473,7 +3477,7 @@ mod tests {
         const CLAIM_EVENTS: &str = "process.claim";
         let not_a_curve_point = std::array::from_fn(|byte| if byte == 0 { 2 } else { 0 });
         let machine = Machine::new("join-failed");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let (recorded, mut received) = mpsc::unbounded_channel();
         let record: RunRecord = Arc::new(move |event: Event| {
             if event.name().starts_with(CLAIM_EVENTS) {
@@ -3495,7 +3499,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let answer = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let answer = client.envelope("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             answer["error"],
@@ -3522,7 +3526,7 @@ mod tests {
         const EXIT_SLACK: Duration = Duration::from_millis(1000);
         let _slot = node_slot().await;
         let machine = Machine::new("port-stop");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let (record, mut recorded) = recorded_events();
         let (holders, mut held) = mpsc::unbounded_channel();
         let placement = EndpointPlacement::OnEveryAddress(ChosenPlacement {
@@ -3541,7 +3545,7 @@ mod tests {
             },
         );
         client.initialize().await;
-        let claimed = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let claimed = client.envelope("init", json!({ "card": "amy" })).await;
         assert_eq!(claimed["ok"], json!(true), "{claimed}");
         let _holder_of_the_port = held.recv().await.unwrap();
         recorded_until(&mut recorded, PORT_AWAITED, |_fields| true, RESPONSE_WAIT)
@@ -3662,12 +3666,12 @@ mod tests {
     async fn spec_3_15_test_12_the_tool_list_is_identical_before_and_after_init() {
         let _slot = node_slot().await;
         let machine = Machine::new("test-12");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let before = client.request("tools/list", json!({})).await["result"].clone();
 
-        let claimed = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let claimed = client.envelope("init", json!({ "card": "amy" })).await;
         let after = client.request("tools/list", json!({})).await["result"].clone();
 
         assert_eq!(claimed["ok"], json!(true));
@@ -3682,12 +3686,9 @@ mod tests {
             ("send", json!({ "to": "bob", "body": "hi" })),
             ("broadcast", json!({ "to": ["bob"], "body": "hi" })),
             ("inbox", json!({ "since": 0 })),
-            (
-                "create_card",
-                json!({ "card": "bob-card", "handle": "bob" }),
-            ),
+            ("create_card", json!({ "card": "bob", "handle": "bob" })),
             ("unknown_tool", json!({})),
-            ("init", json!({ "card": "amy-card" })),
+            ("init", json!({ "card": "amy" })),
         ]
     }
 
@@ -3695,7 +3696,7 @@ mod tests {
     async fn spec_3_15_test_13_every_tool_response_carries_you_with_the_current_status() {
         let _slot = node_slot().await;
         let machine = Machine::new("test-13");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let mut before = Vec::new();
@@ -3708,7 +3709,7 @@ mod tests {
             after.push((tool, client.envelope(tool, arguments).await));
         }
 
-        let claimed = json!({ "card": "amy-card", "handle": "amy", "status": "claimed" });
+        let claimed = json!({ "card": "amy", "handle": "amy", "status": "claimed" });
         for (tool, envelope) in &before {
             let expected = if *tool == "init" {
                 &claimed
@@ -3739,8 +3740,8 @@ mod tests {
                 (
                     "list_cards",
                     json!({ "cards": [
-                        { "name": "amy-card", "handle": "amy", "held": true },
-                        { "name": "bob-card", "handle": "bob", "held": false }
+                        { "name": "amy", "handle": "amy", "held": true },
+                        { "name": "bob", "handle": "bob", "held": false }
                     ] })
                 ),
                 ("peers", json!({ "peers": [] })),
@@ -3766,16 +3767,13 @@ mod tests {
      {
         let _slot = node_slot().await;
         let machine = Machine::new("create-card-claimed");
-        machine.create_card("amy-card", "amy", AMY_SEED);
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        let claim = client.envelope("init", json!({ "card": "amy-card" })).await;
+        let claim = client.envelope("init", json!({ "card": "amy" })).await;
 
         let made = client
-            .envelope(
-                "create_card",
-                json!({ "card": "bob-card", "handle": "bob" }),
-            )
+            .envelope("create_card", json!({ "card": "bob", "handle": "bob" }))
             .await;
 
         assert_eq!(
@@ -3793,7 +3791,7 @@ mod tests {
         );
         assert_eq!(
             claim["you"],
-            json!({ "card": "amy-card", "handle": "amy", "status": "claimed" })
+            json!({ "card": "amy", "handle": "amy", "status": "claimed" })
         );
     }
 
@@ -3806,9 +3804,9 @@ mod tests {
 
         for arguments in [
             json!({}),
-            json!({ "card": "amy-card" }),
+            json!({ "card": "amy" }),
             json!({ "handle": "amy" }),
-            json!({ "card": "amy-card", "handle": "amy", "network": "acme" }),
+            json!({ "card": "amy", "handle": "amy", "network": "acme" }),
         ] {
             let refused = client.envelope("create_card", arguments.clone()).await;
 

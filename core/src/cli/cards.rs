@@ -16,7 +16,7 @@ use estafette_private_entry::{
 use estafette_trace::{Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
-use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
+use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
     CARD_EXTENSION, CARDS_DIRECTORY_FLAG, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY,
@@ -24,7 +24,7 @@ use crate::dirs::{
     KEY_EXTENSION, OperatingSystemFilesystem,
 };
 use crate::errors::CardsKeptAway;
-use crate::handle::{AnnouncedHandle, Handle, HandleError};
+use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{
     CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
@@ -57,7 +57,7 @@ fn create_card_long_about() -> String {
 fn list_cards_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
-        "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the card name, the handle and the public key, separated by tabs; nothing more when the cards directory does not exist.\nRefuses: a network that breaks this rule: {}; a card file whose name is not a handle or whose content is not a valid card; a directory that cannot be read.",
+        "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the card name, which is the name others send to, the handle its file holds, which is passed over, and the public key, separated by tabs; nothing more when the cards directory does not exist.\nRefuses: a network that breaks this rule: {}; a card file whose name is not a handle or whose content is not a valid card; a directory that cannot be read.",
         HandleError::NotAHandle
     )
 }
@@ -96,7 +96,7 @@ pub enum CardCommand {
         registry: RegistryArgs,
         /// The name this card is stored under, which `init` takes
         card: Handle,
-        /// The name others send to
+        /// Kept in the card's file, and passed over: the others know the card by its name
         handle: Handle,
     },
     #[command(about = LIST_CARDS_ABOUT, long_about = list_cards_long_about())]
@@ -340,7 +340,7 @@ fn establish_directories(
 /// Fills the seed of a new key from a secure random source.
 pub type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 
-/// The name a new card is stored under and the handle its card carries.
+/// The name a new card is stored under, which is the name of its member, and the handle its file holds.
 #[derive(Clone, Copy)]
 pub(crate) struct NewCard<'a> {
     pub(crate) file_name: &'a Handle,
@@ -353,7 +353,6 @@ pub(super) fn key_file_refusal(
     directories: &Directories,
     network: &Handle,
     card: &Handle,
-    handle: &AnnouncedHandle,
 ) -> String {
     let card_file = directories.card_file(network, card);
     let key_file = directories.card_sidecar_file(network, card);
@@ -374,7 +373,7 @@ pub(super) fn key_file_refusal(
         "{problem}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `estafette create-card {} {} {}{}`, which the others then see as a new member",
         network.as_str(),
         card.as_str(),
-        handle.as_str(),
+        card.as_str(),
         directories.cards_directory_option()
     )
 }
@@ -529,7 +528,7 @@ pub(crate) fn card_files_of(
         .collect())
 }
 
-/// Parses the card text and judges it usable on the network, naming the card file when it is not.
+/// Parses the card text and judges it usable on the network, returning its public key beside it, or naming the card file when it is not.
 ///
 /// # Errors
 ///
@@ -538,25 +537,25 @@ pub(crate) fn judge_card_text(
     text: &str,
     card_file: &Path,
     network: &Handle,
-) -> Result<(Card, UsableCard), CardFailure> {
+) -> Result<(Card, PublicKey), CardFailure> {
     let card = Card::from_str(text).map_err(|reason| CardFailure::CardInvalid {
         path: card_file.to_owned(),
         reason,
     })?;
-    let usable =
+    let public_key =
         card.check_usable_on(network.as_str())
             .map_err(|reason| CardFailure::CardUnusable {
                 path: card_file.to_owned(),
                 reason,
             })?;
-    Ok((card, usable))
+    Ok((card, public_key))
 }
 
 /// A card file read and judged usable on the network, with the name it is stored under.
 pub(crate) struct ReadCard {
     pub(crate) name: Handle,
     pub(crate) card: Card,
-    pub(crate) usable: UsableCard,
+    pub(crate) public_key: PublicKey,
 }
 
 /// Reads one card file and judges its name, its text and its use on the network, naming the file when one is refused.
@@ -579,8 +578,12 @@ pub(crate) fn read_card_file(
             path: card_file.to_owned(),
             source,
         })?;
-    let (card, usable) = judge_card_text(&text, card_file, network)?;
-    Ok(ReadCard { name, card, usable })
+    let (card, public_key) = judge_card_text(&text, card_file, network)?;
+    Ok(ReadCard {
+        name,
+        card,
+        public_key,
+    })
 }
 
 /// Returns the card name and the listing line of one card file.
@@ -590,7 +593,11 @@ fn describe_card_file(
     network: &Handle,
 ) -> Result<(String, String), CardFailure> {
     let ReadCard { name, card, .. } = read_card_file(filesystem, card_file, network)?;
-    let line = tab_separated_line(&[name.as_str(), card.handle(), card.public_key()]);
+    let line = tab_separated_line(&[
+        name.as_str(),
+        card.handle().unwrap_or_else(|| name.as_str()),
+        card.public_key(),
+    ]);
     Ok((name.as_str().to_owned(), line))
 }
 

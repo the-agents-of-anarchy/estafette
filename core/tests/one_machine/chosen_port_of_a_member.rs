@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{
     INIT_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, init_arguments, online,
 };
@@ -50,7 +50,7 @@ fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_w
  {
     let network = LocalNetwork::create("p6", &KeptFilesPolicy::from_environment());
     network.add_host_that_never_answers();
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
     let host = network.stand_in_host();
     let port = udp_port_for_one_test();
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
@@ -65,7 +65,7 @@ fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_famil
  {
     let network = LocalNetwork::create("p7", &KeptFilesPolicy::from_environment());
     network.add_host_that_never_answers();
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
     let families = [
         Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         machine_has_ipv6().then_some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
@@ -116,7 +116,7 @@ fn member_wishes_decision_6_port_0_is_a_usage_error_naming_the_flag_and_how_to_g
 fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the_port_it_was_given()
 {
     let network = LocalNetwork::create("p8", &KeptFilesPolicy::from_environment());
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
     network.add_host_that_never_answers();
     let port = udp_port_for_one_test();
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
@@ -134,21 +134,19 @@ fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the
 fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_it_was_given() {
     let network = LocalNetwork::create("p8t", &KeptFilesPolicy::from_environment());
     network.add_host_that_never_answers();
-    let amy_card = network.create_card(AMY_CARD, AMY_HANDLE);
-    let bob_card = network.create_card(BOB_CARD, BOB_HANDLE);
+    let amy_card = network.create_card(AMY);
+    let bob_card = network.create_card(BOB);
     let host = network.stand_in_host();
     let mut amy = network.start_member();
     amy.init_through(&amy_card, &host);
     let port = udp_port_for_one_test();
     let mut bob = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
     bob.init_through(&bob_card, &host);
-    amy.server_mut()
-        .peer_within(BOB_HANDLE, PRESENCE_WAIT, online);
-    bob.server_mut()
-        .peer_within(AMY_HANDLE, PRESENCE_WAIT, online);
-    let sent_by_amy = amy.server_mut().send(BOB_HANDLE, "from amy");
+    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+    bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
+    let sent_by_amy = amy.server_mut().send(BOB, "from amy");
     assert!(call_succeeded(&sent_by_amy), "{sent_by_amy}");
-    let sent_by_bob = bob.server_mut().send(AMY_HANDLE, "from bob");
+    let sent_by_bob = bob.server_mut().send(AMY, "from bob");
     assert!(call_succeeded(&sent_by_bob), "{sent_by_bob}");
 
     host.vanish();
@@ -165,7 +163,7 @@ pub fn shares_a_port(before: &[u16], after: &[u16]) -> bool {
 #[test]
 fn a_rebind_keeps_its_ports_5_a_member_given_no_port_rebinds_on_the_ports_the_system_gave_it() {
     let network = LocalNetwork::create("p5", &KeptFilesPolicy::from_environment());
-    let card = network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = network.create_card(AMY);
     network.add_host_that_never_answers();
     let mut amy = network.start_member();
     let claim = amy

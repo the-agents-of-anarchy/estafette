@@ -809,7 +809,7 @@ mod a_session_that_names_no_network {
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
 
-        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
 
         let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
         let public_key = made["result"]["public_key"].as_str().unwrap_or_default();
@@ -821,10 +821,10 @@ mod a_session_that_names_no_network {
                 "result": {"handle": "ana", "public_key": public_key}
             })
         );
-        assert_eq!(listed, format!("mine\tana\t{public_key}\n"));
+        assert_eq!(listed, format!("ana\tana\t{public_key}\n"));
         assert_eq!(
             session.call("list_cards", &json!({}))["result"],
-            json!({"cards": [{"name": "mine", "handle": "ana", "held": false}]})
+            json!({"cards": [{"name": "ana", "handle": "ana", "held": false}]})
         );
     }
     /// The one line the command that failed wrote to standard error first, with no line end.
@@ -843,10 +843,10 @@ mod a_session_that_names_no_network {
         let home = Home::empty("refused-card");
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
-        let first = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        let first = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
         assert_eq!(first["ok"], json!(true), "{first}");
 
-        let again = session.call("create_card", &json!({"card": "mine", "handle": "bob"}));
+        let again = session.call("create_card", &json!({"card": "ana", "handle": "bob"}));
 
         assert_eq!(
             again["error"],
@@ -854,13 +854,13 @@ mod a_session_that_names_no_network {
                 "code": "card_not_created",
                 "message": format!(
                     "{}: to use that card, call `init` with its name, else make one under another name",
-                    first_line_told(&home.run(&["create-card", LOCAL, "mine", "bob"]))
+                    first_line_told(&home.run(&["create-card", LOCAL, "ana", "bob"]))
                 )
             })
         );
         assert_eq!(
             session.call("list_cards", &json!({}))["result"],
-            json!({"cards": [{"name": "mine", "handle": "ana", "held": false}]})
+            json!({"cards": [{"name": "ana", "handle": "ana", "held": false}]})
         );
     }
 
@@ -874,8 +874,8 @@ mod a_session_that_names_no_network {
         for (card, handle) in [
             ("Mine", "ana"),
             ("../up", "ana"),
-            ("mine", "Ana"),
-            ("mine", ""),
+            ("ana", "Ana"),
+            ("ana", ""),
         ] {
             let refused = session.call("create_card", &json!({"card": card, "handle": handle}));
 
@@ -900,9 +900,9 @@ mod a_session_that_names_no_network {
         let cards = home.root.join(".local/share/estafette/cards");
         fs::write(&cards, "a file where the cards directory belongs").unwrap();
 
-        let refused = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        let refused = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
 
-        let told = first_line_told(&home.run(&["create-card", LOCAL, "mine", "ana"]));
+        let told = first_line_told(&home.run(&["create-card", LOCAL, "ana", "ana"]));
         assert!(told.starts_with("cannot create "), "{told}");
         assert_eq!(
             refused["error"],
@@ -917,15 +917,15 @@ mod a_session_that_names_no_network {
         let home = Home::empty("first-session");
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
-        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
         assert_eq!(made["ok"], json!(true), "{made}");
 
-        let claimed = session.call("init", &json!({"card": "mine"}));
+        let claimed = session.call("init", &json!({"card": "ana"}));
 
         assert_eq!(claimed["result"]["handle"], json!("ana"), "{claimed}");
         assert_eq!(
             claimed["you"],
-            json!({"card": "mine", "handle": "ana", "status": "claimed"})
+            json!({"card": "ana", "handle": "ana", "status": "claimed"})
         );
     }
 
@@ -935,21 +935,21 @@ mod a_session_that_names_no_network {
         let home = Home::empty("half-made-card");
         home.create_network_told_by_its_card(LOCAL);
         let cards = home.root.join(".local/share/estafette/cards").join(LOCAL);
-        let key = cards.join("mine.key");
+        let key = cards.join("ana.key");
         fs::rename(cards.join("local.key"), &key).unwrap();
         let left = fs::read(&key).unwrap();
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
-        let sent_to_make_one = session.call("init", &json!({"card": "mine"}));
+        let sent_to_make_one = session.call("init", &json!({"card": "ana"}));
         assert_eq!(sent_to_make_one["error"]["code"], json!("card_not_found"));
 
-        let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+        let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
 
         assert_eq!(made["ok"], json!(true), "{made}");
-        let claimed = session.call("init", &json!({"card": "mine"}));
+        let claimed = session.call("init", &json!({"card": "ana"}));
         assert_eq!(
             claimed["you"],
-            json!({"card": "mine", "handle": "ana", "status": "claimed"})
+            json!({"card": "ana", "handle": "ana", "status": "claimed"})
         );
         assert!(fs::read(&key).unwrap() == left, "the key was replaced");
     }
@@ -1470,7 +1470,7 @@ mod a_session_that_names_no_network {
             let home = Home::empty(tag);
             let mut session = home.start_session("session", &[]);
             session.shake_hands();
-            let made = session.call("create_card", &json!({"card": "mine", "handle": "ana"}));
+            let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
             made["result"]["public_key"].as_str().unwrap().to_owned()
         });
 

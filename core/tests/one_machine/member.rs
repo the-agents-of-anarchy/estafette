@@ -305,7 +305,7 @@ mod stopping_a_claimed_member {
 
     use super::{INBOX_TOOL, Member};
     use crate::end_of_a_server::{events_of_an_end_that_left_nothing, standing_inbox_socket};
-    use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_HANDLE, LocalNetwork};
+    use crate::local_network::{AMY, BOB, LocalNetwork};
     use crate::mcp_server::{INIT_TOOL, PEERS_TOOL, SEND_TOOL, init_arguments, send_arguments};
     use crate::message_body::BODY;
     use crate::scratch_machine::KeptFilesPolicy;
@@ -343,7 +343,7 @@ mod stopping_a_claimed_member {
     /// A member that claimed a card through a stand-in host, with the network it lives in kept alive beside it.
     fn claimed_member(test_tag: &str) -> (Member, LocalNetwork) {
         let network = LocalNetwork::create(test_tag, &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY_CARD, AMY_HANDLE);
+        let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut member = network.start_member();
         member.init_through(&card, &host);
@@ -412,9 +412,9 @@ mod stopping_a_claimed_member {
         let answers = [
             (INBOX_TOOL, json!({})),
             (PEERS_TOOL, json!({})),
-            (INIT_TOOL, init_arguments(AMY_CARD)),
-            (SEND_TOOL, send_arguments(BOB_HANDLE, BODY)),
-            (BROADCAST_TOOL, json!({ "to": [BOB_HANDLE], "body": BODY })),
+            (INIT_TOOL, init_arguments(AMY)),
+            (SEND_TOOL, send_arguments(BOB, BODY)),
+            (BROADCAST_TOOL, json!({ "to": [BOB], "body": BODY })),
         ]
         .map(|(tool, arguments)| (tool, member.server_mut().call(tool, &arguments)));
 

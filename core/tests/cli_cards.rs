@@ -551,19 +551,22 @@ fn list_canned_card(card_text: String) -> Result<Outcome, HandleError> {
 }
 
 #[test]
-fn list_cards_refuses_a_card_whose_handle_passes_only_the_announced_grammar_of_spec_3_5() {
-    let listed = list_canned_card(format!(
-        "handle: abcdefghijklmnopqrstuvwxyzabcdef-2\npublic_key: {}\n",
-        public_key_of(21)
-    ))
-    .unwrap();
-    assert_eq!(listed.status, ExitStatus::Failure);
-    assert_eq!(listed.stdout, "");
-    assert!(
-        listed.stderr.contains("handle refused"),
-        "{}",
-        listed.stderr
-    );
+fn five_tools_decision_19_list_cards_refuses_no_card_for_the_handle_its_file_holds_or_lacks() {
+    for (handle_line, listed_handle) in [
+        ("handle: Not A Name\n", "Not A Name"),
+        ("handle: 9\thandle\n", "9\\thandle"),
+        ("", "ana"),
+    ] {
+        let listed =
+            list_canned_card(format!("{handle_line}public_key: {}\n", public_key_of(21))).unwrap();
+
+        assert_eq!(listed.stderr, "", "{handle_line}");
+        assert_eq!(listed.status, ExitStatus::Success, "{handle_line}");
+        assert_eq!(
+            listed.stdout,
+            format!("ana\t{listed_handle}\t{}\n", public_key_of(21)),
+        );
+    }
 }
 
 #[test]

@@ -32,8 +32,7 @@ mod file_growth;
 mod seeded;
 
 const NETWORK: &str = "lab";
-const CARD: &str = "ana-card";
-const HANDLE: &str = "ana";
+const CARD: &str = "ana";
 const DOCTOR_CHECK_COUNT: usize = 5;
 /// The event the bridge records when it connects to a member's inbox.
 const INBOX_CONNECTED_EVENT: &str = "inbox.connected";
@@ -71,16 +70,12 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
     fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD, HANDLE])
+        .run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
     assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
-    assert_eq!(
-        member.claimed["you"]["handle"], HANDLE,
-        "{}",
-        member.claimed
-    );
+    assert_eq!(member.claimed["you"]["handle"], CARD, "{}", member.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 
@@ -106,7 +101,7 @@ fn spec_3_12_the_bridge_connects_to_the_inbox_of_a_member_its_session_started() 
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
     fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD, HANDLE])
+        .run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
@@ -153,7 +148,7 @@ fn spec_3_12_doctor_passes_every_check_on_linux_where_no_program_can_be_found() 
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
     fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD, HANDLE])
+        .run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
@@ -1766,8 +1761,7 @@ const INBOX_CLIENT_CONNECTED_EVENT: &str = "inbox.client_connected";
 const NO_TRACE_WRITTEN: &str = "no debug trace is written: ";
 /// How the bridge says that it goes on without its configuration directory.
 const NO_CONFIG_DIRECTORY: &str = "no configuration directory is made: ";
-const OTHER_CARD: &str = "ben-card";
-const OTHER_HANDLE: &str = "ben";
+const OTHER_CARD: &str = "ben";
 const MEMBERS_MEET_WITHIN: Duration = Duration::from_secs(60);
 const DOMAIN_LEADING_NOWHERE: &str = "relay.estafette.invalid";
 
@@ -1829,8 +1823,8 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     let mut fixture = Fixture::new().unwrap();
     for arguments in [
         &["network", "create", NETWORK][..],
-        &["create-card", NETWORK, CARD, HANDLE],
-        &["create-card", NETWORK, OTHER_CARD, OTHER_HANDLE],
+        &["create-card", NETWORK, CARD, CARD],
+        &["create-card", NETWORK, OTHER_CARD, OTHER_CARD],
     ] {
         fixture.run_estafette_successfully(arguments).unwrap();
     }
@@ -1855,7 +1849,7 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
 
     let started_sending = Instant::now();
     while ben
-        .call("send", &json!({"to": HANDLE, "body": "a first message"}))
+        .call("send", &json!({"to": CARD, "body": "a first message"}))
         .unwrap()
         .pointer("/result/delivered")
         != Some(&json!(true))
@@ -1919,7 +1913,7 @@ fn listen_in_place_of(socket: &Path) -> io::Result<mpsc::Receiver<io::Result<Str
                 let sent = writeln!(
                     client,
                     "{}",
-                    json!({"seq": 1, "id": "id-1", "from": OTHER_HANDLE, "body": BODY_OF_ANOTHER_SESSION})
+                    json!({"seq": 1, "id": "id-1", "from": OTHER_CARD, "body": BODY_OF_ANOTHER_SESSION})
                 );
                 drop(sent);
                 let mut asked = String::new();
@@ -1943,8 +1937,8 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
     let fixture = Fixture::new().unwrap();
     for arguments in [
         &["network", "create", NETWORK][..],
-        &["create-card", NETWORK, CARD, HANDLE],
-        &["create-card", NETWORK, OTHER_CARD, OTHER_HANDLE],
+        &["create-card", NETWORK, CARD, CARD],
+        &["create-card", NETWORK, OTHER_CARD, OTHER_CARD],
     ] {
         fixture.run_estafette_successfully(arguments).unwrap();
     }
@@ -1990,7 +1984,7 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
     while ana
         .call(
             "send",
-            &json!({"to": OTHER_HANDLE, "body": "a message of this session"}),
+            &json!({"to": OTHER_CARD, "body": "a message of this session"}),
         )
         .unwrap()
         .pointer("/result/delivered")
@@ -2044,7 +2038,7 @@ fn invitation_with_a_card_in(cards: &Path) -> io::Result<String> {
     for arguments in [
         &["network", "create", NETWORK][..],
         &["network", "prepare-host", NETWORK, DOMAIN_LEADING_NOWHERE],
-        &["create-card", NETWORK, CARD, HANDLE],
+        &["create-card", NETWORK, CARD, CARD],
     ] {
         owner.run_estafette_successfully(arguments)?;
     }

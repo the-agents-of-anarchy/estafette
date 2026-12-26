@@ -13,7 +13,7 @@ use estafette::dirs::TraceDirectory;
 use estafette_trace::Variable;
 use estafette_trace_reader::events_files_in;
 
-use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, NETWORK};
+use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
 use crate::member::{
     LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate,
@@ -487,7 +487,7 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
     let port = free_tcp_port();
     let _proxy = web_proxy_every_run_goes_through(machine, port);
     let _running = host.started_behind_a_proxy(LOOPBACK, port);
-    let card = host.network.create_card(AMY_CARD, AMY_HANDLE);
+    let card = host.network.create_card(AMY);
     let mut amy = host.network.start_member();
     let claim = amy
         .server_mut()
@@ -497,7 +497,7 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
 
     let listed = machine.run(&["show-peers", NETWORK]);
 
-    assert!(listed.starts_with(&format!("{AMY_HANDLE}\t")), "{listed}");
+    assert!(listed.starts_with(&format!("{AMY}\t")), "{listed}");
 }
 
 /// The variable that hands a command its network.
@@ -513,7 +513,7 @@ fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_a
     let port = free_tcp_port();
     let _proxy = web_proxy_every_run_goes_through(machine, port);
     let _running = host.started_behind_a_proxy(LOOPBACK, port);
-    let card = host.network.create_card(BOB_CARD, BOB_HANDLE);
+    let card = host.network.create_card(BOB);
     let mut bob = host.network.start_member();
     let claim = bob
         .server_mut()
@@ -528,7 +528,7 @@ fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_a
         .borrow_mut()
         .push((INVITATION_VARIABLE, invitation.trim_end().into()));
 
-    let printed = elsewhere.run(&["test-send", NETWORK, BOB_HANDLE, BODY]);
+    let printed = elsewhere.run(&["test-send", NETWORK, BOB, BODY]);
 
     assert!(printed.starts_with("delivered\t"), "{printed}");
     bob.wait_for_inbox_body(BODY, DELIVERED_WITHIN);

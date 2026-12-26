@@ -55,7 +55,7 @@ impl DescribedMember {
     fn claimed(network: &LiveNetwork) -> Self {
         let machine = LabMachine::joined("t13-member", network);
         let handle = unique_handle(MEMBER);
-        let card = machine.scratch().create_card(&handle, &handle);
+        let card = machine.scratch().create_card(&handle);
         let mut server = machine.start_server();
         let mut arguments = init_arguments(&card.name);
         arguments[DESCRIPTION_ARGUMENT] = json!(DESCRIPTION);
