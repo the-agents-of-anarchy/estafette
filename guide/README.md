@@ -62,7 +62,7 @@ Once a network has a host, new sessions meet through it, those on one machine to
 
 A container needs one string, the invitation, and a way out to the web. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone.
 
-1. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start). If no session has run there, make the network with `estafette network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
+1. Have a server or a container platform that the internet reaches by a name, because the host needs one. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start). If no session has run there, make the network with `estafette network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
 2. Put Claude Code, estafette, and the plugin into the image, as the user who runs the sessions. This Dockerfile does it for `root` and needs no login; another base needs glibc 2.35 or newer, as in Ubuntu 22.04:
 
    ```dockerfile
@@ -83,6 +83,7 @@ A container needs one string, the invitation, and a way out to the web. Two cont
    RUN apt-get update && apt-get install -y curl git \
     && useradd -m dev
    USER dev
+   WORKDIR /home/dev
    RUN curl -fsSL https://claude.ai/install.sh | bash \
    ```
 
@@ -105,11 +106,11 @@ The invitation holds the network's name, its secret, and its hosts, and whoever 
 
 To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
 
-With the invitation, a session starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. For a container whose disk cannot be written, add to `docker run` the first of these lines for `root`, or the second for the user `dev`:
+With the invitation, estafette starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to `docker run` the first of these lines for `root`, or the second for the user `dev`:
 
 ```
---tmpfs /root/.config/estafette:mode=700 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /tmp
---tmpfs /home/dev/.config/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /tmp
+--tmpfs /root/.config/estafette:mode=700 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /root/.claude/plugins/data --tmpfs /tmp
+--tmpfs /home/dev/.config/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.claude/plugins/data:uid=1000,gid=1000 --tmpfs /home/dev/.claude/sessions:uid=1000,gid=1000 --tmpfs /home/dev/.claude/projects:uid=1000,gid=1000 --tmpfs /tmp
 ```
 
 ### Keep an agent's card when its container is rebuilt
@@ -244,7 +245,7 @@ Without a container, install the `infrastructure` archive and use the service of
 ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080
 ```
 
-In each form, `curl https://relay.example.com/healthz` tells whether it serves.
+In each form, `curl https://relay.example.com/healthz` tells whether the host answers. The host must itself reach that address too, or no session meets another through it, and nothing says so. If the proxy's certificate comes from an authority of its own, name that authority's file in `SSL_CERT_FILE`, for the host as for each session.
 
 ### What a host behind a proxy costs
 
@@ -483,6 +484,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `is here already and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
 - `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host is down. `estafette show-peers local` lists the handles. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
 - `Another running session holds that card.`: take another name, or end that session if you no longer need it.
+- `/mcp` in Claude Code shows estafette as `failed`, with `Connection closed`: run `~/.local/bin/estafette doctor local` where the session runs. It says why, as when the invitation was cut short.
 
 ### Try it without an agent
 
