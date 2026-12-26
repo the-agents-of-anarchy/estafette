@@ -1058,7 +1058,7 @@ fn judge_message(
     }
 }
 
-/// The connection held for one peer, which a stop takes out without a wait, and the lock that peer is dialed under, one dial at a time.
+/// The connection held for one peer, which a request or a stop takes out without a wait, and the lock that peer is dialed under, one dial at a time.
 #[derive(Default)]
 struct PeerSlot {
     connection: Mutex<Option<Connection>>,
@@ -1333,7 +1333,7 @@ impl DirectClient {
         .await
     }
 
-    /// Sends the request, takes its acknowledgement from the response, and records the request sent with its outcome, its connection and how long it took.
+    /// Sends the request, takes its acknowledgement from the response, drops from its slot a connection that brought none, and records the request sent with its outcome, its connection and how long it took.
     async fn exchange<Acknowledgement>(
         &self,
         to: EndpointId,
@@ -1355,6 +1355,9 @@ impl DirectClient {
                     |failure| SentOutcome::Failed(failure.clone()),
                     |(outcome, _)| outcome.clone(),
                 );
+                if acknowledged.is_err() {
+                    self.forget_connection(to, connection);
+                }
                 let sent = SentRequest::OverAConnection {
                     request: summary,
                     peer,
@@ -1441,7 +1444,7 @@ impl DirectClient {
         }
     }
 
-    /// Sends the sealed request over the connection in hand, dropping that connection from its slot on any failure.
+    /// Sends the sealed request over the connection in hand, dropping that connection from its slot on any failure or refusal.
     async fn carried(
         &self,
         to: EndpointId,
@@ -1454,14 +1457,15 @@ impl DirectClient {
         ack_due: Option<Instant>,
     ) -> CarriedRequest {
         let response = self.round_trip(&connection, leaving, sealed, ack_due).await;
-        if response.is_err() {
-            self.forget_connection(to, &connection).await;
-        }
-        CarriedRequest {
+        let carried = CarriedRequest {
             connection: ConnectionId::of(&connection),
             source,
             response,
+        };
+        if carried.response.is_err() || carried.was_refused() {
+            self.forget_connection(to, carried.connection);
         }
+        carried
     }
 
     /// Sends the sealed Message once more, its acknowledgement due when the first one's was, and gives the first one's end when this one did not leave whole or was refused after the first had left, since the receiver may have taken the first.
@@ -1700,14 +1704,11 @@ impl DirectClient {
             .collect()
     }
 
-    /// Empties the peer's slot when it still holds the failed connection, leaving a newer connection in place.
-    async fn forget_connection(&self, to: EndpointId, failed: &Connection) {
+    /// Empties the peer's slot at once when it still holds the failed connection, leaving a newer connection in place.
+    fn forget_connection(&self, to: EndpointId, failed: ConnectionId) {
         self.slot_of(to)
-            .lock()
-            .await
-            .slot
             .held()
-            .take_if(|connection| ConnectionId::of(connection) == ConnectionId::of(failed));
+            .take_if(|connection| ConnectionId::of(connection) == failed);
     }
 
     /// The slot of the peer, created on first use.
@@ -5682,6 +5683,67 @@ pub(crate) mod tests {
         assert_eq!(outcome, Err(DirectError::Timeout));
     }
 
+    /// Takes the one Message of the first connection and answers nothing on it, then leaves every later dial unanswered.
+    async fn leave_every_dial_after_the_first_unanswered(
+        server: BoundEndpoint,
+        taken: tokio::sync::oneshot::Sender<()>,
+    ) {
+        let connection = server.accept().await.unwrap().await.unwrap();
+        let (_unanswered, mut recv) = connection.accept_bi().await.unwrap();
+        recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
+        taken.send(()).unwrap();
+        connection.closed().await;
+    }
+
+    #[tokio::test]
+    async fn spec_3_14_a_message_times_out_at_its_ack_timeout_though_a_later_one_dials_the_member()
+    {
+        let clock = StandingClock::standing_now();
+        let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+        let client_node = bind_node_holding(CLIENT_SEED, register.clone()).await;
+        let server_node = bind_node(SERVER_SEED).await;
+        client_node.replace_address(server_node.endpoint().addr());
+        let peer = server_node.endpoint().id();
+        let client = Arc::new(DirectClient::new(
+            client_node.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            register,
+        ));
+        let (taken, first_taken) = tokio::sync::oneshot::channel();
+        let _serving = tokio::spawn(leave_every_dial_after_the_first_unanswered(
+            server_node.endpoint().clone(),
+            taken,
+        ));
+        let sender = Arc::clone(&client);
+        let first = tokio::spawn(async move {
+            sender
+                .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                .await
+        });
+        answered_within(DIRECT_ANSWER_WAIT, "first Message taken", first_taken)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+        client.drop_held_connection(peer).await;
+        clock.move_forward(SPEC_ACK_TIMEOUT.saturating_sub(ONE_MILLISECOND_SHORT));
+        let mut later = Box::pin(client.send_message(peer, message_to(card_of(SERVER_SEED), BODY)));
+        begun_and_waiting(&mut later).await;
+
+        clock.move_forward(ONE_MILLISECOND_SHORT);
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose ack is due",
+            first,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::Timeout));
+        begun_and_waiting(&mut later).await;
+    }
+
     #[tokio::test]
     async fn spec_3_6_requests_to_one_peer_share_one_connection() {
         let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
@@ -6190,10 +6252,11 @@ pub(crate) mod tests {
             server,
             client,
             sending,
-            _nodes: [client_node, _server_node],
+            _nodes: [client_node, server_node],
             _router,
             ..
         } = message_under_way_to(vec![StreamScript::Silent, StreamScript::Reply(refusing)]).await;
+        let peer = server_node.endpoint().id();
 
         client.begin_rebind();
         closed_within_the_documented_latency(client_node.endpoint().close()).await;
@@ -6209,6 +6272,7 @@ pub(crate) mod tests {
 
         assert_eq!(answered, Err(DirectError::AnswerLost));
         assert_eq!(server.streams_taken(), 2);
+        assert!(client.slot_of(peer).held().is_none());
     }
 
     #[tokio::test]

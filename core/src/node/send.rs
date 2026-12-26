@@ -110,7 +110,7 @@ impl Node {
             .into_bytes()
     }
 
-    /// Writes the message to the recipient and waits for its ack, dropping the held connection and recording the contact on any failure, but no contact for a dial the stop ended.
+    /// Writes the message to the recipient, waits for its ack, and records the contact, but none for a dial the stop ended.
     async fn deliver(
         &self,
         recipient: wire::WirePublicKey,
@@ -118,7 +118,7 @@ impl Node {
     ) -> Result<Delivery, ErrorCode> {
         let target = endpoint_id(&recipient).ok_or(ErrorCode::Unreachable)?;
         let id = message.id;
-        let outcome = match self.client.send_message(target, message).await {
+        match self.client.send_message(target, message).await {
             Ok(ack) => {
                 self.state.contact_succeeded(recipient);
                 delivery_of(&ack, id)
@@ -129,11 +129,7 @@ impl Node {
                 }
                 Err(failure_error(&failure))
             }
-        };
-        if outcome.is_err() {
-            self.client.drop_held_connection(target).await;
         }
-        outcome
     }
 
     /// Whether the stop ended the send before a connection was in hand, which tells nothing of the recipient.
@@ -221,28 +217,31 @@ mod tests {
     use iroh::endpoint::Connection;
     use iroh::protocol::{AcceptError, ProtocolHandler};
 
+    use tokio::task::JoinHandle;
+
     use crate::crypto::CryptoError;
     use crate::errors::CardsKeptAway;
     use crate::errors::tests::doctor_of_the_default_cards;
     use crate::event::test_fixtures::ENCODE_FAILURE_ONE_BYTE_PAST_THE_WIRE_LIMIT;
-    use crate::net::direct::tests::closed_within_the_documented_latency;
+    use crate::net::direct::tests::{SPEC_CONNECT_TIMEOUT, closed_within_the_documented_latency};
     use crate::net::direct::{ClientTimeouts, DirectClient, DirectServer};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, StartedRouter};
     use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::presence::tests::{
-        DUPLICATE_KEY_PUBLIC, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, INTEGER_PAST_64_BITS_PUBLIC,
-        INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, Member, MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER,
-        SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE,
-        THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED, Witness, attached_client, bind, card,
-        client_asking_for_every_frame, direct_answer_after, inbox_frames, keys, listed_within,
-        lookup_entry, message_to, settled_direct_answers, short_peer_id, start_members,
-        start_members_reaching, start_pair, start_third_through_second, status_within,
+        DUPLICATE_KEY_PUBLIC, DialingASilentPeer, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED,
+        INTEGER_PAST_64_BITS_PUBLIC, INTRODUCE_ROUND_TRIP, LOOKUP_REPLACED, MARKER_HANDLE, Member,
+        MemberPlan, NEIGHBOR_UP, PAYLOAD_WAIT, PEER, SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED,
+        SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_SEED, WITNESS_HANDLE, WITNESS_SEED,
+        Witness, attached_client, bind, card, client_asking_for_every_frame, direct_answer_after,
+        inbox_frames, keys, listed_within, lookup_entry, message_to, settled_direct_answers,
+        short_peer_id, start_members, start_members_reaching, start_pair,
+        start_third_through_second, status_within,
     };
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
     use crate::test_waits::{
-        OrFailTheTest, PROBE_NONCE, found_within, next_recorded_meeting, recorded_events,
-        wall_clock_ms,
+        OrFailTheTest, PROBE_NONCE, answered_within, begun_and_waiting, found_within,
+        next_recorded_meeting, record_dropping_every_event, recorded_events, wall_clock_ms,
     };
     use crate::wire::{
         Addr, Departure, Introduce, IntroduceAck, Payload, ProbeAck, Request, Response,
@@ -787,6 +786,61 @@ mod tests {
         drop(scratch);
     }
 
+    /// How much later the second of two sends to a silent member is called than the first.
+    const CALLED_LATER_BY: Duration = Duration::from_secs(3);
+    /// The longest an answer takes once the clock reads the instant it is due.
+    const ANSWERED_ONCE_DUE_WITHIN: Duration = Duration::from_secs(1);
+
+    /// Calls a send to the silent member, which has to wait, and leaves it to a task of its own.
+    async fn sending_to_the_silent_peer(
+        node: &Arc<Node>,
+    ) -> JoinHandle<Result<Delivery, Undelivered>> {
+        let sender = Arc::clone(node);
+        let mut sending = Box::pin(async move { sender.send(MARKER_HANDLE, BODY).await });
+        begun_and_waiting(&mut sending).await;
+        tokio::spawn(sending)
+    }
+
+    #[tokio::test]
+    async fn spec_3_14_a_send_is_unreachable_at_its_connect_timeout_though_a_later_send_still_dials_the_member()
+     {
+        let scratch = Scratch::new("send-two-silent").await;
+        let DialingASilentPeer {
+            member,
+            witness: _witness,
+            clock,
+            ..
+        } = DialingASilentPeer::started(&scratch, record_dropping_every_event())
+            .await
+            .past_its_introduce()
+            .await;
+        let node = Arc::new(member.node);
+        let first = sending_to_the_silent_peer(&node).await;
+        clock.move_forward(CALLED_LATER_BY);
+        let second = sending_to_the_silent_peer(&node).await;
+
+        clock.move_forward(SPEC_CONNECT_TIMEOUT.saturating_sub(CALLED_LATER_BY));
+        let first = answered_within(ANSWERED_ONCE_DUE_WITHIN, "answer of the first send", first)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+        let second_ended_with_the_first = second.is_finished();
+        clock.move_forward(CALLED_LATER_BY);
+        let second = answered_within(
+            ANSWERED_ONCE_DUE_WITHIN,
+            "answer of the second send",
+            second,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(first.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
+        assert!(!second_ended_with_the_first);
+        assert_eq!(second.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
+        drop(scratch);
+    }
+
     #[tokio::test]
     async fn spec_3_10_a_refused_send_returns_refused_and_drops_the_held_connection() {
         let scratch = Scratch::new("send-refused").await;
@@ -889,6 +943,91 @@ mod tests {
             .or_fail_the_test()
             .status;
         assert_eq!(status, Status::Unreachable);
+        drop(scratch);
+    }
+
+    /// A peer that acknowledges each request, but refuses the first Message it takes, once it is told to.
+    #[derive(Debug)]
+    struct RefusingItsFirstMessageOnceTold {
+        addr: Addr,
+        messages_taken: Arc<AtomicUsize>,
+        refuse: Arc<tokio::sync::Notify>,
+    }
+
+    impl RefusingItsFirstMessageOnceTold {
+        async fn answer(&self, request: Request) -> Response {
+            let Request::Message(message) = &request else {
+                let otherwise = AckingAnotherMessageId {
+                    addr: self.addr.clone(),
+                };
+                return otherwise.answer(request);
+            };
+            let is_first = self.messages_taken.fetch_add(1, Ordering::SeqCst) == 0;
+            if is_first {
+                self.refuse.notified().await;
+            }
+            Response::MessageAck(MessageAck {
+                v: Version::CURRENT,
+                id: message.id,
+                accepted: !is_first,
+                attached: true,
+                reason: is_first.then(|| ErrorCode::Refused.code().to_owned()),
+            })
+        }
+    }
+
+    impl ProtocolHandler for RefusingItsFirstMessageOnceTold {
+        async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+            while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                let request_bytes = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
+                let request = open_request(&keys(), &request_bytes).unwrap();
+                let response = seal_response(&keys(), self.answer(request).await).unwrap();
+                send.write_all(&response).await.unwrap();
+                send.finish().unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_send_refused_on_an_old_connection_leaves_held_the_one_a_later_send_dialed()
+    {
+        let scratch = Scratch::new("send-old-refused").await;
+        let messages_taken = Arc::new(AtomicUsize::new(0));
+        let refuse = Arc::new(tokio::sync::Notify::new());
+        let (first, peer) = first_member_listing_a_peer_served_by(
+            &scratch,
+            |addr, _endpoint| RefusingItsFirstMessageOnceTold {
+                addr,
+                messages_taken: Arc::clone(&messages_taken),
+                refuse: Arc::clone(&refuse),
+            },
+            IntroduceApplied::LookupRefreshed,
+        )
+        .await;
+        let node = Arc::new(first.node);
+        let sender = Arc::clone(&node);
+        let old = tokio::spawn(async move { sender.send(WITNESS_HANDLE, BODY).await });
+        found_within(
+            FIRST_CONNECTION_WAIT,
+            "first message taken by the peer",
+            async || (messages_taken.load(Ordering::SeqCst) == 1).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        node.client.drop_held_connection(peer.endpoint.id()).await;
+        node.send(WITNESS_HANDLE, BODY).await.unwrap();
+        let connections_of_both = peer.connections.load(Ordering::SeqCst);
+
+        refuse.notify_one();
+        let refused = answered_within(ANSWERED_ONCE_DUE_WITHIN, "refusal of the old send", old)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+        node.send(WITNESS_HANDLE, BODY).await.unwrap();
+
+        assert_eq!(refused.map_err(ErrorCode::from), Err(ErrorCode::Refused));
+        assert_eq!(peer.connections.load(Ordering::SeqCst), connections_of_both);
         drop(scratch);
     }
 
