@@ -21,8 +21,12 @@ use crate::wire;
 /// How far ahead of this node's clock a host record's ts may be and still be held (spec:779, spec:1013).
 const INFRASTRUCTURE_RECORD_FUTURE_BOUND_SECONDS: u64 = 300;
 
-/// How long a member hears no host before it counts as parted from every host: two of the 5 s between a host's records, and less than the deaf timeout.
-const PARTED_AFTER_NO_HOST_FOR: Duration = Duration::from_secs(10);
+/// How often a host broadcasts its signed record.
+pub const INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long a member hears no host before it counts as parted from every host: two of a host's record intervals.
+pub(super) const PARTED_AFTER_NO_HOST_FOR: Duration =
+    INFRASTRUCTURE_RECORD_INTERVAL.saturating_mul(2);
 
 /// When a member last took the record of a host, of any.
 #[derive(Default)]

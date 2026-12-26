@@ -21,7 +21,8 @@ use super::announcements::{
 use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_in_background};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
-    HostHeard, KnownHosts, RelayOfRecord, known_host_addresses, seed_lookup_with_known_hosts,
+    HostHeard, KnownHosts, PARTED_AFTER_NO_HOST_FOR, RelayOfRecord, known_host_addresses,
+    seed_lookup_with_known_hosts,
 };
 use super::node_error::{NetworkKeyField, NodeError};
 use super::payload_records::{
@@ -58,7 +59,7 @@ use crate::wire::{
     PresenceRequest, Unreachable, Version,
 };
 pub use gossip_neighbors::GossipNeighbors;
-use rebind::{EndedLook, Rebinding};
+use rebind::{DEAF_TIMEOUT, EndedLook, Rebinding};
 use registry_meeting::MemberMeeting;
 pub use registry_meeting::{ReadRegistryKeys, RegistryMeeting, card_answered};
 
@@ -67,6 +68,8 @@ const STATE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
 /// A live process writes its events file more often than the trace counts it fresh.
 const _: () =
     assert!(STATE_SNAPSHOT_INTERVAL.as_nanos() < estafette_trace::TRACE_FRESHNESS.as_nanos());
+/// A member counts itself parted from every host before it counts itself deaf.
+const _: () = assert!(PARTED_AFTER_NO_HOST_FOR.as_nanos() < DEAF_TIMEOUT.as_nanos());
 
 pub use crate::trace::Clock;
 

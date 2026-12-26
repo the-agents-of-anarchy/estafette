@@ -8,7 +8,6 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::Subcommand;
 use clap::builder::TypedValueParser;
@@ -47,9 +46,10 @@ use crate::net::placement::EndpointNotBound;
 use crate::net::relay_check::RelayCheck;
 use crate::net::way_to_relays::{LONGEST_LABEL, has_labels_of_a_name};
 use crate::node::{
-    Clock, KnownHostAddress, KnownHosts, Network, NodeError, RelayOfRecord,
-    broadcast_recording_outcome, known_host_addresses, next_recorded_gossip_event, record_counters,
-    seed_lookup_with_known_hosts, serve, snapshot_due_after, taken_without_a_row_record,
+    Clock, INFRASTRUCTURE_RECORD_INTERVAL, KnownHostAddress, KnownHosts, Network, NodeError,
+    RelayOfRecord, broadcast_recording_outcome, known_host_addresses, next_recorded_gossip_event,
+    record_counters, seed_lookup_with_known_hosts, serve, snapshot_due_after,
+    taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
 use crate::wire::{
@@ -62,7 +62,6 @@ use estafette_private_entry::{shell_word, write_atomically};
 pub const RUN_INFRASTRUCTURE_COMMAND: &str = "run-infrastructure";
 const HTTPS_PORT: u16 = 443;
 const QUIC_ADDRESS_DISCOVERY_PORT: u16 = 7842;
-const INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
 const LOST_RECORD_COUNTER: u64 = 0;
 const RELAY_URL_SCHEME_PREFIX: &str = "https://";
 const RELAY_URL_ROOT_PATH: &str = "/";
@@ -1119,6 +1118,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::pin::Pin;
     use std::sync::{Mutex, PoisonError};
+    use std::time::Duration;
 
     #[cfg(feature = "relay")]
     use iroh::Watcher;

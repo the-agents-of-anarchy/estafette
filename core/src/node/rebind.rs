@@ -32,7 +32,7 @@ use crate::stream_items::join_all;
 use crate::wire::{self, Addr, IntroduceAck};
 
 /// Silence after which a member that knows a host is deaf and rebinds (spec:781, spec:1016, D46).
-const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const DEAF_TIMEOUT: Duration = Duration::from_secs(15);
 /// The least time between any two rebinds (spec:781, spec:786, spec:1017).
 const REBIND_INTERVAL: Duration = Duration::from_secs(20);
 /// How long a look waits for the known hosts' relays to answer as relays: a name lookup, TCP, TLS and the relay's own answer, about four round trips (decision 7 of `spec/members-without-a-host.md`).
