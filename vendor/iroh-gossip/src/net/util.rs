@@ -3,7 +3,6 @@
 use std::{
     collections::{hash_map, HashMap},
     io,
-    time::Duration,
 };
 
 use bytes::{Bytes, BytesMut};
@@ -110,15 +109,20 @@ impl RecvLoop {
         }
     }
 
-    pub(crate) async fn run(&mut self) -> Result<(), ReadError> {
+    /// Reads the peer's streams until the connection closes, or until neither side sends on it any more: ours has ended, and the peer finished every stream it opened, at least one.
+    pub(crate) async fn run(
+        &mut self,
+        our_sending_ended: impl std::future::Future<Output = ()>,
+    ) -> Result<(), ReadError> {
         let mut read_futures = FuturesUnordered::new();
         let mut conn_is_closed = false;
-        let closed = self.conn.closed();
-        tokio::pin!(closed);
-        while !conn_is_closed || !read_futures.is_empty() {
+        let mut we_send = true;
+        let mut peer_opened_a_stream = false;
+        tokio::pin!(our_sending_ended);
+        while !read_futures.is_empty() || !conn_is_closed && (we_send || !peer_opened_a_stream) {
             tokio::select! {
-                _ = &mut closed, if !conn_is_closed => {
-                    conn_is_closed = true;
+                () = &mut our_sending_ended, if we_send => {
+                    we_send = false;
                 }
                 stream = self.conn.accept_uni(), if !conn_is_closed => {
                     let stream = match stream {
@@ -130,6 +134,7 @@ impl RecvLoop {
                     };
                     let state = RecvStreamState::new(stream, self.max_message_size).await?;
                     debug!(topic=%state.header.topic_id.fmt_short(), "stream opened");
+                    peer_opened_a_stream = true;
                     read_futures.push(state.next());
                 }
                 Some(res) = read_futures.next(), if !read_futures.is_empty() => {
@@ -231,9 +236,11 @@ impl SendLoop {
             tokio::select! {
                 biased;
                 _ = &mut closed => break,
-                Some(msg) = self.send_rx.recv() => self.write_message(&msg).await?,
+                msg = self.send_rx.recv() => match msg {
+                    Some(msg) => self.write_message(&msg).await?,
+                    None => break,
+                },
                 _ = self.finishing.join_next(), if !self.finishing.is_empty() => {}
-                else => break,
             }
         }
 
@@ -254,13 +261,7 @@ impl SendLoop {
                 self.finishing.len()
             );
             // Wait for the remote to acknowledge all streams are finished.
-            if let Err(_elapsed) = n0_future::time::timeout(Duration::from_secs(5), async move {
-                while self.finishing.join_next().await.is_some() {}
-            })
-            .await
-            {
-                debug!("not all send streams finished within timeout, abort")
-            }
+            while self.finishing.join_next().await.is_some() {}
         }
         debug!("send loop closed");
         Ok(())

@@ -270,6 +270,7 @@ features = [
     "macros",
     "net",
     "fs",
+    "test-util",
 ]
 
 [dev-dependencies.tracing-subscriber]
