@@ -142,49 +142,6 @@ impl MemberJoins {
     }
 }
 
-/// A gossip neighbor as a member tells the parts of its network by it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MetNeighbor {
-    KnownHost,
-    Other(EndpointId),
-}
-
-/// Whom the topic of a rebind has yet to meet for the two parts of the network to be one again: while its hosts are away, a network falls apart into members that hold each other and those that meet at a host once one is back.
-enum Reunion {
-    NobodyAwaited,
-    AwaitingFirstNeighbor { held: Vec<EndpointId> },
-    AwaitingHost,
-    AwaitingOneOf { held: Vec<EndpointId> },
-}
-
-impl Reunion {
-    /// Takes a neighbor for the first of its part and awaits the other part after it, and tells whether it joins the second part to the first, which no ask at the join reached.
-    fn take_neighbor(&mut self, neighbor: MetNeighbor) -> bool {
-        let (awaited, is_complete) = match (std::mem::replace(self, Self::NobodyAwaited), neighbor)
-        {
-            (Self::AwaitingFirstNeighbor { held }, MetNeighbor::Other(node))
-                if held.contains(&node) =>
-            {
-                (Self::AwaitingHost, false)
-            }
-            (
-                Self::AwaitingFirstNeighbor { held },
-                MetNeighbor::KnownHost | MetNeighbor::Other(_),
-            ) => (Self::AwaitingOneOf { held }, false),
-            (Self::AwaitingHost, MetNeighbor::KnownHost) => (Self::NobodyAwaited, true),
-            (Self::AwaitingOneOf { held }, MetNeighbor::Other(node)) if held.contains(&node) => {
-                (Self::NobodyAwaited, true)
-            }
-            (
-                awaited @ (Self::NobodyAwaited | Self::AwaitingHost | Self::AwaitingOneOf { .. }),
-                MetNeighbor::KnownHost | MetNeighbor::Other(_),
-            ) => (awaited, false),
-        };
-        *self = awaited;
-        is_complete
-    }
-}
-
 /// Each relay asked, with whether it answered as a relay within the look's bound.
 type RelayAnswers = Vec<(RelayUrl, bool)>;
 
@@ -200,13 +157,12 @@ pub(super) struct EndedLook {
     answers: RelayAnswers,
 }
 
-/// What the rebind of spec 3.8 keeps between wakes: when it is due, the look under way, the last look that held it back, the member join loop after it, whom its topic has yet to meet and the relay probe.
+/// What the rebind of spec 3.8 keeps between wakes: when it is due, the look under way, the last look that held it back, the member join loop after it and the relay probe.
 pub(super) struct Rebinding {
     schedule: RebindSchedule,
     look: Option<Look>,
     held_back_at: Option<Instant>,
     member_joins: MemberJoins,
-    reunion: Reunion,
     probe_relay: RelayCheck,
 }
 
@@ -218,7 +174,6 @@ impl Rebinding {
             look: None,
             held_back_at: None,
             member_joins: MemberJoins::Idle,
-            reunion: Reunion::NobodyAwaited,
             probe_relay,
         }
     }
@@ -282,13 +237,12 @@ impl Rebinding {
         self.member_joins.next_ask()
     }
 
-    /// Notes a rebind of a member that held the others online: the next one waits the rebind interval, no look is under way, none is held back, and the fresh topic's join is awaited.
-    pub(super) fn rebound(&mut self, now: Instant, held: Vec<EndpointId>) {
+    /// Notes a rebind: the next one waits the rebind interval, no look is under way, none is held back, and the fresh topic's join is awaited.
+    pub(super) fn rebound(&mut self, now: Instant) {
         self.schedule.rebound(now);
         self.look = None;
         self.held_back_at = None;
         self.member_joins = MemberJoins::AwaitingRebindJoin;
-        self.reunion = Reunion::AwaitingFirstNeighbor { held };
     }
 
     /// Stops the asks to join the members.
@@ -385,8 +339,7 @@ impl PresenceLoop {
         );
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
-        let held = self.peers_with_status(Status::Online);
-        self.rebinding.rebound(self.monotonic.now(), held);
+        self.rebinding.rebound(self.monotonic.now());
         self.neighbors = GossipNeighbors::default();
         self.client.begin_rebind();
         self.close_endpoint().await;
@@ -446,21 +399,6 @@ impl PresenceLoop {
     fn record_skipped_known_hosts(&self) {
         for skipped in self.known_hosts.skipped() {
             (self.report)(TransportEvent::KnownHostSkipped(skipped).into());
-        }
-    }
-
-    /// Asks every member to announce itself and announces this one at a neighbor that ends a separation: the first after the last one went, and, once for each rebind, the one that joins the two parts of the network, of which the ask and the Presence of the join reached one alone.
-    pub(super) async fn ask_again_where_a_separation_ends(&mut self, neighbor: EndpointId) {
-        let neighbor = if self.known_hosts.names(neighbor) {
-            MetNeighbor::KnownHost
-        } else {
-            MetNeighbor::Other(neighbor)
-        };
-        let joins_the_parts = self.rebinding.reunion.take_neighbor(neighbor);
-        let was_cut_off = self.neighbors.take_cut_off();
-        if joins_the_parts || was_cut_off {
-            self.request_presence().await;
-            self.announce_presence().await;
         }
     }
 
@@ -799,8 +737,8 @@ pub(super) mod tests {
     use tokio::task::JoinHandle;
     use tokio::time::{Instant, timeout};
 
-    use super::{MemberJoins, MetNeighbor, PresenceLoop, RebindSchedule, Reunion};
-    use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
+    use super::{MemberJoins, PresenceLoop, RebindSchedule};
+    use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
@@ -826,18 +764,18 @@ pub(super) mod tests {
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::net::relay_check::{RelayCheck, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
-    use crate::node::direct_requests::{DirectAnswer, DirectContact};
+    use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED,
         Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_BROADCAST,
         PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
-        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED,
-        UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, config_with_hosts,
-        entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
-        introduced_at, joined_and_asked_for_presence, keys, lookup_entry,
-        member_that_learned_a_host, message_to, presence_from, presence_request_by, relay_url,
-        settled_direct_answers, short_peer_id, spawn_member, start_members, start_members_reaching,
+        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, Scratch, THIRD_HANDLE,
+        THIRD_PUBLIC, THIRD_SEED, TS, UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
+        card, config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
+        idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
+        lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
+        relay_url, short_peer_id, spawn_member, start_members, start_members_reaching,
         status_within, unreachable_about,
     };
     use crate::node::presence::{LoopEvent, presence_request};
@@ -2877,6 +2815,7 @@ pub(super) mod tests {
     }
 
     const SPEC_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
+    const TWO_RECORDS_OF_A_HOST: Duration = SPEC_RECORD_INTERVAL.saturating_mul(2);
     const LATER_LOOKS_AT_ONE_HOLD: u32 = 2;
     /// What is left until the next look, counted from the start of the one before, once that one ran out its bound.
     const LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND: Duration =
@@ -3430,14 +3369,78 @@ pub(super) mod tests {
         }
     }
 
+    /// Has the node relay the host's record with the ts, and waits until each member takes it.
+    async fn take_the_host_record(
+        members: [&mut MemberOnItsClock; 2],
+        relayed_by: &Witness,
+        ts: u64,
+    ) {
+        relayed_by
+            .broadcast_as(HOST_SEED, infrastructure_of(HOST_SEED, DEAD_RELAY, ts))
+            .await;
+        for member in members {
+            recorded_until(
+                &mut member.events,
+                PAYLOAD_ACCEPTED,
+                |fields| fields.contains(&(TS, ts.into())),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        }
+    }
+
     #[tokio::test]
-    async fn spec_d18_members_that_stayed_together_and_a_session_the_host_brought_back_list_each_other_once_one_that_rebound_through_a_member_meets_the_host()
+    async fn spec_d18_members_that_stayed_together_and_a_session_the_host_brought_back_list_each_other_once_the_members_hear_the_host_again()
      {
         let scratch = Scratch::new("whole-again").await;
+        let (mut first, mut second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+        let last_heard = wall_clock_ms() / MILLIS_PER_SECOND;
+        let relays_the_last_record =
+            Witness::joined_through(MARKER_SEED, None, &second.member.endpoint).await;
+        take_the_host_record(
+            [&mut first, &mut second],
+            &relays_the_last_record,
+            last_heard,
+        )
+        .await;
+        let (third, mut host) = session_beside_the_returned_host(&scratch).await;
+        for member in [&first, &second] {
+            member.clock.move_forward(TWO_RECORDS_OF_A_HOST);
+        }
+
+        host.joins_through(&first.member.endpoint).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_UP, HOST_SEED).await;
+        host.neighbored_by(FIRST_SEED).await;
+        take_the_host_record(
+            [&mut first, &mut second],
+            &host,
+            last_heard.saturating_add(TWO_RECORDS_OF_A_HOST.as_secs()),
+        )
+        .await;
+
+        lists_whole([&first.member, &second.member, &third]).await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_d18_members_that_stayed_together_and_a_session_the_host_brought_back_list_each_other_once_one_that_rebound_through_a_member_hears_the_host()
+     {
+        let scratch = Scratch::new("whole-by-rebind").await;
         let (probe_relay, relay_up) = relay_down_until_switched_on();
-        let (mut first, second) =
+        let (mut first, mut second) =
             two_members_whose_only_host_has_gone(&scratch, &probe_relay).await;
-        let (third, host) = session_beside_the_returned_host(&scratch).await;
+        let last_heard = wall_clock_ms() / MILLIS_PER_SECOND;
+        let relays_the_last_record =
+            Witness::joined_through(MARKER_SEED, None, &second.member.endpoint).await;
+        take_the_host_record(
+            [&mut first, &mut second],
+            &relays_the_last_record,
+            last_heard,
+        )
+        .await;
+        let (third, mut host) = session_beside_the_returned_host(&scratch).await;
         first.holds_its_rebind_back().await;
         relay_up.store(true, std::sync::atomic::Ordering::SeqCst);
         first.clock.move_forward(SPEC_LOOK_INTERVAL);
@@ -3447,74 +3450,14 @@ pub(super) mod tests {
 
         host.joins_through(&first.member.node.client.endpoint().unwrap())
             .await;
-
-        lists_whole([&first.member, &second.member, &third]).await;
-        drop(scratch);
-    }
-
-    #[tokio::test]
-    async fn spec_d18_members_that_stayed_together_and_a_session_the_host_brought_back_list_each_other_once_one_that_rebound_through_the_host_meets_a_member()
-     {
-        let scratch = Scratch::new("whole-by-host").await;
-        let (probe_relay, relay_up) = relay_down_until_switched_on();
-        let (mut first, second) =
-            two_members_whose_only_host_has_gone(&scratch, &probe_relay).await;
-        let (third, host) = session_beside_the_returned_host(&scratch).await;
-        let mut beside_the_second =
-            Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &second.member.endpoint)
-                .await;
-        beside_the_second
-            .announce_itself(WITNESS_SEED, WITNESS_HANDLE)
-            .await;
-        status_within(
-            &first.member,
-            WITNESS_SEED,
-            "witness listed online",
-            |status| status == Status::Online,
-            PAYLOAD_WAIT,
-        )
-        .await
-        .or_fail_the_test();
-        settled_direct_answers(&first.member, WITNESS_SEED, DirectContact::Introduce).await;
-        for stand_in in [&host, &beside_the_second] {
-            stand_in
-                .node_endpoint
-                .replace_address(first.member.endpoint.addr());
-        }
-        let nowhere = Addr::from_endpoint_report([], []);
-        let returned_host = host.node_endpoint.endpoint();
-        for (node, handle, reached_at) in [
-            (returned_host, None, returned_host.wire_addr()),
-            (
-                &second.member.endpoint,
-                Some(SECOND_HANDLE),
-                nowhere.clone(),
-            ),
-            (
-                beside_the_second.node_endpoint.endpoint(),
-                Some(WITNESS_HANDLE),
-                nowhere,
-            ),
-        ] {
-            introduced_at(node, handle, reached_at, &first.member.endpoint).await;
-        }
-        first.holds_its_rebind_back().await;
-        relay_up.store(true, std::sync::atomic::Ordering::SeqCst);
-        first.clock.move_forward(SPEC_LOOK_INTERVAL);
-        first.rebinds_deaf().await;
-        joined_and_asked_for_presence(&mut first.events).await;
         recorded_until_about(&mut first.events, NEIGHBOR_UP, HOST_SEED).await;
-
-        drop(beside_the_second.ready_presence_seqs_of(FIRST_SEED).await);
-
-        beside_the_second
-            .joins_through(&first.member.node.client.endpoint().unwrap())
-            .await;
-
-        beside_the_second
-            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
-            .await
-            .expect("a Presence of the member that rebound, at the members it held");
+        host.neighbored_by(FIRST_SEED).await;
+        take_the_host_record(
+            [&mut first, &mut second],
+            &host,
+            last_heard.saturating_add(SPEC_DEAF_TIMEOUT.as_secs()),
+        )
+        .await;
 
         lists_whole([&first.member, &second.member, &third]).await;
         drop(scratch);
@@ -4550,42 +4493,6 @@ pub(super) mod tests {
                 schedule.heard(next_payload);
                 now = next_payload;
             }
-        }
-    }
-
-    #[test]
-    fn spec_d18_a_member_asks_again_at_most_once_after_its_rebinds_join_at_the_first_neighbor_of_the_part_the_join_did_not_reach()
-     {
-        let [held_node, stranger_node] =
-            [PEER_SEED, THIRD_SEED].map(|seed| secret_key(seed).public());
-        let host = MetNeighbor::KnownHost;
-        let held = MetNeighbor::Other(held_node);
-        let stranger = MetNeighbor::Other(stranger_node);
-        for case in 0..PROPERTY_CASES {
-            let mut draws = Draws::seeded(case);
-            let neighbors: Vec<MetNeighbor> = (0..STEPS_PER_CASE)
-                .map(|_| draws.pick(&[host, held, stranger, stranger]))
-                .collect();
-            let mut reunion = Reunion::AwaitingFirstNeighbor {
-                held: vec![held_node],
-            };
-
-            let asked_at: Vec<usize> = neighbors
-                .iter()
-                .enumerate()
-                .filter(|(_, neighbor)| reunion.take_neighbor(**neighbor))
-                .map(|(place, _)| place)
-                .collect();
-
-            let from_the_other_part = if neighbors[0] == held { host } else { held };
-            let first_from_the_other_part = neighbors
-                .iter()
-                .position(|neighbor| *neighbor == from_the_other_part);
-            assert_eq!(
-                asked_at,
-                Vec::from_iter(first_from_the_other_part),
-                "case {case}: {neighbors:?}"
-            );
         }
     }
 

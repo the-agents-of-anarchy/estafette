@@ -21,7 +21,7 @@ use super::announcements::{
 use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_in_background};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
-    KnownHosts, RelayOfRecord, known_host_addresses, seed_lookup_with_known_hosts,
+    HostHeard, KnownHosts, RelayOfRecord, known_host_addresses, seed_lookup_with_known_hosts,
 };
 use super::node_error::{NetworkKeyField, NodeError};
 use super::payload_records::{
@@ -657,6 +657,7 @@ struct PresenceLoop {
     request_seqs: RequestSeqs,
     relay_loss: RelayLossWatch,
     known_hosts: Arc<KnownHosts>,
+    host_heard: HostHeard,
     neighbors: GossipNeighbors,
     rebinding: Rebinding,
     registry_meeting: Option<MemberMeeting>,
@@ -725,6 +726,7 @@ impl PresenceLoop {
             request_seqs: RequestSeqs::default(),
             relay_loss: RelayLossWatch::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
+            host_heard: HostHeard::default(),
             neighbors: GossipNeighbors::default(),
             rebinding: Rebinding::new(subscribed, effects.probe_relay),
             registry_meeting,
@@ -844,7 +846,9 @@ impl PresenceLoop {
             GossipEvent::NeighborUp(node) => {
                 self.neighbors.up(node);
                 self.broadcast_held_departure().await;
-                self.ask_again_where_a_separation_ends(node).await;
+                if self.neighbors.take_cut_off() {
+                    self.ask_and_announce_after_a_separation().await;
+                }
                 self.introduce_to_met(node).await;
             }
             GossipEvent::NeighborDown(node) => {
@@ -879,6 +883,12 @@ impl PresenceLoop {
         let seq = self.request_seqs.advance(self.state.now_ms());
         self.broadcast(presence_request(self.state.own_card, seq))
             .await;
+    }
+
+    /// Asks every member to announce itself and announces this one, once this node is one again with a part of the network that neither its last ask nor its last Presence reached.
+    async fn ask_and_announce_after_a_separation(&mut self) {
+        self.request_presence().await;
+        self.announce_presence().await;
     }
 
     /// Assigns the handle against the table as it stands when the first join gains no neighbor, and has a join that gains none end in a rebind when this member may rebind then.
@@ -980,9 +990,13 @@ impl PresenceLoop {
                 } else {
                     RelayOfRecord::AddToRelayMap
                 };
-                self.known_hosts
+                let is_taken = self
+                    .known_hosts
                     .take_infrastructure(&record, now_ms, &self.endpoint, relay, &*self.report)
                     .await;
+                if is_taken && self.host_heard.ends_a_silence(self.monotonic.now()) {
+                    self.ask_and_announce_after_a_separation().await;
+                }
             }
             OpenedPayload::PresenceRequest(request) => {
                 self.answer_presence_request(&request, now_ms).await;
@@ -1453,6 +1467,9 @@ pub(super) mod tests {
         SPEC_JOIN_TIMEOUT_PLUS_OBSERVER_WAIT.saturating_add(INTRODUCE_ROUND_TRIP);
     const OWN_HANDLE_ASSIGNED: &str = "peers.own_handle_assigned";
     const SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS: u64 = 5000;
+    /// How often a host broadcasts its record, as spec 3.14 gives it.
+    pub(in crate::node) const SPEC_RECORD_INTERVAL: Duration = Duration::from_secs(5);
+    const JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST: Duration = Duration::from_millis(9_999);
     /// The seqs one relayed Presence takes with the two older payloads sent after it.
     const SEQS_OF_ONE_EXCHANGE: u64 = 2;
     const CONTACT_FAILED: &str = "direct.contact_failed";
@@ -2358,6 +2375,22 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
+        }
+
+        /// Waits until the witness's own topic tells of the seed's node as a neighbor, from when on the witness's broadcasts reach it.
+        pub(in crate::node) async fn neighbored_by(&mut self, seed: u8) {
+            let node = secret_key(seed).public();
+            answered_within(
+                WITNESS_JOIN_WAIT,
+                "the member as a neighbor of the witness",
+                async {
+                    while self.topic.next_event().await.unwrap().unwrap()
+                        != GossipEvent::NeighborUp(node)
+                    {}
+                },
+            )
+            .await
+            .or_fail_the_test();
         }
 
         /// Answers every later Introduce under the handle.
@@ -3345,7 +3378,7 @@ pub(super) mod tests {
     }
 
     /// Introduces the node on the endpoint to the member under the handle, as reached at the address.
-    pub(in crate::node) async fn introduced_at(
+    async fn introduced_at(
         node: &BoundEndpoint,
         handle: Option<&str>,
         addr: Addr,
@@ -3605,6 +3638,58 @@ pub(super) mod tests {
         )
         .await
         .or_fail_the_test();
+        drop(scratch);
+    }
+
+    /// How many presence requests and how many Presences the member broadcast from here until it had taken the record of the host with the ts, known by its dropping the same host's older record that the witness relays after it.
+    async fn requests_and_presences_sent_for_a_host_record(
+        events: &mut UnboundedReceiver<RecordedEvent>,
+        witness: &Witness,
+        ts: u64,
+    ) -> [usize; 2] {
+        for record_ts in [ts, ts.saturating_sub(1)] {
+            witness
+                .broadcast_as(
+                    HOST_SEED,
+                    infrastructure_of(HOST_SEED, HOST_RELAY, record_ts),
+                )
+                .await;
+        }
+        let (before, _dropped) = recorded_until(
+            events,
+            PAYLOAD_DROPPED,
+            |fields| fields.contains(&(TS, ts.saturating_sub(1).into())),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        [PRESENCE_REQUEST_KIND, PRESENCE_KIND].map(|kind| broadcasts_of(&before, kind).len())
+    }
+
+    #[tokio::test]
+    async fn spec_d18_a_member_asks_for_presence_and_announces_itself_once_when_it_hears_a_host_again_though_no_neighbor_came_or_went()
+     {
+        let scratch = Scratch::new("host-heard-again").await;
+        let (_member, mut events, clock, witness) =
+            member_that_may_announce_at_once(&scratch).await;
+        let mut ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+
+        let mut sent = Vec::new();
+        for since_the_last_record in [
+            Duration::ZERO,
+            SPEC_RECORD_INTERVAL,
+            SPEC_RECORD_INTERVAL * 2,
+            SPEC_RECORD_INTERVAL,
+            JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST,
+        ] {
+            clock.move_forward(since_the_last_record);
+            ts = ts.saturating_add(SPEC_RECORD_INTERVAL.as_secs());
+            sent.push(
+                requests_and_presences_sent_for_a_host_record(&mut events, &witness, ts).await,
+            );
+        }
+
+        assert_eq!(sent, [[0, 0], [0, 0], [1, 1], [0, 0], [0, 0]]);
         drop(scratch);
     }
 

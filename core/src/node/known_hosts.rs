@@ -2,13 +2,15 @@
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
+use tokio::time::Instant;
 
 use super::addresses::{lookup_replaced_event, replace_lookup_entry};
 use super::node_error::NodeError;
 use super::payload_records::admission_record;
-use crate::clock::MILLIS_PER_SECOND;
+use crate::clock::{MILLIS_PER_SECOND, later_by};
 use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, UnixMillis, host_relay_url};
 use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
 use crate::keys::render_key_bytes;
@@ -18,6 +20,24 @@ use crate::wire;
 
 /// How far ahead of this node's clock a host record's ts may be and still be held (spec:779, spec:1013).
 const INFRASTRUCTURE_RECORD_FUTURE_BOUND_SECONDS: u64 = 300;
+
+/// How long a member hears no host before it counts as parted from every host: two of the 5 s between a host's records, and less than the deaf timeout.
+const PARTED_AFTER_NO_HOST_FOR: Duration = Duration::from_secs(10);
+
+/// When a member last took the record of a host, of any.
+#[derive(Default)]
+pub(super) struct HostHeard {
+    at: Option<Instant>,
+}
+
+impl HostHeard {
+    /// Notes a host's record taken, and tells whether it ends a silence of every host that parted this member from them; since no payload of a member begins such a silence, what a member sends at its end cannot bring it back.
+    pub(super) fn ends_a_silence(&mut self, now: Instant) -> bool {
+        self.at
+            .replace(now)
+            .is_some_and(|last| now >= later_by(last, PARTED_AFTER_NO_HOST_FOR))
+    }
+}
 
 /// A known host's node id and relay, as the configuration names them.
 pub struct KnownHostAddress {
@@ -135,15 +155,6 @@ impl KnownHosts {
             .collect()
     }
 
-    /// Whether the node is a known host.
-    pub(super) fn names(&self, node: EndpointId) -> bool {
-        self.held()
-            .config
-            .hosts
-            .iter()
-            .any(|host| host.id == node.into())
-    }
-
     /// Every configured host a rebind leaves out because its id does not parse or its relay is refused.
     pub(super) fn skipped(&self) -> Vec<SkippedHost> {
         self.held()
@@ -167,7 +178,7 @@ impl KnownHosts {
             .map(|host| ShortId::from(host.id))
     }
 
-    /// Applies the Infrastructure rows of spec 3.8, recording whether the record was taken: holds a record newer than its host's last, points the lookup at its address, adds its relay as `relay` says, and saves a host not known before, recording a save that failed.
+    /// Applies the Infrastructure rows of spec 3.8, recording whether the record was taken: holds a record newer than its host's last, points the lookup at its address, adds its relay as `relay` says, and saves a host not known before, recording a save that failed; returns whether the record was taken.
     pub(crate) async fn take_infrastructure(
         &self,
         valid: &ValidInfrastructure,
@@ -175,7 +186,7 @@ impl KnownHosts {
         endpoint: &NodeEndpoint,
         relay: RelayOfRecord,
         report: &(dyn Fn(Event) + Send + Sync),
-    ) {
+    ) -> bool {
         let admitted = self.held().take_record(valid, now_ms);
         report(admission_record(
             valid.record().facts(),
@@ -183,7 +194,7 @@ impl KnownHosts {
             admitted.as_ref().err().copied(),
         ));
         let Ok(verdict) = admitted else {
-            return;
+            return false;
         };
         replace_lookup_entry(endpoint, &valid.record().host, &valid.record().addr);
         if let Some(event) = lookup_replaced_event(endpoint, &valid.record().host, None) {
@@ -202,6 +213,7 @@ impl KnownHosts {
         {
             report(GossipEvent::KnownHostsNotSaved(failure).into());
         }
+        true
     }
 
     /// Rewrites the network configuration with the known hosts (spec 3.3).
