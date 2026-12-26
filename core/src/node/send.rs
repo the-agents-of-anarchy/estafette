@@ -195,13 +195,12 @@ const fn failure_error(failure: &DirectError) -> ErrorCode {
         DirectError::Unreachable => ErrorCode::Unreachable,
         DirectError::AnswerLost => ErrorCode::AnswerLost,
         DirectError::Timeout => ErrorCode::Timeout,
-        DirectError::Refused
-        | DirectError::UnsealableRequest(_)
-        | DirectError::InvalidAck(_)
+        DirectError::Refused | DirectError::UnsealableRequest(_) => ErrorCode::Refused,
+        DirectError::InvalidAck(_)
         | DirectError::OversizedAck
         | DirectError::UnexpectedAck
         | DirectError::MessageAckIdMismatch
-        | DirectError::ProbeNonceMismatch => ErrorCode::Refused,
+        | DirectError::ProbeNonceMismatch => ErrorCode::AnswerUnreadable,
     }
 }
 
@@ -865,10 +864,13 @@ mod tests {
         let connections_after_failure = peer.connections.load(Ordering::SeqCst);
         let failed_again = first.node.send(WITNESS_HANDLE, BODY).await;
 
-        assert_eq!(failed.map_err(ErrorCode::from), Err(ErrorCode::Refused));
+        assert_eq!(
+            failed.map_err(ErrorCode::from),
+            Err(ErrorCode::AnswerUnreadable)
+        );
         assert_eq!(
             failed_again.map_err(ErrorCode::from),
-            Err(ErrorCode::Refused)
+            Err(ErrorCode::AnswerUnreadable)
         );
         assert_eq!(
             peer.connections.load(Ordering::SeqCst),
@@ -1062,12 +1064,15 @@ mod tests {
             ),
             (
                 DirectError::InvalidAck(OpenError::Crypto(CryptoError::MacMismatch)),
-                ErrorCode::Refused,
+                ErrorCode::AnswerUnreadable,
             ),
-            (DirectError::OversizedAck, ErrorCode::Refused),
-            (DirectError::UnexpectedAck, ErrorCode::Refused),
-            (DirectError::MessageAckIdMismatch, ErrorCode::Refused),
-            (DirectError::ProbeNonceMismatch, ErrorCode::Refused),
+            (DirectError::OversizedAck, ErrorCode::AnswerUnreadable),
+            (DirectError::UnexpectedAck, ErrorCode::AnswerUnreadable),
+            (
+                DirectError::MessageAckIdMismatch,
+                ErrorCode::AnswerUnreadable,
+            ),
+            (DirectError::ProbeNonceMismatch, ErrorCode::AnswerUnreadable),
         ];
 
         for (failure, code) in expected {
@@ -1099,6 +1104,7 @@ mod tests {
             },
             ErrorCode::Unreachable,
             ErrorCode::AnswerLost,
+            ErrorCode::AnswerUnreadable,
             ErrorCode::Timeout,
             ErrorCode::Refused,
             ErrorCode::BadRequest,

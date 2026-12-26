@@ -74,6 +74,8 @@ pub enum ErrorCode {
     Unreachable,
     /// The connection ended after the message left, before its answer came.
     AnswerLost,
+    /// The member answered, and its answer does not tell whether it took the message.
+    AnswerUnreadable,
     NetworkUnopened {
         network: Handle,
     },
@@ -162,7 +164,7 @@ impl ErrorCode {
             | Self::NetworkUnopened { .. }
             | Self::OwnPortHeld { .. } => "unreachable",
             Self::Timeout => "timeout",
-            Self::Refused => "refused",
+            Self::Refused | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
             Self::BadRequest
             | Self::AlreadyJoined
@@ -211,6 +213,9 @@ impl ErrorCode {
             )),
             Self::Timeout => Cow::Owned(format!(
                 "The member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE}"
+            )),
+            Self::AnswerUnreadable => Cow::Owned(format!(
+                "That member's answer could not be read. {MAY_HAVE_THE_MESSAGE}"
             )),
             Self::Refused => Cow::Borrowed(
                 "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
@@ -495,6 +500,11 @@ mod tests {
                 ErrorCode::Refused,
                 "refused",
                 "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
+            ),
+            (
+                ErrorCode::AnswerUnreadable,
+                "refused",
+                "That member's answer could not be read. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.",
             ),
             (
                 ErrorCode::TooLarge,

@@ -25,6 +25,7 @@ Unit `an-agent-learns-setup-from-the-server`. It replaces texts of spec 3.10; no
    | `unreachable`, the connection ended before the answer | The connection to that member ended before it answered. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat. |
    | `timeout` | The member did not acknowledge in time. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat. |
    | `refused` | The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly. |
+   | `refused`, the answer cannot be read | That member's answer could not be read. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat. |
 
    Where a message carries a detail today, such as the reason of a refusal, the detail stays.
 
