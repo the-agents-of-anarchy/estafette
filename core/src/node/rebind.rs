@@ -762,7 +762,7 @@ pub(super) mod tests {
         start_members_reaching, status_within, unreachable_about,
     };
     use crate::node::presence::{LoopEvent, presence_request};
-    use crate::payload::ZERO_MAC;
+    use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
@@ -777,7 +777,7 @@ pub(super) mod tests {
         wall_clock_ms,
     };
     use crate::udp_port_for_one_test::udp_port_for_one_test;
-    use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Version};
+    use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Presence, Version};
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
     /// The bound of a look, for the whole question put to a relay (decision 7 of spec/members-without-a-host.md).
@@ -3329,7 +3329,7 @@ pub(super) mod tests {
         IntroduceAck,
     }
 
-    /// The relays the seed's lookup entry holds after a rebind that finds the dead relay down, the node's introduction with both relays, under the handle given, queued before it, and the loop that rebind leaves.
+    /// The relays the seed's lookup entry holds after a rebind that finds the dead relay down, the node's introduction with both relays, under the handle given, queued before it with the seq the loop holds for the card, and the loop that rebind leaves.
     async fn relays_after_a_rebind_with_an_introduction_queued(
         presence_loop: Box<PresenceLoop>,
         seed: u8,
@@ -3354,7 +3354,10 @@ pub(super) mod tests {
             QueuedIn::IntroduceAck => presence_loop.state.hand_to_loop(LoopEvent::Answered {
                 answer: DirectAnswer::Introduce {
                     card: card(seed),
-                    seq_held_at_send: None,
+                    seq_held_at_send: presence_loop
+                        .state
+                        .rows
+                        .read(|table| table.seq_held(card(seed), wall_clock_ms())),
                     answer: Ok(IntroduceAck::from(introduction)),
                 },
             }),
@@ -3444,6 +3447,42 @@ pub(super) mod tests {
                 "the relays of the member after an address queued in {queued_in:?}"
             );
         }
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_member_held_by_its_presence_takes_the_address_of_an_introduce_ack_queued_through_the_rebind()
+     {
+        let scratch = Scratch::new("ack-kept-seq").await;
+        let mut presence_loop = presence_loop_with_one_relay_down(&scratch).await;
+        let announced_at_ms = wall_clock_ms();
+        let introduction = peer_introduction(Addr::from_endpoint_report([], []));
+        presence_loop
+            .take_payload(
+                OpenedPayload::Presence(Presence {
+                    v: introduction.v,
+                    card: card(PEER_SEED),
+                    handle: PEER_HANDLE.to_owned(),
+                    public: introduction.public,
+                    attached: introduction.attached,
+                    addr: introduction.addr,
+                    seq: announced_at_ms,
+                    mac: ZERO_MAC,
+                    sig: ZERO_SIGNATURE,
+                }),
+                announced_at_ms,
+            )
+            .await;
+
+        let (relays, _presence_loop) = relays_after_a_rebind_with_an_introduction_queued(
+            presence_loop,
+            PEER_SEED,
+            Some(PEER_HANDLE),
+            QueuedIn::IntroduceAck,
+        )
+        .await;
+
+        assert_eq!(relays, vec![LIVE_RELAY.to_owned()]);
         drop(scratch);
     }
 
