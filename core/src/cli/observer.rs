@@ -3891,6 +3891,87 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the observer holds for the neighbor now.
+    async fn neighbor_held_by_observer(observer: &ObserverHost) -> HeldNeighbor {
+        let peers: Vec<Peer> = observer
+            .rows
+            .read(|table| table.peers(wall_clock_ms()).cloned().collect());
+        held_neighbor(&peers, &observer.endpoint).await
+    }
+
+    /// The ack of the one Introduce the observation has under way, not yet applied to its table, failing on any other event.
+    async fn ack_not_yet_applied(observation: &mut Observation) -> ObserverEvent {
+        let answered = answered_within(
+            PAYLOAD_WAIT,
+            "answer to the Introduce under way",
+            observation.from_loop.recv(),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+        assert!(
+            matches!(
+                answered,
+                ObserverEvent::Answered(DirectAnswer::Introduce { answer: Ok(_), .. })
+            ),
+            "the Introduce under way was not acknowledged"
+        );
+        answered
+    }
+
+    /// Has the observation take the neighbor's Presence of the address and the seq, which introduces it to the neighbor when it holds none yet.
+    fn take_neighbor_presence(observation: &Observation, addr: Addr, seq: u64) {
+        let Payload::Presence(presence) = neighbor_presence_announcing_at(addr, seq) else {
+            panic!("the neighbor's Presence is another payload");
+        };
+        observation.take_payload(OpenedPayload::Presence(presence), seq);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_an_observer_keeps_a_presence_taken_while_its_introduce_awaits_the_ack_and_takes_a_later_ack()
+     {
+        let lab = Lab::new("overtaken-ack").await;
+        let neighbor = start_silent_neighbor().await;
+        lab.write_network_config(&[NEIGHBOR_SEED]);
+        let (effects, _operator_effects) =
+            lab.effects(vec![neighbor.address.clone()], never_interrupted());
+        let mut observation = join_as_observer(&setup_of(&lab), effects).await.unwrap();
+        let neighbor_card = wire::WirePublicKey::from(secret_key(NEIGHBOR_SEED).public());
+        let before_the_move = neighbor_announcing(&neighbor, false);
+        let after_the_move = neighbor_announcing(&neighbor, true);
+        *neighbor.announced.lock().unwrap() = before_the_move.clone();
+        let first_seq = wall_clock_ms();
+
+        take_neighbor_presence(&observation, before_the_move.clone(), first_seq);
+        found_within(
+            PAYLOAD_WAIT,
+            "Introduce of the observer taken by the neighbor",
+            async || (!neighbor.introduces.lock().unwrap().is_empty()).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        take_neighbor_presence(&observation, after_the_move.clone(), first_seq + 1);
+        let announced = neighbor_held_by_observer(&observation.host).await;
+        let acked_before_the_move = ack_not_yet_applied(&mut observation).await;
+        observation.take_loop_event(acked_before_the_move);
+
+        assert_eq!(announced.addr, Some(after_the_move));
+        assert_eq!(
+            neighbor_held_by_observer(&observation.host).await,
+            announced
+        );
+
+        observation.perform(vec![Effect::SendIntroduce(neighbor_card)]);
+        let acked_after_the_presence = ack_not_yet_applied(&mut observation).await;
+        observation.take_loop_event(acked_after_the_presence);
+
+        assert_eq!(
+            neighbor_held_by_observer(&observation.host).await.addr,
+            Some(before_the_move)
+        );
+        drop(lab);
+    }
+
     /// What the member and the observer hold for the neighbor once both hold what `settled` asks, failing with `awaited` and both holdings when the wait ends first.
     async fn held_by_member_and_observer(
         member: &Member,
@@ -3902,10 +3983,7 @@ pub(crate) mod tests {
         let awaited_holding = format!("member and observer both holding {awaited}");
         let settled_holdings = found_within(SAME_ROWS_WAIT, &awaited_holding, async || {
             let by_member = held_neighbor(&member.node.peers(), &member.endpoint).await;
-            let observer_peers: Vec<Peer> = observer
-                .rows
-                .read(|table| table.peers(wall_clock_ms()).cloned().collect());
-            let by_observer = held_neighbor(&observer_peers, &observer.endpoint).await;
+            let by_observer = neighbor_held_by_observer(observer).await;
             if settled(&by_member) && settled(&by_observer) {
                 return Some((by_member, by_observer));
             }
