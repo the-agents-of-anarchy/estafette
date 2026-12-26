@@ -77,3 +77,15 @@ async fn bind_without_a_card() -> Result<Endpoint, EndpointNotBound> {
     )
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl SessionFinder {
+        /// Whether every endpoint has finished its close.
+        pub(in crate::net) fn is_closed(&self) -> bool {
+            self.one_for_each_port.iter().all(Endpoint::is_closed)
+        }
+    }
+}
