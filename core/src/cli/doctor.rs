@@ -11,7 +11,7 @@ use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
-use crate::cli::card_trial::require_card_can_be_made;
+use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of,
     key_file_refusal,
@@ -26,8 +26,8 @@ use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
 use crate::dirs::{
-    CARDS_DIRECTORY_VARIABLE, Directories, FileTextReader, OperatingSystemFilesystem,
-    TrialFilesystem, tells_of_a_closed_directory,
+    CARDS_DIRECTORY_VARIABLE, Directories, DirectoryFilesystem, FileTextReader,
+    OperatingSystemFilesystem, TrialFilesystem, tells_of_a_closed_directory,
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::{AnnouncedHandle, Handle, HandleError};
@@ -201,7 +201,8 @@ pub async fn run(
     report.record(
         Check::Cards,
         &cards_verdict(&registry, || {
-            require_card_can_be_made(directories, filesystem, network, &*effects.fill_seed)
+            trial_of_a_card(directories, filesystem, network, &*effects.fill_seed)
+                .unwrap_or_else(|| require_data_directory_of_cards(directories, filesystem))
         }),
     )?;
     report.record(
@@ -404,6 +405,23 @@ fn validate_card_file(
         handle: usable.requested_handle,
         public_key: usable.public_key,
     })
+}
+
+/// Requires that the data directory can stand where the cards stand beneath it, which is all that is asked where no card is tried.
+fn require_data_directory_of_cards(
+    directories: &Directories,
+    filesystem: &impl DirectoryFilesystem,
+) -> Result<(), CardFailure> {
+    directories
+        .data_directory_of_cards()
+        .map_or(Ok(()), |data| {
+            filesystem.create_private_directory(data).map_err(|source| {
+                CardFailure::CardsDirectoryUncreatable {
+                    path: data.to_path_buf(),
+                    source,
+                }
+            })
+        })
 }
 
 /// Fails naming each invalid card file, and, where no valid card stands, saying why none can be made or else why the registry cannot be read.

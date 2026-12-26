@@ -23,6 +23,8 @@ const EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS: [&str; 5] = [
 ];
 /// The data directory, from the home.
 const DEFAULT_DATA: &str = ".local/share/estafette";
+/// The variable that names the directory the data directory stands in.
+const DATA_HOME: &str = "XDG_DATA_HOME";
 /// The directory of the cards of every network, from the home.
 const DEFAULT_CARDS: &str = ".local/share/estafette/cards";
 /// The cards directory of the network `local`, from the home.
@@ -406,22 +408,6 @@ impl CardsState {
         }
     }
 
-    /// No card, the cards directory named by a way that leads through a missing directory and back out of it.
-    const fn by_a_detour(
-        cards_of_their_own: &'static str,
-        standing: &'static str,
-        kept_from_its_user: &'static str,
-        mode: u32,
-    ) -> Self {
-        Self {
-            standing,
-            holds_a_card: false,
-            kept_from_its_user,
-            mode,
-            cards_of_their_own: Some(cards_of_their_own),
-        }
-    }
-
     /// A home in this state.
     fn home(&self, tag: &str) -> Home {
         let mut home = Home::empty(tag);
@@ -508,12 +494,6 @@ fn every_state_that_takes_no_card() -> Vec<CardsState> {
         CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, LOOSE_DIRECTORY_MODE),
         CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, UNLISTABLE_MODE),
         CardsState::apart_beneath("apart/cards/local", LOOSE_DIRECTORY_MODE),
-        CardsState::by_a_detour(
-            "kept/missing/../../apart/cards",
-            "apart/cards/local",
-            "kept",
-            UNWRITABLE_DIRECTORY_MODE,
-        ),
     ];
     closed_with_a_card
         .chain(ending)
@@ -584,24 +564,12 @@ fn states_that_take_a_card() -> Vec<CardsState> {
         CardsState::holding_a_card(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
         CardsState::apart_beneath(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
         CardsState::apart_beneath("apart", PRIVATE_DIRECTORY_MODE),
-        CardsState::by_a_detour(
-            "missing/../apart/cards",
-            "apart/cards/local",
-            "apart",
-            PRIVATE_DIRECTORY_MODE,
-        ),
-        CardsState::by_a_detour(
-            "missing/../apart/cards",
-            "apart",
-            "apart",
-            PRIVATE_DIRECTORY_MODE,
-        ),
     ]
 }
 
-/// Every path under the home, from the home, once the directories kept from its user that still stand are open to it.
+/// Every path under the home, from the home, once the directories kept from its user are open to it.
 fn paths_once_open(home: &Home) -> Vec<PathBuf> {
-    for kept in home.unwritable.iter().filter(|kept| kept.exists()) {
+    for kept in &home.unwritable {
         fs::set_permissions(kept, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
     }
     home.paths()
@@ -716,6 +684,61 @@ fn has_the_doctor_pass_the_cards_wherever_one_can_be_made_decision_7() {
         session.shake_hands();
         let made = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
         assert_eq!(made["ok"], json!(true), "{}: {made}", state.told());
+    }
+}
+
+#[test]
+fn answers_as_ever_and_touches_nothing_where_the_way_to_the_cards_holds_a_parent_decision_7() {
+    let ways_to_the_cards = [
+        ("ESTAFETTE_CARDS_DIR", "missing/../apart/cards"),
+        ("ESTAFETTE_CARDS_DIR", "a/../b/../a/cards"),
+        ("ESTAFETTE_CARDS_DIR", "a/x/../y/../x/cards"),
+        ("ESTAFETTE_CARDS_DIR", "m/a/../../m"),
+        ("ESTAFETTE_CARDS_DIR", "kept/missing/../../apart/cards"),
+        (DATA_HOME, "kept/missing/../data"),
+    ];
+    let homes = ways_to_the_cards.map(|(variable, way)| {
+        let home = Home::empty("a-parent");
+        let made = home.run(&["network", "create", LOCAL]);
+        assert!(made.status.success(), "{made:?}");
+        let (apart, kept) = (home.root.join("apart/cards/local"), home.root.join("kept"));
+        let mut home = home
+            .with_mode(apart, PRIVATE_DIRECTORY_MODE)
+            .with_unwritable(kept);
+        let named = home.root.join(way).to_str().unwrap().to_owned();
+        home.variables.push((variable, named));
+        home
+    });
+    let mut sessions = homes
+        .each_ref()
+        .map(|home| home.start_session("session", &[]));
+    for session in &mut sessions {
+        session.shake_hands();
+    }
+    let stood = homes.each_ref().map(Home::paths);
+
+    let refusals = sessions
+        .each_mut()
+        .map(|session| session.call("init", &json!({"card": "zed"})));
+    let reports = diagnosed_at_once(&homes);
+
+    for (index, (variable, way)) in ways_to_the_cards.into_iter().enumerate() {
+        let home = &homes[index];
+        let expected = if variable == DATA_HOME {
+            format!(
+                "cards\tfail\tno card can be made here: cannot create {}: Permission denied (os error 13); ESTAFETTE_CARDS_DIR gives the cards another directory",
+                home.root.join(way).join("estafette").display()
+            )
+        } else {
+            "cards\tpass\tcards valid: 0".to_owned()
+        };
+        assert_eq!(home.paths(), stood[index], "{way}");
+        assert_eq!(line_of_check(&reports[index], "cards"), expected, "{way}");
+        assert_eq!(
+            refusals[index]["error"],
+            json!({"code": "card_not_found", "message": NO_CARD_OF_THAT_NAME}),
+            "{way}"
+        );
     }
 }
 

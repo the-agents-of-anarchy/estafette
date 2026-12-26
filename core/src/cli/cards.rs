@@ -344,70 +344,76 @@ pub(crate) fn create_card_in_registry(
     new_card: NewCard<'_>,
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
 ) -> Result<PublicKey, CardFailure> {
-    let place = CardPlace {
-        directories: CardDirectories::of(directories, network),
-        card_file: directories.card_file(network, new_card.file_name),
-        key_file: directories.card_sidecar_file(network, new_card.file_name),
-    };
+    let place = CardPlace::of(
+        directories,
+        network,
+        &directories.card_file(network, new_card.file_name),
+        &directories.card_sidecar_file(network, new_card.file_name),
+        Path::to_path_buf,
+    );
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
-    write_new_card(
-        &place.directories,
-        &place,
-        filesystem,
-        new_card.handle,
-        seed,
-    )
+    write_new_card(&place, filesystem, new_card.handle, seed)
 }
 
-/// The directories a card needs, each private to the user: the data directory where the cards stand beneath it, and the cards directory.
-pub(crate) struct CardDirectories {
-    pub(crate) data: Option<PathBuf>,
-    pub(crate) cards: PathBuf,
+/// A directory a card needs, by the path a failure names, and where it is made, which is elsewhere in a trial alone.
+pub(crate) struct NeededDirectory {
+    pub(crate) named: PathBuf,
+    pub(crate) made_at: PathBuf,
 }
 
-impl CardDirectories {
-    /// The directories a card of the network needs.
-    pub(crate) fn of(directories: &Directories, network: &Handle) -> Self {
-        Self {
-            data: directories.data_directory_of_cards().map(Path::to_path_buf),
-            cards: directories.cards_directory(network),
-        }
-    }
-}
-
-/// Where a new card is written: its directories, and its two files in the cards directory.
+/// Where a new card is written: the directories it needs, the data directory where the cards stand beneath it, and its two files in the cards directory.
 pub(crate) struct CardPlace {
-    pub(crate) directories: CardDirectories,
+    data: Option<NeededDirectory>,
+    pub(crate) cards: NeededDirectory,
     pub(crate) card_file: PathBuf,
     pub(crate) key_file: PathBuf,
 }
 
-/// Makes the directories of the place and writes the card there, a failure naming the needed directory that the place has one for.
+impl CardPlace {
+    /// The place of the two files in the cards directory of the network, each path made where the function says.
+    pub(crate) fn of(
+        directories: &Directories,
+        network: &Handle,
+        card_file: &Path,
+        key_file: &Path,
+        made_at: impl Fn(&Path) -> PathBuf,
+    ) -> Self {
+        let needed = |directory: &Path| NeededDirectory {
+            named: directory.to_path_buf(),
+            made_at: made_at(directory),
+        };
+        Self {
+            data: directories.data_directory_of_cards().map(needed),
+            cards: needed(&directories.cards_directory(network)),
+            card_file: made_at(card_file),
+            key_file: made_at(key_file),
+        }
+    }
+}
+
+/// Makes the directories of the place and writes the card there.
 ///
 /// # Errors
 ///
 /// Fails when a directory cannot be created or is not private to the user, or the card cannot be written.
 pub(crate) fn write_new_card(
-    needed: &CardDirectories,
     place: &CardPlace,
     filesystem: &(impl DirectoryFilesystem + ?Sized),
     handle: &Handle,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CardFailure> {
-    let data = needed.data.iter().zip(&place.directories.data);
-    let cards = (&needed.cards, &place.directories.cards);
-    for (directory, made) in data.chain([cards]) {
+    for directory in place.data.iter().chain([&place.cards]) {
         filesystem
-            .create_private_directory(made)
+            .create_private_directory(&directory.made_at)
             .map_err(|source| CardFailure::CardsDirectoryUncreatable {
-                path: directory.clone(),
+                path: directory.named.clone(),
                 source,
             })?;
     }
     create_card(&place.card_file, &place.key_file, handle, seed).map_err(|failure| match failure {
         CreationError::Io(source) => CardFailure::CardUnwritable {
-            directory: needed.cards.clone(),
+            directory: place.cards.named.clone(),
             source,
         },
         CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {

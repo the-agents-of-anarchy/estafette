@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{Card, UsableCard};
-use crate::cli::card_trial::require_card_can_be_made;
+use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
     CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
 };
@@ -430,14 +430,14 @@ impl Server {
         })
     }
 
-    /// The directory that keeps a card from being made, none where one can be made or the directory is refused as one not private to the user.
+    /// The directory that keeps a card from being made, none where one can be made or none is tried, or where the directory is refused as one not private to the user.
     fn why_the_disk_takes_no_card(&self) -> Option<ErrorCode> {
-        require_card_can_be_made(
+        trial_of_a_card(
             &self.served.directories,
             self.effects.card_directories.as_ref(),
             &self.served.network,
             |seed| (self.effects.fill_card_seed)(seed),
-        )
+        )?
         .err()
         .filter(|failure| !failure.refuses_an_unsafe_directory())
         .map(|failure| ErrorCode::CardsOutOfReach {
