@@ -260,6 +260,14 @@ impl PortsHad {
         }
     }
 
+    /// These ports without the IPv4 one when it is held, so a bind on both does not fail with the IPv6 one bound and its close still queued.
+    pub(super) fn without_a_held_ipv4_port(self) -> Self {
+        Self {
+            ipv4: self.ipv4.filter(|port| is_free_on_ipv4(*port)),
+            ..self
+        }
+    }
+
     /// The ports to try in turn: both, then each alone, for one of them may be held.
     pub(super) const fn both_then_each_alone(self) -> [Self; 3] {
         [
@@ -269,13 +277,13 @@ impl PortsHad {
         ]
     }
 
-    /// The builder bound to these ports, both of them required, and to any port on a family that has none here.
+    /// The builder bound to these ports, both of them required and the IPv6 one first, so a held one fails the bind before the IPv4 one is bound, and to any port on a family that has none here.
     pub(super) fn place(self, builder: Builder) -> Result<Builder, EndpointNotBound> {
         let sockets = [
-            self.ipv4
-                .map(|port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port.get()))),
             self.ipv6
                 .map(|port| SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.get()))),
+            self.ipv4
+                .map(|port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port.get()))),
         ];
         sockets
             .into_iter()
@@ -316,6 +324,11 @@ async fn bind_on_loopback_socket(
 /// Binds any free port on IPv6 and releases it at once, which a machine without IPv6 refuses.
 fn bind_any_ipv6_port() -> io::Result<()> {
     UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).map(drop)
+}
+
+/// Whether an endpoint could bind the port on IPv4 now, by a socket bound there and closed at once.
+fn is_free_on_ipv4(port: NonZeroU16) -> bool {
+    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.get())).is_ok()
 }
 
 /// Whether the machine has IPv6, by what a probe of it answered: an error that names no missing address family or address says nothing of it, and stays an error.

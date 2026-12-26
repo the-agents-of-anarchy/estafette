@@ -107,8 +107,7 @@ impl NodeEndpoint {
     pub(crate) async fn released(self) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
         self.endpoint.close_within_bound().await;
-        drop(self.endpoint);
-        queued_socket_closes_started().await;
+        dropped_off_the_runtime(self.endpoint).await;
         Binding {
             ports_had: self.binding.placement.lets_a_rebind_keep(ports_had),
             ..self.binding
@@ -350,9 +349,14 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Waits, no longer than the shutdown bound, for a blocking thread to come free after every socket close queued on them, where the sockets of a dropped endpoint, or of a bind that failed on another socket, are closed.
-async fn queued_socket_closes_started() {
-    drop(within_the_bound(tokio::task::spawn_blocking(|| ())).await);
+/// Drops the endpoint on a thread outside the runtime, where a socket it is the last to hold is closed before the drop returns and not queued to be closed later, waiting for that no longer than the shutdown bound.
+async fn dropped_off_the_runtime(endpoint: BoundEndpoint) {
+    let (dropped, once_dropped) = tokio::sync::oneshot::channel();
+    drop(std::thread::Builder::new().spawn(move || {
+        drop(endpoint);
+        dropped.send(())
+    }));
+    within_the_bound(once_dropped).await;
 }
 
 impl Binding {
@@ -396,7 +400,7 @@ impl Binding {
         for ports in self
             .ports_had
             .into_iter()
-            .flat_map(PortsHad::both_then_each_alone)
+            .flat_map(|had| had.without_a_held_ipv4_port().both_then_each_alone())
         {
             if let Ok(endpoint) = chosen
                 .bind(self.unplaced_builder(known_relays), |builder| {
@@ -406,7 +410,6 @@ impl Binding {
             {
                 return Ok(endpoint);
             }
-            queued_socket_closes_started().await;
         }
         chosen.bind(self.unplaced_builder(known_relays), Ok).await
     }
@@ -834,6 +837,7 @@ impl CounterSnapshot {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
     use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -856,13 +860,14 @@ pub(crate) mod tests {
     use crate::event::test_fixtures::{
         RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
     };
-    use crate::net::direct::tests::{closed_within_the_documented_latency, dropping_transport};
+    use crate::net::direct::tests::dropping_transport;
     use crate::net::placement::{AnnouncedAddress, HeldPort};
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, found_within, unexpectedly_found_within,
     };
+    use crate::udp_port_for_one_test::udp_port_for_one_test;
 
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
@@ -1778,46 +1783,44 @@ pub(crate) mod tests {
         sockets
     }
 
-    #[tokio::test]
-    async fn a_rebind_keeps_its_ports_5_an_endpoint_is_rebound_on_the_ports_it_had_on_ipv4_and_on_ipv6()
-     {
-        let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
-        let had = sockets_by_family(&node.endpoint);
-
-        let rebound = node.released().await.bind(&BTreeSet::new()).await.unwrap();
-
-        assert_eq!(sockets_by_family(&rebound.endpoint), had);
+    /// A socket of the address on a port nobody holds now, no operating system hands out by itself and no other test of this process takes.
+    fn socket_of_its_own_on(address: IpAddr) -> SocketAddr {
+        std::iter::repeat_with(|| SocketAddr::from((address, udp_port_for_one_test().get())))
+            .find(|socket| UdpSocket::bind(socket).is_ok())
+            .unwrap()
     }
 
-    #[tokio::test]
-    async fn a_rebind_keeps_its_ports_5_a_port_taken_meanwhile_gives_another_one_on_its_family_alone()
-     {
-        for taken_by_family in [[true, false], [false, true], [true, true]] {
-            let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
-            let had = sockets_by_family(&node.endpoint);
-            let released = node.released().await;
-            let _takers: Vec<std::net::UdpSocket> = had
-                .iter()
-                .zip(taken_by_family)
-                .filter(|(_socket, taken)| *taken)
-                .map(|(socket, _taken)| std::net::UdpSocket::bind(socket).unwrap())
-                .collect();
-
-            let rebound = released.bind(&BTreeSet::new()).await.unwrap();
-
-            let changed: Vec<bool> = sockets_by_family(&rebound.endpoint)
-                .iter()
-                .zip(&had)
-                .map(|(has, had)| has != had)
-                .collect();
-            assert_eq!(changed, taken_by_family[..had.len()]);
+    /// A node bound on ports of its own, so whoever takes one of them while it is let go is the test.
+    async fn bind_node_on_ports_of_its_own() -> NodeEndpoint {
+        let handed_out = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+        let of_its_own: Vec<SocketAddr> = sockets_by_family(&handed_out.endpoint)
+            .iter()
+            .map(|socket| socket_of_its_own_on(socket.ip()))
+            .collect();
+        let node = Binding {
+            ports_had: Some(PortsHad::of(&of_its_own)),
+            ..handed_out.released().await
         }
+        .bind(&BTreeSet::new())
+        .await
+        .unwrap();
+        assert_eq!(sockets_by_family(&node.endpoint), of_its_own);
+        node
     }
 
-    /// Past the shutdown bound, by which a rebind whose sockets close late must have ended.
-    const LATE_CLOSES_AND_REBIND_WITHIN: Duration = SHUTDOWN_BOUND.saturating_mul(2);
+    /// A socket that takes the port on the family of the other socket alone.
+    fn taker_of_the_port_of(socket: &SocketAddr) -> UdpSocket {
+        let loopback = match socket {
+            SocketAddr::V4(_) => IpAddr::from(Ipv4Addr::LOCALHOST),
+            SocketAddr::V6(_) => IpAddr::from(Ipv6Addr::LOCALHOST),
+        };
+        UdpSocket::bind((loopback, socket.port())).unwrap()
+    }
 
-    /// Runs the test on a runtime with a single blocking thread, where sockets close one after another.
+    /// Past the shutdown bound, by which a rebind that waits for no queued socket close must have ended.
+    const REBIND_WITH_CLOSES_HELD_UP_WITHIN: Duration = SHUTDOWN_BOUND.saturating_mul(2);
+
+    /// Runs the test on a runtime with a single blocking thread, which one wait keeps from every socket close queued on it.
     fn on_a_single_blocking_thread(test: impl Future<Output = ()>) {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1827,35 +1830,32 @@ pub(crate) mod tests {
             .block_on(test);
     }
 
-    /// The endpoint the rebind binds while the single blocking thread is busy until the rebind first waits, so no socket it lets go closes before.
-    async fn rebound_with_late_closes(
-        rebinding: impl Future<Output = Result<NodeEndpoint, EndpointNotBound>>,
-    ) -> NodeEndpoint {
+    /// What the rebind gives while the single blocking thread stays busy, so no socket close queued on it runs before the rebind ends.
+    async fn with_every_queued_close_held_up<Rebound>(
+        rebinding: impl Future<Output = Rebound>,
+    ) -> Rebound {
         let (thread_freed, busy_until_freed) = std::sync::mpsc::channel::<()>();
         let _busy = tokio::task::spawn_blocking(move || busy_until_freed.recv());
-        let (rebound, ()) = tokio::join!(
-            biased;
-            answered_within(
-                LATE_CLOSES_AND_REBIND_WITHIN,
-                "end of the rebind once its blocking thread came free",
-                rebinding,
-            ),
-            async { drop(thread_freed) },
-        );
-        rebound.or_fail_the_test().unwrap()
+        let rebound = answered_within(
+            REBIND_WITH_CLOSES_HELD_UP_WITHIN,
+            "end of the rebind while its blocking thread stays busy",
+            rebinding,
+        )
+        .await;
+        drop(thread_freed);
+        rebound.or_fail_the_test()
     }
 
     #[test]
-    fn a_rebind_keeps_its_ports_6_a_rebind_waits_for_the_old_sockets_to_close_and_binds_their_ports()
+    fn a_rebind_keeps_its_ports_6_the_old_sockets_are_closed_before_the_rebind_binds_their_ports_on_ipv4_and_on_ipv6()
      {
         on_a_single_blocking_thread(async {
-            let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
+            let node = bind_node_on_ports_of_its_own().await;
             let had = sockets_by_family(&node.endpoint);
-            closed_within_the_documented_latency(node.endpoint.close()).await;
 
-            let rebound = rebound_with_late_closes(Box::pin(async {
-                node.released().await.bind(&BTreeSet::new()).await
-            }))
+            let rebound = with_every_queued_close_held_up(async {
+                node.released().await.bind(&BTreeSet::new()).await.unwrap()
+            })
             .await;
 
             assert_eq!(sockets_by_family(&rebound.endpoint), had);
@@ -1863,23 +1863,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_rebind_keeps_its_ports_5_a_taken_ipv6_port_leaves_the_ipv4_port_its_failed_bind_held_for_a_moment()
-     {
+    fn a_rebind_keeps_its_ports_5_a_port_taken_meanwhile_gives_another_one_on_its_family_alone() {
         on_a_single_blocking_thread(async {
-            let node = bind_node(MEMBER_SEED, MEMBER_SECRET).await;
-            let had = sockets_by_family(&node.endpoint);
-            let released = node.released().await;
-            let _taker_where_there_is_ipv6 = had
-                .get(1)
-                .map(|socket| std::net::UdpSocket::bind(socket).unwrap());
+            for taken_by_family in [[true, false], [false, true], [true, true]] {
+                let node = bind_node_on_ports_of_its_own().await;
+                let had = sockets_by_family(&node.endpoint);
 
-            let rebound = rebound_with_late_closes(Box::pin(released.bind(&BTreeSet::new()))).await;
+                let (rebound, _takers) = with_every_queued_close_held_up(async {
+                    let released = node.released().await;
+                    let takers: Vec<UdpSocket> = had
+                        .iter()
+                        .zip(taken_by_family)
+                        .filter(|(_socket, taken)| *taken)
+                        .map(|(socket, _taken)| taker_of_the_port_of(socket))
+                        .collect();
+                    (released.bind(&BTreeSet::new()).await.unwrap(), takers)
+                })
+                .await;
 
-            assert_eq!(
-                sockets_by_family(&rebound.endpoint).first(),
-                had.first(),
-                "the IPv4 socket"
-            );
+                let changed: Vec<bool> = sockets_by_family(&rebound.endpoint)
+                    .iter()
+                    .zip(&had)
+                    .map(|(has, had)| has != had)
+                    .collect();
+                assert_eq!(changed, taken_by_family[..had.len()]);
+            }
         });
     }
 
