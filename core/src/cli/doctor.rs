@@ -11,8 +11,10 @@ use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::card::{Card, CardInvalid, CardUnusable};
+use crate::cli::card_trial::require_card_can_be_made;
 use crate::cli::cards::{
-    CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of, key_file_refusal,
+    CardFailure, CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of,
+    key_file_refusal,
 };
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
@@ -195,15 +197,13 @@ pub async fn run(
         Check::ConfigurationFile,
         &configuration_file_verdict(directories, filesystem, &config_path, served),
     )?;
-    let unmakeable = unmakeable_cards_verdict(directories, filesystem);
-    let registry = if unmakeable.is_some() {
-        Ok(Vec::new())
-    } else {
-        read_registry(filesystem, directories, network)
-    };
+    let registry = read_registry(filesystem, directories, network);
     report.record(
         Check::Cards,
-        &unmakeable.unwrap_or_else(|| cards_verdict(&registry)),
+        &cards_verdict(
+            &require_card_can_be_made(directories, filesystem, network, &*effects.fill_seed),
+            &registry,
+        ),
     )?;
     report.record(
         Check::Sidecars,
@@ -358,6 +358,13 @@ struct RegistryUnreadable {
     source: io::Error,
 }
 
+impl RegistryUnreadable {
+    /// Whether the cards directory or one on the way to it is closed to the user, where a session has no card.
+    fn is_out_of_reach(&self) -> bool {
+        self.source.kind() == io::ErrorKind::PermissionDenied
+    }
+}
+
 impl fmt::Display for RegistryUnreadable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.directory.display(), self.source)
@@ -407,47 +414,49 @@ fn validate_card_file(
     })
 }
 
-/// Fails where the cards stand beneath a data directory that cannot stand, so that none can be made, none where they can.
-fn unmakeable_cards_verdict(
-    directories: &Directories,
-    filesystem: &impl DirectoryFilesystem,
-) -> Option<Verdict> {
-    let data = directories.data_directory_of_cards()?;
-    let source = filesystem.create_private_directory(data).err()?;
-    Some(Verdict::Failed(format!(
-        "no card can be made here, since the data directory cannot stand: cannot create {}: {source}; {CARDS_DIRECTORY_VARIABLE} gives the cards another directory",
-        data.display()
-    )))
+/// Fails saying why no card can be made, naming each invalid card file, and naming a registry that cannot be read where nothing else told of it.
+fn cards_verdict(
+    makeable: &Result<(), CardFailure>,
+    registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
+) -> Verdict {
+    let no_card_can_be_made = makeable.as_ref().err().map(|failure| {
+        format!("no card can be made here: {failure}; {CARDS_DIRECTORY_VARIABLE} gives the cards another directory")
+    });
+    let (valid, problems) = match registry {
+        Ok(cards) => (cards.len(), problems_of(cards)),
+        Err(_told_already) if makeable.is_err() => (0, Vec::new()),
+        Err(unreadable) => (0, vec![unreadable.to_string()]),
+    };
+    let failures: Vec<String> = no_card_can_be_made.into_iter().chain(problems).collect();
+    Verdict::of_failures(format!("cards valid: {valid}"), &failures)
 }
 
-/// Fails naming each invalid card file, or the unreadable registry.
-fn cards_verdict(registry: &Result<Vec<RegistryCard>, RegistryUnreadable>) -> Verdict {
-    match registry {
-        Ok(cards) => {
-            let failures: Vec<String> = cards
-                .iter()
-                .filter_map(|card| {
-                    card.validated
-                        .as_ref()
-                        .err()
-                        .map(|problem| format!("{} is {problem}", card.file.display()))
-                })
-                .collect();
-            Verdict::of_failures(format!("cards valid: {}", cards.len()), &failures)
-        }
-        Err(unreadable) => Verdict::Failed(unreadable.to_string()),
-    }
+/// What is wrong with each card file that is not valid, by its name.
+fn problems_of(cards: &[RegistryCard]) -> Vec<String> {
+    cards
+        .iter()
+        .filter_map(|card| {
+            card.validated
+                .as_ref()
+                .err()
+                .map(|problem| format!("{} is {problem}", card.file.display()))
+        })
+        .collect()
 }
 
-/// Fails naming each sidecar that does not match its card, a sidecar held by a running session matching.
+/// Fails naming each sidecar that does not match its card, a sidecar held by a running session matching and a registry closed to the user holding none.
 async fn sidecars_verdict(
     directories: &Directories,
     network: &Handle,
     clock: &dyn MonotonicTime,
     registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
 ) -> Verdict {
-    let Ok(cards) = registry else {
-        return Verdict::Failed(String::from("the card registry cannot be read"));
+    let cards = match registry {
+        Ok(cards) => cards.as_slice(),
+        Err(closed) if closed.is_out_of_reach() => &[],
+        Err(_unreadable) => {
+            return Verdict::Failed(String::from("the card registry cannot be read"));
+        }
     };
     let valid_cards: Vec<&ValidCard> = cards
         .iter()
@@ -618,6 +627,7 @@ mod tests {
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::dirs::CardsDirectoryOverride;
+    use crate::dirs::scratch::create_private_directory_of_this_process;
     use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::handle::AnnouncedHandle;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
@@ -806,7 +816,7 @@ mod tests {
             let cards = self
                 .directories
                 .cards_directory(&NETWORK_NAME.parse().unwrap());
-            fs::create_dir_all(&cards).unwrap();
+            create_private_directory_of_this_process(&cards).unwrap();
             create_card(
                 &self
                     .directories

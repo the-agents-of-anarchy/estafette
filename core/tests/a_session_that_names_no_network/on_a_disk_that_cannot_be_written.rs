@@ -1,5 +1,7 @@
 //! The start of a session where its data directory cannot be written, decision 3 of spec/session-from-what-it-is-handed.md, through the shipped binary.
 
+use std::os::unix::fs::DirBuilderExt;
+
 use super::handed_an_invitation::{PERMISSION_BITS, invitation, line_of};
 use super::*;
 
@@ -13,15 +15,23 @@ const EVENTS_FILE_ENDING: &str = ".events.jsonl";
 const EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS: [&str; 5] = [
     ".local",
     ".local/share",
-    ".local/share/estafette",
-    ".local/share/estafette/cards",
-    ".local/share/estafette/cards/local",
+    DEFAULT_DATA,
+    DEFAULT_CARDS,
+    DEFAULT_CARDS_OF_LOCAL,
 ];
+/// The data directory, from the home.
+const DEFAULT_DATA: &str = ".local/share/estafette";
+/// The directory of the cards of every network, from the home.
+const DEFAULT_CARDS: &str = ".local/share/estafette/cards";
+/// The cards directory of the network `local`, from the home.
+const DEFAULT_CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
+/// The cards directory of a home whose cards stand apart from its data, from the home.
+const CARDS_APART: &str = "apart/cards";
 
 impl Home {
     /// The data directory of the program.
     fn data_directory(&self) -> PathBuf {
-        self.root.join(".local/share/estafette")
+        self.root.join(DEFAULT_DATA)
     }
 
     /// The directory of the cards of the network `local`.
@@ -188,7 +198,7 @@ fn assert_judged_to_the_end_without_cards(diagnosed: &Output, data: &Path) {
     );
     assert!(
         report.contains(&format!(
-            "\ncards\tfail\tno card can be made here, since the data directory cannot stand: cannot create {}: Permission denied (os error 13); ESTAFETTE_CARDS_DIR gives the cards another directory\n",
+            "\ncards\tfail\tno card can be made here: cannot create {}: Permission denied (os error 13); ESTAFETTE_CARDS_DIR gives the cards another directory\n",
             data.display()
         )),
         "{report}"
@@ -350,6 +360,265 @@ fn traces_no_error_code_where_it_answered_no_card_decision_3() {
     assert_eq!(told[0].get("code"), None, "{told:?}");
     assert_eq!(told[1]["tool"], json!("list_cards"), "{told:?}");
     assert_eq!(told[1]["outcome"], json!("ok"), "{told:?}");
+}
+
+/// Where the cards of a home stand, and at which mode one directory on the way to them stands.
+struct CardsState {
+    /// The deepest directory that stands, from the home, and whether a card stands in it, which only the cards directory of `local` holds.
+    standing: &'static str,
+    holds_a_card: bool,
+    kept_from_its_user: &'static str,
+    mode: u32,
+    /// The value of `ESTAFETTE_CARDS_DIR`, from the home, where the cards have a directory of their own.
+    cards_of_their_own: Option<&'static str>,
+}
+
+impl CardsState {
+    /// The cards of `local` with one card among them, a directory on the way to them at the mode.
+    const fn holding_a_card(kept_from_its_user: &'static str, mode: u32) -> Self {
+        Self {
+            standing: DEFAULT_CARDS_OF_LOCAL,
+            holds_a_card: true,
+            kept_from_its_user,
+            mode,
+            cards_of_their_own: None,
+        }
+    }
+
+    /// No card, the way to the cards ending in a directory at the mode.
+    const fn ending_in(standing: &'static str, mode: u32) -> Self {
+        Self {
+            standing,
+            holds_a_card: false,
+            kept_from_its_user: standing,
+            mode,
+            cards_of_their_own: None,
+        }
+    }
+
+    /// No card, in a cards directory of its own beneath the directory at the mode.
+    const fn apart_beneath(standing: &'static str, mode: u32) -> Self {
+        Self {
+            cards_of_their_own: Some(CARDS_APART),
+            ..Self::ending_in(standing, mode)
+        }
+    }
+
+    /// A home in this state.
+    fn home(&self, tag: &str) -> Home {
+        let mut home = Home::empty(tag);
+        if self.holds_a_card {
+            home.create_network_told_by_its_card(LOCAL);
+        } else {
+            let made = home.run(&["network", "create", LOCAL]);
+            assert!(made.status.success(), "{made:?}");
+        }
+        if let Some(cards) = self.cards_of_their_own {
+            let cards = home.root.join(cards).to_str().unwrap().to_owned();
+            home.variables.push(("ESTAFETTE_CARDS_DIR", cards));
+        }
+        let last_standing = home.root.join(self.standing);
+        let data = home.data_directory();
+        for left_out in data
+            .ancestors()
+            .take_while(|path| path.starts_with(&last_standing) && *path != last_standing)
+        {
+            fs::remove_dir(left_out).unwrap();
+        }
+        let mut made = home.root.clone();
+        for name in Path::new(self.standing) {
+            made.push(name);
+            if !made.exists() {
+                fs::DirBuilder::new()
+                    .mode(PRIVATE_DIRECTORY_MODE)
+                    .create(&made)
+                    .unwrap();
+            }
+        }
+        let kept = home.root.join(self.kept_from_its_user);
+        home.with_mode(kept, self.mode)
+    }
+
+    /// The state in words, for a failing assertion.
+    fn told(&self) -> String {
+        format!(
+            "{} at {:04o}, a card: {}, apart: {:?}",
+            self.kept_from_its_user, self.mode, self.holds_a_card, self.cards_of_their_own
+        )
+    }
+}
+
+/// Every state of the directories in which no card can be made.
+fn every_state_that_takes_no_card() -> Vec<CardsState> {
+    let closed_with_a_card = EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS
+        .into_iter()
+        .flat_map(|closed| {
+            [CLOSED_DIRECTORY_MODE, UNENTERABLE_DIRECTORY_MODE]
+                .map(|mode| CardsState::holding_a_card(closed, mode))
+        });
+    let ending = EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS
+        .into_iter()
+        .flat_map(|last| {
+            [
+                CLOSED_DIRECTORY_MODE,
+                UNENTERABLE_DIRECTORY_MODE,
+                UNWRITABLE_DIRECTORY_MODE,
+            ]
+            .map(|mode| CardsState::ending_in(last, mode))
+        });
+    let apart = ["apart", CARDS_APART, "apart/cards/local"]
+        .into_iter()
+        .flat_map(|last| {
+            [CLOSED_DIRECTORY_MODE, UNWRITABLE_DIRECTORY_MODE]
+                .map(|mode| CardsState::apart_beneath(last, mode))
+        });
+    let of_the_cards_directory_alone = [
+        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, UNWRITABLE_DIRECTORY_MODE),
+        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, UNLISTABLE_MODE),
+        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, LOOSE_DIRECTORY_MODE),
+        CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, UNLISTABLE_MODE),
+        CardsState::apart_beneath("apart/cards/local", LOOSE_DIRECTORY_MODE),
+    ];
+    closed_with_a_card
+        .chain(ending)
+        .chain(apart)
+        .chain(of_the_cards_directory_alone)
+        .collect()
+}
+
+/// The doctor's report in each home, asked in all of them at once.
+fn diagnosed_at_once(homes: &[Home]) -> Vec<Output> {
+    let mut reports: Vec<Option<Output>> = homes.iter().map(|_undiagnosed| None).collect();
+    std::thread::scope(|scope| {
+        for (home, report) in homes.iter().zip(&mut reports) {
+            scope.spawn(|| *report = Some(home.run(&["doctor", NO_DEBUG])));
+        }
+    });
+    reports.into_iter().map(Option::unwrap).collect()
+}
+
+/// The report's line of the check.
+fn line_of_check<'report>(diagnosed: &'report Output, check: &str) -> &'report str {
+    std::str::from_utf8(&diagnosed.stdout)
+        .unwrap()
+        .lines()
+        .find(|line| line.split('\t').next() == Some(check))
+        .unwrap()
+}
+
+#[test]
+fn has_the_doctor_say_what_create_card_says_wherever_no_card_can_be_made_decision_7() {
+    let states = every_state_that_takes_no_card();
+    let homes: Vec<Home> = states.iter().map(|state| state.home("no-card")).collect();
+
+    let reports = diagnosed_at_once(&homes);
+
+    let disagreements: Vec<String> = states
+        .iter()
+        .zip(&homes)
+        .zip(&reports)
+        .filter_map(|((state, home), report)| {
+            let line = line_of_check(report, "cards");
+            let mut session = home.start_session("session", &[]);
+            session.shake_hands();
+            let refused = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
+            let why = refused["error"]["message"].as_str();
+            let agreed = why.is_some_and(|why| {
+                line == format!("cards\tfail\tno card can be made here: {why}; ESTAFETTE_CARDS_DIR gives the cards another directory")
+            });
+            (!agreed).then(|| format!("{}\n  doctor: {line}\n  create_card: {refused}", state.told()))
+        })
+        .collect();
+
+    assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+}
+
+/// States of the directories in which a card can be made.
+fn states_that_take_a_card() -> Vec<CardsState> {
+    vec![
+        CardsState::ending_in(DEFAULT_DATA, PRIVATE_DIRECTORY_MODE),
+        CardsState::ending_in(DEFAULT_CARDS, PRIVATE_DIRECTORY_MODE),
+        CardsState::ending_in(DEFAULT_CARDS, UNLISTABLE_MODE),
+        CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, PRIVATE_DIRECTORY_MODE),
+        CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, PRIVATE_DIRECTORY_MODE),
+        CardsState::holding_a_card(DEFAULT_CARDS, UNWRITABLE_DIRECTORY_MODE),
+        CardsState::holding_a_card(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
+        CardsState::apart_beneath(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
+        CardsState::apart_beneath("apart", PRIVATE_DIRECTORY_MODE),
+    ]
+}
+
+/// Every path under the home, from the home, once the directories kept from its user are open to it.
+fn paths_once_open(home: &Home) -> Vec<PathBuf> {
+    for kept in &home.unwritable {
+        fs::set_permissions(kept, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
+    }
+    home.paths()
+        .iter()
+        .map(|path| path.strip_prefix(&home.root).unwrap().to_path_buf())
+        .collect()
+}
+
+#[test]
+fn has_the_doctor_count_no_sidecar_wherever_the_cards_are_closed_decision_7() {
+    let states: Vec<CardsState> = EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS
+        .into_iter()
+        .map(|closed| CardsState::holding_a_card(closed, CLOSED_DIRECTORY_MODE))
+        .collect();
+    let homes: Vec<Home> = states.iter().map(|state| state.home("no-key")).collect();
+
+    let reports = diagnosed_at_once(&homes);
+
+    for (state, report) in states.iter().zip(&reports) {
+        assert_eq!(
+            line_of_check(report, "sidecars"),
+            "sidecars\tpass\tkey files matching: 0",
+            "{}",
+            state.told()
+        );
+    }
+}
+
+#[test]
+fn has_the_doctor_pass_the_cards_wherever_one_can_be_made_decision_7() {
+    let states = states_that_take_a_card();
+    let homes: Vec<Home> = states.iter().map(|state| state.home("a-card")).collect();
+
+    let reports = diagnosed_at_once(&homes);
+
+    for ((state, home), report) in states.iter().zip(&homes).zip(&reports) {
+        let cards = usize::from(state.holds_a_card);
+        assert_eq!(
+            line_of_check(report, "cards"),
+            format!("cards\tpass\tcards valid: {cards}"),
+            "{}",
+            state.told()
+        );
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let made = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
+        assert_eq!(made["ok"], json!(true), "{}: {made}", state.told());
+    }
+}
+
+#[test]
+fn has_the_doctor_leave_every_path_as_it_stood_decision_7() {
+    let states: Vec<CardsState> = every_state_that_takes_no_card()
+        .into_iter()
+        .chain(states_that_take_a_card())
+        .collect();
+    let homes: Vec<Home> = states.iter().map(|state| state.home("as-stood")).collect();
+
+    diagnosed_at_once(&homes);
+
+    for (state, home) in states.iter().zip(&homes) {
+        assert_eq!(
+            paths_once_open(home),
+            paths_once_open(&state.home("undiagnosed")),
+            "{}",
+            state.told()
+        );
+    }
 }
 
 #[test]
