@@ -1,4 +1,7 @@
 #[cfg(test)]
+#[path = "support/connection_lives.rs"]
+mod connection_lives;
+#[cfg(test)]
 #[path = "support/driven_runtime.rs"]
 mod driven_runtime;
 #[cfg(test)]

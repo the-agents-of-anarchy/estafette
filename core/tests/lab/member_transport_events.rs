@@ -4,6 +4,7 @@ use std::time::Duration;
 use estafette_trace_reader::{TraceLine, WallMs};
 use serde_json::Value;
 
+use crate::connection_lives::{CONNECTION_FIELD, connection_lives};
 use crate::events_lines::{
     ACKNOWLEDGED_OUTCOME, KIND_FIELD, MESSAGE_FIELD, MESSAGE_KIND, REQUEST_SENT_EVENT,
     is_acknowledged_request_of_kind,
@@ -32,8 +33,6 @@ const REQUEST_SERVED_EVENT: &str = "direct.request_served";
 const EDIT_FIELD: &str = "edit";
 /// The field of a relay map edit naming the known host the relay belongs to.
 const HOST_FIELD: &str = "host";
-/// The field of a request line and of a path line naming the connection.
-const CONNECTION_FIELD: &str = "connection";
 /// How the events file words an edit that adds a relay.
 const ADDED_EDIT: &str = "added";
 /// How the events file words a location that is a relay.
@@ -402,7 +401,7 @@ fn relay_path_of_the_line_awaited(
     })
 }
 
-/// Whether every path selected for the connection the line at the position names, before that line, is a relay path, refusing when none was selected, one was not a relay path, or lines or path events of the connection were lost.
+/// Whether every path selected for the connection the line at the position names, before that line and apart from an earlier connection of its id, is a relay path, refusing when none was selected, one was not a relay path, or lines or path events of the connection were lost.
 fn relay_paths_before(
     lines: &[TraceLine],
     position: usize,
@@ -412,10 +411,16 @@ fn relay_paths_before(
     let connection = from
         .first()
         .and_then(|anchor| anchor.value(CONNECTION_FIELD));
+    let life_of_each_line = connection_lives(lines, TraceLine::value);
+    let anchor_life = life_of_each_line.get(position);
     let of_the_connection = |event: &'static str| {
-        before.iter().filter(move |candidate| {
-            candidate.event == event && candidate.value(CONNECTION_FIELD) == connection
-        })
+        before
+            .iter()
+            .zip(&life_of_each_line)
+            .filter(move |(candidate, its_life)| {
+                candidate.event == event && Some(*its_life) == anchor_life
+            })
+            .map(|(candidate, _)| candidate)
     };
     if before.iter().any(TraceLine::is_dropped_report) {
         return Err(RelayPathRefusal::TraceLostLinesBeforeIt {
@@ -543,6 +548,24 @@ mod tests {
             &format!(
                 r#","connection":{connection},"path":"0","kind":"{kind}","location":"3f9a","rtt_ms":12"#
             ),
+        )
+    }
+
+    /// The line a member writes when it lets the connection through.
+    fn connection_opened(n: u64, connection: u64) -> String {
+        line(
+            n,
+            "transport.connection_opened",
+            &format!(r#","connection":{connection}"#),
+        )
+    }
+
+    /// The line a member writes when the connection has closed.
+    fn connection_closed(n: u64, connection: u64) -> String {
+        line(
+            n,
+            "transport.connection_closed",
+            &format!(r#","connection":{connection}"#),
         )
     }
 
@@ -816,6 +839,65 @@ mod tests {
                 path_selected(1, OTHER_CONNECTION, "direct"),
                 path_selected(2, SERVING_CONNECTION, "relay"),
                 message_served(3, MESSAGE, SERVING_CONNECTION),
+            ],
+        );
+
+        assert_eq!(verdict, Ok(()));
+    }
+
+    /// Proves the judge of spec 3.15 test 3.
+    #[test]
+    fn lab_support_a_direct_path_of_an_earlier_connection_under_the_same_id_does_not_refuse_the_send()
+     {
+        let verdict = path_verdict_of(
+            "earlier-direct",
+            &[
+                connection_opened(1, SERVING_CONNECTION),
+                path_selected(2, SERVING_CONNECTION, "direct"),
+                connection_closed(3, SERVING_CONNECTION),
+                connection_opened(4, SERVING_CONNECTION),
+                path_selected(5, SERVING_CONNECTION, "relay"),
+                message_served(6, MESSAGE, SERVING_CONNECTION),
+            ],
+        );
+
+        assert_eq!(verdict, Ok(()));
+    }
+
+    /// Proves the judge of spec 3.15 test 3.
+    #[test]
+    fn lab_support_a_relay_path_of_an_earlier_connection_under_the_same_id_does_not_pass_one_with_none()
+     {
+        let verdict = path_verdict_of(
+            "earlier-relay",
+            &[
+                connection_opened(1, SERVING_CONNECTION),
+                path_selected(2, SERVING_CONNECTION, "relay"),
+                connection_closed(3, SERVING_CONNECTION),
+                connection_opened(4, SERVING_CONNECTION),
+                message_served(5, MESSAGE, SERVING_CONNECTION),
+            ],
+        );
+
+        assert_eq!(
+            verdict,
+            Err(RelayPathRefusal::NoPathSelected {
+                line: served_line(),
+                connection: Some(serving_connection()),
+            })
+        );
+    }
+
+    /// Proves the judge of spec 3.15 test 3.
+    #[test]
+    fn lab_support_a_send_recorded_as_served_after_its_connection_closed_is_judged_by_its_paths() {
+        let verdict = path_verdict_of(
+            "served-after-close",
+            &[
+                connection_opened(1, SERVING_CONNECTION),
+                path_selected(2, SERVING_CONNECTION, "relay"),
+                connection_closed(3, SERVING_CONNECTION),
+                message_served(4, MESSAGE, SERVING_CONNECTION),
             ],
         );
 
