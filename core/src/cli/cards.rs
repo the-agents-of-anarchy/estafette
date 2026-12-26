@@ -362,6 +362,25 @@ pub(crate) struct NeededDirectory {
     pub(crate) made_at: PathBuf,
 }
 
+impl NeededDirectory {
+    /// Makes the directory private to the user, or refuses one that stands and is not.
+    ///
+    /// # Errors
+    ///
+    /// Fails naming the needed directory when it cannot be created or is not private to the user.
+    pub(crate) fn make(
+        &self,
+        filesystem: &(impl DirectoryFilesystem + ?Sized),
+    ) -> Result<(), CardFailure> {
+        filesystem
+            .create_private_directory(&self.made_at)
+            .map_err(|source| CardFailure::CardsDirectoryUncreatable {
+                path: self.named.clone(),
+                source,
+            })
+    }
+}
+
 /// Where a new card is written: the directories it needs, the data directory where the cards stand beneath it, and its two files in the cards directory.
 pub(crate) struct CardPlace {
     data: Option<NeededDirectory>,
@@ -404,12 +423,7 @@ pub(crate) fn write_new_card(
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CardFailure> {
     for directory in place.data.iter().chain([&place.cards]) {
-        filesystem
-            .create_private_directory(&directory.made_at)
-            .map_err(|source| CardFailure::CardsDirectoryUncreatable {
-                path: directory.named.clone(),
-                source,
-            })?;
+        directory.make(filesystem)?;
     }
     create_card(&place.card_file, &place.key_file, handle, seed).map_err(|failure| match failure {
         CreationError::Io(source) => CardFailure::CardUnwritable {
