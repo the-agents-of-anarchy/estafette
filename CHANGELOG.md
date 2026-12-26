@@ -2,38 +2,41 @@
 
 ## Unreleased
 
-At the upgrade: restart every session and host that you update, because a running one keeps the old program. Before you add the new Claude Code plugin, take out what you wired by hand: run `claude mcp remove --scope user estafette`, and delete the `estafette-bridge-claude` hook from `~/.claude/settings.json`. If a proxy variable such as `HTTPS_PROXY` is set where estafette runs, it now goes through that proxy to your relays, so name their domains in `NO_PROXY` if it should not.
+At the upgrade: restart every session and host that you update, because a running one keeps the old program. Before you add the new Claude Code plugin, run `claude mcp remove --scope user estafette`, and delete the `estafette-bridge-claude` hook from `~/.claude/settings.json`, if you wired these by hand.
 
-Members of this version and of the one before talk to each other, and your network, cards, and keys stay as they are. In the lab, with one program updated after another and back again over the same files, none of 21,789 messages was lost. To go back, also run `claude plugin uninstall estafette@estafette` and connect Claude Code by hand, because the version before does not start from the plugin.
+A proxy variable now breaks what worked: where `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, or `all_proxy` names a web proxy, your hosts are reached through it and no other way, even one on your own machine or private network, unless `NO_PROXY` names every one. If that proxy no longer answers, sessions that found each other with 0.1.0 no longer do, so take the variable away, or name the domain of every host in `NO_PROXY`.
+
+Members of this version and of 0.1.0 talk to each other, and your network, cards, and keys stay as they are; in the lab, updating one program after another and back lost none of 21,789 messages. To go back, also run `claude plugin uninstall estafette@estafette` and connect Claude Code by hand, because 0.1.0 does not start from the plugin.
 
 ### New
 
-- A Claude Code plugin connects both programs: `claude plugin marketplace add the-agents-of-anarchy/estafette`, then `claude plugin install estafette@estafette`, and `estafette-bridge-claude doctor` accepts its hook. It looks for the programs in `~/.local/bin` before your `PATH`, so delete an old copy there if you install elsewhere.
-- An agent can set itself up: it is told how to take part when it connects, and a seventh MCP tool, `create_card`, takes `card` and `handle` and makes a card without a shell.
-- `estafette mcp` needs no network name: it serves `local`, else your only network, else a new `local`, and with several networks but no `local` it lists them and exits with status 2. A new `local` has no host and reaches nobody; on a second machine, run `estafette network join` before its first session, because `join` refuses a network name the machine already has.
-- The `peers` tool lists a `path` for each member: `direct`, `relay`, or `null` when the session has no open connection to that member.
-- `estafette mcp --udp-port <port>` makes a member keep that UDP port, and `--announce <ip:port>`, up to 8 times, gives others an address to reach it at. `init` fails while another process holds the port, and nothing checks that an address works.
-- Relays can be reached through a web proxy, so a container whose only way out is one can take part: estafette reads `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, and `all_proxy`, and skips the hosts in `NO_PROXY`. Only an `http://` proxy is used; another kind is passed over with a line on standard error, and an `http://` address that cannot be read ends the command with status 2.
-- A host can be set up from one line: `estafette network prepare-host <network> <domain>` prints it, and `estafette run-prepared-host <bind IP>`, from the `infrastructure` download, runs the host with that line in `ESTAFETTE_HOST_SETUP`. Whoever reads the line is the host and holds the network's secret, and it is shown once.
-- `estafette network show-owner-key <network>` prints the owner key as one line, to keep with your passwords. With it in `ESTAFETTE_OWNER_KEY`, and an invitation in `ESTAFETTE_INVITATION` where the network's file is missing, `prepare-host` also runs on a machine that did not create the network.
-- A host can run behind your reverse proxy, which holds the certificate: `run-infrastructure` and `run-prepared-host` take `--behind-proxy <port>`, and the image `ghcr.io/the-agents-of-anarchy/estafette-host` runs such a host from `ESTAFETTE_HOST_SETUP`, with a volume at `/data` and your proxy in front of port 8080. Members behind routers may connect directly less often, because this host cannot tell them their public address; in the lab, two sessions with no direct way to each other passed 880 of 880 messages through such a host.
+- A Claude Code plugin connects both programs: `claude plugin marketplace add the-agents-of-anarchy/estafette`, then `claude plugin install estafette@estafette`. It prefers the programs in `~/.local/bin` to those on your `PATH`, and says when they are too old for it.
+- An agent can set itself up: it is told how to take part when it connects, and a seventh MCP tool, `create_card`, makes a card without a shell.
+- `estafette mcp`, `doctor`, and `show-peers` need no network name: they take `local`, else your only network. Where there is none, `mcp` makes `local` and `doctor` passes; with several and none named `local`, name one. On a second machine, run `estafette network join` before its first session: `join` refuses a name the machine already has.
+- Sessions on one machine that keep their cards in the same directory need no host, and find each other again after a restart; in the lab, through sixty kills, stops, and restarts, 5,424 of 5,425 messages among twelve arrived, and none reported `delivered` was lost or doubled. Containers and other machines need a host; after you add the first one, start every running session again.
+- A session handed `ESTAFETTE_INVITATION`, as in a container, needs no setup command: set it to what `estafette network show-invitation` prints, which needs a host. It starts even where it cannot write `~/.config/estafette` or its debug files.
+- The `peers` tool lists a `path` for each member: `direct`, `relay`, or `null` when there is no open connection.
+- `estafette mcp --udp-port <port>` keeps that UDP port, and `--announce <ip:port>`, up to 8 times, gives others an address that nothing checks. Both are refused in a network without a host.
+- A container whose only way out is an `http://` web proxy can take part. Your system's certificate authorities are now trusted too, or those in `SSL_CERT_FILE` in their place.
+- A host can be set up from one line: `estafette network prepare-host <network> <domain>` prints it, and `estafette run-prepared-host <bind IP>`, from the `infrastructure` download, runs the host with the line in `ESTAFETTE_HOST_SETUP`. It is shown once, and whoever reads it is the host and holds the network's secret.
+- `estafette network show-owner-key <network>` prints the owner key; with it in `ESTAFETTE_OWNER_KEY`, and the invitation in `ESTAFETTE_INVITATION`, `prepare-host` runs on any machine.
+- A host can run behind your reverse proxy: add `--behind-proxy <port>`, or run the image `ghcr.io/the-agents-of-anarchy/estafette-host` with `ESTAFETTE_HOST_SETUP`, a volume at `/data` that user 65532 can write, and the proxy before port 8080. Members behind different routers then mostly talk through the host.
 
 ### Changed
 
-- The errors `card_not_found`, `card_held`, `unknown_handle`, `unreachable`, `timeout`, and `refused` keep their codes, and their messages now say what happened or what to do.
-- `estafette doctor` passes a host at `relays` only if it answers over HTTPS as a relay with a certificate valid for its name, and says what failed and whether it went directly or through a proxy. A network that names no host now fails there, with exit status 3, and is shown `estafette network add-host <network> '<host address line>'`.
-- Relays are trusted by your system's certificate authorities as well as the built-in ones; where `SSL_CERT_FILE` is set, its file takes the place of the system's.
-- `estafette network add-host` with a host you already have now takes the new line's relay instead of keeping the old one. When the relay changes, it tells you to end every running session of the network first.
-- A host without a usable certificate prints the whole `estafette network certify` command to run.
-- The installer's next step is to connect Claude Code, it names the file for a `PATH` line, such as `~/.zshrc`, and it warns when another copy of the programs on your `PATH` hides the new one.
+- Commands and errors now say what to do next, and the tools' error codes stay. After `timeout`, and some `unreachable` and `refused` errors, the member may have the message, and the text says so.
+- `estafette doctor` passes a host at `relays` only if it answers over HTTPS as a relay with a valid certificate.
+- `estafette network add-host` for a host you already have now takes the new line's relay; if that differs, it says which sessions to restart.
 
 ### Fixed
 
-- While no host answers, sessions that reach each other directly no longer lose each other after 15 quiet seconds, and a session that does reconnect keeps its UDP ports where they are free.
-- `estafette mcp` stopped by SIGINT or SIGHUP no longer takes up to a second to end; Claude Code kills it sooner than that.
-- On a system without `ps`, such as a slim container, a session now starts after an earlier one was killed, and `estafette-bridge-claude` on Linux no longer needs `ps`.
-- Where containers share a runtime directory, a new session no longer removes the socket of a running one with the same process number; it refuses to start and names `XDG_RUNTIME_DIR`.
-- `estafette-bridge-claude` keeps running when it cannot read the list of processes, and says why. Its `doctor` then still prints its report, as it does when it cannot read a settings file.
+- While no host answers, sessions that reach each other directly stay connected.
+- A session no longer freezes for up to three minutes, a processor core busy, beside a relay that does not answer; in the lab, with a host gone for an hour, 0 of 11 did, against 11 of 11 with 0.1.0's network library.
+- A session that was just restarted is reached as soon as it has joined again, where sends to it failed.
+- Where containers share `/tmp` or a runtime directory, a session no longer shows another container's messages or removes its socket. A session whose own socket name another container holds starts without estafette, so give each container its own directory through `XDG_RUNTIME_DIR`.
+- Two bridges that start for one session no longer both end and leave it without messages.
+- On a system without `ps`, such as a slim container, a session now starts after an earlier one was killed, and `estafette-bridge-claude` on Linux needs no `ps`.
+- `create-card` and `create_card` complete a card that a killed run left half made.
 - A mistyped command no longer prints back an argument that may hold a secret, such as an invitation.
 
 ## 0.1.0
