@@ -3423,8 +3423,7 @@ pub(super) mod tests {
         drop(witness.ready_presence_seqs_of(FIRST_SEED).await);
         clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
         let endpoint = witness.node_endpoint.endpoint().clone();
-        let introduced_after = async |silences: u64| {
-            let now_ms = FROZEN_CLOCK_MS + silences * SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS;
+        let introduced_at_ms = async |now_ms: u64| {
             reading.store(now_ms, std::sync::atomic::Ordering::SeqCst);
             introduced_at(
                 &endpoint,
@@ -3437,15 +3436,20 @@ pub(super) mod tests {
         };
         let mut announced_at = Vec::new();
 
-        introduced_after(0).await;
-        let first_lost = introduced_after(1).await;
+        introduced_at_ms(FROZEN_CLOCK_MS).await;
+        let newcomer =
+            introduced_at_ms(FROZEN_CLOCK_MS + SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS - 1).await;
+        let first_lost =
+            introduced_at_ms(newcomer + SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS).await;
         announced_at.push(
             witness
                 .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
                 .await,
         );
-        introduced_after(2).await;
-        let last_lost = introduced_after(3).await;
+        let lost_again =
+            introduced_at_ms(first_lost + SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS).await;
+        let last_lost =
+            introduced_at_ms(lost_again + SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS).await;
         clock
             .moved_by_the_span_a_waiter_waits("the Presence put off", SPEC_REANNOUNCE_INTERVAL)
             .await;
