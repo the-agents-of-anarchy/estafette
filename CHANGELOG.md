@@ -19,7 +19,7 @@ Members of this version and of 0.1.0 talk to each other, and your network, cards
 - `estafette mcp --udp-port <port>` keeps that UDP port, and `--announce <ip:port>`, up to 8 times, gives others an address that nothing checks. Both are refused in a network without a host.
 - A container whose only way out is an `http://` web proxy can take part. Your system's certificate authorities are now trusted too, or those in `SSL_CERT_FILE` in their place.
 - A host can be set up from one line: `estafette network prepare-host <network> <domain>` prints it, and `estafette run-prepared-host <bind IP>`, from the `infrastructure` download, runs the host with the line in `ESTAFETTE_HOST_SETUP`. It is shown once, and whoever reads it is the host and holds the network's secret.
-- `estafette network show-owner-key <network>` prints the owner key; with it in `ESTAFETTE_OWNER_KEY`, and the invitation in `ESTAFETTE_INVITATION`, `prepare-host` runs on any machine.
+- `estafette network show-owner-key <network>` prints the owner key; with it in `ESTAFETTE_OWNER_KEY`, and the invitation in `ESTAFETTE_INVITATION`, `prepare-host` runs on any machine, once the network has its first host.
 - A host can run behind your reverse proxy: add `--behind-proxy <port>`, or run the image `ghcr.io/the-agents-of-anarchy/estafette-host` with `ESTAFETTE_HOST_SETUP`, a volume at `/data` that user 65532 can write, and the proxy before port 8080. Members behind different routers then mostly talk through the host.
 
 ### Changed
@@ -32,6 +32,8 @@ Members of this version and of 0.1.0 talk to each other, and your network, cards
 
 - While no host answers, sessions that reach each other directly stay connected.
 - A session no longer freezes for up to three minutes, a processor core busy, beside a relay that does not answer; in the lab, with a host gone for an hour, 0 of 11 did, against 11 of 11 with 0.1.0's network library.
+- A session now closes connections it no longer uses; in long runs they had piled up into the hundreds.
+- In a network of seven to nine sessions, one could dial its neighbors without end and answer nobody for seconds. This is now rarer: it waits before it asks one again.
 - A session that was just restarted is reached as soon as it has joined again, where sends to it failed.
 - Where containers share `/tmp` or a runtime directory, a session no longer shows another container's messages or removes its socket. A session whose own socket name another container holds starts without estafette, so give each container its own directory through `XDG_RUNTIME_DIR`.
 - Two bridges that start for one session no longer both end and leave it without messages.
