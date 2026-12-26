@@ -1922,6 +1922,66 @@ mod network_commands {
         assert_eq!(member_config, owner_config);
     }
 
+    fn invitation_to(network: &str, test_name: &str) -> String {
+        let machine = Machine::fresh(test_name);
+        let host = host_address(7, "https://relay-one.example/");
+        stdout_of(&machine.run(&["network", "create", network]));
+        stdout_of(&machine.run(&["network", "add-host", network, &host_line(&host)]));
+        stdout_of(&machine.run(&["network", "show-invitation", network]))
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn joining_beside_local_says_that_a_session_without_a_name_serves_local_and_how_to_serve_the_joined_one()
+     {
+        let machine = Machine::fresh("join-beside-local");
+        stdout_of(&machine.run(&["network", "create", LOCAL]));
+
+        let joined = machine.run(&[
+            "network",
+            "join",
+            &invitation_to(NETWORK, "join-beside-local-owner"),
+        ]);
+        let judged_without_a_name = machine.run(&["doctor"]);
+
+        assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+        assert_eq!(String::from_utf8(joined.stdout).unwrap(), "");
+        assert_eq!(
+            String::from_utf8(joined.stderr).unwrap(),
+            "joined network home-lab, but a session started without a name serves network local, which is here too. To serve home-lab, name it, as in `estafette mcp home-lab`. The Claude Code plugin gives no name: for it, connect by hand as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand shows, with home-lab in place of local\n"
+        );
+        assert!(
+            String::from_utf8(judged_without_a_name.stdout)
+                .unwrap()
+                .contains(machine.config_file(LOCAL).to_str().unwrap())
+        );
+    }
+
+    #[test]
+    fn joining_the_network_that_a_session_without_a_name_serves_says_nothing_of_it() {
+        for (test_name, standing, joined) in [
+            ("join-alone", None, NETWORK),
+            ("join-local-alone", None, LOCAL),
+            ("join-local-beside", Some(NETWORK), LOCAL),
+        ] {
+            let machine = Machine::fresh(test_name);
+            if let Some(standing) = standing {
+                stdout_of(&machine.run(&["network", "create", standing]));
+            }
+
+            let output = machine.run(&[
+                "network",
+                "join",
+                &invitation_to(joined, &format!("{test_name}-owner")),
+            ]);
+
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), "", "{test_name}");
+            assert_eq!(String::from_utf8(output.stderr).unwrap(), "", "{test_name}");
+        }
+    }
+
     #[test]
     fn spec_3_13_joining_an_invitation_refuses_a_network_already_configured_here() {
         let machine = Machine::fresh("join-twice");
@@ -2099,7 +2159,7 @@ mod network_commands {
                 "join",
                 [
                     "Reads: the invitation argument.",
-                    "Produces: the network configuration file, readable by you alone",
+                    "Produces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session started without a name serves another.",
                     "Refuses: text that does not start with `estafette-invite-1:`",
                 ],
             ),

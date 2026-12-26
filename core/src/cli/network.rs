@@ -57,6 +57,8 @@ const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 /// Where the guide is read, before the name of one of its sections.
 pub(super) const GUIDE_ADDRESS: &str =
     "https://github.com/the-agents-of-anarchy/estafette/tree/main/guide";
+/// Begins what a person does whose plugin serves another network than the one meant.
+const PLUGIN_GIVES_NO_NAME: &str = "The Claude Code plugin gives no name: for it,";
 
 /// What a refusal of the invitation typed names in place of a file, since none stands.
 const THE_INVITATION: &str = "the invitation";
@@ -91,7 +93,7 @@ fn create_long_about() -> String {
 /// The long help of the join command.
 fn join_long_about() -> String {
     format!(
-        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
+        "Join a network from an invitation string.\n\nReads: the invitation argument.\nProduces: the network configuration file, readable by you alone, with the hosts the invitation names; on stderr how to serve the network, where a session started without a name serves another.\nRefuses: text that does not start with `{INVITATION_PREFIX}` followed by lowercase hexadecimal; an invitation naming no host; an invitation whose owner or a host node id is not an Ed25519 public key; a network that already has a configuration file here."
     )
 }
 
@@ -682,7 +684,7 @@ impl fmt::Display for NetworkToServeError {
                 match command.where_none_stands() {
                     WhereNoneStands::MakeOne => write!(
                         formatter,
-                        ". The Claude Code plugin gives no name: for it, make a network `{LOCAL_NETWORK}` with {}, or connect by hand as {GUIDE_ADDRESS}#connect-claude-code-by-hand shows",
+                        ". {PLUGIN_GIVES_NO_NAME} make a network `{LOCAL_NETWORK}` with {}, or connect by hand as {GUIDE_ADDRESS}#connect-claude-code-by-hand shows",
                         create_network_command(LOCAL_NETWORK)
                     ),
                     WhereNoneStands::SayNoneIsHere | WhereNoneStands::End => Ok(()),
@@ -961,7 +963,9 @@ fn run_command(
         NetworkCommand::Certify { network, host_line } => {
             certify_host(network, host_line, directories, filesystem, result)
         }
-        NetworkCommand::Join { invitation } => join_network(invitation, directories, filesystem),
+        NetworkCommand::Join { invitation } => {
+            join_network(invitation, directories, filesystem, record)
+        }
         NetworkCommand::PrepareHost { network, domain } => {
             let (setup, added) = add_prepared_host(
                 network,
@@ -1183,18 +1187,53 @@ pub(super) fn io_failure(path: &Path) -> impl FnOnce(io::Error) -> Failure {
     }
 }
 
-/// Writes the configuration of the invitation's network, refusing a network that already exists.
+/// Writes the configuration of the invitation's network, refusing a network that already exists, and tells where a session without a name goes on serving `local`.
 fn join_network(
     invitation: &Invitation,
     directories: &Directories,
     filesystem: &impl NetworkFilesystem,
+    record: &mut impl Write,
 ) -> Result<(), Failure> {
     let network = invited_network(invitation)?;
     let config_file = directories.network_config_file(&network);
     refuse_existing_network(filesystem, &network, &config_file)?;
     let invited = configuration_of_invitation(invitation)?;
     invited.validate(Path::new(THE_INVITATION))?;
-    write_new_network_file(&network, &invited, &config_file, filesystem)
+    let is_local_served_without_a_name = stands_beside_local(&network, directories, filesystem)?;
+    write_new_network_file(&network, &invited, &config_file, filesystem)?;
+    if is_local_served_without_a_name {
+        write_joined_beside_local_line(record, &network)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the network is another than `local` and `local` is configured here, which a command without a name then serves.
+fn stands_beside_local(
+    network: &Handle,
+    directories: &Directories,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<bool, Failure> {
+    let local = Handle::local_network();
+    let local_config_file = directories.network_config_file(&local);
+    Ok(*network != local
+        && filesystem
+            .path_exists(&local_config_file)
+            .map_err(io_failure(&local_config_file))?)
+}
+
+/// Writes the line telling that a session without a name does not serve the joined network and how to serve it.
+fn write_joined_beside_local_line(
+    record: &mut impl Write,
+    network: &Handle,
+) -> Result<(), Failure> {
+    writeln!(
+        record,
+        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. To serve {network}, name it, as in `estafette {} {network}`. {PLUGIN_GIVES_NO_NAME} connect by hand as {GUIDE_ADDRESS}#connect-claude-code-by-hand shows, with {network} in place of {LOCAL_NETWORK}",
+        ServingCommand::Mcp.name(),
+        network = network.as_str()
+    )
+    .map_err(Failure::Output)
 }
 
 /// The network the invitation names.
