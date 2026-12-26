@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+At the upgrade: update the programs on every machine, the host's too, and then start each running session and host again, because a running one keeps the old program and some fixes need the new one at both ends.
+
+Members of this version, of 0.2.0, and of 0.1.0 talk to each other, and your network, cards, and keys stay as they are. Beside a session of 0.2.0 or older that was stopped for some seconds, a message may appear twice.
+
+### Fixed
+
+- On Linux, after an update in place, each message could show twice until the sessions were started again, and `estafette-bridge-claude doctor` did not see the programs that still ran the old files.
+- A message sent while a killed session was starting again could fail, and now usually arrives if the new session is up before `send` gives up.
+- A session that was killed and started again could lose its link to another member moments later, so that member did not notice when it left; this is now rarer.
+- In a network without a host, another program on one of a session's ports no longer keeps others from reaching it. A program that takes the port a session has just left still can, for about a minute.
+- A member that had come back and answered could stay listed as `gone` for up to 5 minutes.
+- A message that arrived late could set its sender's `attached` in `peers` back to an earlier value; this is now rarer.
+- A host that cannot reach itself at its own domain now says so after 30 seconds, and says when that has ended. It still answers `/healthz` meanwhile.
+- A session that had met nobody, because no host answered, was told that no present member had the handle it sent to; `send` and `broadcast` now say that no host answers, and so does `init`, in `reach`.
+- A session that was ending answered that a member had refused, and to send again; it now says that it is ending, under the same code `refused`.
+- A network that got its first host through `ESTAFETTE_INVITATION` now says, as `add-host` does, that its running sessions must be started again.
+- Where a host answers, running sessions on this machine hold cards, and `estafette doctor` sees nobody, it now names those cards and says what to do.
+- Errors about the cards directory now name the directory in the way and what to do there, also on a read-only disk, and a session started with `--cards-dir` is told of that option.
+- The message about connecting anew now gives the `estafette doctor` command whole, with your network's name and, if you use one, your cards directory.
+- Where the bridge refused to start over one of its directories, `estafette-bridge-claude doctor` said to open a new session; it now gives the bridge's reason.
+
+### Changed
+
+- `init` now answers with `reach` also in a network with a host, where no host answers and the session has met nobody.
+- A session in a network without a host now opens three more UDP sockets, on 127.0.0.1 alone, to look for the others.
+- In such a network, a `send` to a session that no longer runs, whose port another program holds, can take 5 seconds to fail.
+
 ## 0.2.0
 
 At the upgrade: restart every session and host that you update, because a running one keeps the old program. Before you add the new Claude Code plugin, run `claude mcp remove --scope user estafette`, and delete the `estafette-bridge-claude` hook from `~/.claude/settings.json`, if you wired these by hand.
