@@ -441,6 +441,11 @@ impl CardsState {
         home.with_mode(kept, self.mode)
     }
 
+    /// Whether a card stands that a session can list and claim, though the disk takes no other.
+    fn leaves_its_card_to_be_taken(&self) -> bool {
+        self.holds_a_card && [UNWRITABLE_DIRECTORY_MODE, LOOSE_DIRECTORY_MODE].contains(&self.mode)
+    }
+
     /// The cards directory of `local` in a home of this state.
     fn cards_directory_of(&self, home: &Home) -> PathBuf {
         home.root
@@ -516,7 +521,7 @@ fn line_of_check<'report>(diagnosed: &'report Output, check: &str) -> &'report s
 }
 
 #[test]
-fn has_the_doctor_say_what_create_card_says_wherever_no_card_can_be_made_decision_7() {
+fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decision_7() {
     let states = every_state_that_takes_no_card();
     let homes: Vec<Home> = states.iter().map(|state| state.home("no-card")).collect();
 
@@ -531,10 +536,13 @@ fn has_the_doctor_say_what_create_card_says_wherever_no_card_can_be_made_decisio
             let mut session = home.start_session("session", &[]);
             session.shake_hands();
             let refused = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
-            let why = refused["error"]["message"].as_str();
-            let agreed = why.is_some_and(|why| {
-                line == format!("cards\tfail\tno card can be made here: {why}; ESTAFETTE_CARDS_DIR gives the cards another directory")
-            });
+            let why = refused["error"]["message"].as_str().unwrap();
+            let expected = if state.leaves_its_card_to_be_taken() {
+                "cards\tpass\tcards valid: 1".to_owned()
+            } else {
+                format!("cards\tfail\tno card can be made here: {why}; ESTAFETTE_CARDS_DIR gives the cards another directory")
+            };
+            let agreed = line == expected;
             (!agreed).then(|| format!("{}\n  doctor: {line}\n  create_card: {refused}", state.told()))
         })
         .collect();
@@ -613,6 +621,26 @@ fn takes_the_card_that_stands_where_no_other_can_be_made_decision_3() {
         assert_eq!(claimed["ok"], json!(true), "{mode:04o}: {claimed}");
         assert_eq!(session.standard_error(), "", "{mode:04o}");
     }
+}
+
+#[test]
+fn has_the_doctor_say_that_no_card_can_be_made_beside_a_file_that_is_none_decision_7() {
+    let home = CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, PRIVATE_DIRECTORY_MODE).home("broken");
+    let cards = home.cards_directory();
+    fs::write(cards.join("broken.yaml"), "handle: [unclosed").unwrap();
+    let home = home.with_unwritable(cards.clone());
+
+    let diagnosed = home.run(&["doctor", NO_DEBUG]);
+
+    let line = line_of_check(&diagnosed, "cards");
+    assert!(
+        line.starts_with(&format!(
+            "cards\tfail\tno card can be made here: cannot write a card in {}: ",
+            cards.display()
+        )),
+        "{line}"
+    );
+    assert!(line.contains("broken.yaml is not a valid card"), "{line}");
 }
 
 #[test]
