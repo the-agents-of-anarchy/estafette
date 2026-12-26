@@ -95,6 +95,15 @@ struct CardConnections {
     left_on_a_gone_path: bool,
 }
 
+impl CardConnections {
+    /// Whether one of the card's connections reports the path iroh selected to it, so iroh stands on no gone process's path.
+    fn report_a_selected_path(&self) -> bool {
+        self.connections
+            .iter()
+            .any(HeldConnection::reports_a_selected_path)
+    }
+}
+
 impl fmt::Debug for HeldConnections {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -154,14 +163,10 @@ impl HeldConnections {
         let off_the_path = self
             .held()
             .get_mut(&card)
-            .filter(|of_card| {
-                !of_card
-                    .connections
-                    .iter()
-                    .any(HeldConnection::reports_a_selected_path)
-            })
-            .map(|of_card| std::mem::take(&mut of_card.connections))
+            .filter(|of_card| !of_card.report_a_selected_path())
+            .map(std::mem::take)
             .unwrap_or_default()
+            .connections
             .into_iter()
             .filter_map(|held_connection| held_connection.connection.upgrade())
             .collect();
@@ -501,10 +506,7 @@ fn take_superseded(
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect();
     let on_a_gone_path = (!superseded.is_empty() || of_card.left_on_a_gone_path)
-        && !of_card
-            .connections
-            .iter()
-            .any(HeldConnection::reports_a_selected_path);
+        && !of_card.report_a_selected_path();
     if on_a_gone_path {
         superseded.extend(
             of_card
@@ -5673,6 +5675,51 @@ pub(crate) mod tests {
             assert!(answered.is_ok(), "{:?}", answered.err());
             assert_eq!(gossip.close_reason(), None);
         }
+    }
+
+    /// Whether the card is marked as left on a gone process's path, and how many connections the register holds for it.
+    fn mark_and_connections_held_of(
+        register: &HeldConnections,
+        card: wire::WirePublicKey,
+    ) -> (bool, usize) {
+        register.held().get(&card).map_or((false, 0), |of_card| {
+            (of_card.left_on_a_gone_path, of_card.connections.len())
+        })
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_card_whose_path_is_given_up_with_its_last_connection_stays_marked_as_left_on_no_path()
+     {
+        let card = card_of(CLIENT_SEED);
+        for _ in 0..RESTART_ATTEMPTS {
+            let clock = StandingClock::standing_now();
+            let Rig { link, .. } = rig_over(
+                RecordingHost::with_card(card_of(SERVER_SEED)),
+                clock.monotonic(),
+            )
+            .await;
+            let register = link.server_node.held_connections();
+            connection_from_a_process_that_vanished(link.server_node.endpoint().addr()).await;
+            wait_until_every_datagram_of_is_noted(&register, card, &clock).await;
+            move_past_the_silence_of_a_gone_process(&clock);
+            link.client
+                .introduce(link.server_node.endpoint().id(), introduction_from_client())
+                .await
+                .unwrap();
+            if mark_and_connections_held_of(&register, card) != (true, 1) {
+                continue;
+            }
+
+            register.give_up_unanswered_path_of(card).await;
+
+            if register.held_connection_facts_of(card).is_empty() {
+                assert_eq!(mark_and_connections_held_of(&register, card), (false, 0));
+                return;
+            }
+        }
+        panic!(
+            "setup: no introduce left its connection off the path iroh selected in {RESTART_ATTEMPTS} attempts"
+        );
     }
 
     /// How long the first flight of a dial may go unanswered as built, which spec:450 leaves to the implementer.
