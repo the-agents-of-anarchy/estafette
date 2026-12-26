@@ -844,9 +844,9 @@ impl PresenceLoop {
             GossipEvent::Joined => self.take_joined().await,
             GossipEvent::JoinTimedOut => self.take_join_timeout().await,
             GossipEvent::NeighborUp(node) => {
-                self.neighbors.up(node);
+                let was_cut_off = self.neighbors.up(node);
                 self.broadcast_held_departure().await;
-                if self.neighbors.take_cut_off() {
+                if was_cut_off {
                     self.ask_and_announce_after_a_separation().await;
                 }
                 self.introduce_to_met(node).await;

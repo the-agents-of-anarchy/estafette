@@ -21,20 +21,16 @@ pub struct GossipNeighbors {
 }
 
 impl GossipNeighbors {
-    /// Notes a neighbor that came up.
-    pub fn up(&mut self, node: EndpointId) {
+    /// Notes a neighbor that came up, and tells whether the last neighbor noted had gone since one last came up, so that this one brings back a node that heard nobody and that nobody heard.
+    pub fn up(&mut self, node: EndpointId) -> bool {
         self.told.insert(node, Told::SinceTheLastLag);
+        std::mem::replace(&mut self.is_cut_off, false)
     }
 
     /// Notes a neighbor that went down.
     pub fn down(&mut self, node: EndpointId) {
         let was_noted = self.told.remove(&node).is_some();
         self.is_cut_off |= was_noted && self.told.is_empty();
-    }
-
-    /// Tells whether the last neighbor noted has gone since this was last asked, so that a neighbor that came up since brings a node back that heard nobody and that nobody heard.
-    pub(super) const fn take_cut_off(&mut self) -> bool {
-        std::mem::replace(&mut self.is_cut_off, false)
     }
 
     /// Notes that the topic lagged, so events were dropped, among them perhaps a neighbor's coming or the end of any noted one.
@@ -87,24 +83,22 @@ mod tests {
             let mut draws = Draws::seeded(case);
             let mut neighbors = GossipNeighbors::default();
             let mut noted = BTreeSet::new();
+            let mut is_cut_off = false;
 
             for step in 0..STEPS_PER_CASE {
                 let seed = draws.pick(&NODE_SEEDS);
                 let node = secret_key(seed).public();
-                let ends_the_last = if draws.pick(&[true, false]) {
-                    neighbors.up(node);
+                if draws.pick(&[true, false]) {
                     noted.insert(seed);
-                    false
+                    assert_eq!(
+                        neighbors.up(node),
+                        std::mem::take(&mut is_cut_off),
+                        "case {case}, step {step}, seed {seed}, noted {noted:?}"
+                    );
                 } else {
                     neighbors.down(node);
-                    noted.remove(&seed) && noted.is_empty()
-                };
-
-                assert_eq!(
-                    neighbors.take_cut_off(),
-                    ends_the_last,
-                    "case {case}, step {step}, seed {seed}, noted {noted:?}"
-                );
+                    is_cut_off |= noted.remove(&seed) && noted.is_empty();
+                }
             }
         }
     }
