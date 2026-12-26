@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+use iroh::RelayUrl;
 use iroh::endpoint::PathId;
 use serde_json::Value;
 
@@ -11,6 +12,7 @@ use crate::net::endpoint::{
     PathChange, Protocol, RebindCause, RelayMapEdit, RouterShutdownFailure,
 };
 use crate::net::placement::{EndpointNotBound, HeldPort};
+use crate::net::relay_check::{RelayAnswer, relay_failure};
 use crate::node::{HostUnparsed, SkippedHost};
 
 const EDIT_FIELD: &str = "edit";
@@ -28,6 +30,7 @@ const MISSED_FIELD: &str = "missed";
 const CONNECTED_FIELD: &str = "connected";
 const ANSWERED_FIELD: &str = "answered";
 const PORT_FIELD: &str = "port";
+const DOMAIN_FIELD: &str = "domain";
 const LOCATION_FIELD: &str = "location";
 const BOUND_FIELD: &str = "bound_ms";
 const MEMBER_NEIGHBORS_FIELD: &str = "member_neighbors";
@@ -45,6 +48,7 @@ super::event_names! {
         PathSelected => "transport.path_selected",
         PathEventsMissed => "transport.path_events_missed",
         HomeRelay => "transport.home_relay",
+        OwnRelayUnreached => "transport.own_relay_unreached",
         RelayProbed => "transport.relay_probed",
         RelayMapEdited => "transport.relay_map_edited",
         KnownHostSkipped => "transport.known_host_skipped",
@@ -96,6 +100,11 @@ pub enum TransportEvent {
     },
     /// The home relay's connection status changed.
     HomeRelay { location: Location, connected: bool },
+    /// This host has gone without its own relay for too long, with what answered there when it then asked, none when nothing answered in time.
+    OwnRelayUnreached {
+        relay: RelayUrl,
+        answer: Option<RelayAnswer>,
+    },
     /// A rebind asked a known host's relay, which answered as a relay within the bound of a look or did not.
     RelayProbed { location: Location, answered: bool },
     /// The relay map this node dials through gained or lost a relay, naming the known host it belongs to when one has it, and where it is.
@@ -138,6 +147,7 @@ impl AreaEvent for TransportEvent {
             },
             Self::PathEventsMissed { .. } => TransportEventName::PathEventsMissed,
             Self::HomeRelay { .. } => TransportEventName::HomeRelay,
+            Self::OwnRelayUnreached { .. } => TransportEventName::OwnRelayUnreached,
             Self::RelayProbed { .. } => TransportEventName::RelayProbed,
             Self::RelayMapEdited { .. } => TransportEventName::RelayMapEdited,
             Self::KnownHostSkipped(_) => TransportEventName::KnownHostSkipped,
@@ -164,6 +174,9 @@ impl AreaEvent for TransportEvent {
             | Self::RelayMapEdited { .. }
             | Self::KnownHostSkipped(_) => return None,
             Self::Rebinding(_) => "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor <network>` tells whether the host answers".to_owned(),
+            Self::OwnRelayUnreached { relay, answer } => {
+                own_relay_unreached_line(relay, answer.as_ref())
+            }
             Self::RouterShutdownFailed(source) => format!(
                 "the old endpoint's listeners did not shut down cleanly before the rebind: {source}"
             ),
@@ -271,6 +284,9 @@ impl AreaEvent for TransportEvent {
                 vec![(ANSWERED_FIELD, Value::from(*answered))],
             ]
             .concat(),
+            Self::OwnRelayUnreached { relay, answer } => {
+                own_relay_unreached_fields(relay, answer.as_ref())
+            }
             Self::KnownHostSkipped(skipped) => skipped_host_fields(*skipped),
             Self::RelayMapEdited {
                 edit,
@@ -285,6 +301,45 @@ impl AreaEvent for TransportEvent {
             ]
             .concat(),
         }
+    }
+}
+
+/// The domain of a host's own relay, whose URL is made from it.
+fn domain_of(relay: &RelayUrl) -> &str {
+    relay.domain().unwrap_or_else(|| relay.as_str())
+}
+
+/// The domain of a host's own relay as a field.
+fn domain_field(relay: &RelayUrl) -> (&'static str, Value) {
+    (DOMAIN_FIELD, Value::from(domain_of(relay)))
+}
+
+/// What a host says that has gone without its own relay for too long, with the reason when what answered gives one.
+fn own_relay_unreached_line(relay: &RelayUrl, answer: Option<&RelayAnswer>) -> String {
+    let reason =
+        relay_failure(relay, answer).map_or_else(String::new, |failure| format!(": {failure}"));
+    format!(
+        "this host does not reach itself at {}, so no session meets another through it until it does{reason}",
+        domain_of(relay)
+    )
+}
+
+/// A host's own relay gone without for too long as fields: its domain, and the reason when what answered gives one.
+fn own_relay_unreached_fields(relay: &RelayUrl, answer: Option<&RelayAnswer>) -> EventFields {
+    let mut fields = vec![domain_field(relay)];
+    fields.extend(unreached_reason_text(answer).map(|reason| (REASON_FIELD, Value::from(reason))));
+    fields
+}
+
+/// Why a host does not reach its own relay as the events file writes it, none where a relay answered when the host asked.
+const fn unreached_reason_text(answer: Option<&RelayAnswer>) -> Option<&'static str> {
+    match answer {
+        None => Some("timeout"),
+        Some(RelayAnswer::Relay) => None,
+        Some(RelayAnswer::Silent(_)) => Some("silent"),
+        Some(RelayAnswer::CertificateRefused(_)) => Some("certificate_refused"),
+        Some(RelayAnswer::HandshakeRefused(_)) => Some("handshake_refused"),
+        Some(RelayAnswer::NotARelay(_)) => Some("not_a_relay"),
     }
 }
 
@@ -427,6 +482,8 @@ mod tests {
     const RELAY_PORT: u16 = 443;
     const RELAY_HOST_BYTE: u8 = 9;
     const SKIPPED_HOST_INDEX: usize = 7;
+    /// What the library may say of a connection that failed, with an address in it.
+    const PLANTED_ADDRESS: &str = "no route to 192.0.2.7:443";
 
     const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor <network>` tells whether the host answers\n";
     const ROUTER_SHUTDOWN_FAILED_PREFIX: &str =
@@ -631,6 +688,75 @@ mod tests {
             |skipped| TransportEvent::KnownHostSkipped(*skipped).fields(),
             cases.len(),
         );
+    }
+
+    #[test]
+    fn told_after_an_update_decision_10_an_unreached_own_relay_names_its_domain_and_its_reason_in_words_on_standard_error_and_as_a_word_with_no_address_on_disk()
+     {
+        let relay: RelayUrl = "https://relay.example/".parse().unwrap();
+        let cause = || PLANTED_ADDRESS.to_owned();
+        let cases = [
+            (
+                None,
+                (
+                    Some("timeout"),
+                    ": https://relay.example/ does not answer within 5s".to_owned(),
+                ),
+            ),
+            (Some(RelayAnswer::Relay), (None, String::new())),
+            (
+                Some(RelayAnswer::Silent(cause())),
+                (
+                    Some("silent"),
+                    format!(": https://relay.example/ does not answer: {PLANTED_ADDRESS}"),
+                ),
+            ),
+            (
+                Some(RelayAnswer::CertificateRefused(cause())),
+                (
+                    Some("certificate_refused"),
+                    format!(
+                        ": https://relay.example/ presents a certificate that is not valid for its name: {PLANTED_ADDRESS}"
+                    ),
+                ),
+            ),
+            (
+                Some(RelayAnswer::HandshakeRefused(cause())),
+                (
+                    Some("handshake_refused"),
+                    format!(
+                        ": https://relay.example/ refuses the TLS handshake, so it likely holds no certificate for its name: {PLANTED_ADDRESS}"
+                    ),
+                ),
+            ),
+            (
+                Some(RelayAnswer::NotARelay(cause())),
+                (
+                    Some("not_a_relay"),
+                    format!(
+                        ": https://relay.example/ answers, but not as a relay: {PLANTED_ADDRESS}"
+                    ),
+                ),
+            ),
+        ];
+
+        for (answer, (reason, told)) in cases {
+            let event: crate::event::Event = TransportEvent::OwnRelayUnreached {
+                relay: relay.clone(),
+                answer,
+            }
+            .into();
+
+            let mut fields = vec![("domain", Value::from("relay.example"))];
+            fields.extend(reason.map(|reason| ("reason", Value::from(reason))));
+            assert_eq!(event.fields(), fields);
+            assert_eq!(
+                run_record_of(&event),
+                format!(
+                    "this host does not reach itself at relay.example, so no session meets another through it until it does{told}\n"
+                )
+            );
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
@@ -11,6 +12,9 @@ use iroh_relay::client::ConnectError;
 use iroh_relay::tls::{CaTlsConfig, default_provider};
 
 use super::way_to_relays::{WebProxy, relay_client};
+
+/// How long a relay may take to answer when a person is to be told what answers there.
+pub(crate) const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 
 /// What answered a connection to a relay, each failure with its cause.
 #[derive(Debug)]
@@ -71,6 +75,26 @@ pub fn relay_check_as_a_member(
     }))
 }
 
+/// The reason the relay fails the check, none for one that answered as a relay.
+pub(crate) fn relay_failure(relay: &RelayUrl, answer: Option<&RelayAnswer>) -> Option<String> {
+    match answer {
+        Some(RelayAnswer::Relay) => None,
+        None => Some(format!(
+            "{relay} does not answer within {RELAY_ANSWER_DEADLINE:?}"
+        )),
+        Some(RelayAnswer::Silent(cause)) => Some(format!("{relay} does not answer: {cause}")),
+        Some(RelayAnswer::CertificateRefused(cause)) => Some(format!(
+            "{relay} presents a certificate that is not valid for its name: {cause}"
+        )),
+        Some(RelayAnswer::HandshakeRefused(cause)) => Some(format!(
+            "{relay} refuses the TLS handshake, so it likely holds no certificate for its name: {cause}"
+        )),
+        Some(RelayAnswer::NotARelay(cause)) => {
+            Some(format!("{relay} answers, but not as a relay: {cause}"))
+        }
+    }
+}
+
 /// Tells apart a port that does not answer, a refused certificate, and an answer that is no relay's.
 fn answer_of_failure(failure: ConnectError) -> RelayAnswer {
     match failure {
@@ -98,7 +122,6 @@ fn answer_of_failed_handshake(failure: &io::Error) -> RelayAnswer {
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     use tokio::net::TcpSocket;
 

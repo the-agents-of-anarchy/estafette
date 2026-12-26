@@ -23,6 +23,7 @@ use tokio::time::Instant;
 use super::debug::DebugArgs;
 use super::host_setup::RUN_PREPARED_HOST_COMMAND;
 use super::network::{NetworkFilesystem, read_network_config};
+use super::own_relay::OwnRelay;
 use crate::cli::lines::HOST_LINE_PLACEHOLDER;
 use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, deadline_reached, later_by};
 use crate::config::{ConfigError, NetworkConfig};
@@ -43,6 +44,7 @@ use crate::net::endpoint::{
 };
 use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::net::placement::EndpointNotBound;
+use crate::net::relay_check::RelayCheck;
 use crate::net::way_to_relays::{LONGEST_LABEL, has_labels_of_a_name};
 use crate::node::{
     Clock, KnownHostAddress, KnownHosts, Network, NodeError, RelayOfRecord,
@@ -246,6 +248,8 @@ pub struct InfrastructureEffects {
     pub bind_endpoint: BindHostEndpoint,
     /// The monotonic clock the register of the endpoint's connections measures their silence on.
     pub monotonic: MonotonicClock,
+    /// Asks what answers at the host's own relay, as a member asks.
+    pub check_relay: RelayCheck,
     /// Starts the embedded relay.
     pub start_relay: StartRelay,
     /// Ends the run.
@@ -507,6 +511,7 @@ async fn serve_host(
         effects.clock,
         effects.monotonic,
         effects.report,
+        effects.check_relay,
     )
     .await?;
     let outcome = node.serve_until(effects.stopped, filesystem).await;
@@ -529,6 +534,7 @@ async fn start_bootstrap_node(
     clock: Clock,
     monotonic: MonotonicClock,
     report: RunRecord,
+    check_relay: RelayCheck,
 ) -> Result<BootstrapNode, Failure> {
     let endpoint = bind_endpoint(
         files.key.clone(),
@@ -541,10 +547,11 @@ async fn start_bootstrap_node(
     BootstrapNode::start(
         files,
         endpoint,
-        domain.wire_url.clone(),
+        domain,
         clock,
         monotonic,
         report,
+        check_relay,
     )
     .await
 }
@@ -836,6 +843,7 @@ enum Wake {
     Topic(Option<Result<GossipEvent, GossipError>>),
     RecordDue,
     SnapshotDue,
+    ToldOfOwnRelay(TransportEvent),
 }
 
 /// The bootstrap node of spec 3.14: joined to the topic, broadcasting this host's record, learning other hosts, never rebinding.
@@ -851,6 +859,7 @@ struct BootstrapNode {
     last_record: LastRecord,
     records_due: Option<Instant>,
     snapshot_due: Instant,
+    own_relay: OwnRelay,
     clock: Clock,
     monotonic: MonotonicClock,
     report: RunRecord,
@@ -866,18 +875,25 @@ impl BootstrapNode {
     async fn start(
         files: HostFiles,
         endpoint: NodeEndpoint,
-        relay: wire::WireRelayUrl,
+        domain: &RelayDomain,
         clock: Clock,
         monotonic: MonotonicClock,
         report: RunRecord,
+        check_relay: RelayCheck,
     ) -> Result<Self, Failure> {
         let keys = files.network.keys().clone();
         let owner = files.network.owner();
         seed_lookup_with_known_hosts(&endpoint, &files.other_hosts);
         let answers = HostAnswers {
             endpoint: endpoint.endpoint().clone(),
-            relay,
+            relay: domain.wire_url.clone(),
         };
+        let own_relay = OwnRelay::watched_through(
+            &endpoint,
+            domain.url.clone(),
+            check_relay,
+            Arc::clone(&monotonic),
+        );
         let (router, gossip) = serve(&endpoint, &keys, &answers);
         let bootstrap = files.other_hosts.iter().map(|host| host.id).collect();
         let topic = NetworkTopic::join(&gossip, keys, owner, bootstrap, Arc::clone(&monotonic))
@@ -895,6 +911,7 @@ impl BootstrapNode {
             last_record: files.last_record,
             records_due: None,
             snapshot_due: snapshot_due_after(monotonic.now()),
+            own_relay,
             clock,
             monotonic,
             report,
@@ -913,17 +930,19 @@ impl BootstrapNode {
                 Wake::Topic(event) => self.take_topic_event(event).await?,
                 Wake::RecordDue => self.broadcast_record(filesystem).await?,
                 Wake::SnapshotDue => self.record_counters(),
+                Wake::ToldOfOwnRelay(told) => (self.report)(told.into()),
             }
         }
     }
 
-    /// Waits for the stop, the next record due, the next counters snapshot, or the next topic event, in that order of precedence so a busy topic never delays a record or a snapshot.
+    /// Waits for the stop, the next record due, the next counters snapshot, something to tell of the host's own relay, or the next topic event, in that order of precedence so a busy topic never delays any other.
     async fn next_wake(&mut self, stopped: &mut StopRequested) -> Wake {
         tokio::select! {
             biased;
             () = stopped => Wake::Stopped,
             () = deadline_reached(&*self.monotonic, self.records_due) => Wake::RecordDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
+            told = self.own_relay.next_told() => Wake::ToldOfOwnRelay(told),
             event = next_recorded_gossip_event(&mut self.topic, None, &*self.report) => Wake::Topic(event),
         }
     }
@@ -1101,6 +1120,8 @@ mod tests {
     use std::pin::Pin;
     use std::sync::{Mutex, PoisonError};
 
+    #[cfg(feature = "relay")]
+    use iroh::Watcher;
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
     use tokio::time::timeout;
 
@@ -1129,9 +1150,13 @@ mod tests {
     };
     use crate::net::endpoint::{NodeEndpoint, SHUTDOWN_BOUND};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
+    use crate::net::relay_check::RelayAnswer;
+    use crate::net::way_to_relays::WayOut;
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
+    #[cfg(feature = "relay")]
+    use crate::test_relays::RelayBehindAPort;
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
         KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED,
@@ -1348,6 +1373,8 @@ mod tests {
         transport: crate::net::endpoint::TransportRecord,
         report: RunRecord,
         monotonic: MonotonicClock,
+        check_relay: RelayCheck,
+        way_out: Option<WayOut>,
     }
 
     /// How the stand-in relay's shutdown ends: in time, in a failure, or never, in which case it pauses the clock and sends the instant it began.
@@ -1369,6 +1396,8 @@ mod tests {
                 transport: crate::net::direct::tests::dropping_transport(),
                 report: Arc::new(|_record| {}),
                 monotonic: Arc::new(RuntimeClock),
+                check_relay: every_relay_answers(),
+                way_out: None,
             }
         }
 
@@ -1383,6 +1412,8 @@ mod tests {
                 transport,
                 report,
                 monotonic,
+                check_relay,
+                way_out,
             } = self;
             let relay_sites = Arc::clone(&seen.relay_sites);
             let bound = seen.bound.clone();
@@ -1397,10 +1428,10 @@ mod tests {
                         let endpoint = NodeEndpoint::bind(
                             key,
                             gate_key,
-                            crate::net::way_to_relays::WayOut {
+                            way_out.unwrap_or_else(|| WayOut {
                                 relays: vec![relay.clone()],
                                 way_to_relays: Arc::default(),
-                            },
+                            }),
                             move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
                             |_ignored| {},
                             crate::net::direct::HeldConnections::new(monotonic, transport),
@@ -1423,6 +1454,7 @@ mod tests {
                     })
                 }),
                 monotonic,
+                check_relay,
                 start_relay: Box::new(move |site| {
                     Box::pin(async move {
                         let certificate_cache_mode = site.certificate_cache().map(mode_of);
@@ -1548,7 +1580,7 @@ mod tests {
             let endpoint = NodeEndpoint::bind(
                 secret_key(seed),
                 *network_keys().gate_key(),
-                crate::net::way_to_relays::WayOut::default(),
+                WayOut::default(),
                 move |nonce: &mut [u8; KEY_LEN]| *nonce = [seed; KEY_LEN],
                 |_ignored| {},
                 crate::net::direct::tests::unrecorded_register(),
@@ -2608,7 +2640,7 @@ mod tests {
         let endpoint = NodeEndpoint::bind(
             secret_key(MEMBER_SEED),
             *network_keys().gate_key(),
-            crate::net::way_to_relays::WayOut::default(),
+            WayOut::default(),
             |nonce: &mut [u8; KEY_LEN]| *nonce = [MEMBER_SEED; KEY_LEN],
             |_ignored| {},
             crate::net::direct::tests::unrecorded_register(),
@@ -2928,6 +2960,7 @@ mod tests {
             effects.clock,
             effects.monotonic,
             effects.report,
+            effects.check_relay,
         )
         .await
         .unwrap()
@@ -3089,6 +3122,7 @@ mod tests {
         let ((_printed, outcome), (before_the_first, snapshots)) =
             tokio::join!(run_planned(&scratch, plan, &seen), async {
                 let mut asked = deadline_of_the_gossip_join_timeout(&clock);
+                asked.insert(later_by(clock.now(), SPEC_UNREACHED_BEFORE_TOLD));
                 let (before_the_first, first) = counters_snapshot_one_interval_on(
                     &clock,
                     &mut recorded,
@@ -3097,6 +3131,7 @@ mod tests {
                     |_fields| true,
                 )
                 .await;
+                asked.insert(later_by(clock.now(), BUILT_RELAY_ANSWER_DEADLINE));
                 let (_, second) = counters_snapshot_one_interval_on(
                     &clock,
                     &mut recorded,
@@ -3121,6 +3156,278 @@ mod tests {
         for snapshot in snapshots {
             assert!(was_taken_at(&snapshot, INTERVAL_MOMENT), "{snapshot:?}");
         }
+    }
+
+    /// How long a host has not reached its own relay before it says so (decision 10 of spec/what-a-person-is-told-after-an-update-and-at-a-refusal.md).
+    const SPEC_UNREACHED_BEFORE_TOLD: Duration = Duration::from_secs(30);
+    const OWN_RELAY_UNREACHED: &str = "transport.own_relay_unreached";
+    #[cfg(feature = "relay")]
+    const OWN_RELAY_EVENTS_PREFIX: &str = "transport.own_relay_";
+    const UNTRUSTED_CERTIFICATE: &str = "invalid peer certificate: UnknownIssuer";
+    /// The waiter a test expects to ask the host's clock to wake it once the host has gone unreached for its 30 s.
+    const UNREACHED_WAITER: &str = "a host that has not reached its own relay";
+    /// How far a test moves the host's clock off its start, so no deadline the host asks later can be taken for the one it asked then.
+    #[cfg(feature = "relay")]
+    const CLOCK_MOVED_OFF_THE_START: Duration = Duration::from_secs(1);
+    /// How long a relay may take to answer a host that asks why it does not reach it, as built.
+    const BUILT_RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
+    /// The longest a test waits for a host to tell of its own relay once its clock reads the time.
+    const TOLD_WITHIN: Duration = Duration::from_secs(10);
+
+    /// The question asked of a relay whose certificate nobody trusts.
+    fn certificate_untrusted_at_every_relay() -> RelayCheck {
+        Arc::new(|_relay, _web_proxy| {
+            Box::pin(async { RelayAnswer::CertificateRefused(UNTRUSTED_CERTIFICATE.to_owned()) })
+        })
+    }
+
+    /// What a host says that has gone without its own relay, whose certificate nobody trusts.
+    fn untrusted_certificate_line() -> String {
+        format!(
+            "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} presents a certificate that is not valid for its name: {UNTRUSTED_CERTIFICATE}"
+        )
+    }
+
+    /// The first event of the name that a run record kept, once there is one.
+    async fn kept_once_told(kept: &Mutex<Vec<KeptEvent>>, told: &str) -> KeptEvent {
+        found_within(TOLD_WITHIN, told, async || {
+            kept.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .find(|(name, _fields, _line)| *name == told)
+                .cloned()
+        })
+        .await
+        .or_fail_the_test()
+    }
+
+    #[tokio::test]
+    async fn told_after_an_update_decision_10_a_host_that_has_not_reached_its_own_relay_30_s_after_its_start_says_so_with_the_reason()
+     {
+        let scratch = Scratch::new("unreached-at-its-start");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (report, kept) = events_kept();
+        let clock = StandingClock::standing_an_hour_ahead();
+        let plan = Plan {
+            stopped,
+            report,
+            monotonic: clock.monotonic(),
+            check_relay: certificate_untrusted_at_every_relay(),
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), told) = tokio::join!(run_planned(&scratch, plan, &seen), async {
+            clock
+                .moved_by_the_span_a_waiter_waits(UNREACHED_WAITER, SPEC_UNREACHED_BEFORE_TOLD)
+                .await;
+            let told = kept_once_told(&kept, OWN_RELAY_UNREACHED).await;
+            stop.send(()).unwrap();
+            told
+        });
+
+        outcome.unwrap();
+        assert_eq!(
+            told,
+            (
+                OWN_RELAY_UNREACHED,
+                vec![
+                    ("domain", serde_json::Value::from(DOMAIN)),
+                    ("reason", serde_json::Value::from("certificate_refused")),
+                ],
+                Some(untrusted_certificate_line()),
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn told_after_an_update_decision_10_a_host_whose_own_relay_leaves_it_waiting_says_so_5_s_after_it_asked()
+     {
+        let scratch = Scratch::new("left-waiting");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (report, kept) = events_kept();
+        let clock = StandingClock::standing_an_hour_ahead();
+        let plan = Plan {
+            stopped,
+            report,
+            monotonic: clock.monotonic(),
+            check_relay: Arc::new(|_relay, _web_proxy| Box::pin(std::future::pending())),
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), (_name, _fields, line)) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                clock
+                    .moved_by_the_span_a_waiter_waits(UNREACHED_WAITER, SPEC_UNREACHED_BEFORE_TOLD)
+                    .await;
+                clock
+                    .moved_by_the_span_a_waiter_waits(
+                        "the answer of the host's own relay",
+                        BUILT_RELAY_ANSWER_DEADLINE,
+                    )
+                    .await;
+                let told = kept_once_told(&kept, OWN_RELAY_UNREACHED).await;
+                stop.send(()).unwrap();
+                told
+            });
+
+        outcome.unwrap();
+        assert_eq!(
+            line,
+            Some(format!(
+                "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} does not answer within 5s"
+            ))
+        );
+    }
+
+    /// Waits until the host's endpoint says of its own relay that it is connected to it, or that it is not.
+    #[cfg(feature = "relay")]
+    async fn own_relay_connected(host: &BoundEndpoint, connected: bool) {
+        found_within(
+            TOLD_WITHIN,
+            &format!("own relay of the host with connected: {connected}"),
+            async || {
+                let is_connected = host
+                    .home_relay_status()
+                    .get()
+                    .iter()
+                    .any(iroh::endpoint::RelayStatus::is_connected);
+                (is_connected == connected).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    /// The names of the events a host records of its own relay, with the lines they write.
+    #[cfg(feature = "relay")]
+    fn told_of_its_own_relay(kept: &Mutex<Vec<KeptEvent>>) -> Vec<(&'static str, Option<String>)> {
+        kept.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _fields, _line)| name.starts_with(OWN_RELAY_EVENTS_PREFIX))
+            .map(|(name, _fields, line)| (*name, line.clone()))
+            .collect()
+    }
+
+    /// Moves the host's clock one snapshot interval on twice, by whose second snapshot the host has gone round its loop with the clock past every wait it began before.
+    #[cfg(feature = "relay")]
+    async fn host_gone_round_past_its_waits(clock: &StandingClock, kept: &Mutex<Vec<KeptEvent>>) {
+        for _ in 0..2 {
+            let snapshots = snapshots_kept(kept);
+            clock.move_forward(SPEC_STATE_SNAPSHOT_INTERVAL);
+            found_within(TOLD_WITHIN, "counters snapshot of the host", async || {
+                (snapshots_kept(kept) > snapshots).then_some(())
+            })
+            .await
+            .or_fail_the_test();
+        }
+    }
+
+    /// How many counters snapshots a run record kept.
+    #[cfg(feature = "relay")]
+    fn snapshots_kept(kept: &Mutex<Vec<KeptEvent>>) -> usize {
+        kept.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _fields, _line)| *name == STATE_COUNTERS)
+            .count()
+    }
+
+    /// A host that has reached its own relay behind a port, with the clock it runs on and the events it recorded so far.
+    #[cfg(feature = "relay")]
+    struct HostAtItsRelay {
+        relay: RelayBehindAPort,
+        endpoint: BoundEndpoint,
+        clock: StandingClock,
+        kept: Arc<Mutex<Vec<KeptEvent>>>,
+    }
+
+    #[cfg(feature = "relay")]
+    impl HostAtItsRelay {
+        /// Moves the clock on by the 30 s a host goes without its own relay before it says so, once the host waits for them.
+        async fn unreached_for_30_s(&self) {
+            self.clock
+                .moved_by_the_span_a_waiter_waits(UNREACHED_WAITER, SPEC_UNREACHED_BEFORE_TOLD)
+                .await;
+        }
+
+        /// Waits until the host has told of its own relay so many times.
+        async fn told_times(&self, times: usize) {
+            found_within(
+                TOLD_WITHIN,
+                &format!("{times} events of the host's own relay"),
+                async || (told_of_its_own_relay(&self.kept).len() >= times).then_some(()),
+            )
+            .await
+            .or_fail_the_test();
+        }
+    }
+
+    /// What a host told of its own relay while the test did what it does with it, from the time the host had reached the relay.
+    #[cfg(feature = "relay")]
+    async fn told_by_a_host_at_its_relay(
+        tag: &str,
+        test: impl AsyncFnOnce(&HostAtItsRelay),
+    ) -> Vec<(&'static str, Option<String>)> {
+        let scratch = Scratch::new(tag);
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let relay = RelayBehindAPort::stalled().await;
+        relay.answer();
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let (report, kept) = events_kept();
+        let clock = StandingClock::standing_an_hour_ahead();
+        let plan = Plan {
+            stopped,
+            report,
+            monotonic: clock.monotonic(),
+            check_relay: certificate_untrusted_at_every_relay(),
+            way_out: Some(relay.way_out()),
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), host) = tokio::join!(run_planned(&scratch, plan, &seen), async {
+            let host = HostAtItsRelay {
+                relay,
+                endpoint: bound_endpoint(&seen, 0).await,
+                clock,
+                kept,
+            };
+            own_relay_connected(&host.endpoint, true).await;
+            host.clock.move_forward(CLOCK_MOVED_OFF_THE_START);
+            test(&host).await;
+            stop.send(()).unwrap();
+            host
+        });
+
+        outcome.unwrap();
+        told_of_its_own_relay(&host.kept)
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn told_after_an_update_decision_10_a_host_that_loses_its_own_relay_says_so_30_s_after_the_loss()
+     {
+        let told = told_by_a_host_at_its_relay("relay-lost", async |host| {
+            host_gone_round_past_its_waits(&host.clock, &host.kept).await;
+            assert_eq!(told_of_its_own_relay(&host.kept), []);
+            host.relay.go_away();
+            host.unreached_for_30_s().await;
+            host.told_times(1).await;
+        })
+        .await;
+
+        assert_eq!(
+            told,
+            [(OWN_RELAY_UNREACHED, Some(untrusted_certificate_line()))]
+        );
     }
 
     #[tokio::test]

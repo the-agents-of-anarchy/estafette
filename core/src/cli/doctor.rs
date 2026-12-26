@@ -4,7 +4,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use clap::Args;
 use iroh::{PublicKey, RelayUrl};
@@ -29,7 +28,7 @@ use crate::dirs::{
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::{AnnouncedHandle, Handle};
-use crate::net::relay_check::{RelayAnswer, RelayCheck};
+use crate::net::relay_check::{RELAY_ANSWER_DEADLINE, RelayCheck, relay_failure};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
 use crate::sidecar::{SidecarError, claim};
@@ -38,7 +37,6 @@ use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, shell_
 
 /// The permission bits by which others than its owner read a file.
 const READ_BITS_OF_GROUP_AND_OTHER: u32 = 0o044;
-const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 const ITEM_SEPARATOR: &str = "; ";
 const PASSED_WORD: &str = "pass";
 const FAILED_WORD: &str = "fail";
@@ -500,7 +498,7 @@ async fn known_relays_verdict(
     let mut failures: Vec<String> = relays
         .iter()
         .zip(answers)
-        .filter_map(|(relay, answer)| relay_failure(relay, answer))
+        .filter_map(|(relay, answer)| relay_failure(relay, answer.as_ref()))
         .collect();
     let way_taken = web_proxy.map_or_else(
         || String::from("directly"),
@@ -526,26 +524,6 @@ fn sessions_meet_only_here() -> String {
     format!(
         "the network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`{INVITATION_VARIABLE}`, or `estafette network join '<invitation>'`), or give this one a host"
     )
-}
-
-/// The reason the relay fails the check, none for one that answered as a relay.
-fn relay_failure(relay: &RelayUrl, answer: Option<RelayAnswer>) -> Option<String> {
-    match answer {
-        Some(RelayAnswer::Relay) => None,
-        None => Some(format!(
-            "{relay} does not answer within {RELAY_ANSWER_DEADLINE:?}"
-        )),
-        Some(RelayAnswer::Silent(cause)) => Some(format!("{relay} does not answer: {cause}")),
-        Some(RelayAnswer::CertificateRefused(cause)) => Some(format!(
-            "{relay} presents a certificate that is not valid for its name: {cause}"
-        )),
-        Some(RelayAnswer::HandshakeRefused(cause)) => Some(format!(
-            "{relay} refuses the TLS handshake, so it likely holds no certificate for its name: {cause}"
-        )),
-        Some(RelayAnswer::NotARelay(cause)) => {
-            Some(format!("{relay} answers, but not as a relay: {cause}"))
-        }
-    }
 }
 
 /// The relays of the known hosts of the network served.
@@ -628,7 +606,7 @@ mod tests {
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::endpoint::NodeEndpoint;
-    use crate::net::relay_check::relay_check_as_a_member;
+    use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::node::{Identity, Network, Node, NodeEffects};
     use crate::sidecar::{SEED_BYTES, SIDECAR_READ_LIMIT_BYTES, create_card};
     use crate::test_clocks::StandingClock;
