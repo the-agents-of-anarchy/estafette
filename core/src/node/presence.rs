@@ -29,6 +29,7 @@ use super::payload_records::{
 };
 use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
+use super::taken_messages::TakenMessages;
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
@@ -353,6 +354,7 @@ pub(super) struct NodeState {
     to_loop: mpsc::UnboundedSender<LoopEvent>,
     stop: SetOnce<Stop>,
     rows: PeerRows,
+    taken_messages: TakenMessages,
 }
 
 /// A stop once begun and whether its departure wait has ended, so that no wait ends before a stop begins.
@@ -390,6 +392,7 @@ impl NodeState {
             to_loop,
             stop: SetOnce::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
+            taken_messages: TakenMessages::default(),
         }
     }
 
@@ -490,6 +493,12 @@ impl DirectHost for Arc<NodeState> {
         let Some(from) = self.take_message(sender, &message, now_ms) else {
             return self.is_attached();
         };
+        if !self
+            .taken_messages
+            .is_taken_first(sender, message.id, now_ms)
+        {
+            return self.is_attached();
+        }
         self.inbox.publish(ReceivedMessage {
             id: message.id,
             from: from.as_str().to_owned(),
@@ -6652,6 +6661,75 @@ pub(super) mod tests {
         listed_after_the_stop.or_fail_the_test();
         assert_eq!(neighbors_lost, 0);
         killed.forget().await;
+        drop(scratch);
+    }
+
+    /// The body of the message that follows the one whose arrivals a test counts.
+    const SENT_AFTERWARDS: &str = "amy to the restarted bob, afterwards";
+
+    /// A direct client of the card of the seed that knows where the member is reached.
+    async fn client_of_the_card_reaching(seed: u8, member: &Member) -> DirectClient {
+        let endpoint = bind(seed).await;
+        endpoint.replace_address(member.endpoint.addr());
+        DirectClient::new(
+            endpoint.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            endpoint.held_connections(),
+        )
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_sent_again_under_its_id_by_its_sender_is_accepted_and_queued_once()
+    {
+        let scratch = Scratch::new("queued-once").await;
+        let first = start_members(
+            &scratch,
+            vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)],
+        )
+        .await
+        .pop()
+        .unwrap();
+        let sender = client_of_the_card_reaching(SECOND_SEED, &first).await;
+        let another_sender = client_of_the_card_reaching(WITNESS_SEED, &first).await;
+        let message = message_to(FIRST_SEED, SECOND_HANDLE);
+        let sent_afterwards = Message {
+            id: MESSAGE_ID.map(|byte| !byte),
+            body: SENT_AFTERWARDS.to_owned(),
+            ..message.clone()
+        };
+
+        let mut accepted = Vec::new();
+        for sent in [message.clone(), message, sent_afterwards] {
+            accepted.push(
+                sender
+                    .send_message(first.endpoint.id(), sent)
+                    .await
+                    .unwrap()
+                    .accepted,
+            );
+        }
+        let accepted_of_another = another_sender
+            .send_message(first.endpoint.id(), message_to(FIRST_SEED, WITNESS_HANDLE))
+            .await
+            .unwrap()
+            .accepted;
+        let queued: Vec<serde_json::Value> = inbox_frames(&first, 3)
+            .await
+            .iter()
+            .map(|frame| serde_json::json!([frame["from"], frame["body"]]))
+            .collect();
+
+        assert_eq!(accepted, [true, true, true]);
+        assert!(accepted_of_another);
+        assert_eq!(
+            queued,
+            [
+                serde_json::json!([SECOND_HANDLE, MESSAGE_BODY]),
+                serde_json::json!([SECOND_HANDLE, SENT_AFTERWARDS]),
+                serde_json::json!([WITNESS_HANDLE, MESSAGE_BODY]),
+            ]
+        );
         drop(scratch);
     }
 }
