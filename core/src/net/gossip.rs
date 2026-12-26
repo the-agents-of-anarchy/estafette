@@ -200,6 +200,7 @@ pub(crate) mod tests {
         encode,
     };
     use iroh::Signature;
+    use iroh::endpoint::WeakConnectionHandle;
     use iroh_gossip::ALPN as GOSSIP_ALPN;
     use tokio::task::JoinHandle;
 
@@ -257,8 +258,12 @@ pub(crate) mod tests {
     struct Member {
         node: NodeEndpoint,
         gossip: Gossip,
+        /// Every gossip connection the member accepted, held no longer than gossip holds it.
+        accepted: AcceptedConnections,
         _accepting: JoinHandle<()>,
     }
+
+    type AcceptedConnections = Arc<Mutex<Vec<WeakConnectionHandle>>>;
 
     async fn bind_member(seed: u8) -> Member {
         bind_member_with_gate_of(seed, &NETWORK_SECRET, Arc::new(|_event| {})).await
@@ -282,20 +287,27 @@ pub(crate) mod tests {
         .await
         .unwrap();
         let gossip = node.endpoint().spawn_gossip();
-        let accepting = tokio::spawn(accept_gossip(node.endpoint().clone(), gossip.clone()));
+        let accepted = AcceptedConnections::default();
+        let accepting = tokio::spawn(accept_gossip(
+            node.endpoint().clone(),
+            gossip.clone(),
+            Arc::clone(&accepted),
+        ));
         Member {
             node,
             gossip,
+            accepted,
             _accepting: accepting,
         }
     }
 
-    async fn accept_gossip(endpoint: BoundEndpoint, gossip: Gossip) {
+    async fn accept_gossip(endpoint: BoundEndpoint, gossip: Gossip, accepted: AcceptedConnections) {
         while let Some(incoming) = endpoint.accept().await {
             let Ok(connection) = incoming.await else {
                 continue;
             };
             if connection.alpn() == GOSSIP_ALPN {
+                accepted.lock().unwrap().push(connection.weak_handle());
                 gossip.handle_connection(connection).await.unwrap();
             }
         }
@@ -820,5 +832,112 @@ pub(crate) mod tests {
         );
         assert_eq!(presence.handle, "bob");
         assert_eq!(presence.seq, 7);
+    }
+
+    /// The seeds of the members that join, leave and come back, more than twice the five neighbors gossip keeps.
+    const COMING_AND_GOING_SEEDS: std::ops::Range<u8> = 60..72;
+    const COMINGS_AND_GOINGS: usize = 45;
+    /// Three groups take turns: one leaves, the one that left before comes back, and the third stays.
+    const GROUPS: usize = 3;
+    const MEMBERS_OF_A_GROUP: usize = 4;
+    /// Two members that dial each other at once make two connections, and may leave one before either sent on it.
+    const ONE_IN_USE_AND_ONE_OF_TWO_DIALS_AT_ONCE: usize = 2;
+    /// How long after the last coming the connections that comings and goings left are closed.
+    const LEFT_CONNECTIONS_CLOSE_WITHIN: Duration = Duration::from_secs(30);
+
+    /// A member that joins, leaves and comes back.
+    struct ComingAndGoing {
+        member: Member,
+        topic: Option<NetworkTopic>,
+    }
+
+    impl ComingAndGoing {
+        /// A member of the seed that has yet to join.
+        async fn bind(seed: u8) -> Self {
+            Self {
+                member: bind_member(seed).await,
+                topic: None,
+            }
+        }
+
+        /// Asks to join the topic through the member, the clock of the join timeout standing.
+        async fn comes(&mut self, through: EndpointId) {
+            let clock = StandingClock::standing_now().monotonic();
+            self.topic = Some(join_topic_on(&self.member, vec![through], clock).await);
+        }
+
+        /// The most gossip connections the member accepted from one remote that are open.
+        fn most_held_from_one_remote(&self) -> usize {
+            let open_from: Vec<EndpointId> = self
+                .member
+                .accepted
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(WeakConnectionHandle::upgrade)
+                .filter(|connection| connection.close_reason().is_none())
+                .map(|connection| connection.remote_id())
+                .collect();
+            open_from
+                .iter()
+                .map(|remote| open_from.iter().filter(|other| *other == remote).count())
+                .max()
+                .unwrap_or_default()
+        }
+    }
+
+    #[tokio::test]
+    async fn twelve_members_that_come_and_go_hold_at_most_two_gossip_connections_from_a_remote() {
+        let mut members = Vec::new();
+        for seed in COMING_AND_GOING_SEEDS {
+            members.push(ComingAndGoing::bind(seed).await);
+        }
+        for learner in &members {
+            for known in &members {
+                teach_address(&learner.member, &known.member);
+            }
+        }
+        let ids: Vec<EndpointId> = members
+            .iter()
+            .map(|member| member.member.node.endpoint().id())
+            .collect();
+        for (number, member) in members.iter_mut().enumerate() {
+            member.comes(ids[(number + 1) % ids.len()]).await;
+        }
+        for member in &mut members {
+            joined(member.topic.as_mut().unwrap()).await;
+        }
+        for round in 0..COMINGS_AND_GOINGS {
+            let [leaving, coming, staying] = [round, round + GROUPS - 1, round + 1]
+                .map(|group| group % GROUPS * MEMBERS_OF_A_GROUP);
+            for place in 0..MEMBERS_OF_A_GROUP {
+                members[leaving + place].topic = None;
+            }
+            for place in 0..MEMBERS_OF_A_GROUP {
+                let through = ids[staying + (place + round) % MEMBERS_OF_A_GROUP];
+                members[coming + place].comes(through).await;
+            }
+            for place in 0..MEMBERS_OF_A_GROUP {
+                joined(members[coming + place].topic.as_mut().unwrap()).await;
+            }
+        }
+
+        let most_held = || {
+            members
+                .iter()
+                .map(ComingAndGoing::most_held_from_one_remote)
+                .max()
+        };
+        let left_ones_closed = found_within(
+            LEFT_CONNECTIONS_CLOSE_WITHIN,
+            "at most two gossip connections accepted from a remote",
+            async || (most_held() <= Some(ONE_IN_USE_AND_ONE_OF_TWO_DIALS_AT_ONCE)).then_some(()),
+        )
+        .await;
+        assert!(
+            left_ones_closed.is_ok(),
+            "a member holds {:?} gossip connections it accepted from one remote",
+            most_held()
+        );
     }
 }
