@@ -95,10 +95,10 @@ impl Session {
         }
     }
 
-    /// Claims the card for the node, refusing a second claim as one that has joined already and a claim while Stopping with `refused`, and records the claim, leaving a refusal to the caller that answers it.
+    /// Claims the card for the node, refusing a second claim as one that has joined already and a claim while Stopping as one of a session that is ending, and records the claim, leaving a refusal to the caller that answers it.
     ///
     /// # Errors
-    /// `ErrorCode::AlreadyJoined` when a card is claimed, `ErrorCode::Refused` when the session is stopping.
+    /// `ErrorCode::AlreadyJoined` when a card is claimed, `ErrorCode::SessionEnding` when the session is stopping.
     pub fn claim(
         &self,
         card: Handle,
@@ -134,7 +134,7 @@ impl Session {
                 Ok((node, identity))
             }
             Phase::Claimed(_) => Err(ErrorCode::AlreadyJoined),
-            Phase::Stopping(_) => Err(ErrorCode::Refused),
+            Phase::Stopping(_) => Err(ErrorCode::SessionEnding),
         }
     }
 
@@ -151,12 +151,12 @@ impl Session {
     /// The claimed node, for every tool but `list_cards` and `init`.
     ///
     /// # Errors
-    /// `ErrorCode::NotClaimed` until init succeeds, `ErrorCode::Refused` once the session is stopping.
+    /// `ErrorCode::NotClaimed` until init succeeds, `ErrorCode::SessionEnding` once the session is stopping.
     pub fn node(&self) -> Result<Arc<Node>, ErrorCode> {
         match &*self.phase() {
             Phase::Unclaimed => Err(ErrorCode::NotClaimed),
             Phase::Claimed(claimed) => Ok(Arc::clone(&claimed.node)),
-            Phase::Stopping(_) => Err(ErrorCode::Refused),
+            Phase::Stopping(_) => Err(ErrorCode::SessionEnding),
         }
     }
 
@@ -1281,7 +1281,7 @@ mod tests {
             .unwrap();
 
             assert_eq!(exit, Exit::Stopped);
-            assert_eq!(session.node().err(), Some(ErrorCode::Refused));
+            assert_eq!(session.node().err(), Some(ErrorCode::SessionEnding));
         }
     }
 
