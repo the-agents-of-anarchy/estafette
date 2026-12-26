@@ -35,9 +35,8 @@ use crate::keys::{
 };
 use crate::wire::{HostAddr, HostSetup, SignatureBytes, Version, WirePublicKey};
 pub use estafette_trace::HOST_SETUP_VARIABLE;
+use estafette_trace::SETUP_LINE_PREFIX;
 
-/// The text a setup line starts with.
-const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
 /// The name the command line parses the new host's command by and its trace writes.
 pub const RUN_PREPARED_HOST_COMMAND: &str = "run-prepared-host";
 

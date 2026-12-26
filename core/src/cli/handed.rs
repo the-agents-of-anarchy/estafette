@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-pub(super) use estafette_trace::INVITATION_VARIABLE;
 pub use estafette_trace::OWNER_KEY_VARIABLE;
+pub(super) use estafette_trace::{INVITATION_VARIABLE, OWNER_LINE_PREFIX};
 use iroh::SecretKey;
 
 use super::network::{
@@ -15,9 +15,6 @@ use crate::dirs::Directories;
 use crate::event::ExitStatus;
 use crate::handle::Handle;
 use crate::keys::{parse_secret_key, render_key_bytes};
-
-/// The text an owner key's line starts with.
-pub(super) const OWNER_LINE_PREFIX: &str = "estafette-owner-1:";
 
 /// The text the environment hands over in the variable, without the blanks at its ends, none where that leaves nothing.
 pub fn handed_text(
