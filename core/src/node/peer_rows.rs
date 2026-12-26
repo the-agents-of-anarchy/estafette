@@ -17,7 +17,9 @@ use crate::event::{PeerTableEvent, RunRecord};
 use crate::net::direct::ClientTimeouts;
 use crate::net::direct::HeldConnections;
 use crate::payload::{DescribedPayload, PayloadDropRule};
-use crate::peers::{ContactSucceeded, Effect, FailedContactKind, Operated, PeerTable, TableChange};
+use crate::peers::{
+    ContactSucceeded, Effect, FailedContactKind, Operated, PeerTable, SeqHeld, TableChange,
+};
 #[cfg(test)]
 use crate::test_waits::found_within;
 use crate::wire::{self, Departure, Presence, Unreachable};
@@ -116,6 +118,11 @@ impl PeerRows {
     /// Runs one query on the locked table, returning what it gave once the lock is released.
     pub(crate) fn read<Given>(&self, query: impl FnOnce(&PeerTable) -> Given) -> Given {
         query(&self.table())
+    }
+
+    /// The highest seq the table holds for the card.
+    pub(crate) fn seq_held(&self, card: wire::WirePublicKey, now_ms: u64) -> SeqHeld {
+        self.table().seq_held(card, now_ms)
     }
 
     /// Runs one operation on the locked table, returning what it gave once the lock is released.

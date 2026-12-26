@@ -48,7 +48,7 @@ use crate::payload::{
     DescribedPayload, OpenedPayload, PayloadDropRule, PayloadFacts, ZERO_MAC, ZERO_SIGNATURE,
 };
 use crate::peers::{
-    ContactSucceeded, Effect, FailedContactKind, Operated, Peer, announced_sender_handle,
+    ContactSucceeded, Effect, FailedContactKind, Operated, Peer, SeqHeld, announced_sender_handle,
 };
 use crate::stream_items::{Stream, StreamExt};
 use crate::wire::{
@@ -531,9 +531,8 @@ impl DirectRequester for LoopRequests {
         self.state.introduction()
     }
 
-    fn seq_held(&self, card: wire::WirePublicKey) -> Option<u64> {
-        let now_ms = self.state.now_ms();
-        self.state.rows.read(|table| table.seq_held(card, now_ms))
+    fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld {
+        self.state.rows.seq_held(card, self.state.now_ms())
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {

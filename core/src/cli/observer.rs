@@ -52,7 +52,7 @@ use crate::node::{
     snapshot_due_after, taken_without_a_row_record,
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
-use crate::peers::{Effect, Peer};
+use crate::peers::{Effect, Peer, SeqHeld};
 use crate::sidecar::{HeldSidecar, SEED_BYTES, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
 
@@ -832,9 +832,8 @@ impl DirectRequester for Arc<ObserverHost> {
         }
     }
 
-    fn seq_held(&self, card: wire::WirePublicKey) -> Option<u64> {
-        let now_ms = self.now_ms();
-        self.rows.read(|table| table.seq_held(card, now_ms))
+    fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld {
+        self.rows.seq_held(card, self.now_ms())
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {

@@ -126,6 +126,10 @@ pub enum Effect {
     BroadcastUnreachable(WirePublicKey),
 }
 
+/// The highest seq a node held for a card at one reading of its table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SeqHeld(Option<u64>);
+
 /// The seq of an accepted Departure, and when this node recorded it.
 #[derive(Debug)]
 struct Tombstone {
@@ -444,15 +448,15 @@ impl PeerTable {
         &mut self,
         card: WirePublicKey,
         ack: &IntroduceAck,
-        seq_held_at_send: Option<u64>,
+        seq_held_at_send: SeqHeld,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
         self.receive_introduction(card, ack, seq_held_at_send, now_ms)
     }
 
     /// The highest seq this node holds for `card`, or none when it holds no entry or an entry no Presence or Departure reached.
-    pub(crate) fn seq_held(&self, card: WirePublicKey, now_ms: u64) -> Option<u64> {
-        self.peers.get(&card, now_ms).and_then(|peer| peer.seq)
+    pub(crate) fn seq_held(&self, card: WirePublicKey, now_ms: u64) -> SeqHeld {
+        SeqHeld(self.peers.get(&card, now_ms).and_then(|peer| peer.seq))
     }
 
     /// Takes a validated Message from `card`, inserting an unseen sender Online and asking to introduce this node to it, unless a Departure held for the card was sent at or after the Message.
@@ -495,7 +499,7 @@ impl PeerTable {
         &mut self,
         card: WirePublicKey,
         request: &impl Introduces,
-        seq_followed: Option<u64>,
+        seq_followed: SeqHeld,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
         let introduction = request.introduction();
@@ -607,7 +611,11 @@ impl PeerTable {
         if !is_within_announcement_max_age(seq, now_ms) {
             return Err(PayloadDropRule::OlderThanMaxAge);
         }
-        if self.seq_held(card, now_ms).is_some_and(|held| seq <= held) {
+        if self
+            .seq_held(card, now_ms)
+            .0
+            .is_some_and(|held| seq <= held)
+        {
             return Err(PayloadDropRule::NotNewerThanHeld);
         }
         if self
@@ -1500,7 +1508,7 @@ mod tests {
         let ack = introduce_ack(Some(NOT_AN_ANNOUNCED_HANDLE));
         assert_eq!(
             table
-                .receive_introduce_ack(PEER_CARD, &ack, None, NOW_MS)
+                .receive_introduce_ack(PEER_CARD, &ack, SeqHeld(None), NOW_MS)
                 .value,
             vec![]
         );
@@ -1634,7 +1642,7 @@ mod tests {
                         public: public.clone(),
                         ..introduce_ack(Some(SECOND_HANDLE))
                     },
-                    None,
+                    SeqHeld(None),
                     NOW_MS,
                 )
                 .value;
@@ -1667,7 +1675,7 @@ mod tests {
                     public: at_cap.clone(),
                     ..introduce_ack(Some(SECOND_HANDLE))
                 },
-                None,
+                SeqHeld(None),
                 NOW_MS,
             )
             .value;
@@ -1696,7 +1704,7 @@ mod tests {
                 .receive_introduce_ack(
                     SECOND_MEMBER_CARD,
                     &introduce_ack(Some(SECOND_HANDLE)),
-                    None,
+                    SeqHeld(None),
                     NOW_MS
                 )
                 .value,
@@ -1741,7 +1749,7 @@ mod tests {
         );
         assert_eq!(
             table
-                .receive_introduce_ack(PEER_CARD, &introduce_ack(None), None, NOW_MS)
+                .receive_introduce_ack(PEER_CARD, &introduce_ack(None), SeqHeld(None), NOW_MS)
                 .value,
             lookup_only(PEER_CARD)
         );
@@ -1822,7 +1830,12 @@ mod tests {
         let departed = snapshot(&table, LATER_MS);
         assert_eq!(
             table
-                .receive_introduce_ack(PEER_CARD, &introduce_ack(Some(PEER_HANDLE)), None, LATER_MS)
+                .receive_introduce_ack(
+                    PEER_CARD,
+                    &introduce_ack(Some(PEER_HANDLE)),
+                    SeqHeld(None),
+                    LATER_MS
+                )
                 .value,
             lookup_only(PEER_CARD)
         );
@@ -1831,7 +1844,7 @@ mod tests {
                 .receive_introduce_ack(
                     SECOND_MEMBER_CARD,
                     &introduce_ack(Some(SECOND_HANDLE)),
-                    None,
+                    SeqHeld(None),
                     LATER_MS
                 )
                 .value,
@@ -1847,7 +1860,12 @@ mod tests {
         let announced = only_peer(&table, LATER_MS);
 
         let effects = table
-            .receive_introduce_ack(PEER_CARD, &introduce_ack(Some(PEER_HANDLE)), None, LATER_MS)
+            .receive_introduce_ack(
+                PEER_CARD,
+                &introduce_ack(Some(PEER_HANDLE)),
+                SeqHeld(None),
+                LATER_MS,
+            )
             .value;
 
         assert_eq!(effects, vec![]);
@@ -2520,7 +2538,7 @@ mod tests {
                             .receive_introduce_ack(
                                 card,
                                 &introduce_ack(Some(handle)),
-                                Some(stamp),
+                                SeqHeld(Some(stamp)),
                                 now_ms,
                             )
                             .changes

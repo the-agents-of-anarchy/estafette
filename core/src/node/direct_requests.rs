@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::addresses::endpoint_id;
 use crate::event::{DirectEvent, Event};
 use crate::net::direct::{DirectClient, DirectError};
+use crate::peers::SeqHeld;
 use crate::wire::{self, Introduce, IntroduceAck, Nonce};
 
 /// A direct request the loop queued, which a stopping node skips before sending it, or the answer to one that it applied, as a test of the node reads them.
@@ -78,7 +79,7 @@ impl DirectRequest {
 pub enum DirectAnswer {
     Introduce {
         card: wire::WirePublicKey,
-        seq_held_at_send: Option<u64>,
+        seq_held_at_send: SeqHeld,
         answer: Result<IntroduceAck, DirectError>,
     },
     Probe {
@@ -137,7 +138,7 @@ pub trait DirectRequester: Send + Sync + 'static {
     fn introduction(&self) -> Introduce;
 
     /// The highest seq this node holds for the card, which tells whether a Presence of the card was taken while an Introduce to it awaited its answer.
-    fn seq_held(&self, card: wire::WirePublicKey) -> Option<u64>;
+    fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld;
 
     /// Hands the answer of a direct request this node sent to the loop that applies it.
     fn hand_answer(&self, answer: DirectAnswer);
