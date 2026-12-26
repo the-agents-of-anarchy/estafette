@@ -20,7 +20,7 @@ use estafette_bridge_claude::doctor::{
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
     InboxClientError, InboxConnection, InboxFrame, PathSocketConnector, UnixStreamConnector,
-    follow_inbox,
+    connect_to_inbox_of, follow_inbox,
 };
 use estafette_bridge_claude::inject::SessionNotifier;
 use estafette_bridge_claude::owned_entry::{
@@ -1114,6 +1114,7 @@ fn run_doctor_command(
     working_dir: &Path,
     files: &impl Files,
     processes: &impl ProcessTable,
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
     let own = read_settings(
@@ -1144,6 +1145,7 @@ fn run_doctor_command(
         &|path: &Path| files.read_text(path),
         &|path: &Path| files.read_state_text(path).ok(),
         &|path: &Path| files.entry_facts(path),
+        reach_inbox,
     );
     writeln!(output, "{report}").map_err(CommandError::ReportUnwritable)?;
     Ok(report.all_passed())
@@ -1307,6 +1309,10 @@ fn main() -> ExitCode {
                     &working_dir,
                     &files,
                     &SystemProcessTable,
+                    &|socket: &BinarySocket| {
+                        let mut connector = PathSocketConnector::new(socket.path().to_owned());
+                        connect_to_inbox_of(socket.pid(), &mut connector).map(drop)
+                    },
                     &mut std::io::stdout(),
                 )
             });
@@ -3299,6 +3305,7 @@ mod tests {
             Path::new(TEST_WORKING_DIR),
             files,
             &FixedProcessTable(Vec::new()),
+            &|_| Ok(()),
             &mut output,
         );
         (outcome, String::from_utf8(output).expect("utf8 report"))
@@ -3345,6 +3352,7 @@ mod tests {
             Path::new(TEST_WORKING_DIR),
             &StandInFiles::default(),
             &FixedProcessTable(Vec::new()),
+            &|_| Ok(()),
             &mut UnwritableOutput,
         );
         assert!(matches!(outcome, Err(CommandError::ReportUnwritable(_))));
@@ -5084,6 +5092,7 @@ mod tests {
                 },
                 bridge_process(700, &HARNESS_PID.to_string()),
             ]),
+            &|_| Ok(()),
             &mut output,
         )
         .expect("the doctor runs");

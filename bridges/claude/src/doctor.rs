@@ -8,10 +8,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::discover::{
-    Pid, ProcessEntry, ProcessTable, RuntimeDirectoryInputs, binary_sockets_under,
+    BinarySocket, Pid, ProcessEntry, ProcessTable, RuntimeDirectoryInputs, binary_sockets_under,
     runtime_directory,
 };
 use crate::dropped_frames::DroppedFrames;
+use crate::inbox_client::InboxClientError;
 use crate::owned_entry::check_runtime_directory;
 use crate::permission_class::PermissionClass;
 use estafette_private_entry::EntryFacts;
@@ -198,6 +199,7 @@ pub fn run_doctor(
     read_text_file: &impl Fn(&Path) -> io::Result<String>,
     read_state_file: &impl Fn(&Path) -> Option<String>,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
 ) -> DoctorReport {
     let listing = processes.list().map_err(|fault| fault.to_string());
     let harness_pid = listing
@@ -236,6 +238,7 @@ pub fn run_doctor(
                 entries,
                 &inputs.runtime_inputs,
                 inspect_entry,
+                reach_inbox,
             ),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
@@ -447,6 +450,7 @@ fn judge_binary_process_found(
     entries: &[ProcessEntry],
     runtime_inputs: &RuntimeDirectoryInputs,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
 ) -> Verdict {
     let Some(harness_pid) = harness_pid else {
         return Verdict::Failed(
@@ -466,8 +470,36 @@ fn judge_binary_process_found(
     )
     .map_or_else(
         |problem| Verdict::Failed(problem.to_string()),
-        |()| Verdict::Passed,
+        |()| judge_inbox_listeners(&sockets, reach_inbox),
     )
+}
+
+/// Judges the inbox sockets of the found processes, failing where some answer and each that does is another process's.
+fn judge_inbox_listeners(
+    sockets: &[BinarySocket],
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
+) -> Verdict {
+    let mut foreign = Vec::new();
+    for socket in sockets {
+        match reach_inbox(socket) {
+            Ok(()) => return Verdict::Passed,
+            Err(InboxClientError::ForeignListener(listener)) => {
+                foreign.push(format!("{}: {listener}", socket.path().display()));
+            }
+            Err(
+                InboxClientError::ConnectFailed(_)
+                | InboxClientError::ResumeRequestFailed(_)
+                | InboxClientError::ReadFailed(_)
+                | InboxClientError::MalformedFrame(_)
+                | InboxClientError::FrameLineTooLong,
+            ) => {}
+        }
+    }
+    if foreign.is_empty() {
+        Verdict::Passed
+    } else {
+        Verdict::Failed(foreign.join("; "))
+    }
 }
 
 /// Judges whether a bridge runs for an ancestor of the doctor.
@@ -887,6 +919,7 @@ fn hooks_file_starting_the_bridge(
 mod tests {
     use super::*;
     use crate::discover::{ProcessEntry, ProcessTableError};
+    use crate::inbox_client::ForeignListener;
     use crate::seeded::next_below;
     use estafette_private_entry::EntryKind;
 
@@ -922,6 +955,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &no_such_entry,
+            &|_| Ok(()),
         )
     }
 
@@ -1133,6 +1167,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &no_such_entry,
+            &|_| Ok(()),
         );
 
         let cause = "ps printed a line it cannot read".to_owned();
@@ -1191,6 +1226,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &facts_of_the_runtime_directory,
+            &|_| Ok(()),
         );
         (
             report.verdict(Check::BinaryProcessFound).clone(),
@@ -1265,6 +1301,7 @@ mod tests {
             &no_such_text,
             &read_only_the_state_files_of_harness_100,
             &|_: &Path| Err(io::ErrorKind::PermissionDenied.into()),
+            &|_| Ok(()),
         );
 
         assert_eq!(
@@ -1273,6 +1310,84 @@ mod tests {
                 "cannot inspect {}: permission denied",
                 runtime_directory.display()
             ))
+        );
+    }
+
+    fn binary_process_verdict_when_inboxes_answer(
+        reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
+    ) -> Verdict {
+        let (inputs, mut processes) = healthy_session();
+        processes.0.push(ProcessEntry::from_plain_values(
+            801,
+            100,
+            "/usr/bin/estafette",
+            &["mcp", "--help"],
+        ));
+        run_doctor(
+            &inputs,
+            &processes,
+            &no_such_text,
+            &read_only_the_state_files_of_harness_100,
+            &no_such_entry,
+            reach_inbox,
+        )
+        .verdict(Check::BinaryProcessFound)
+        .clone()
+    }
+
+    fn another_process_listens(_: &BinarySocket) -> Result<(), InboxClientError> {
+        Err(InboxClientError::ForeignListener(
+            ForeignListener::OutOfSight,
+        ))
+    }
+
+    fn nobody_listens(_: &BinarySocket) -> Result<(), InboxClientError> {
+        Err(InboxClientError::ConnectFailed(
+            io::ErrorKind::ConnectionRefused.into(),
+        ))
+    }
+
+    #[test]
+    fn spec_3_12_doctor_calls_no_socket_this_sessions_that_another_process_listens_on() {
+        const TOLD: &str = "a process out of sight, such as one of another container, listens on the inbox socket, not the process it is named for";
+
+        assert_eq!(
+            binary_process_verdict_when_inboxes_answer(&another_process_listens),
+            Verdict::Failed(format!(
+                "/run/user/1000/estafette-1000/800.sock: {TOLD}; /run/user/1000/estafette-1000/801.sock: {TOLD}"
+            ))
+        );
+        assert_eq!(
+            binary_process_verdict_when_inboxes_answer(&|socket| {
+                if socket.pid() == Pid(801) {
+                    another_process_listens(socket)
+                } else {
+                    nobody_listens(socket)
+                }
+            }),
+            Verdict::Failed(format!("/run/user/1000/estafette-1000/801.sock: {TOLD}"))
+        );
+    }
+
+    #[test]
+    fn spec_3_12_doctor_passes_the_binary_process_check_with_a_server_of_the_session_beside_a_foreign_socket_and_with_a_server_not_listening_yet()
+     {
+        for own in [Pid(800), Pid(801)] {
+            assert_eq!(
+                binary_process_verdict_when_inboxes_answer(&|socket| {
+                    if socket.pid() == own {
+                        Ok(())
+                    } else {
+                        another_process_listens(socket)
+                    }
+                }),
+                Verdict::Passed,
+                "{own}"
+            );
+        }
+        assert_eq!(
+            binary_process_verdict_when_inboxes_answer(&nobody_listens),
+            Verdict::Passed
         );
     }
 
@@ -1432,6 +1547,7 @@ mod tests {
                 &no_such_text,
                 &|_: &Path| text.map(str::to_owned),
                 &no_such_entry,
+                &|_| Ok(()),
             )
             .dropped_frames
         };
@@ -1462,6 +1578,7 @@ mod tests {
                 &no_such_text,
                 &|_: &Path| text.map(str::to_owned),
                 &no_such_entry,
+                &|_| Ok(()),
             );
             assert_eq!(report.attested_class, None);
             assert!(
@@ -1489,6 +1606,7 @@ mod tests {
             &|path: &Path| read_text_file(path).ok_or_else(|| io::ErrorKind::NotFound.into()),
             &|_: &Path| None,
             &no_such_entry,
+            &|_| Ok(()),
         )
         .verdict(Check::NoRefuseApplies)
         .clone()
@@ -1534,6 +1652,7 @@ mod tests {
             &read_the_plugin_records_of_ana,
             &|_: &Path| None,
             &no_such_entry,
+            &|_| Ok(()),
         )
         .verdict(Check::HookInstalled)
         .clone()

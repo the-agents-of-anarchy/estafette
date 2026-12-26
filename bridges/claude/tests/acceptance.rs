@@ -1756,7 +1756,7 @@ fn listen_in_place_of(socket: &Path) -> io::Result<mpsc::Receiver<io::Result<Str
 }
 
 #[test]
-fn spec_3_12_step_3_the_bridge_takes_a_socket_another_process_listens_on_for_no_server_of_the_session()
+fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_listens_on_for_no_server_of_the_session()
  {
     let fixture = Fixture::new().unwrap();
     for arguments in [
@@ -1795,6 +1795,12 @@ fn spec_3_12_step_3_the_bridge_takes_a_socket_another_process_listens_on_for_no_
         )],
         "{told}"
     );
+    let doctor = run_bridge(&fixture, &["doctor"]).unwrap();
+    let report = String::from_utf8(doctor.stdout).unwrap();
+    assert!(
+        report.contains("FAIL  binary process found: ") && report.contains(ANOTHER_PROCESS_LISTENS),
+        "{report}"
+    );
 
     let ben = fixture.spawn_claimed_member(NETWORK, OTHER_CARD).unwrap();
     assert_eq!(ben.claimed["ok"], true, "{}", ben.claimed);
@@ -1820,6 +1826,9 @@ fn spec_3_12_step_3_the_bridge_takes_a_socket_another_process_listens_on_for_no_
             break;
         }
     }
+    let doctor = run_bridge(&fixture, &["doctor"]).unwrap();
+    let report = String::from_utf8(doctor.stdout).unwrap();
+    assert_eq!(doctor.status.code(), Some(0), "{report}");
 }
 
 /// Whether a member that writes the traces recorded within the bridge's start that a client connected to its inbox.
