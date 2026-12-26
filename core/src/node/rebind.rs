@@ -3294,7 +3294,10 @@ pub(super) mod tests {
         presence_loop.state.hand_to_loop(LoopEvent::Answered {
             answer: DirectAnswer::Introduce {
                 card: card(PEER_SEED),
-                seq_held_at_send: None,
+                seq_held_at_send: presence_loop
+                    .state
+                    .rows
+                    .seq_held(card(PEER_SEED), wall_clock_ms()),
                 answer: Ok(IntroduceAck::from(peer_introduction(
                     Addr::from_endpoint_report(both_relays, [direct_address]),
                 ))),
@@ -3357,7 +3360,7 @@ pub(super) mod tests {
                     seq_held_at_send: presence_loop
                         .state
                         .rows
-                        .read(|table| table.seq_held(card(seed), wall_clock_ms())),
+                        .seq_held(card(seed), wall_clock_ms()),
                     answer: Ok(IntroduceAck::from(introduction)),
                 },
             }),
