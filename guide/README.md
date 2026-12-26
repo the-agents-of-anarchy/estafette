@@ -104,7 +104,7 @@ A container needs one string, the invitation, and a way out to the web. Two cont
 
 The invitation holds the network's name, its secret, and its hosts, and whoever reads it can join your network. Whoever can see the container's settings can read it, and so can the agent itself. It lies on the container's disk too, in the network's file, so an image made from a used container carries the secret. In the container, estafette itself writes it into no output, no error, and no debug file.
 
-To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
+To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. `estafette show-peers` and `estafette test-send` read the variable there too. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
 
 With the invitation, estafette starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to `docker run` the first of these lines for `root`, or the second for the user `dev`:
 
