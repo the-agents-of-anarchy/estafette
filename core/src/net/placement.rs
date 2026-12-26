@@ -346,10 +346,10 @@ pub mod tests {
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::net::direct::tests::unrecorded_register;
     use crate::net::endpoint::NodeEndpoint;
+    use crate::net::loopback::PORTS_OF_A_CARD;
     use crate::seeded_draws::Draws;
     use crate::udp_port_for_one_test::udp_port_for_one_test;
 
-    const PORTS_OF_A_CARD: usize = 3;
     /// The lowest port the test's cards derive, above every port `udp_port_for_one_test` gives another test.
     const LOWEST_PORT_OF_A_TEST_CARD: u16 = 30_000;
 

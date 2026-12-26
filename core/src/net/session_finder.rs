@@ -6,14 +6,14 @@ use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, TransportAddr};
 
 use super::endpoint::DIRECT_ALPN;
-use super::loopback::{ANY_LOOPBACK_SOCKET, loopback_address_of};
+use super::loopback::{ANY_LOOPBACK_SOCKET, PORTS_OF_A_CARD, loopback_ports_of};
 use super::placement::{EndpointNotBound, bind_on_loopback_socket};
 use crate::stream_items::{FuturesUnordered, StreamExt, join_all};
 
 /// An endpoint for each port of a card, none of which ever dials another port of that card: iroh sends the first flight of a dial to every address its endpoint was told for the card, and the first answer, under whatever key, ends or makes the dial.
 #[derive(Clone)]
 pub(super) struct SessionFinder {
-    one_for_each_port: [Endpoint; 3],
+    one_for_each_port: [Endpoint; PORTS_OF_A_CARD],
 }
 
 impl SessionFinder {
@@ -36,8 +36,8 @@ impl SessionFinder {
         let mut asked: FuturesUnordered<_> = self
             .one_for_each_port
             .iter()
-            .zip(loopback_address_of(card).ip_addrs())
-            .map(|(endpoint, socket)| socket_if_answering_as(card, *socket, endpoint))
+            .zip(loopback_ports_of(&card))
+            .map(|(endpoint, port)| socket_if_answering_as(card, port.socket(), endpoint))
             .collect();
         while let Some(answered) = asked.next().await {
             if answered.is_some() {

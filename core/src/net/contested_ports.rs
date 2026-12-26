@@ -8,7 +8,7 @@ use iroh::PublicKey;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use super::loopback::loopback_ports_of;
+use super::loopback::{PORTS_OF_A_CARD, loopback_ports_of};
 use crate::test_waits::{LOOPBACK_ANY_PORT, OrFailTheTest, answered_within};
 
 const LARGEST_DATAGRAM_BYTES: usize = 2048;
@@ -36,7 +36,7 @@ fn first_connection_id(bytes: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// Every port of one card, held so that its session binds another one, each answering nothing until the ports are contested.
-pub struct HeldPorts([UdpSocket; 3]);
+pub struct HeldPorts([UdpSocket; PORTS_OF_A_CARD]);
 
 impl HeldPorts {
     /// Holds the ports of the card.

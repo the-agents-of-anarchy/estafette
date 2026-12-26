@@ -13,6 +13,8 @@ const LOWEST_PORT: u16 = 20_000;
 const PORTS_DRAWN_FROM: NonZeroU16 = NonZeroU16::new(12_000).unwrap();
 /// The byte that sets each port of one card apart, in the order its session tries them.
 const PORT_COUNTERS: [u8; 3] = [0, 1, 2];
+/// How many ports a card derives.
+pub(super) const PORTS_OF_A_CARD: usize = PORT_COUNTERS.len();
 
 /// The socket of 127.0.0.1 that asks the operating system for any free port.
 pub(super) const ANY_LOOPBACK_SOCKET: SocketAddr =
@@ -40,7 +42,7 @@ impl LoopbackPort {
 }
 
 /// The ports a member holding the card may listen at, in the order its session tries them.
-pub(super) fn loopback_ports_of(card: &PublicKey) -> [LoopbackPort; PORT_COUNTERS.len()] {
+pub(super) fn loopback_ports_of(card: &PublicKey) -> [LoopbackPort; PORTS_OF_A_CARD] {
     PORT_COUNTERS.map(|counter| LoopbackPort::derived_from(card, counter))
 }
 
