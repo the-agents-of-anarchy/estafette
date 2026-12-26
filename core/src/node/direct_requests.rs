@@ -78,6 +78,7 @@ impl DirectRequest {
 pub enum DirectAnswer {
     Introduce {
         card: wire::WirePublicKey,
+        seq_held_at_send: Option<u64>,
         answer: Result<IntroduceAck, DirectError>,
     },
     Probe {
@@ -91,7 +92,7 @@ impl DirectAnswer {
     #[cfg(test)]
     pub(super) fn answered(&self) -> DirectExchange {
         match self {
-            Self::Introduce { card, answer } => DirectExchange::Answered {
+            Self::Introduce { card, answer, .. } => DirectExchange::Answered {
                 card: *card,
                 kind: DirectContact::Introduce,
                 outcome: DirectOutcome::of(answer),
@@ -110,6 +111,7 @@ impl DirectAnswer {
             Self::Introduce {
                 card,
                 answer: Err(reason),
+                ..
             }
             | Self::Probe {
                 card,
@@ -133,6 +135,9 @@ pub trait DirectRequester: Send + Sync + 'static {
 
     /// The introduction this node sends, and answers an Introduce with.
     fn introduction(&self) -> Introduce;
+
+    /// The highest seq this node holds for the card, which tells whether a Presence of the card was taken while an Introduce to it awaited its answer.
+    fn seq_held(&self, card: wire::WirePublicKey) -> Option<u64>;
 
     /// Hands the answer of a direct request this node sent to the loop that applies it.
     fn hand_answer(&self, answer: DirectAnswer);
@@ -165,11 +170,16 @@ async fn run_requests<R: DirectRequester>(
             DirectRequest::SendIntroduce(_) | DirectRequest::SendProbe(..)
                 if requester.is_stopping() => {}
             DirectRequest::SendIntroduce(card) => {
+                let seq_held_at_send = requester.seq_held(card);
                 let answer = match endpoint_id(&card) {
                     Some(id) => client.introduce(id, requester.introduction()).await,
                     None => Err(DirectError::Unreachable),
                 };
-                requester.hand_answer(DirectAnswer::Introduce { card, answer });
+                requester.hand_answer(DirectAnswer::Introduce {
+                    card,
+                    seq_held_at_send,
+                    answer,
+                });
             }
             DirectRequest::SendProbe(card, nonce) => {
                 let answer = match endpoint_id(&card) {

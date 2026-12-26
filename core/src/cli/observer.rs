@@ -832,6 +832,11 @@ impl DirectRequester for Arc<ObserverHost> {
         }
     }
 
+    fn seq_held(&self, card: wire::WirePublicKey) -> Option<u64> {
+        let now_ms = self.now_ms();
+        self.rows.read(|table| table.seq_held(card, now_ms))
+    }
+
     fn hand_answer(&self, answer: DirectAnswer) {
         self.hand_to_loop(ObserverEvent::Answered(answer));
     }

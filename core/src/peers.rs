@@ -435,17 +435,24 @@ impl PeerTable {
         introduce: &Introduce,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
-        self.receive_introduction(card, introduce, now_ms)
+        let seq_followed = self.seq_held(card, now_ms);
+        self.receive_introduction(card, introduce, seq_followed, now_ms)
     }
 
-    /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, or as a lookup refresh alone while the card stands departed.
+    /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, as a direct contact alone when a Presence newer than the seq held at the send of its Introduce was taken since, or as a lookup refresh alone while the card stands departed.
     pub fn receive_introduce_ack(
         &mut self,
         card: WirePublicKey,
         ack: &IntroduceAck,
+        seq_held_at_send: Option<u64>,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
-        self.receive_introduction(card, ack, now_ms)
+        self.receive_introduction(card, ack, seq_held_at_send, now_ms)
+    }
+
+    /// The highest seq this node holds for `card`, or none when it holds no entry or an entry no Presence or Departure reached.
+    pub(crate) fn seq_held(&self, card: WirePublicKey, now_ms: u64) -> Option<u64> {
+        self.peers.get(&card, now_ms).and_then(|peer| peer.seq)
     }
 
     /// Takes a validated Message from `card`, inserting an unseen sender Online and asking to introduce this node to it, unless a Departure held for the card was sent at or after the Message.
@@ -483,11 +490,12 @@ impl PeerTable {
         self.peers.values(now_ms)
     }
 
-    /// Takes what an Introduce or `IntroduceAck` from `card` carries, refreshing the lookup alone while the card stands departed.
+    /// Takes what an Introduce or `IntroduceAck` from `card` carries, refreshing the lookup alone while the card stands departed, and taking the direct contact alone when the entry holds a seq above the one the introduction is known to follow.
     fn receive_introduction(
         &mut self,
         card: WirePublicKey,
         request: &impl Introduces,
+        seq_followed: Option<u64>,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
         let introduction = request.introduction();
@@ -500,6 +508,12 @@ impl PeerTable {
             let (false, Some(handle)) = (table.stands_departed(card, now_ms), handle) else {
                 return lookup_refresh_effects(card, introduction.addr);
             };
+            if table.seq_held(card, now_ms) > seq_followed {
+                table.change_entry(changes, card, now_ms, request, |peer| {
+                    peer.take_introduction_contact(now_ms);
+                });
+                return Vec::new();
+            }
             let mut effects = lookup_refresh_effects(card, introduction.addr);
             effects.extend(table.insert_if_unseen(changes, card, &handle, now_ms, request));
             table.change_entry(changes, card, now_ms, request, |peer| {
@@ -593,12 +607,7 @@ impl PeerTable {
         if !is_within_announcement_max_age(seq, now_ms) {
             return Err(PayloadDropRule::OlderThanMaxAge);
         }
-        if self
-            .peers
-            .get(&card, now_ms)
-            .and_then(|peer| peer.seq)
-            .is_some_and(|held| seq <= held)
-        {
+        if self.seq_held(card, now_ms).is_some_and(|held| seq <= held) {
             return Err(PayloadDropRule::NotNewerThanHeld);
         }
         if self
@@ -831,6 +840,11 @@ impl Peer {
         self.public = Some(public.to_vec());
         self.attached = attached;
         self.addr = Some(addr.clone());
+        self.take_introduction_contact(now_ms);
+    }
+
+    /// Records that an Introduce or `IntroduceAck` came, whatever it carries: seen now, a direct contact.
+    const fn take_introduction_contact(&mut self, now_ms: u64) {
         self.last_seen = now_ms;
         self.take_direct_contact(now_ms);
     }
@@ -1485,7 +1499,9 @@ mod tests {
         );
         let ack = introduce_ack(Some(NOT_AN_ANNOUNCED_HANDLE));
         assert_eq!(
-            table.receive_introduce_ack(PEER_CARD, &ack, NOW_MS).value,
+            table
+                .receive_introduce_ack(PEER_CARD, &ack, None, NOW_MS)
+                .value,
             vec![]
         );
         let message = message_from(NOT_AN_ANNOUNCED_HANDLE, true);
@@ -1618,6 +1634,7 @@ mod tests {
                         public: public.clone(),
                         ..introduce_ack(Some(SECOND_HANDLE))
                     },
+                    None,
                     NOW_MS,
                 )
                 .value;
@@ -1650,6 +1667,7 @@ mod tests {
                     public: at_cap.clone(),
                     ..introduce_ack(Some(SECOND_HANDLE))
                 },
+                None,
                 NOW_MS,
             )
             .value;
@@ -1678,6 +1696,7 @@ mod tests {
                 .receive_introduce_ack(
                     SECOND_MEMBER_CARD,
                     &introduce_ack(Some(SECOND_HANDLE)),
+                    None,
                     NOW_MS
                 )
                 .value,
@@ -1722,7 +1741,7 @@ mod tests {
         );
         assert_eq!(
             table
-                .receive_introduce_ack(PEER_CARD, &introduce_ack(None), NOW_MS)
+                .receive_introduce_ack(PEER_CARD, &introduce_ack(None), None, NOW_MS)
                 .value,
             lookup_only(PEER_CARD)
         );
@@ -1803,7 +1822,7 @@ mod tests {
         let departed = snapshot(&table, LATER_MS);
         assert_eq!(
             table
-                .receive_introduce_ack(PEER_CARD, &introduce_ack(Some(PEER_HANDLE)), LATER_MS)
+                .receive_introduce_ack(PEER_CARD, &introduce_ack(Some(PEER_HANDLE)), None, LATER_MS)
                 .value,
             lookup_only(PEER_CARD)
         );
@@ -1812,12 +1831,35 @@ mod tests {
                 .receive_introduce_ack(
                     SECOND_MEMBER_CARD,
                     &introduce_ack(Some(SECOND_HANDLE)),
+                    None,
                     LATER_MS
                 )
                 .value,
             lookup_only(SECOND_MEMBER_CARD)
         );
         assert_eq!(snapshot(&table, LATER_MS), departed);
+    }
+
+    #[test]
+    fn an_introduce_ack_a_newer_presence_overtook_sets_the_peer_online_and_keeps_what_the_presence_carried_spec_3_8()
+     {
+        let mut table = table_with_peer_unreachable_since_now();
+        let announced = only_peer(&table, LATER_MS);
+
+        let effects = table
+            .receive_introduce_ack(PEER_CARD, &introduce_ack(Some(PEER_HANDLE)), None, LATER_MS)
+            .value;
+
+        assert_eq!(effects, vec![]);
+        assert_eq!(
+            only_peer(&table, LATER_MS),
+            Peer {
+                status: Status::Online,
+                last_seen: LATER_MS,
+                last_direct_contact_ms: Some(LATER_MS),
+                ..announced
+            }
+        );
     }
 
     #[test]
@@ -2358,8 +2400,13 @@ mod tests {
      {
         let mut table = table_with_peer_unreachable_since_now();
 
-        let moved =
-            table.receive_introduce_ack(PEER_CARD, &introduce_ack(Some(PEER_HANDLE)), LATER_MS);
+        let seq_held_at_send = table.seq_held(PEER_CARD, LATER_MS);
+        let moved = table.receive_introduce_ack(
+            PEER_CARD,
+            &introduce_ack(Some(PEER_HANDLE)),
+            seq_held_at_send,
+            LATER_MS,
+        );
 
         assert_eq!(
             moved.changes,
@@ -2470,7 +2517,12 @@ mod tests {
                     }
                     7 => {
                         table
-                            .receive_introduce_ack(card, &introduce_ack(Some(handle)), now_ms)
+                            .receive_introduce_ack(
+                                card,
+                                &introduce_ack(Some(handle)),
+                                Some(stamp),
+                                now_ms,
+                            )
                             .changes
                     }
                     _ => {

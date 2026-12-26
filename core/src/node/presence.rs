@@ -525,6 +525,11 @@ impl DirectRequester for LoopRequests {
         self.state.introduction()
     }
 
+    fn seq_held(&self, card: wire::WirePublicKey) -> Option<u64> {
+        let now_ms = self.state.now_ms();
+        self.state.rows.read(|table| table.seq_held(card, now_ms))
+    }
+
     fn hand_answer(&self, answer: DirectAnswer) {
         self.state.hand_to_loop(LoopEvent::Answered { answer });
     }
@@ -1275,6 +1280,7 @@ pub(super) mod tests {
     const IMPOSTOR_HANDLE: &str = "imp";
     pub(in crate::node) const HOST_SEED: u8 = 90;
     const REPLAY_DIRECT_ADDRESS: &str = "203.0.113.9:4433";
+    const ADDRESS_GAINED_BY_THE_MOVE: &str = "203.0.113.11:4433";
     pub(in crate::node) const SECOND_HOST_SEED: u8 = 91;
     const THIRD_HOST_SEED: u8 = 92;
     pub(in crate::node) const HOST_RELAY: &str = "https://relay-host.estafette.invalid/";
@@ -5869,6 +5875,101 @@ pub(super) mod tests {
                 exchanges_with(member, seed, kind).1
             )
         });
+    }
+
+    /// The answer to the one direct request the loop has under way, not yet applied to its table.
+    async fn answer_not_yet_applied(presence_loop: &mut PresenceLoop) -> LoopEvent {
+        answered_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "answer to the direct request under way",
+            presence_loop.from_hosts.recv(),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap()
+    }
+
+    /// The address and the attached flag the loop's table holds for the witness, and the address its endpoint dials the witness by.
+    fn held_of_the_witness(presence_loop: &PresenceLoop) -> (Addr, bool, iroh::EndpointAddr) {
+        let entry = presence_loop.state.rows.read(|table| {
+            table
+                .peers(wall_clock_ms())
+                .find(|peer| peer.card == card(WITNESS_SEED))
+                .cloned()
+                .unwrap()
+        });
+        let dialed_by = presence_loop
+            .endpoint
+            .address_of(secret_key(WITNESS_SEED).public())
+            .unwrap();
+        (entry.addr.unwrap(), entry.attached, dialed_by)
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_presence_taken_while_an_introduce_awaits_its_ack_outlives_the_ack_and_a_later_ack_replaces_it()
+     {
+        let scratch = Scratch::new("overtaken-ack").await;
+        let mut presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        let witness = Witness::joined_through(
+            WITNESS_SEED,
+            Some(WITNESS_HANDLE),
+            presence_loop.endpoint.endpoint(),
+        )
+        .await;
+        presence_loop.endpoint.replace_address(witness.address());
+        let addr_after_the_move = Addr::from_endpoint_report(
+            [],
+            witness
+                .address()
+                .ip_addrs()
+                .copied()
+                .chain([ADDRESS_GAINED_BY_THE_MOVE.parse().unwrap()]),
+        );
+
+        presence_loop.introduce_to(vec![card(WITNESS_SEED)]);
+        let acked_before_the_move = answer_not_yet_applied(&mut presence_loop).await;
+        let moved_at_ms = wall_clock_ms();
+        presence_loop
+            .take_payload(
+                OpenedPayload::Presence(Presence {
+                    v: Version::CURRENT,
+                    card: card(WITNESS_SEED),
+                    handle: WITNESS_HANDLE.to_owned(),
+                    public: WITNESS_PUBLIC.to_vec(),
+                    attached: true,
+                    addr: addr_after_the_move.clone(),
+                    seq: moved_at_ms,
+                    mac: ZERO_MAC,
+                    sig: ZERO_SIGNATURE,
+                }),
+                moved_at_ms,
+            )
+            .await;
+        let announced = held_of_the_witness(&presence_loop);
+        presence_loop.take_loop_event(acked_before_the_move).await;
+
+        assert_eq!(
+            (&announced.0, announced.1),
+            (&addr_after_the_move, true),
+            "the Presence was not taken"
+        );
+        assert_eq!(held_of_the_witness(&presence_loop), announced);
+
+        presence_loop.introduce_to(vec![card(WITNESS_SEED)]);
+        let acked_after_the_presence = answer_not_yet_applied(&mut presence_loop).await;
+        presence_loop
+            .take_loop_event(acked_after_the_presence)
+            .await;
+
+        assert_eq!(
+            held_of_the_witness(&presence_loop),
+            (witness.endpoint.wire_addr(), false, witness.address())
+        );
+        drop(scratch);
     }
 
     const LONGER_THAN_ANY_SILENCE: Duration = Duration::from_secs(3600);
