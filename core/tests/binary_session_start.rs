@@ -1016,12 +1016,35 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused,
             format!(
-                "the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator operator`, which the others then see as a new member",
+                "{}: the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator operator`, which the others then see as a new member",
+                cards.join("operator.key").display(),
                 cards.join("operator.yaml").display()
             )
         );
         assert!(made.status.success(), "{made:?}");
         assert!(sent.starts_with("delivery was not confirmed: "), "{sent}");
+    }
+
+    #[test]
+    fn a_test_send_names_the_operator_s_key_file_once_whatever_is_wrong_with_it() {
+        let home = Home::empty("operator-key-damaged");
+        home.run(&["network", "create", LOCAL]);
+        home.run(&["create-card", LOCAL, "operator", "operator"]);
+        let key_file = home
+            .root
+            .join(".local/share/estafette/cards/local/operator.key");
+        let key = fs::read_to_string(&key_file).unwrap();
+        fs::write(&key_file, format!("{key}zz")).unwrap();
+
+        let refused = first_line_told(&home.run(&["test-send", LOCAL, "ben", "hi", NO_DEBUG]));
+
+        assert_eq!(
+            refused,
+            format!(
+                "{}: the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: leave in it the 64 characters of its key and nothing else, with at most one newline after them",
+                key_file.display()
+            )
+        );
     }
 
     #[test]

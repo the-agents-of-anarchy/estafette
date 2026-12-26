@@ -267,7 +267,7 @@ pub(crate) struct NewCard<'a> {
     pub(crate) handle: &'a Handle,
 }
 
-/// What is wrong with the card's key file, with the act that ends it where this program knows one.
+/// What is wrong with the card's key file, which the caller names before it, with the act that ends it where this program knows one.
 pub(super) fn key_file_refusal(
     problem: &SidecarError,
     directories: &Directories,
@@ -278,12 +278,13 @@ pub(super) fn key_file_refusal(
     let card_file = directories.card_file(network, card);
     let key_file = directories.card_sidecar_file(network, card);
     let files_in_the_way = match problem {
-        SidecarError::Invalid(InvalidSidecar::PermissionsNotOwnerReadWrite { .. })
+        SidecarError::Invalid(
+            InvalidSidecar::PermissionsNotOwnerReadWrite { .. }
+            | InvalidSidecar::KeyAmongOtherBytes
+            | InvalidSidecar::TooLongForAKey,
+        )
         | SidecarError::CardHeld
         | SidecarError::Io(_) => return problem.with_its_act(&key_file),
-        SidecarError::Invalid(
-            InvalidSidecar::KeyAmongOtherBytes | InvalidSidecar::TooLongForAKey,
-        ) => return format!("{}: {problem}", key_file.display()),
         SidecarError::Invalid(InvalidSidecar::Missing) => format!("`{}`", card_file.display()),
         SidecarError::Invalid(
             InvalidSidecar::SeedNotThirtyTwoHexBytes | InvalidSidecar::PublicKeyDiffersFromCard,

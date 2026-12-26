@@ -625,7 +625,7 @@ mod tests {
     use crate::net::endpoint::NodeEndpoint;
     use crate::net::relay_check::relay_check_as_a_member;
     use crate::node::{Identity, Network, Node, NodeEffects};
-    use crate::sidecar::{SEED_BYTES, create_card};
+    use crate::sidecar::{SEED_BYTES, SIDECAR_READ_LIMIT_BYTES, create_card};
     use crate::test_clocks::StandingClock;
     #[cfg(feature = "relay")]
     use crate::test_relays::https_relay;
@@ -1123,7 +1123,7 @@ mod tests {
             .to_string();
         let key_file = lab.directories.card_sidecar_file(&network, &name);
         let key_path = key_file.display().to_string();
-        let damages: [(Damage, String); 4] = [
+        let damages: [(Damage, String); 6] = [
             (
                 |file| {
                     fs::set_permissions(file, fs::Permissions::from_mode(OTHERS_MAY_READ)).unwrap();
@@ -1145,6 +1145,20 @@ mod tests {
                 format!(
                     "the card's key file holds the key of another card: restore it from your backup, or move `{card_file}` and `{key_path}` to another place and make the card anew with `estafette create-card lab ned ned`, which the others then see as a new member"
                 ),
+            ),
+            (
+                |file| {
+                    fs::write(
+                        file,
+                        format!("{}zz", data_encoding::HEXLOWER.encode(&UNRELATED_SEED)),
+                    )
+                    .unwrap();
+                },
+                "the card's key file holds 64 or more hexadecimal characters, but not a key's 64 alone: leave in it the 64 characters of its key and nothing else, with at most one newline after them".to_owned(),
+            ),
+            (
+                |file| fs::write(file, "\n".repeat(SIDECAR_READ_LIMIT_BYTES)).unwrap(),
+                "the card's key file is 4096 bytes long or longer, too long to be a key: leave in it the 64 characters of its key and nothing else, with at most one newline after them".to_owned(),
             ),
             (
                 |file| fs::write(file, "no key").unwrap(),
