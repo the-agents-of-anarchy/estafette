@@ -372,7 +372,7 @@ impl BoundEndpoint {
     }
 }
 
-/// A router serving protocols on a bound endpoint, which its holder shuts down within the shutdown bound and in no other way.
+/// A router serving protocols on a bound endpoint, which its holder shuts down within a bound and in no other way.
 #[cfg_attr(test, derive(Clone))]
 pub struct StartedRouter {
     router: Router,
