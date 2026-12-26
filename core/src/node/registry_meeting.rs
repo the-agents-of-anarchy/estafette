@@ -1,5 +1,6 @@
 //! How a member or an observer of a network without a host finds the members of its machine: while no member is its gossip neighbor it dials every other card of the registry where that card's session listens, round after round, and a member beside a neighbor every card it does not list online, less often; it hands gossip each connection a card answers (`spec/network-on-one-machine.md` decisions 3 and 4).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 /// The key of every card this machine's registry holds for the network, read afresh at each call.
 pub type ReadRegistryKeys = Arc<dyn Fn() -> Result<Vec<EndpointId>, RegistryFailure> + Send + Sync>;
 
-/// The rounds of dials to the registry's cards of one network: when the next is due while no member is known to be a neighbor and when a member's is while one is, whether the registry was told unreadable since it was last read, and the dials of the last one, which end with it at the next round or when this is dropped.
+/// The rounds of dials to the registry's cards of one network: when the next is due while no member is known to be a neighbor and when a member's is while one is, whether the registry was told unreadable since it was last read, whom a member met since the last round began, and the dials of the last one, which end with it at the next round or when this is dropped.
 pub struct RegistryMeeting {
     read_registry_keys: ReadRegistryKeys,
     keys: NetworkKeys,
@@ -40,6 +41,7 @@ pub struct RegistryMeeting {
     next_round: Instant,
     next_round_beside_a_neighbor: Instant,
     told_unreadable: bool,
+    met_since_the_round_began: BTreeSet<EndpointId>,
     dials: JoinSet<Option<Connection>>,
 }
 
@@ -58,6 +60,7 @@ impl RegistryMeeting {
             next_round: first_round,
             next_round_beside_a_neighbor: later_by(first_round, ROUND_INTERVAL_BESIDE_A_NEIGHBOR),
             told_unreadable: false,
+            met_since_the_round_began: BTreeSet::new(),
             dials: JoinSet::new(),
         }
     }
@@ -130,6 +133,7 @@ impl RegistryMeeting {
         let now = clock.now();
         self.next_round = later_by(now, ROUND_INTERVAL);
         self.next_round_beside_a_neighbor = later_by(now, ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        self.met_since_the_round_began.clear();
         self.dials = JoinSet::new();
         for card in (self.read_registry_keys)()? {
             if card != endpoint.id() && !passed_over.contains(&card) {
@@ -217,6 +221,36 @@ impl PresenceLoop {
         }
     }
 
+    /// Has gossip join through the card that answered and introduces this member to it, though gossip may hold it as a neighbor already and tell nothing, in a network without a host alone.
+    pub(super) async fn take_answered_card(&mut self, answered: Connection) {
+        let card = answered.remote_id();
+        if let Some(meeting) = &self.registry_meeting {
+            meeting
+                .join_through(answered, &self.gossip, &self.monotonic, &*self.report)
+                .await;
+            self.introduce_to_met(card).await;
+        }
+    }
+
+    /// Introduces this member to a neighbor gossip told of or a card that answered, unless it lists it online or has met it since the last round of dials began, so an answer and the neighbor it brings call for one Introduce.
+    pub(super) async fn introduce_to_met(&mut self, node: EndpointId) {
+        let is_met_first = self
+            .registry_meeting
+            .as_mut()
+            .is_none_or(|meeting| meeting.met_since_the_round_began.insert(node));
+        if is_met_first {
+            let effects = self.state.rows.take_neighbor_up(node, self.state.now_ms());
+            self.perform(effects).await;
+        }
+    }
+
+    /// Forgets that this member met a neighbor that went, so it is introduced to again once it comes back.
+    pub(super) fn forget_meeting(&mut self, node: EndpointId) {
+        if let Some(meeting) = &mut self.registry_meeting {
+            meeting.met_since_the_round_began.remove(&node);
+        }
+    }
+
     /// Takes the next round of dials to the registry's cards to now, for a neighbor that went or may have gone.
     pub(super) fn bring_the_registry_round_forward(&mut self) {
         if let Some(meeting) = &mut self.registry_meeting {
@@ -258,6 +292,7 @@ mod tests {
     use crate::net::loopback::loopback_address_of;
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
+    use crate::node::direct_requests::{DirectContact, DirectExchange};
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
@@ -482,6 +517,160 @@ mod tests {
                 _topic: topic,
             }
         }
+    }
+
+    /// How many Introduces the member made to the card.
+    fn introduces_made_to(member: &Member, card: EndpointId) -> usize {
+        let introduce = DirectExchange::Made {
+            card: card.into(),
+            kind: DirectContact::Introduce,
+        };
+        member
+            .node
+            .state
+            .rows
+            .direct_exchanges()
+            .into_iter()
+            .filter(|exchange| *exchange == introduce)
+            .count()
+    }
+
+    /// Waits until the member made that many Introduces to the card.
+    async fn introduced_as_often_as(member: &Member, card: EndpointId, times: usize) {
+        found_within(PAYLOAD_WAIT, "Introduce to the card made", async || {
+            (introduces_made_to(member, card) == times).then_some(())
+        })
+        .await
+        .or_fail_the_test();
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_neighbor_of_gossip_not_listed_online_is_introduced_to_again_by_the_next_round_and_then_listed()
+     {
+        let scratch = Scratch::new("unlisted").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let registry = ScriptedRegistry::of(Vec::new());
+        let neighbor_card = card_with_ports_of_its_own(118);
+        let neighbor_key = neighbor_card.public();
+        let (record, mut events) = recorded_events();
+        let (endpoint, starting) = spawn_member(
+            &scratch,
+            member_beside(&registry, &clock).with_report(record),
+        )
+        .await;
+        let neighbor = Witness::joined_on_loopback(neighbor_card, None, &endpoint).await;
+        clock
+            .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+            .await;
+        let member = starting.await.unwrap();
+        introduced_as_often_as(&member, neighbor_key, 1).await;
+        neighbor
+            .first_introduce_from(FIRST_SEED, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
+        assert_eq!(status_listed(&member, SECOND_HANDLE), None);
+        next_recorded_within(&mut events, NEIGHBOR_UP, NEIGHBOR_WAIT)
+            .await
+            .or_fail_the_test();
+
+        neighbor.takes_the_handle(SECOND_HANDLE);
+        registry.add(neighbor_key);
+        clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+
+        let listed = found_within(PAYLOAD_WAIT, "neighbor listed by the member", async || {
+            status_listed(&member, SECOND_HANDLE)
+        })
+        .await
+        .or_fail_the_test();
+        assert_eq!(listed, Status::Online);
+        let told_since: Vec<RecordedEvent> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|(name, _fields)| [NEIGHBOR_UP, NEIGHBOR_DOWN].contains(name))
+            .collect();
+        assert_eq!(told_since, Vec::new());
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_card_that_answers_and_becomes_a_neighbor_is_introduced_to_once_a_round()
+     {
+        let scratch = Scratch::new("once").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let registry = ScriptedRegistry::of(Vec::new());
+        let (record, mut events) = recorded_events();
+        let (member, neighbor) = session_beside_a_neighbor(
+            &scratch,
+            (member_beside(&registry, &clock).with_report(record), &clock),
+            WITNESS_SEED,
+        )
+        .await;
+        let apart = GossipingSession::holding(
+            card_with_ports_of_its_own(119),
+            EndpointPlacement::OnLoopbackAlone,
+        )
+        .await;
+        let answering_card = card_with_ports_of_its_own(120);
+        let answering_key = answering_card.public();
+        let answering =
+            Witness::joined_on_loopback(answering_card, None, apart.endpoint.endpoint()).await;
+        let answering_peer = short_id_field(&answering_key);
+        registry.add(answering_key);
+
+        clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        next_recorded_meeting(
+            &mut events,
+            NEIGHBOR_UP,
+            |fields| fields.contains(&(PEER, answering_peer.clone())),
+            NEIGHBOR_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        let elsewhere = card(114);
+        let _silent_elsewhere = SilentStranger::holding_the_ports_of(elsewhere);
+        told_online(
+            &neighbor,
+            (&card_with_ports_of_its_own(125), "after"),
+            elsewhere,
+            &mut events,
+        )
+        .await;
+
+        assert_eq!(introduces_made_to(&member, answering_key), 1);
+        answering
+            .first_introduce_from(FIRST_SEED, PAYLOAD_WAIT)
+            .await
+            .or_fail_the_test();
+        clock.move_forward(SPEC_ROUND_INTERVAL_BESIDE_A_NEIGHBOR);
+        introduced_as_often_as(&member, answering_key, 2).await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_neighbor_that_goes_and_comes_back_within_a_round_is_introduced_to_again()
+     {
+        let scratch = Scratch::new("back").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let registry = ScriptedRegistry::of(Vec::new());
+        let (record, mut events) = recorded_events();
+        let (member, _staying) = session_beside_a_neighbor(
+            &scratch,
+            (member_beside(&registry, &clock).with_report(record), &clock),
+            WITNESS_SEED,
+        )
+        .await;
+        let leaving_card = card_with_ports_of_its_own(126);
+        let leaving_key = leaving_card.public();
+        let leaving =
+            Witness::joined_on_loopback(leaving_card.clone(), None, &member.endpoint).await;
+        introduced_as_often_as(&member, leaving_key, 1).await;
+
+        closed_within_the_documented_latency(leaving.close()).await;
+        next_recorded_within(&mut events, NEIGHBOR_DOWN, NEIGHBOR_WAIT)
+            .await
+            .or_fail_the_test();
+        let _back = Witness::joined_on_loopback(leaving_card, None, &member.endpoint).await;
+
+        introduced_as_often_as(&member, leaving_key, 2).await;
+        drop(scratch);
     }
 
     /// A member that met the one other session of its registry, the first round's dial answered.

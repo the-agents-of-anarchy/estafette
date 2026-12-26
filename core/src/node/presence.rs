@@ -760,13 +760,7 @@ impl PresenceLoop {
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
             Wake::RegistryRoundDue => self.dial_registry_cards(),
-            Wake::CardAnswered(connection) => {
-                if let Some(meeting) = &self.registry_meeting {
-                    meeting
-                        .join_through(connection, &self.gossip, &self.monotonic, &*self.report)
-                        .await;
-                }
-            }
+            Wake::CardAnswered(connection) => self.take_answered_card(connection).await,
         }
         ControlFlow::Continue(self)
     }
@@ -780,11 +774,11 @@ impl PresenceLoop {
             GossipEvent::NeighborUp(node) => {
                 self.neighbors.up(node);
                 self.broadcast_held_departure().await;
-                let effects = self.state.rows.take_neighbor_up(node, now_ms);
-                self.perform(effects).await;
+                self.introduce_to_met(node).await;
             }
             GossipEvent::NeighborDown(node) => {
                 self.neighbors.down(node);
+                self.forget_meeting(node);
                 self.bring_the_registry_round_forward();
                 let effects = self.state.rows.take_neighbor_down(node, now_ms);
                 self.perform(effects).await;
@@ -2019,7 +2013,7 @@ pub(super) mod tests {
 
     struct WitnessHost {
         own_card: crate::wire::WirePublicKey,
-        handle: Option<&'static str>,
+        handle: Arc<Mutex<Option<&'static str>>>,
         addr: Addr,
         probes_answered: Arc<std::sync::atomic::AtomicUsize>,
         introductions: Introductions,
@@ -2075,7 +2069,7 @@ pub(super) mod tests {
                 .send_modify(|taken| taken.push((sender, introduce)));
             IntroduceAck {
                 v: Version::CURRENT,
-                handle: self.handle.map(str::to_owned),
+                handle: self.handle.lock().unwrap().map(str::to_owned),
                 public: WITNESS_PUBLIC.to_vec(),
                 attached: false,
                 addr: self.addr.clone(),
@@ -2087,6 +2081,7 @@ pub(super) mod tests {
     pub(in crate::node) struct Witness {
         gossip: Gossip,
         topic: NetworkTopic,
+        handle: Arc<Mutex<Option<&'static str>>>,
         probes_answered: Arc<std::sync::atomic::AtomicUsize>,
         introductions: Introductions,
         direct_connections: Arc<std::sync::atomic::AtomicUsize>,
@@ -2108,13 +2103,45 @@ pub(super) mod tests {
             )
             .await
             .or_fail_the_test();
+            Self::joined_on(&node_endpoint, handle, through).await
+        }
+
+        /// The witness holding the card on 127.0.0.1 alone, where a member of a network without a host dials that card.
+        pub(in crate::node) async fn joined_on_loopback(
+            card: SecretKey,
+            handle: Option<&'static str>,
+            through: &BoundEndpoint,
+        ) -> Self {
+            let node_endpoint = answered_within(
+                WITNESS_JOIN_WAIT,
+                "endpoint bound for the witness",
+                Box::pin(bind_card_holding(
+                    card,
+                    WITNESS_SEED,
+                    crate::net::direct::tests::unrecorded_register(),
+                    EndpointPlacement::OnLoopbackAlone,
+                    WayOut::default(),
+                )),
+            )
+            .await
+            .or_fail_the_test();
+            Self::joined_on(&node_endpoint, handle, through).await
+        }
+
+        /// The witness on the endpoint, answering direct requests under the handle and on the topic through the other node.
+        async fn joined_on(
+            node_endpoint: &NodeEndpoint,
+            handle: Option<&'static str>,
+            through: &BoundEndpoint,
+        ) -> Self {
             node_endpoint.replace_address(through.addr());
+            let handle = Arc::new(Mutex::new(handle));
             let gossip = node_endpoint.endpoint().spawn_gossip();
             let probes_answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let introductions = Introductions::default();
             let host = WitnessHost {
-                own_card: card(seed),
-                handle,
+                own_card: node_endpoint.endpoint().id().into(),
+                handle: Arc::clone(&handle),
                 addr: node_endpoint.endpoint().wire_addr(),
                 probes_answered: Arc::clone(&probes_answered),
                 introductions: Arc::clone(&introductions),
@@ -2122,7 +2149,7 @@ pub(super) mod tests {
             let direct_connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let accepted = Arc::new(std::sync::Mutex::new(Vec::new()));
             let counting = CountingConnections {
-                server: DirectServer::new(keys(), host, &node_endpoint),
+                server: DirectServer::new(keys(), host, node_endpoint),
                 connections: Arc::clone(&direct_connections),
                 accepted: Arc::clone(&accepted),
             };
@@ -2153,6 +2180,7 @@ pub(super) mod tests {
             Self {
                 gossip,
                 topic,
+                handle,
                 probes_answered,
                 introductions,
                 direct_connections,
@@ -2160,6 +2188,11 @@ pub(super) mod tests {
                 endpoint: node_endpoint.endpoint().clone(),
                 router,
             }
+        }
+
+        /// Answers every later Introduce under the handle.
+        pub(in crate::node) fn takes_the_handle(&self, handle: &'static str) {
+            *self.handle.lock().unwrap() = Some(handle);
         }
 
         /// The address the witness's endpoint is reached at.
