@@ -666,7 +666,6 @@ fn event_without_relays(
             },
         },
         LoopEvent::Depart { .. }
-        | LoopEvent::LostFromSight
         | LoopEvent::Answered {
             answer: DirectAnswer::Introduce { .. } | DirectAnswer::Probe { .. },
         } => event,
@@ -691,7 +690,8 @@ fn effect_without_relays(
         | Effect::DropHeldConnection(_)
         | Effect::SendProbe(_)
         | Effect::BroadcastUnreachable(_)
-        | Effect::RequestPresence => effect,
+        | Effect::RequestPresence
+        | Effect::AnnounceSelf => effect,
     }
 }
 

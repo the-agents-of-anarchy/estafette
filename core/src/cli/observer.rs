@@ -1101,7 +1101,8 @@ impl Observation {
                 Effect::SendIntroduce(card) => requests.push(DirectRequest::SendIntroduce(card)),
                 Effect::SendProbe(_)
                 | Effect::BroadcastUnreachable(_)
-                | Effect::RequestPresence => {}
+                | Effect::RequestPresence
+                | Effect::AnnounceSelf => {}
             }
         }
         #[cfg(test)]

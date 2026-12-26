@@ -132,6 +132,8 @@ pub enum Effect {
     BroadcastUnreachable(WirePublicKey),
     /// Ask every member to announce itself.
     RequestPresence,
+    /// Announce this node again, since a card has lost sight of it.
+    AnnounceSelf,
 }
 
 /// The highest seq a node held for a card at one reading of its table.
@@ -455,15 +457,20 @@ impl PeerTable {
         })
     }
 
-    /// Takes an Introduce that arrived on a connection from `card`, as an accepted Presence without the seq check, or as a lookup refresh alone while the card stands departed.
+    /// Takes an Introduce that arrived on a connection from `card`, as an accepted Presence without the seq check, or as a lookup refresh alone while the card stands departed, asking also to announce this node when the card has lost sight of it.
     pub fn receive_introduce(
         &mut self,
         card: WirePublicKey,
         introduce: &Introduce,
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
+        let has_lost_sight = self.has_lost_sight_of_this_node(card, now_ms);
         let seq_followed = self.seq_held(card, now_ms);
-        self.receive_introduction(card, introduce, seq_followed, now_ms)
+        let mut taken = self.receive_introduction(card, introduce, seq_followed, now_ms);
+        taken
+            .value
+            .extend(has_lost_sight.then_some(Effect::AnnounceSelf));
+        taken
     }
 
     /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, as a direct contact alone when a Presence newer than the seq held at the send of its Introduce was taken since, or as a lookup refresh that changes no entry while the card stands departed.
@@ -478,7 +485,7 @@ impl PeerTable {
     }
 
     /// Whether `card`, introducing itself at `now_ms`, has lost sight of this node: a card introduces itself to those it does not list online, and one held here and not heard just now is no newcomer.
-    pub(crate) fn has_lost_sight_of_this_node(&self, card: WirePublicKey, now_ms: u64) -> bool {
+    fn has_lost_sight_of_this_node(&self, card: WirePublicKey, now_ms: u64) -> bool {
         self.peers.get(&card, now_ms).is_some_and(|peer| {
             now_ms.saturating_sub(peer.last_seen) >= NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS
         })
@@ -1833,8 +1840,9 @@ mod tests {
         table
             .admit_departure(&departure(PEER_CARD, DEPARTURE_SEQ), NOW_MS)
             .admitted();
-        let mut lookup_only = introduction_effects(PEER_CARD);
-        lookup_only.pop();
+        let mut lookup_and_own_announcement = introduction_effects(PEER_CARD);
+        lookup_and_own_announcement.pop();
+        lookup_and_own_announcement.push(Effect::AnnounceSelf);
         assert_eq!(
             table
                 .receive_introduce(
@@ -1843,7 +1851,7 @@ mod tests {
                     TOMBSTONE_FORGOTTEN_MS
                 )
                 .value,
-            lookup_only
+            lookup_and_own_announcement
         );
         assert_eq!(
             carried(&only_peer(&table, TOMBSTONE_FORGOTTEN_MS)),
@@ -1866,11 +1874,13 @@ mod tests {
             .admit_departure(&departure(SECOND_MEMBER_CARD, DEPARTURE_SEQ), NOW_MS)
             .admitted();
         let departed = snapshot(&table, LATER_MS);
+        let mut lookup_and_own_announcement = lookup_only(PEER_CARD);
+        lookup_and_own_announcement.push(Effect::AnnounceSelf);
         assert_eq!(
             table
                 .receive_introduce(PEER_CARD, &introduce(Some(PEER_HANDLE)), LATER_MS)
                 .value,
-            lookup_only(PEER_CARD)
+            lookup_and_own_announcement
         );
         assert_eq!(
             table

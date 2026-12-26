@@ -543,16 +543,10 @@ impl DirectHost for Arc<NodeState> {
 
     fn receive_introduce(&self, sender: wire::WirePublicKey, introduce: Introduce) -> IntroduceAck {
         let now_ms = self.now_ms();
-        let is_lost_from_sight = self
-            .rows
-            .read(|table| table.has_lost_sight_of_this_node(sender, now_ms));
         let effects = self
             .rows
             .change(|table| table.receive_introduce(sender, &introduce, now_ms));
         self.hand_to_loop(LoopEvent::Effects { effects });
-        if is_lost_from_sight {
-            self.hand_to_loop(LoopEvent::LostFromSight);
-        }
         IntroduceAck::from(self.introduction())
     }
 }
@@ -602,7 +596,6 @@ enum LoopEvent {
     Depart { stopped_at_ms: u64 },
     Effects { effects: Vec<Effect> },
     Answered { answer: DirectAnswer },
-    LostFromSight,
 }
 
 /// Whether the presence loop still watches the inbox's attached flag, which it stops doing once the inbox is gone.
@@ -1029,16 +1022,12 @@ impl PresenceLoop {
         ));
     }
 
-    /// Applies the effects the direct server handed over, announcing this node once a card it lists has lost sight of it, and the answer of each request this node sent.
+    /// Applies the effects the direct server handed over and the answer of each request this node sent.
     async fn take_loop_event(&mut self, event: LoopEvent) {
         let now_ms = self.state.now_ms();
         match event {
             LoopEvent::Depart { stopped_at_ms } => self.depart(stopped_at_ms).await,
             LoopEvent::Effects { effects } => self.perform(effects).await,
-            LoopEvent::LostFromSight => {
-                self.announcer.owe_presence();
-                self.reconsider_announcement().await;
-            }
             LoopEvent::Answered { answer } => {
                 #[cfg(test)]
                 let answered = answer.answered();
@@ -1073,6 +1062,10 @@ impl PresenceLoop {
                 }
                 Effect::BroadcastUnreachable(card) => self.broadcast_unreachable(card).await,
                 Effect::RequestPresence => self.request_presence().await,
+                Effect::AnnounceSelf => {
+                    self.announcer.owe_presence();
+                    self.reconsider_announcement().await;
+                }
                 Effect::DropHeldConnection(card) => {
                     requests.push(DirectRequest::DropHeldConnection(card));
                 }
