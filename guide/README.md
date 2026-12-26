@@ -209,7 +209,7 @@ sudo systemctl enable --now estafette-host
 
 The address must be one that the server's own network interface has; `ip address` lists them. Some providers give the machine a private address and map the public one to it. There, write the private address.
 
-`systemctl status estafette-host` must say `active (running)`. `journalctl -u estafette-host` shows what the host printed: the names of its debug files and a line that starts with `estafette-host-1:`, its address line, and then nothing while all is well.
+`systemctl status estafette-host` must say `active (running)`. `journalctl -u estafette-host` shows what the host printed: the names of its debug files and a line that starts with `estafette-host-1:`, its address line, and then nothing while all is well. The first certificate can take longer than 30 seconds, and the host then prints that it does not reach itself and, once the certificate is there, that it now does, which is no fault.
 
 **4. Laptop: ask whether it serves.**
 
