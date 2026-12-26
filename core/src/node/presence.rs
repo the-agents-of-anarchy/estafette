@@ -1291,7 +1291,7 @@ pub(super) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use iroh::endpoint::VarInt;
+    use iroh::endpoint::{RecvStream, SendStream, VarInt};
     use iroh::{EndpointId, RelayUrl, TransportAddr};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -8285,6 +8285,62 @@ pub(super) mod tests {
             next_message_went_over(&mut joined.events).await,
             [Some("held".into()), dialed]
         );
+        drop(scratch);
+    }
+
+    /// Opens streams on the connection until its peer grants no more, and keeps them, so that the next request on it waits for one.
+    async fn every_stream_granted_on(connection: &Connection) -> Vec<(SendStream, RecvStream)> {
+        let mut opened = Vec::new();
+        loop {
+            tokio::select! {
+                biased;
+                stream = connection.open_bi() => opened.push(stream.unwrap()),
+                () = std::future::ready(()) => return opened,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_still_waiting_to_leave_by_a_connection_without_a_path_is_given_up_with_it_as_one_the_member_does_not_have()
+     {
+        let scratch = Scratch::new("not-left").await;
+        let clock = StandingClock::standing_now();
+        let joined = JoinedByOneWay::started(
+            &scratch,
+            clock.monotonic(),
+            PATH_GIVEN_UP_AFTER,
+            &[RELAY_NOBODY_RUNS.parse().unwrap()],
+        )
+        .await;
+        let held = joined.cut_until_the_held_connection_has_no_path().await;
+        let _streams = every_stream_granted_on(&held).await;
+        clock.move_forward(APART_FROM_EVERY_EARLIER_DEADLINE);
+
+        let (sent, ()) = answered_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "answer to a Message that never left",
+            async {
+                tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
+                    for (waiter, span) in [
+                        (
+                            "the next path of the held connection",
+                            BUILT_NEXT_PATH_FOUND_WITHIN,
+                        ),
+                        ("the second dial", ClientTimeouts::SPEC.connect),
+                    ] {
+                        clock.moved_by_the_span_a_waiter_waits(waiter, span).await;
+                    }
+                })
+            },
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(
+            sent.map_err(crate::errors::ErrorCode::from),
+            Err(crate::errors::ErrorCode::Unreachable)
+        );
+        assert_eq!(held.close_reason(), None);
         drop(scratch);
     }
 
