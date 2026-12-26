@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { Scene } from "./scene.ts";
+
+const LONGER_THAN_A_START_MS = 10_001;
+
+test("the eleventh message of a minute and a repeated body are left out, counted by /estafette and told once", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.startTurn("build it");
+
+  for (let number = 1; number <= 11; number += 1) server.deliver("anna", `anna ${number}`);
+  server.deliver("ben", "ben 1");
+  server.deliver("ben", "ben 1");
+  await scene.taken(server);
+  scene.pass(60_000);
+  server.deliver("anna", "anna 12");
+  server.deliver("ben", "ben 1");
+  await scene.taken(server);
+  await scene.pi.finishTools();
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.bodies(), [
+    ...Array.from({ length: 10 }, (_, index) => `anna ${index + 1}`),
+    "ben 1",
+    "anna 12",
+    "ben 1",
+  ]);
+  const [told, report, ...more] = scene.pi.notices;
+  assert.equal(
+    told?.text,
+    "estafette left out a message from anna: at most 10 a minute from one sender are shown, and no text twice within 30 seconds. The agent still finds it in its inbox, and /estafette counts what is left out.",
+  );
+  assert.equal(told?.level, "warning");
+  assert.match(report?.text ?? "", /^left out: 2 by the limits /m);
+  assert.deepEqual(more, []);
+});
+
+test("while all is well nothing is said unasked, and /estafette names program, server and messages", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  assert.equal(scene.pi.notices.length, 0);
+
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.pi.notices, [
+    {
+      level: "info",
+      text: [
+        `program: estafette 0.2.1, at ${scene.home}/.local/bin/estafette`,
+        `server: runs as process ${server.pid}`,
+        "messages: shown as they arrive",
+        "left out: 0 by the limits (at most 10 a minute from one sender are shown, and no text twice within 30 seconds)",
+      ].join("\n"),
+    },
+  ]);
+});
+
+test("a server that is gone is told once as a warning, again after it was back, and by /estafette with what to do", async (t) => {
+  const scene = await Scene.of(t);
+  const gone = /pi runs no estafette server\. `\/mcp reconnect estafette` starts a new one/;
+  const first = await scene.connected();
+
+  await first.end();
+  await scene.look();
+  assert.equal(scene.pi.notices.length, 0);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  assert.equal(scene.warnings().length, 1);
+  assert.match(scene.warnings()[0]!, gone);
+  await scene.pi.type("estafette");
+  assert.match(scene.pi.notices.at(-1)!.text, /^server: none runs\nmessages: not shown\. /m);
+  assert.match(scene.pi.notices.at(-1)!.text, gone);
+  assert.equal(scene.pi.notices.at(-1)!.level, "warning");
+
+  const second = await scene.startServer();
+  await scene.look();
+  await second.end();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+  assert.equal(scene.warnings().length, 3);
+});
+
+test("a server whose inbox refuses is told with the cause", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+
+  await server.stopListening();
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  assert.equal(scene.warnings().length, 1);
+  assert.match(scene.warnings()[0]!, new RegExp(`server ${server.pid} gives no connection \\(connect E`));
+});
+
+test("a line that cannot be read as a message is told and counted, and what follows it is not lost", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+
+  server.writeRaw('{"seq": 1, "from": "anna"}\nnot json\n');
+  server.deliver("anna", "one");
+  await scene.pi.until("the message after the lines", () => scene.bodies().length > 0);
+  await scene.pi.type("estafette");
+
+  assert.deepEqual(scene.bodies(), ["one"]);
+  assert.equal(scene.warnings().length, 1);
+  assert.match(scene.warnings()[0]!, /cannot be read by this version of the extension.*pi update --extensions/);
+  assert.match(scene.pi.notices.at(-1)!.text, /^left out: 2 that this version cannot read; 0 by the limits /m);
+});
+
+test("without the program a person is told how to install it, at the start and by /estafette, and no server is registered", async (t) => {
+  const scene = await Scene.of(t, { environment: { PATH: "/nonexistent" } });
+  await scene.startSession();
+  await scene.pi.type("estafette");
+
+  const words =
+    "estafette is not installed; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, and `/reload` must follow it.";
+  assert.deepEqual(scene.pi.notices, [
+    { text: words, level: "warning" },
+    { text: words, level: "warning" },
+  ]);
+  assert.equal(scene.pi.mcpServers.size, 0);
+});
+
+test("a pi below 1.2.0 is named with its update, at the start and by /estafette, and no server is registered", async (t) => {
+  for (const [piVersion, served] of [["1.1.9", false], ["0.99.0", false], ["1.2.0", true], ["1.12.0", true], ["2.0.0", true]] as const) {
+    const scene = await Scene.of(t, { piVersion });
+    await scene.startSession();
+
+    assert.equal(scene.pi.mcpServers.size, served ? 1 : 0, piVersion);
+    assert.equal(scene.warnings().length, served ? 0 : 1, piVersion);
+    if (served) continue;
+    await scene.pi.type("estafette");
+    assert.equal(scene.warnings().length, 2);
+    for (const warning of scene.warnings()) {
+      assert.match(warning, /^estafette needs pi 1\.2\.0 or newer/);
+      assert.ok(warning.includes(`this is ${piVersion}`) && warning.includes("`pi update`"));
+    }
+  }
+});
+
+test("a session that ends during a look is told nothing any more", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.look();
+  scene.pass(LONGER_THAN_A_START_MS);
+
+  const look = scene.look();
+  await scene.pi.fire("session_shutdown", { reason: "new" });
+  await look;
+
+  assert.equal(scene.pi.notices.length, 0);
+});

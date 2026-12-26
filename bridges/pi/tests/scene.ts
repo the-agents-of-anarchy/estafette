@@ -1,0 +1,208 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { createInterface } from "node:readline";
+import type { TestContext } from "node:test";
+
+import { estafetteInPi } from "../extension.ts";
+import type { Machine } from "../machine.ts";
+import { StandInPi, textOf } from "./stand-in-pi.ts";
+
+const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
+const EVENT_WITHIN_MS = 10_000;
+const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
+
+type ServerEvent = { listening: true } | { clientSince: number } | { clientLeft: true } | { stoppedListening: true };
+
+/** One run of the stand-in for `estafette mcp`, started and ended as pi does. */
+export class StandInServer {
+  readonly #process: ChildProcess;
+  readonly #events: ServerEvent[] = [];
+  readonly #lines;
+  #delivered = 0;
+
+  constructor(command: readonly [string, ...string[]], environment: Machine["environment"]) {
+    const [program, ...parameters] = command;
+    this.#process = spawn(program, parameters, { env: environment, stdio: ["pipe", "pipe", "inherit"] });
+    this.#lines = createInterface({ input: this.#process.stdout! });
+    this.#lines.on("line", (line) => this.#events.push(JSON.parse(line)));
+  }
+
+  get pid(): number | undefined {
+    return this.#process.pid;
+  }
+
+  /** Waits for the next event the server tells, and fails naming it. */
+  async tells(name: string): Promise<unknown> {
+    const signal = AbortSignal.timeout(EVENT_WITHIN_MS);
+    for (;;) {
+      const index = this.#events.findIndex((event) => name in event);
+      if (index >= 0) return Object.values(this.#events.splice(index, 1)[0]!)[0];
+      await once(this.#lines, "line", { signal }).catch(() => {
+        throw new Error(`the server told no ${name} within ${EVENT_WITHIN_MS} ms`);
+      });
+    }
+  }
+
+  /** Hands the server one message for its inbox. */
+  deliver(from: string, body: string): void {
+    this.#delivered += 1;
+    this.#order("deliver", {
+      id: `${this.pid}-${this.#delivered}`,
+      from,
+      body,
+      sent_at: SENT_AT,
+      received_at: SENT_AT + 1,
+    });
+  }
+
+  /** Writes text to every client as it stands. */
+  writeRaw(text: string): void {
+    this.#order("writeRaw", text);
+  }
+
+  /** Closes each client's connection and keeps listening. */
+  closeClients(): void {
+    this.#order("closeClients");
+  }
+
+  /** Closes each connection and refuses new ones, the process and the socket's file staying. */
+  async stopListening(): Promise<void> {
+    this.#order("stopListening");
+    await this.tells("stoppedListening");
+  }
+
+  /** Ends the server as pi does, by closing its standard input. */
+  async end(): Promise<void> {
+    if (this.#process.exitCode !== null) return;
+    this.#process.stdin!.end();
+    await once(this.#process, "exit", { signal: AbortSignal.timeout(EVENT_WITHIN_MS) });
+  }
+
+  #order(order: string, value?: unknown): void {
+    this.#process.stdin!.write(`${JSON.stringify({ order, value })}\n`);
+  }
+}
+
+/** A person's machine in a scratch directory, whose clock and whose waits the test moves. */
+export class Scene {
+  readonly pi = new StandInPi();
+  readonly home: string;
+  readonly machine: Machine;
+  /** What happens on the machine during each pause of the extension. */
+  onPause: () => void = () => {};
+  #now = 0;
+  #look: (() => Promise<void>) | undefined;
+  readonly #test: TestContext;
+
+  private constructor(test: TestContext, home: string, machine: Partial<Machine>) {
+    this.#test = test;
+    this.home = home;
+    this.machine = {
+      piVersion: "1.12.0",
+      environment: { HOME: home, PATH: process.env["PATH"], XDG_RUNTIME_DIR: home },
+      now: () => this.#now,
+      pause: async (milliseconds) => {
+        this.pass(milliseconds);
+        this.onPause();
+      },
+      every: (_, act) => {
+        this.#look = act;
+        return () => {
+          this.#look = undefined;
+        };
+      },
+      ...machine,
+    };
+  }
+
+  /** Sets up a machine, with the stand-in for estafette where the installer puts the program unless told otherwise. */
+  static async of(
+    test: TestContext,
+    { installedIn = ".local/bin", ...machine }: Partial<Machine> & { installedIn?: string | undefined } = {},
+  ): Promise<Scene> {
+    const home = await mkdtemp("/tmp/estafette-pi-");
+    test.after(() => rm(home, { recursive: true }));
+    await mkdir(`${home}/${installedIn}`, { recursive: true });
+    await symlink(STAND_IN_ESTAFETTE, `${home}/${installedIn}/estafette`);
+    return new Scene(test, home, machine);
+  }
+
+  /** Loads the extension and starts a session, as pi does. */
+  async startSession(): Promise<void> {
+    estafetteInPi(this.pi.api, this.machine);
+    await this.pi.fire("session_start", { reason: "startup" });
+  }
+
+  /** Starts the server the extension registered with pi, and waits until it listens. */
+  async startServer(): Promise<StandInServer> {
+    const config = this.pi.mcpServers.get("estafette");
+    if (config === undefined || !("command" in config)) throw new Error("the extension registered no server");
+    return this.#started([config.command, ...(config.args ?? [])]);
+  }
+
+  /** Starts a server as another session does, so that it is no child of this process. */
+  async startServerOfAnotherSession(): Promise<StandInServer> {
+    return this.#started(["sh", "-c", '"$0" mcp; exit', `${this.home}/.local/bin/estafette`]);
+  }
+
+  async #started(command: readonly [string, ...string[]]): Promise<StandInServer> {
+    const server = new StandInServer(command, this.machine.environment);
+    this.#test.after(() => server.end());
+    await server.tells("listening");
+    return server;
+  }
+
+  /** The time on the machine's clock. */
+  get time(): number {
+    return this.#now;
+  }
+
+  /** Whether the extension still looks for its server. */
+  get isLooking(): boolean {
+    return this.#look !== undefined;
+  }
+
+  /** Lets the extension look for its server once more. */
+  async look(): Promise<void> {
+    await this.#look?.();
+  }
+
+  /** The bodies of the messages the session keeps, in their order. */
+  bodies(): string[] {
+    return this.pi.kept.map((message) => textOf(message).split("\n").slice(1, -1).join("\n"));
+  }
+
+  /** What the person was told as a warning, in order. */
+  warnings(): string[] {
+    return this.pi.notices.filter(({ level }) => level === "warning").map(({ text }) => text);
+  }
+
+  /** Lets a time pass, after which the extension looks for its server. */
+  async lookFor(milliseconds: number): Promise<void> {
+    this.pass(milliseconds);
+    await this.look();
+  }
+
+  /** Moves the clock. */
+  pass(milliseconds: number): void {
+    this.#now += milliseconds;
+  }
+
+  /** Starts a session with its server connected. */
+  async connected(): Promise<StandInServer> {
+    await this.startSession();
+    const server = await this.startServer();
+    await this.look();
+    await server.tells("clientSince");
+    return server;
+  }
+
+  /** Waits until the extension took every message handed to the server, and gives the number it goes on from. */
+  async taken(server: StandInServer): Promise<unknown> {
+    server.closeClients();
+    await server.tells("clientLeft");
+    await this.look();
+    return server.tells("clientSince");
+  }
+}

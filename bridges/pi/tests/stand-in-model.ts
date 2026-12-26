@@ -1,0 +1,75 @@
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+/** One request of pi to the model: each message as its role and text, and the names of the declared tools. */
+export interface ModelRequest {
+  readonly messages: readonly { readonly role: string; readonly text: string }[];
+  readonly tools: readonly string[];
+}
+
+const TOOL_ORDER = /^call (\S+) (.*)$/;
+
+/** Stands in for a model over OpenAI's chat completions: it calls the tool a person's prompt orders and else answers `noted`. */
+export class StandInModel {
+  readonly requests: ModelRequest[] = [];
+  readonly #server: Server;
+
+  private constructor() {
+    this.#server = createServer(async (request, response) => {
+      let body = "";
+      for await (const chunk of request.setEncoding("utf8")) body += chunk;
+      const asked = requestOf(JSON.parse(body));
+      this.requests.push(asked);
+      const { role, text } = asked.messages.at(-1) ?? { role: "", text: "" };
+      const [, name, parameters] = (role === "user" && TOOL_ORDER.exec(text)) || [];
+      const delta =
+        name === undefined
+          ? { role: "assistant", content: "noted" }
+          : { role: "assistant", tool_calls: [{ index: 0, id: `call_${this.requests.length}`, type: "function", function: { name, arguments: parameters } }] };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: name === undefined ? "stop" : "tool_calls" }]) {
+        const chunk = { id: "stand-in", object: "chat.completion.chunk", created: 0, model: "stand-in", choices: [{ index: 0, ...choice }] };
+        response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+      }
+      response.end("data: [DONE]\n\n");
+    });
+  }
+
+  /** Starts the model on a free port of this machine. */
+  static async started(): Promise<StandInModel> {
+    const model = new StandInModel();
+    model.#server.listen(0, "127.0.0.1");
+    await once(model.#server, "listening");
+    return model;
+  }
+
+  /** pi's `models.json` that names this model alone. */
+  get configuration(): object {
+    const { port } = this.#server.address() as AddressInfo;
+    const model = { id: "stand-in", contextWindow: 128_000, maxTokens: 1_000 };
+    return {
+      providers: {
+        "stand-in": { baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "none", models: [model] },
+      },
+    };
+  }
+
+  /** Ends the model. */
+  end(): void {
+    this.#server.closeAllConnections();
+    this.#server.close();
+  }
+}
+
+function requestOf(body: {
+  messages: { role: string; content?: string | { text?: string }[] | null }[];
+  tools?: { function: { name: string } }[];
+}): ModelRequest {
+  const textOf = (content: string | { text?: string }[] | null | undefined) =>
+    typeof content === "string" ? content : (content ?? []).map(({ text }) => text ?? "").join("");
+  return {
+    messages: body.messages.map(({ role, content }) => ({ role, text: textOf(content) })),
+    tools: (body.tools ?? []).map((tool) => tool.function.name),
+  };
+}

@@ -1,0 +1,142 @@
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface, type Interface } from "node:readline";
+import { promisify } from "node:util";
+
+const EVENT_WITHIN_MS = 30_000;
+const PI = `${import.meta.dirname}/../node_modules/.bin/pi`;
+
+type Environment = Record<string, string>;
+type JsonRecord = Record<string, unknown>;
+
+/** A program that takes and gives one JSON object a line. */
+class JsonLines {
+  readonly records: JsonRecord[] = [];
+  readonly process: ChildProcess;
+  readonly #lines: Interface;
+
+  constructor(program: string, parameters: string[], environment: Environment, directory: string) {
+    this.process = spawn(program, parameters, { env: environment, cwd: directory, stdio: ["pipe", "pipe", "ignore"] });
+    this.#lines = createInterface({ input: this.process.stdout! });
+    this.#lines.on("line", (line) => this.records.push(JSON.parse(line)));
+  }
+
+  write(record: JsonRecord): void {
+    this.process.stdin!.write(`${JSON.stringify(record)}\n`);
+  }
+
+  /** Waits for a record from a place in the order on, and fails naming what it waited for. */
+  async next(description: string, from: number, holds: (record: JsonRecord) => boolean): Promise<JsonRecord> {
+    const signal = AbortSignal.timeout(EVENT_WITHIN_MS);
+    for (;;) {
+      const found = this.records.slice(from).find(holds);
+      if (found !== undefined) return found;
+      await once(this.#lines, "line", { signal }).catch(() => {
+        throw new Error(`not within ${EVENT_WITHIN_MS} ms: ${description}`);
+      });
+    }
+  }
+
+  async end(): Promise<void> {
+    if (this.process.exitCode !== null || this.process.signalCode !== null) return;
+    this.process.stdin!.end();
+    await once(this.process, "exit", { signal: AbortSignal.timeout(EVENT_WITHIN_MS) });
+  }
+}
+
+/** The real pi, driven over its RPC mode. */
+export class RealPi {
+  readonly #pi: JsonLines;
+  #asked = 0;
+
+  private constructor(environment: Environment, directory: string) {
+    this.#pi = new JsonLines(PI, ["--mode", "rpc"], environment, directory);
+  }
+
+  /** Installs a package with pi's own command and starts pi. */
+  static async withPackage(source: string, environment: Environment, directory: string): Promise<RealPi> {
+    await promisify(execFile)(PI, ["install", source], { env: environment, cwd: directory });
+    return new RealPi(environment, directory);
+  }
+
+  get pid(): number | undefined {
+    return this.#pi.process.pid;
+  }
+
+  /** Sends one RPC command and waits for its answer. */
+  async command(type: string, fields: JsonRecord = {}): Promise<JsonRecord> {
+    this.#asked += 1;
+    const id = `asked-${this.#asked}`;
+    this.#pi.write({ id, type, ...fields });
+    return this.#pi.next(`pi's answer to ${type}`, 0, (record) => record["type"] === "response" && record["id"] === id);
+  }
+
+  /** Marks this place in the order of pi's events and gives the wait for a later one. */
+  mark(): (type: string, holds?: (record: JsonRecord) => boolean) => Promise<JsonRecord> {
+    const from = this.#pi.records.length;
+    return (type, holds = () => true) =>
+      this.#pi.next(`pi's event ${type}`, from, (record) => record["type"] === type && holds(record));
+  }
+
+  /** Types `/estafette` and gives what it says. */
+  async askDoctor(): Promise<{ message: string; notifyType: string }> {
+    const after = this.mark();
+    await this.command("prompt", { message: "/estafette" });
+    const notice = await after("extension_ui_request", ({ method }) => method === "notify");
+    return { message: String(notice["message"]), notifyType: String(notice["notifyType"]) };
+  }
+
+  /** The texts of the messages of other agents that the session keeps. */
+  async messagesOfPeers(): Promise<string[]> {
+    const { data } = (await this.command("get_messages")) as {
+      data: { messages: { role: string; customType?: string; content: string }[] };
+    };
+    return data.messages.filter(({ customType }) => customType === "estafette").map(({ content }) => content);
+  }
+
+  end(): Promise<void> {
+    return this.#pi.end();
+  }
+}
+
+/** Another member of the network, in a session of its own. */
+export class Member {
+  readonly #server: JsonLines;
+  #asked = 0;
+
+  private constructor(program: string, environment: Environment, directory: string) {
+    this.#server = new JsonLines(program, ["mcp"], environment, directory);
+  }
+
+  /** Starts a member and joins it under a name. */
+  static async joined(name: string, program: string, environment: Environment, directory: string): Promise<Member> {
+    const member = new Member(program, environment, directory);
+    const client = { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name, version: "0" } };
+    await member.#ask("initialize", client);
+    member.#server.write({ jsonrpc: "2.0", method: "notifications/initialized" });
+    await member.#call("create_card", { card: name, handle: name });
+    await member.#call("init", { card: name });
+    return member;
+  }
+
+  /** Sends a message and waits until the other session's server has it. */
+  async send(to: string, body: string): Promise<void> {
+    await this.#call("send", { to, body });
+  }
+
+  end(): Promise<void> {
+    return this.#server.end();
+  }
+
+  async #call(name: string, parameters: JsonRecord): Promise<void> {
+    const { result } = (await this.#ask("tools/call", { name, arguments: parameters })) as { result: { isError?: boolean } };
+    if (result.isError) throw new Error(`${name} was refused: ${JSON.stringify(result)}`);
+  }
+
+  async #ask(method: string, params: JsonRecord): Promise<JsonRecord> {
+    this.#asked += 1;
+    const id = this.#asked;
+    this.#server.write({ jsonrpc: "2.0", id, method, params });
+    return this.#server.next(`the server's answer to ${method}`, 0, (record) => record["id"] === id);
+  }
+}

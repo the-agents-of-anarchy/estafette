@@ -17,6 +17,7 @@ mod leftovers 'just/leftovers.just'
 alias check := gate::check
 alias check-light := gate::check-light
 alias check-installer := gate::check-installer
+alias check-pi := gate::check-pi
 alias check-heavy := gate::check-heavy
 
 [doc('List every recipe of every module')]
