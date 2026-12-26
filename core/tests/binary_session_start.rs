@@ -34,8 +34,9 @@ mod a_session_that_names_no_network {
     use estafette::config::NetworkConfig;
     use estafette::invite::render_host_line;
     use estafette::keys::{parse_secret_key, render_public_key};
+    use estafette::net::loopback::loopback_address_of;
     use estafette::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
-    use iroh::SecretKey;
+    use iroh::{PublicKey, SecretKey};
 
     const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
     /// The parent of a scratch home, short enough for an inbox socket's path beneath it to fit a socket address.
@@ -1129,14 +1130,39 @@ mod a_session_that_names_no_network {
         }
     }
 
+    /// Makes cards in the session until no other session of this machine holds a port of the last one, claims that one, and gives how many it made.
+    #[track_caller]
+    fn claim_a_card_whose_ports_are_free(session: &mut Session) -> usize {
+        const CARDS_TRIED: usize = 10;
+        let card_named = |tried: usize| format!("ben-{tried}");
+        let made = (1..=CARDS_TRIED)
+            .find(|&tried| {
+                let made = session.call(
+                    "create_card",
+                    &json!({"card": card_named(tried), "handle": "ben"}),
+                );
+                let key: PublicKey = made["result"]["public_key"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                loopback_address_of(key)
+                    .ip_addrs()
+                    .all(|socket| UdpSocket::bind(socket).is_ok())
+            })
+            .unwrap_or_else(|| panic!("a port of each of {CARDS_TRIED} cards was held"));
+        let claimed = session.call("init", &json!({"card": card_named(made)}));
+        assert_eq!(claimed["ok"], json!(true), "{claimed}");
+        made
+    }
+
     #[test]
     fn given_a_cards_directory_of_its_own_names_in_the_tool_peers_the_doctor_run_that_finds_its_members()
      {
         for given in CardsGiven::EVERY_WAY {
             let mut home = Home::empty("own-cards-peers");
             let mut session = given.start_session(&mut home);
-            session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
-            session.call("init", &json!({"card": "ben"}));
+            let cards_made = claim_a_card_whose_ports_are_free(&mut session);
             let listed = session.request("tools/list", &json!({}));
             let peers = listed["tools"]
                 .as_array()
@@ -1153,7 +1179,7 @@ mod a_session_that_names_no_network {
 
             let checks = String::from_utf8(found.stdout).unwrap();
             assert!(
-                checks.contains("cards\tpass\tcards valid: 1\n"),
+                checks.contains(&format!("cards\tpass\tcards valid: {cards_made}\n")),
                 "{given:?}: {checks}"
             );
             assert!(
