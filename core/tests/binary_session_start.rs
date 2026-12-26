@@ -1072,6 +1072,98 @@ mod a_session_that_names_no_network {
         );
     }
 
+    /// How a session is given a cards directory of its own.
+    #[derive(Clone, Copy, Debug)]
+    enum CardsGiven {
+        ByFlag,
+        ByVariable,
+    }
+
+    impl CardsGiven {
+        const EVERY_WAY: [Self; 2] = [Self::ByFlag, Self::ByVariable];
+
+        /// Starts a session of the home that is given this way a cards directory whose name a shell takes only in quotes.
+        fn start_session(self, home: &mut Home) -> Session {
+            let cards = home.root.join("ana's cards").to_str().unwrap().to_owned();
+            let mut session = match self {
+                Self::ByFlag => home.start_session("session", &["--cards-dir", &cards]),
+                Self::ByVariable => {
+                    home.variables.push(("ESTAFETTE_CARDS_DIR", cards));
+                    home.start_session("session", &[])
+                }
+            };
+            session.shake_hands();
+            session
+        }
+    }
+
+    #[test]
+    fn given_a_cards_directory_of_its_own_names_in_the_tool_peers_the_doctor_run_that_finds_its_members()
+     {
+        for given in CardsGiven::EVERY_WAY {
+            let mut home = Home::empty("own-cards-peers");
+            let mut session = given.start_session(&mut home);
+            session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
+            session.call("init", &json!({"card": "ben"}));
+            let listed = session.request("tools/list", &json!({}));
+            let peers = listed["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == json!("peers"))
+                .unwrap();
+
+            let found = run_as_pasted(
+                &home,
+                peers["description"].as_str().unwrap(),
+                "estafette doctor ",
+            );
+
+            let checks = String::from_utf8(found.stdout).unwrap();
+            assert!(
+                checks.contains("cards\tpass\tcards valid: 1\n"),
+                "{given:?}: {checks}"
+            );
+            assert!(
+                checks.contains("peers\tpass\tpeers seen by the observer: 1\n"),
+                "{given:?}: {checks}"
+            );
+        }
+    }
+
+    #[test]
+    fn given_a_cards_directory_of_its_own_and_a_host_it_cannot_use_names_the_doctor_run_that_tells_why_and_finds_its_card()
+     {
+        for given in CardsGiven::EVERY_WAY {
+            let mut home = Home::empty("own-cards-unopened");
+            home.run(&["network", "create", LOCAL]);
+            let network_file = home.network_file(LOCAL);
+            let without_a_host = fs::read_to_string(&network_file).unwrap();
+            let with_an_unusable_host = without_a_host.replace(
+                "hosts = []",
+                &format!("[[hosts]]\nid = \"{NO_PUBLIC_KEY}\"\nrelay = \"{SILENT_RELAY}\""),
+            );
+            fs::write(&network_file, with_an_unusable_host).unwrap();
+            let mut session = given.start_session(&mut home);
+            session.call("create_card", &json!({"card": "ben", "handle": "ben"}));
+
+            let refused = session.call("init", &json!({"card": "ben"}));
+
+            assert_eq!(refused["error"]["code"], json!("unreachable"), "{refused}");
+            let message = refused["error"]["message"].as_str().unwrap();
+            let found = run_as_pasted(&home, message, "estafette doctor ");
+            let checks = String::from_utf8(found.stdout).unwrap();
+            assert!(
+                checks.contains("cards\tpass\tcards valid: 1\n"),
+                "{given:?}: {checks}"
+            );
+            assert!(
+                checks.contains(&format!("relays\tfail\tknown host {NO_PUBLIC_KEY} ")),
+                "{given:?}: {checks}"
+            );
+        }
+    }
+
     #[test]
     fn has_the_doctor_say_in_a_sentence_what_is_wrong_with_each_card() {
         let home = Home::empty("card-faults");

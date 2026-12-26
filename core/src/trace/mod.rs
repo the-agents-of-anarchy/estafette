@@ -153,6 +153,7 @@ pub(crate) mod tests {
     use crate::dirs::scratch::{
         create_private_directory_of_this_process, private_directory_creator_of_this_process,
     };
+    use crate::errors::tests::doctor_of_the_default_cards;
     use crate::event::{ClaimFailure, InboxEvent, ProcessEvent};
     use crate::node::NodeError;
     use crate::seeded_draws::Draws;
@@ -339,7 +340,7 @@ pub(crate) mod tests {
         trace.note_endpoint(id);
         trace.record(
             &ClaimFailure::NetworkRefused(
-                "acme".parse().unwrap(),
+                doctor_of_the_default_cards("acme"),
                 NodeError::TopicClosedBeforeHandle,
             )
             .into(),

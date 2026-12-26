@@ -253,11 +253,11 @@ pub enum ClaimFailure {
     /// The sidecar lock task ended without a result.
     LockTaskFailed(DoctorCommand, JoinError),
     /// The network configuration was refused.
-    NetworkRefused(Handle, NodeError),
+    NetworkRefused(DoctorCommand, NodeError),
     /// The endpoint was not bound.
-    EndpointUnbound(Handle, EndpointNotBound),
+    EndpointUnbound(DoctorCommand, EndpointNotBound),
     /// The node did not start.
-    NodeNotStarted(Handle, NodeError),
+    NodeNotStarted(DoctorCommand, NodeError),
 }
 
 impl AnsweredFailure for ClaimFailure {
@@ -266,21 +266,21 @@ impl AnsweredFailure for ClaimFailure {
             Self::LockTaskFailed(doctor, _) => ErrorCode::SidecarInvalid {
                 doctor: doctor.clone(),
             },
-            Self::EndpointUnbound(network, EndpointNotBound::PortHeld(held)) => {
+            Self::EndpointUnbound(doctor, EndpointNotBound::PortHeld(held)) => {
                 ErrorCode::OwnPortHeld {
-                    network: network.clone(),
+                    network: doctor.network().clone(),
                     held: *held,
                 }
             }
-            Self::NetworkRefused(network, _)
+            Self::NetworkRefused(doctor, _)
             | Self::EndpointUnbound(
-                network,
+                doctor,
                 EndpointNotBound::Ipv6Unknown(_)
                 | EndpointNotBound::AddressRefused(_)
                 | EndpointNotBound::Refused(_),
             )
-            | Self::NodeNotStarted(network, _) => ErrorCode::NetworkUnopened {
-                network: network.clone(),
+            | Self::NodeNotStarted(doctor, _) => ErrorCode::NetworkUnopened {
+                doctor: doctor.clone(),
             },
         }
     }
@@ -520,6 +520,7 @@ impl AreaEvent for ProcessEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::tests::doctor_of_the_default_cards;
     use crate::event::test_fixtures::{
         bind_failure_on_a_taken_socket, cancelled_task_failure, run_record_of,
     };
@@ -540,7 +541,7 @@ mod tests {
     #[tokio::test]
     async fn observability_decision_8_a_failed_lock_task_renders_the_init_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::LockTaskFailed(
-            DoctorCommand::of_network(&"acme".parse().unwrap()),
+            doctor_of_the_default_cards("acme"),
             cancelled_task_failure().await,
         ))
         .into();
@@ -558,7 +559,7 @@ mod tests {
     #[tokio::test]
     async fn observability_decision_8_an_unbound_endpoint_renders_the_init_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::EndpointUnbound(
-            "acme".parse().unwrap(),
+            doctor_of_the_default_cards("acme"),
             bind_failure_on_a_taken_socket().await,
         ))
         .into();
