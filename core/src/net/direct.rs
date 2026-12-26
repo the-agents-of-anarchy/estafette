@@ -5571,4 +5571,196 @@ pub(crate) mod tests {
             ACK_READ_FAILURES_APART,
         );
     }
+
+    /// The longest a test waits for a connection to report a selected path, or for the register to forget one that closed.
+    const REGISTER_FOLLOWS_WITHIN: Duration = Duration::from_secs(10);
+
+    /// A peer that never restarted, with a direct connection dialed to one of its two addresses and a gossip connection it dialed over the other, the direct one closed since, so that iroh may stand on a path the gossip one does not report.
+    struct PeerOfTwoAddresses {
+        this_node: NodeEndpoint,
+        peer: Link,
+        gossip: Connection,
+        _gossip_at_the_peer: Connection,
+    }
+
+    /// Sets up the peer of two addresses, its two connections dialed at the same time and each on a selected path before the direct one closed.
+    async fn peer_of_two_addresses() -> PeerOfTwoAddresses {
+        let clock = StandingClock::standing_now();
+        let this_node = bind_node_holding(
+            CLIENT_SEED,
+            HeldConnections::new(clock.monotonic(), dropping_transport()),
+        )
+        .await;
+        let Rig { link: peer, .. } = rig_over(
+            RecordingHost::with_card(card_of(SERVER_SEED)),
+            clock.monotonic(),
+        )
+        .await;
+        let (peer_id, peer_card) = (peer.server_node.endpoint().id(), card_of(SERVER_SEED));
+        let announced = |node: &NodeEndpoint| {
+            node.endpoint()
+                .addr()
+                .ip_addrs()
+                .find(|address| address.is_ipv4())
+                .copied()
+                .unwrap()
+        };
+        let on_loopback = std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            announced(&this_node).port(),
+        ));
+        this_node.replace_address(
+            iroh::EndpointAddr::new(peer_id).with_ip_addr(announced(&peer.server_node)),
+        );
+        peer.server_node.replace_address(
+            iroh::EndpointAddr::new(this_node.endpoint().id()).with_ip_addr(on_loopback),
+        );
+        let accepting = this_node.endpoint().clone();
+        let (direct, dialed_by_the_peer, gossip) = tokio::join!(
+            this_node.endpoint().connect(peer_id, DIRECT_ALPN),
+            peer.server_node
+                .endpoint()
+                .connect(accepting.id(), GOSSIP_ALPN),
+            async { accepting.accept().await.unwrap().accept().unwrap().await }
+        );
+        let direct = direct.unwrap();
+        let register = this_node.held_connections();
+        found_within(
+            REGISTER_FOLLOWS_WITHIN,
+            "a selected path of the direct connection",
+            async || held_on_a_selected_path(&register, peer_card, &direct).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        direct.close(VarInt::from_u32(0), b"");
+        drop(direct);
+        found_within(
+            REGISTER_FOLLOWS_WITHIN,
+            "the register without the closed direct connection",
+            async || (register.held_connection_facts_of(peer_card).len() == 1).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        PeerOfTwoAddresses {
+            this_node,
+            peer,
+            gossip: gossip.unwrap(),
+            _gossip_at_the_peer: dialed_by_the_peer.unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_send_to_a_peer_of_two_addresses_that_never_restarted_closes_none_of_its_connections()
+     {
+        for _ in 0..RESTART_ATTEMPTS {
+            let PeerOfTwoAddresses {
+                this_node,
+                peer,
+                gossip,
+                _gossip_at_the_peer,
+            } = peer_of_two_addresses().await;
+            let client = DirectClient::new(
+                this_node.endpoint().clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                this_node.held_connections(),
+            );
+
+            let answered = client
+                .introduce(peer.server_node.endpoint().id(), introduction_from_client())
+                .await;
+
+            assert!(answered.is_ok(), "{:?}", answered.err());
+            assert_eq!(gossip.close_reason(), None);
+        }
+    }
+
+    /// How long the first flight of a dial may go unanswered as built, which spec:450 leaves to the implementer.
+    const BUILT_FIRST_FLIGHT_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
+
+    #[tokio::test]
+    async fn spec_3_8_a_dial_a_living_peer_is_slow_to_accept_closes_no_connection_on_the_path_iroh_selected()
+     {
+        let clock = StandingClock::standing_now();
+        let this_node = bind_node_holding(
+            CLIENT_SEED,
+            HeldConnections::new(clock.monotonic(), dropping_transport()),
+        )
+        .await;
+        let slow_peer = bind_node(SERVER_SEED).await;
+        this_node.replace_address(slow_peer.endpoint().addr());
+        let (gossip, _gossip_at_the_peer) =
+            dialed_and_accepted(&this_node, &slow_peer, GOSSIP_ALPN).await;
+        let register = this_node.held_connections();
+        found_within(
+            REGISTER_FOLLOWS_WITHIN,
+            "a selected path of the gossip connection",
+            async || {
+                held_on_a_selected_path(&register, card_of(SERVER_SEED), &gossip).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+        let client = DirectClient::new(
+            this_node.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            register,
+        );
+
+        let the_peer_accepts_late = async {
+            clock
+                .moved_by_the_span_a_waiter_waits(
+                    "the first answer to a dial",
+                    BUILT_FIRST_FLIGHT_ANSWERED_WITHIN,
+                )
+                .await;
+            let dialed = slow_peer.endpoint().accept().await.unwrap();
+            let dialed = dialed.accept().unwrap().await.unwrap();
+            dialed.accept_bi().await.unwrap();
+        };
+        tokio::select! {
+            answered = client.introduce(slow_peer.endpoint().id(), introduction_from_client()) => {
+                panic!("a peer that answers no request answered: {:?}", answered.err())
+            }
+            asked = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "request on the connection accepted late",
+                the_peer_accepts_late,
+            ) => asked.or_fail_the_test(),
+        }
+
+        assert_eq!(gossip.close_reason(), None);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_gossip_dial_after_the_presence_of_a_restarted_card_reaches_the_new_process()
+    {
+        let clock = StandingClock::standing_now();
+        let Rig { link, .. } = rig_over(
+            RecordingHost::with_card(card_of(SERVER_SEED)),
+            clock.monotonic(),
+        )
+        .await;
+        let register = link.server_node.held_connections();
+        connection_from_a_process_that_vanished(link.server_node.endpoint().addr()).await;
+        wait_until_every_datagram_of_is_noted(&register, card_of(CLIENT_SEED), &clock).await;
+        move_past_the_silence_of_a_gone_process(&clock);
+        link.client
+            .introduce(link.server_node.endpoint().id(), introduction_from_client())
+            .await
+            .unwrap();
+        register.close_silent_of(card_of(CLIENT_SEED));
+
+        let connected = timeout(
+            DIRECT_ANSWER_WAIT,
+            dialed_and_accepted(&link.server_node, &link.client_node, GOSSIP_ALPN),
+        )
+        .await;
+
+        assert!(
+            connected.is_ok(),
+            "the gossip dial did not reach the new process within {DIRECT_ANSWER_WAIT:?}"
+        );
+    }
 }
