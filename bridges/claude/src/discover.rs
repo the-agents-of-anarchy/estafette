@@ -13,6 +13,9 @@ use std::process::ExitStatus;
 use std::str::FromStr;
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", test))]
+use estafette_private_entry::same_entry;
+
 /// The pause `follow_binary_sockets` waits between two polls of the process table.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(2000);
 const BINARY_EXECUTABLE_NAME: &str = "estafette";
@@ -32,6 +35,9 @@ const PS_EXECUTABLE_PATH_COLUMNS: &str = "pid=,comm=";
 const PROC_DIRECTORY: &str = "/proc";
 #[cfg(any(target_os = "linux", test))]
 const EXECUTABLE_LINK_NAME: &str = "exe";
+/// What Linux adds to the path of a running program once an update has renamed another file over it, or once it was removed.
+#[cfg(any(target_os = "linux", test))]
+const REPLACED_PROGRAM_ENDING: &str = " (deleted)";
 #[cfg(any(target_os = "linux", test))]
 const COMMAND_LINE_FILE_NAME: &str = "cmdline";
 #[cfg(any(target_os = "linux", test))]
@@ -291,12 +297,32 @@ fn arguments_of_command_line(command_line: &[u8], executable: Option<&str>) -> V
 fn executable_of_process_directory(
     process_directory: &Path,
 ) -> Result<Option<ExecutablePath>, ProcessTableError> {
-    match std::fs::read_link(process_directory.join(EXECUTABLE_LINK_NAME)) {
-        Ok(executable) => Ok(ExecutablePath::from_path_unless_empty(
-            executable.to_string_lossy().into_owned(),
+    let link = process_directory.join(EXECUTABLE_LINK_NAME);
+    match std::fs::read_link(&link) {
+        Ok(target) => Ok(ExecutablePath::from_path_unless_empty(
+            path_the_program_was_started_by(&link, &target),
         )),
         Err(error) => skip_process_unless_proc_unreadable(error).map(|()| None),
     }
+}
+
+/// Gives the path a program was started by, without the ending the system adds once its file was replaced, and with one that the file's own name ends in.
+#[cfg(any(target_os = "linux", test))]
+fn path_the_program_was_started_by(link: &Path, target: &Path) -> String {
+    let path = target.to_string_lossy();
+    match path.strip_suffix(REPLACED_PROGRAM_ENDING) {
+        Some(started_by) if !reach_the_same_file(link, target) => started_by.to_owned(),
+        _ => path.into_owned(),
+    }
+}
+
+/// Tells whether both paths lead to one file, which no path does that leads nowhere.
+#[cfg(any(target_os = "linux", test))]
+fn reach_the_same_file(one: &Path, other: &Path) -> bool {
+    matches!(
+        (std::fs::metadata(one), std::fs::metadata(other)),
+        (Ok(one), Ok(other)) if same_entry(&one, &other)
+    )
 }
 
 /// Lets a process whose `/proc` entry ended or is withheld be skipped, and ends the poll for any other error.
@@ -513,6 +539,7 @@ fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
 mod tests {
     use super::*;
     use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use crate::doctor::other_bridges_of;
     use crate::seeded::next_below;
     use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader};
@@ -734,6 +761,51 @@ mod tests {
                     &["mcp", "a b", ""]
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn after_an_update_decision_1_a_server_and_a_bridge_whose_files_an_update_replaced_are_still_found()
+     {
+        let proc = FakeProc::new();
+        proc.process(100, 1, "/usr/bin/claude", b"claude\0");
+        proc.process(
+            101,
+            100,
+            "/home/Jo Doe/bin/estafette (deleted)",
+            b"estafette\0mcp\0",
+        );
+        proc.process(
+            102,
+            1,
+            "/home/Jo Doe/bin/estafette-bridge-claude (deleted)",
+            b"estafette-bridge-claude\0run\x00100\0",
+        );
+
+        let entries = entries_under_proc_directory(&proc.0).unwrap();
+
+        assert_eq!(
+            binary_sockets_under(Pid(100), &runtime_inputs(), &entries),
+            [binary_socket(XDG_RUNTIME_DIRECTORY, 101)]
+        );
+        assert_eq!(
+            other_bridges_of(Pid(100), Pid(103), &entries),
+            BTreeSet::from([Pid(102)])
+        );
+    }
+
+    #[test]
+    fn after_an_update_decision_1_a_program_whose_own_file_name_ends_as_a_replaced_one_does_keeps_its_name()
+     {
+        let proc = FakeProc::new();
+        let own_name = proc.0.join("estafette (deleted)");
+        std::fs::write(&own_name, "a program").unwrap();
+        let own_name = own_name.to_str().unwrap();
+        proc.process(107, 1, own_name, b"estafette\0mcp\0");
+
+        assert_eq!(
+            proc.listed(),
+            [listed_process(107, 1, Some(own_name), &["mcp"])]
         );
     }
 
@@ -1523,8 +1595,29 @@ mod tests {
         assert_process_table_finds_mcp_binaries_installed_in("discover with space");
     }
 
+    #[test]
+    fn after_an_update_decision_1_process_table_finds_mcp_binaries_that_run_on_after_their_file_was_replaced()
+     {
+        let tree = FakeProcessTree::start("estafette-replaced");
+        let installed = tree.directory.join(BINARY_EXECUTABLE_NAME);
+        let newer = tree.directory.join("newer");
+        let named_as_a_replaced_one = tree
+            .directory
+            .join(format!("{BINARY_EXECUTABLE_NAME}{REPLACED_PROGRAM_ENDING}"));
+        for copy in [&newer, &named_as_a_replaced_one] {
+            copy_executable_in_a_child_process(&installed, copy);
+        }
+
+        std::fs::rename(&newer, &installed).unwrap();
+
+        assert_process_table_finds_mcp_binaries_of(tree);
+    }
+
     fn assert_process_table_finds_mcp_binaries_installed_in(directory_label: &str) {
-        let mut tree = FakeProcessTree::start(directory_label);
+        assert_process_table_finds_mcp_binaries_of(FakeProcessTree::start(directory_label));
+    }
+
+    fn assert_process_table_finds_mcp_binaries_of(mut tree: FakeProcessTree) {
         let mut expected_pids = tree.mcp_pids.clone();
         expected_pids.sort_unstable();
         let expected: Vec<BinarySocket> = expected_pids
