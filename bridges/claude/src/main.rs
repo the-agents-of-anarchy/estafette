@@ -4878,14 +4878,17 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_12_step_3_a_socket_whose_listener_is_out_of_sight_or_untold_shows_nothing() {
-        for (listener, told) in [
+    fn spec_3_12_step_3_a_socket_whose_listener_is_out_of_sight_or_untold_shows_nothing_and_is_traced_with_its_reason()
+     {
+        for (listener, reason, told) in [
             (
                 Some(0),
+                "process_out_of_sight_listens",
                 "a process out of sight, such as one of another container, listens on the inbox socket, not the process it is named for",
             ),
             (
                 None,
+                "listener_untold",
                 "cannot tell which process listens on the inbox socket: the system does not tell",
             ),
         ] {
@@ -4903,6 +4906,30 @@ mod tests {
             assert_eq!(
                 run.told,
                 [format!("/run/user/1000/estafette-1000/101.sock: {told}")]
+            );
+
+            let probe = TraceProbe::new(reason);
+            run_scripted_session(
+                &probe,
+                ScriptedSession {
+                    session_connector: WritableSessionSocket,
+                    session_token: "token".to_owned(),
+                    runtime_directory: PathBuf::from("/run/user/1000"),
+                    session_files: files_of_live_session("bypassPermissions"),
+                    inbox_connections: vec![connection_to_a_socket_held_by(listener)],
+                    since_lines: SinceLines::default(),
+                },
+            );
+            let events = fs::read_to_string(probe.events_file()).expect("events file");
+            assert_eq!(
+                events
+                    .lines()
+                    .filter_map(|line| line.split_once("\"event\":\"inbox."))
+                    .map(|(_, inbox_event)| inbox_event)
+                    .collect::<Vec<&str>>(),
+                [format!(
+                    "foreign\",\"binary_pid\":101,\"reason\":\"{reason}\"}}"
+                )]
             );
         }
     }
