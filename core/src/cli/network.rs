@@ -641,6 +641,63 @@ impl NetworkToServe {
     }
 }
 
+/// How the Claude Code plugin, which gives no name, comes to serve a network among several of which none is `local`.
+#[derive(Debug)]
+pub enum PluginWay {
+    /// By the invitation of this network, which has one.
+    InvitationTo(Handle),
+    /// By a new network `local`, since none here has an invitation.
+    NewLocalNetwork,
+}
+
+impl PluginWay {
+    /// The way open here: the invitation of the first network that has one, else a new network.
+    fn among(
+        networks: &[Handle],
+        directories: &Directories,
+        filesystem: &impl FileTextReader,
+    ) -> Self {
+        networks
+            .iter()
+            .find(|network| has_an_invitation(network, directories, filesystem))
+            .map_or(Self::NewLocalNetwork, |network| {
+                Self::InvitationTo(network.clone())
+            })
+    }
+}
+
+impl fmt::Display for PluginWay {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvitationTo(network) => formatter.write_str(&served_through_the_plugin(network)),
+            Self::NewLocalNetwork => write!(
+                formatter,
+                "The Claude Code plugin gives no name: for it, make a network `{LOCAL_NETWORK}` with {}",
+                create_network_command(LOCAL_NETWORK)
+            ),
+        }
+    }
+}
+
+/// Whether the network's file can be read and names a host, without which the network has no invitation.
+fn has_an_invitation(
+    network: &Handle,
+    directories: &Directories,
+    filesystem: &impl FileTextReader,
+) -> bool {
+    let config_file = directories.network_config_file(network);
+    NetworkConfig::from_read(&config_file, filesystem.read_text(&config_file))
+        .is_ok_and(|config| !config.hosts.is_empty())
+}
+
+/// How a person has the Claude Code plugin serve the network, which has an invitation, whichever a session without a name serves.
+fn served_through_the_plugin(network: &Handle) -> String {
+    format!(
+        "To serve {network} in Claude Code with the estafette plugin, start it as `{INVITATION_VARIABLE}=\"$(estafette network show-invitation {network})\" claude`",
+        network = network.as_str()
+    )
+}
+
 /// Why the network of a command could not be settled.
 #[derive(Debug)]
 pub enum NetworkToServeError {
@@ -649,6 +706,7 @@ pub enum NetworkToServeError {
         command: ServingCommand,
         first: Handle,
         others: Vec<Handle>,
+        plugin_way: Option<PluginWay>,
     },
     /// The command names no network, and none stands here for it to look into.
     NoneStands,
@@ -677,6 +735,7 @@ impl fmt::Display for NetworkToServeError {
                 command,
                 first,
                 others,
+                plugin_way,
             } => {
                 write!(
                     formatter,
@@ -685,14 +744,9 @@ impl fmt::Display for NetworkToServeError {
                     command.name(),
                     first.as_str()
                 )?;
-                match command.where_none_stands() {
-                    WhereNoneStands::MakeOne => write!(
-                        formatter,
-                        ". The Claude Code plugin gives no name: for it, make a network `{LOCAL_NETWORK}` with {}, or connect by hand as {GUIDE_ADDRESS}#connect-claude-code-by-hand shows",
-                        create_network_command(LOCAL_NETWORK)
-                    ),
-                    WhereNoneStands::SayNoneIsHere | WhereNoneStands::End => Ok(()),
-                }
+                plugin_way
+                    .as_ref()
+                    .map_or(Ok(()), |way| write!(formatter, ". {way}"))
             }
             Self::NoneStands => write!(
                 formatter,
@@ -815,6 +869,10 @@ fn network_of_this_machine(
             command,
             first: first.clone(),
             others: others.to_vec(),
+            plugin_way: match command {
+                ServingCommand::Mcp => Some(PluginWay::among(&configured, directories, filesystem)),
+                ServingCommand::Doctor | ServingCommand::ShowPeers => None,
+            },
         }),
         [] => match command.where_none_stands() {
             WhereNoneStands::End => Err(NetworkToServeError::NoneStands),
@@ -1235,7 +1293,8 @@ fn write_joined_beside_local_line(
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. To serve {network} in Claude Code with the estafette plugin, start it as `{INVITATION_VARIABLE}=\"$(estafette network show-invitation {network})\" claude`. Elsewhere, name it, as in `estafette {} {network}`",
+        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Elsewhere, name it, as in `estafette {} {network}`",
+        served_through_the_plugin(network),
         ServingCommand::Mcp.name(),
         network = network.as_str()
     )
