@@ -1122,7 +1122,9 @@ mod tests {
 
     #[cfg(feature = "relay")]
     use iroh::Watcher;
+    use iroh::dns::DnsResolver;
     use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
+    use iroh_relay::tls::CaTlsConfig;
     use rustls_native_certs::CertificateResult;
     use tokio::time::timeout;
 
@@ -1152,14 +1154,16 @@ mod tests {
     };
     use crate::net::endpoint::{LocationHash, NodeEndpoint, SHUTDOWN_BOUND};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
-    use crate::net::relay_check::RelayAnswer;
+    #[cfg(feature = "relay")]
+    use crate::net::relay_check::CertificateFault;
+    use crate::net::relay_check::{RelayAnswer, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
     use crate::node::{Identity, Node, NodeEffects};
     use crate::stream_items::StreamExt;
     use crate::test_clocks::StandingClock;
     #[cfg(feature = "relay")]
     use crate::test_relays::RelayBehindAPort;
-    use crate::test_relays::every_relay_answers;
+    use crate::test_relays::{LOOPBACK_NAME, every_relay_answers, web_server_certified_for};
     use crate::test_vanished::Vanished;
     use crate::test_waits::{
         KeptEvent, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_FAILED, TOPIC_JOINED,
@@ -3258,17 +3262,35 @@ mod tests {
     /// The longest a test waits for a host to tell of its own relay once its clock reads the time.
     const TOLD_WITHIN: Duration = Duration::from_secs(10);
 
+    /// The question a host asks of its relay, asked for real of a server on this machine whose certificate no authority signed that estafette trusts.
+    async fn certificate_of_an_untrusted_authority_met_at_every_relay() -> RelayCheck {
+        let (server, _certificate) = web_server_certified_for(LOOPBACK_NAME, "").await;
+        let ask = relay_check_as_a_member(
+            &CaTlsConfig::embedded(),
+            DnsResolver::new,
+            SecretKey::generate,
+        )
+        .unwrap();
+        Arc::new(move |_relay, web_proxy| ask(server.clone(), web_proxy))
+    }
+
     /// The question asked of a relay whose certificate nobody trusts.
+    #[cfg(feature = "relay")]
     fn certificate_untrusted_at_every_relay() -> RelayCheck {
         Arc::new(|_relay, _web_proxy| {
-            Box::pin(async { RelayAnswer::CertificateRefused(UNTRUSTED_CERTIFICATE.to_owned()) })
+            Box::pin(async {
+                RelayAnswer::CertificateRefused {
+                    fault: CertificateFault::AuthorityNotTrusted,
+                    cause: UNTRUSTED_CERTIFICATE.to_owned(),
+                }
+            })
         })
     }
 
     /// What a host says that has gone without its own relay, whose certificate nobody trusts.
     fn untrusted_certificate_line() -> String {
         format!(
-            "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} presents a certificate that is not valid for its name: {UNTRUSTED_CERTIFICATE}"
+            "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a file that holds it: {UNTRUSTED_CERTIFICATE}"
         )
     }
 
@@ -3286,7 +3308,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn told_after_an_update_decision_10_a_host_that_has_not_reached_its_own_relay_30_s_after_its_start_says_so_with_the_reason()
+    async fn told_after_an_update_decisions_10_and_14_a_host_that_has_not_reached_its_own_relay_30_s_after_its_start_says_so_with_the_fault_of_its_certificate()
      {
         let scratch = Scratch::new("unreached-at-its-start");
         scratch.configure_network();
@@ -3299,7 +3321,7 @@ mod tests {
             stopped,
             report,
             monotonic: clock.monotonic(),
-            check_relay: certificate_untrusted_at_every_relay(),
+            check_relay: certificate_of_an_untrusted_authority_met_at_every_relay().await,
             ..Plan::new(HOST_SEED)
         };
 

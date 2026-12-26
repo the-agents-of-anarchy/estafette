@@ -606,7 +606,6 @@ mod tests {
     #[cfg(feature = "relay")]
     use iroh_relay::server::AllowAll;
     use iroh_relay::tls::{CaTlsConfig, default_provider};
-    use rustls::pki_types::CertificateDer;
     use rustls::server::ResolvesServerCertUsingSni;
     use tokio::net::{TcpListener, TcpSocket};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -635,7 +634,7 @@ mod tests {
     #[cfg(feature = "relay")]
     use crate::test_relays::https_relay;
     use crate::test_relays::{
-        LOOPBACK_NAME, certificate_for, every_relay_answers, https_url_at, web_server_certified_for,
+        LOOPBACK_NAME, every_relay_answers, https_url_at, web_server_certified_for,
     };
     use crate::test_waits::{
         OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed, answered_within,
@@ -1386,10 +1385,9 @@ mod tests {
     async fn host_behind_a_proxy_decision_9_doctor_says_a_server_that_refuses_the_handshake_likely_holds_no_certificate()
      {
         let relay = server_holding_no_certificate().await;
-        let (trusted, _server) = certificate_for(LOOPBACK_NAME);
 
         let (status, verdict, detail) =
-            relays_line_for("no-certificate-held", &relay, trusted).await;
+            relays_line_for("no-certificate-held", &relay, &CaTlsConfig::embedded()).await;
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict, "fail");
@@ -1401,21 +1399,18 @@ mod tests {
         );
     }
 
-    /// The relays line of a diagnosis of a network naming the one relay, the relay checked for real while trusting the certificate alone.
+    /// The relays line of a diagnosis of a network naming the one relay, the relay checked for real while trusting the authorities.
     async fn relays_line_for(
         test_name: &str,
         relay: &RelayUrl,
-        trusted: CertificateDer<'static>,
+        authorities: &CaTlsConfig,
     ) -> (ExitStatus, String, String) {
         let lab = Lab::without_peers(test_name).await;
         lab.name_the_relay_alone(relay);
         let (effects, _) = lab.effects();
-        let check = relay_check_as_a_member(
-            &CaTlsConfig::custom_roots([trusted]),
-            DnsResolver::new,
-            || secret_key(OBSERVER_SEED),
-        )
-        .unwrap();
+        let check =
+            relay_check_as_a_member(authorities, DnsResolver::new, || secret_key(OBSERVER_SEED))
+                .unwrap();
 
         let (status, lines) = answered_within(
             DIAGNOSIS_WITHIN,
@@ -1440,10 +1435,9 @@ mod tests {
         held.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .unwrap();
         let relay = https_url_at(held.local_addr().unwrap());
-        let (certificate, _server) = certificate_for(LOOPBACK_NAME);
 
         let (status, verdict, detail) =
-            relays_line_for("closed-relay-port", &relay, certificate).await;
+            relays_line_for("closed-relay-port", &relay, &CaTlsConfig::embedded()).await;
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict, "fail");
@@ -1459,8 +1453,12 @@ mod tests {
      {
         let (relay, certificate) = web_server_certified_for(ANOTHER_NAME, WEB_PAGE_ANSWER).await;
 
-        let (status, verdict, detail) =
-            relays_line_for("certificate-for-another-name", &relay, certificate).await;
+        let (status, verdict, detail) = relays_line_for(
+            "certificate-for-another-name",
+            &relay,
+            &CaTlsConfig::custom_roots([certificate]),
+        )
+        .await;
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict, "fail");
@@ -1477,8 +1475,12 @@ mod tests {
      {
         let (relay, certificate) = web_server_certified_for(LOOPBACK_NAME, WEB_PAGE_ANSWER).await;
 
-        let (status, verdict, detail) =
-            relays_line_for("web-server-for-a-relay", &relay, certificate).await;
+        let (status, verdict, detail) = relays_line_for(
+            "web-server-for-a-relay",
+            &relay,
+            &CaTlsConfig::custom_roots([certificate]),
+        )
+        .await;
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict, "fail");
@@ -1489,19 +1491,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_behind_a_proxy_decision_9_doctor_says_a_certificate_from_an_untrusted_issuer_is_not_valid()
+    async fn host_behind_a_proxy_decision_9_doctor_says_that_a_certificate_comes_from_an_authority_not_trusted()
      {
-        let (relay, _presented) = web_server_certified_for(LOOPBACK_NAME, WEB_PAGE_ANSWER).await;
-        let (trusted, _server) = certificate_for(LOOPBACK_NAME);
+        let (relay, _certificate) = web_server_certified_for(LOOPBACK_NAME, WEB_PAGE_ANSWER).await;
 
         let (status, verdict, detail) =
-            relays_line_for("untrusted-certificate", &relay, trusted).await;
+            relays_line_for("untrusted-certificate", &relay, &CaTlsConfig::embedded()).await;
 
         assert_eq!(status, ExitStatus::DoctorFoundFailedCheck);
         assert_eq!(verdict, "fail");
         assert!(
             detail.starts_with(&format!(
-                "{relay} presents a certificate that is not valid for its name: "
+                "{relay} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a file that holds it: "
             )),
             "{detail}"
         );
@@ -1514,7 +1515,12 @@ mod tests {
         let (server, certificate) = https_relay(AllowAll).await;
         let relay = https_url_at(server.https_addr().unwrap());
 
-        let (_status, verdict, detail) = relays_line_for("https-relay", &relay, certificate).await;
+        let (_status, verdict, detail) = relays_line_for(
+            "https-relay",
+            &relay,
+            &CaTlsConfig::custom_roots([certificate]),
+        )
+        .await;
 
         assert_eq!(
             (verdict.as_str(), detail.as_str()),

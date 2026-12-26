@@ -352,7 +352,7 @@ const fn unreached_reason_text(answer: Option<&RelayAnswer>) -> Option<&'static 
         None => Some("timeout"),
         Some(RelayAnswer::Relay) => None,
         Some(RelayAnswer::Silent(_)) => Some("silent"),
-        Some(RelayAnswer::CertificateRefused(_)) => Some("certificate_refused"),
+        Some(RelayAnswer::CertificateRefused { .. }) => Some("certificate_refused"),
         Some(RelayAnswer::HandshakeRefused(_)) => Some("handshake_refused"),
         Some(RelayAnswer::NotARelay(_)) => Some("not_a_relay"),
     }
@@ -489,6 +489,7 @@ mod tests {
     };
     use crate::net::direct::tests::test_salt;
     use crate::net::endpoint::{LocationHash, LocationKind};
+    use crate::net::relay_check::CertificateFault;
 
     const SPEC_SUPERSEDED_CLOSE_CODE: u64 = 410;
     const UNLISTED_REASON_BYTES: usize = 37;
@@ -745,7 +746,10 @@ mod tests {
                 ),
             ),
             (
-                Some(RelayAnswer::CertificateRefused(cause())),
+                Some(RelayAnswer::CertificateRefused {
+                    fault: CertificateFault::AnotherName,
+                    cause: cause(),
+                }),
                 (
                     Some("certificate_refused"),
                     format!(

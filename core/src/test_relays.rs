@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use iroh::RelayUrl;
 use iroh_relay::tls::default_provider;
+use rcgen::{CertificateParams, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -48,9 +49,16 @@ pub const LOOPBACK_NAME: &str = "127.0.0.1";
 
 /// A self-signed certificate for the name, with the TLS server configuration that presents it.
 pub fn certificate_for(name: &str) -> (CertificateDer<'static>, rustls::ServerConfig) {
-    let issued = rcgen::generate_simple_self_signed(vec![name.to_owned()]).unwrap();
-    let certificate = issued.cert.der().clone();
-    let key = PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
+    self_signed(&CertificateParams::new(vec![name.to_owned()]).unwrap())
+}
+
+/// A self-signed certificate of the parameters, with the TLS server configuration that presents it.
+pub fn self_signed(
+    parameters: &CertificateParams,
+) -> (CertificateDer<'static>, rustls::ServerConfig) {
+    let signing_key = KeyPair::generate().unwrap();
+    let certificate = parameters.self_signed(&signing_key).unwrap().der().clone();
+    let key = PrivatePkcs8KeyDer::from(signing_key.serialize_der());
     let server = rustls::ServerConfig::builder_with_provider(default_provider())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -71,6 +79,11 @@ pub async fn web_server_certified_for(
     answer: &'static str,
 ) -> (RelayUrl, CertificateDer<'static>) {
     let (certificate, server) = certificate_for(name);
+    (web_server_presenting(server, answer).await, certificate)
+}
+
+/// An HTTPS web server on this machine that gives every request the answer, presenting what the TLS server configuration holds.
+pub async fn web_server_presenting(server: rustls::ServerConfig, answer: &'static str) -> RelayUrl {
     let listener = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
     let url = https_url_at(listener.local_addr().unwrap());
     let acceptor = TlsAcceptor::from(Arc::new(server));
@@ -84,7 +97,7 @@ pub async fn web_server_certified_for(
             }
         }
     });
-    (url, certificate)
+    url
 }
 
 #[cfg(feature = "relay")]
