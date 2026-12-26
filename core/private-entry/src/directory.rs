@@ -26,6 +26,16 @@ pub enum DirectoryFinding {
     },
 }
 
+impl DirectoryFinding {
+    /// Whether the user ends the finding with a `chmod` of the directory, the command its refusal then names.
+    const fn is_closed_by_chmod(self) -> bool {
+        match self {
+            Self::GrantsAccessBeyondOwner { .. } => true,
+            Self::Untrusted(_) | Self::ClosedByItsOwner { .. } | Self::NotADirectory => false,
+        }
+    }
+}
+
 impl fmt::Display for DirectoryFinding {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -90,16 +100,14 @@ impl fmt::Display for ExistingDirectoryRefused {
             self.path.display(),
             self.found
         )?;
-        match self.found {
-            DirectoryFinding::GrantsAccessBeyondOwner { .. } => write!(
+        if self.found.is_closed_by_chmod() {
+            write!(
                 formatter,
                 ": run `chmod {OWNER_ONLY_DIRECTORY_MODE:o} {}`",
                 shell_word(&self.path)
-            ),
-            DirectoryFinding::Untrusted(_)
-            | DirectoryFinding::ClosedByItsOwner { .. }
-            | DirectoryFinding::NotADirectory => Ok(()),
+            )?;
         }
+        Ok(())
     }
 }
 
@@ -125,12 +133,7 @@ pub fn is_unsafe_directory(failure: &io::Error) -> bool {
 /// Whether the failure refuses a directory of the user for its mode alone, whose text then names the command that closes it.
 #[must_use]
 pub fn is_directory_open_beyond_its_owner(failure: &io::Error) -> bool {
-    finding_that_refused(failure).is_some_and(|found| match found {
-        DirectoryFinding::GrantsAccessBeyondOwner { .. } => true,
-        DirectoryFinding::Untrusted(_)
-        | DirectoryFinding::ClosedByItsOwner { .. }
-        | DirectoryFinding::NotADirectory => false,
-    })
+    finding_that_refused(failure).is_some_and(DirectoryFinding::is_closed_by_chmod)
 }
 
 /// What was found at the directory the failure refuses, none where it refuses none.
