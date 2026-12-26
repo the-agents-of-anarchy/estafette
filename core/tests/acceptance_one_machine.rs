@@ -221,8 +221,8 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::payloads::presence_signed_by;
     use crate::scratch_machine::{Card, KeptFilesPolicy};
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
+    use crate::send;
     use crate::timed_step::timed;
-    use crate::{MESSAGE_ID, send};
     use estafette_trace_reader::{TraceLine, WallMs};
 
     /// The event of a connection the member let through (spec/observability.md decision 9).
@@ -344,11 +344,11 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         seal_payload(keys, signer, departure).unwrap()
     }
 
-    /// A Message from the handle bob to the card, stamped with the send time and carrying the body.
+    /// A Message from the handle bob to the card under an id of its own, stamped with the send time and carrying the body.
     fn message_from_bob(to: EndpointId, sent_at: u64, body: &str) -> Request {
         Request::Message(Message {
             v: Version::CURRENT,
-            id: MESSAGE_ID,
+            id: uuid::Uuid::now_v7().into_bytes(),
             to: estafette::wire::WirePublicKey::from(to),
             handle: BOB_HANDLE.to_owned(),
             attached: false,
