@@ -171,13 +171,15 @@ impl HeldSidecar {
         self.locked_file.unlock()?;
         Ok(ReleasedSidecar {
             unlocked_file: self.locked_file,
+            is_locked_by_another,
         })
     }
 }
 
-/// The sidecar of a card this process claimed and gave up.
+/// The sidecar of a card this process claimed and gave up, with the look that tells whether another one holds it.
 pub(crate) struct ReleasedSidecar {
     unlocked_file: File,
+    is_locked_by_another: fn(&File) -> io::Result<bool>,
 }
 
 impl ReleasedSidecar {
@@ -186,19 +188,10 @@ impl ReleasedSidecar {
     /// # Errors
     /// The failure of a look, which closes the sidecar, so a lock the look could not let go stands in no other process's way.
     pub(crate) async fn claimed_again(self, clock: &dyn MonotonicTime) -> io::Result<()> {
-        self.claimed_by_looks(clock, is_locked_by_another).await
-    }
-
-    /// Waits as `claimed_again` does, by the given look at the file.
-    async fn claimed_by_looks(
-        self,
-        clock: &dyn MonotonicTime,
-        is_locked_by_another: impl Fn(&File) -> io::Result<bool>,
-    ) -> io::Result<()> {
         let mut looks_that_found_it_locked = 0;
         while looks_that_found_it_locked < LOOKS_THAT_TELL_A_CLAIM {
             paused_for(clock, CLAIM_LOOK_INTERVAL).await;
-            looks_that_found_it_locked = if is_locked_by_another(&self.unlocked_file)? {
+            looks_that_found_it_locked = if (self.is_locked_by_another)(&self.unlocked_file)? {
                 looks_that_found_it_locked.saturating_add(1)
             } else {
                 0
@@ -554,6 +547,20 @@ mod tests {
     use std::num::NonZeroU64;
 
     const CLAIM_SETTLED_WITHIN: Duration = Duration::from_secs(10);
+    const LOCK_NOT_LET_GO: &str = "the lock was not let go";
+
+    impl ReleasedSidecar {
+        /// The sidecar whose every look takes the shared lock, cannot let it go and fails.
+        pub(crate) fn whose_looks_keep_the_lock_and_fail(self) -> Self {
+            Self {
+                is_locked_by_another: |file| {
+                    file.try_lock_shared().unwrap();
+                    Err(io::Error::other(LOCK_NOT_LET_GO))
+                },
+                ..self
+            }
+        }
+    }
 
     fn unmoved_clock() -> StandingClock {
         StandingClock::standing_now()
@@ -965,10 +972,9 @@ mod tests {
                 .release()
                 .unwrap();
             let clock = StandingClock::standing_now();
-            let looking = released.claimed_by_looks(&clock, |file| {
-                file.try_lock_shared().unwrap();
-                Err(io::Error::other("the lock was not let go"))
-            });
+            let looking = released
+                .whose_looks_keep_the_lock_and_fail()
+                .claimed_again(&clock);
             let looked = answered_within(
                 CLAIM_SETTLED_WITHIN,
                 "end of the looking that failed",
@@ -986,10 +992,15 @@ mod tests {
             .await
             .or_fail_the_test();
 
-            assert_eq!(looked.unwrap_err().to_string(), "the lock was not let go");
-            claim(&sidecar, &public_key, &unmoved_clock())
-                .await
-                .unwrap();
+            assert_eq!(looked.unwrap_err().to_string(), LOCK_NOT_LET_GO);
+            answered_within(
+                CLAIM_SETTLED_WITHIN,
+                "claim of the card whose look failed",
+                claim(&sidecar, &public_key, &unmoved_clock()),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
         });
     }
 

@@ -327,12 +327,12 @@ mod tests {
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
-    use crate::test_clocks::StandingClock;
+    use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
     use crate::test_relays::answered_by;
     use crate::test_waits::{
-        OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed, answered_within, found_within,
-        next_recorded_meeting, record_dropping_every_event, recorded_events, recorded_until,
-        unexpectedly_found_within, wall_clock_ms,
+        BUILT_CLAIM_LOOK_INTERVAL, OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed,
+        answered_within, found_within, next_recorded_meeting, record_dropping_every_event,
+        recorded_events, recorded_until, unexpectedly_found_within, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::udp_port_for_one_test::udp_port_for_one_test;
@@ -2230,6 +2230,36 @@ mod tests {
         );
 
         assert_eq!(waited, TEST_DEPARTURE_WAIT);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_departure_wait_runs_whole_when_a_look_at_the_lock_fails() {
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
+        let scratch = Scratch::new("look-fails").await;
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let clock = StandingClock::standing_now();
+        let session = Session::new(record_dropping_every_event(), clock.monotonic());
+        let mut waiting = Box::pin(session.wait_to_depart(
+            TEST_DEPARTURE_WAIT,
+            Ok(lock.release().unwrap().whose_looks_keep_the_lock_and_fail()),
+        ));
+
+        let (ended_at_the_failed_look, ()) = tokio::join!(
+            tokio::time::timeout(NOTHING_MORE_WITHIN, &mut waiting),
+            clock.moved_by_the_span_a_waiter_waits(CLAIM_LOOK_WAITER, BUILT_CLAIM_LOOK_INTERVAL),
+        );
+        assert!(
+            ended_at_the_failed_look.is_err(),
+            "the failed look ended the departure wait after {ended_at_the_failed_look:?}"
+        );
+        clock.move_forward(TEST_DEPARTURE_WAIT.saturating_sub(BUILT_CLAIM_LOOK_INTERVAL));
+        let waited = answered_within(CONNECTION_WAIT, "end of the departure wait", waiting)
+            .await
+            .or_fail_the_test();
+
+        assert_eq!(waited, TEST_DEPARTURE_WAIT);
+        drop(scratch);
     }
 
     #[tokio::test]
