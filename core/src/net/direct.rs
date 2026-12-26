@@ -3,6 +3,7 @@ use std::collections::hash_map::Entry;
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -360,6 +361,20 @@ impl HeldConnections {
         }
     }
 
+    /// Whether the peer's process at the other end of the connection is found gone from now on, never for a connection the register does not hold.
+    fn end_of_process_at(&self, connection: &Connection) -> ProcessEnd {
+        self.held()
+            .get(&wire::WirePublicKey::from(connection.remote_id()))
+            .and_then(|of_card| {
+                of_card
+                    .connections
+                    .iter()
+                    .find(|held_connection| held_connection.id == ConnectionId::of(connection))
+            })
+            .map(|held_connection| held_connection.process_end.clone())
+            .unwrap_or_default()
+    }
+
     /// Forgets a connection to or from the card that has closed.
     fn forget(&self, card: wire::WirePublicKey, connection_id: ConnectionId) {
         if let Some(of_card) = self.held().get_mut(&card) {
@@ -375,13 +390,30 @@ impl HeldConnections {
     }
 }
 
-/// A connection the gate let through, held weakly, with the count of datagrams it had received when that count last moved and when it was seen to move.
+/// Whether the register closed a connection because the process at its other end was gone, told to the request under way on it.
+#[derive(Debug, Clone, Default)]
+struct ProcessEnd(Arc<AtomicBool>);
+
+impl ProcessEnd {
+    /// Tells that the process is gone.
+    fn tell(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// Whether the process was told gone.
+    fn is_told(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// A connection the gate let through, held weakly, with the count of datagrams it had received when that count last moved, when it was seen to move, and whether the process at its other end was found gone.
 #[derive(Debug)]
 struct HeldConnection {
     connection: WeakConnectionHandle,
     id: ConnectionId,
     datagrams_heard: u64,
     last_heard: Instant,
+    process_end: ProcessEnd,
 }
 
 impl HeldConnection {
@@ -392,6 +424,7 @@ impl HeldConnection {
             id: ConnectionId::of(connection),
             datagrams_heard: connection.stats().udp_rx.datagrams,
             last_heard: now,
+            process_end: ProcessEnd::default(),
         }
     }
 
@@ -485,7 +518,7 @@ impl Drop for IntroduceAnswerInFlight {
     }
 }
 
-/// Takes out the card's connections from a gone process but the spared one, and marks whether those left stay on that process's path, which iroh keeps selected until the card's last connection closes.
+/// Takes out the card's connections from a gone process but the spared one, telling the request under way on each, and marks whether those left stay on that process's path, which iroh keeps selected until the card's last connection closes.
 fn take_superseded(
     of_card: &mut CardConnections,
     spared: Option<ConnectionId>,
@@ -496,6 +529,7 @@ fn take_superseded(
         .extract_if(.., |held_connection| {
             Some(held_connection.id) != spared && held_connection.is_from_a_gone_process(now)
         })
+        .inspect(|held_connection| held_connection.process_end.tell())
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect();
     of_card.left_on_a_gone_path = (!superseded.is_empty() || of_card.left_on_a_gone_path)
@@ -1021,6 +1055,15 @@ fn judge_message(
 
 type PeerSlot = Arc<AsyncMutex<Option<Connection>>>;
 
+/// A request that went over a connection: which, whether it was held, whether the process it went to was found gone, when its acknowledgement was due, and its valid response or why none came.
+struct CarriedRequest {
+    connection: ConnectionId,
+    source: ConnectionSource,
+    receiver_is_gone: bool,
+    ack_due: Option<Instant>,
+    response: Result<Response, DirectError>,
+}
+
 /// The endpoint a client dials from, or none between the close of a rebind's old endpoint and the bind of its fresh one, with the address the old one was reached at.
 enum ClientEndpoint {
     Bound(BoundEndpoint),
@@ -1176,7 +1219,12 @@ impl DirectClient {
         let peer = ShortId::from(to);
         let started = self.register.monotonic.now();
         let (sent, acknowledged) = match self.exchange_over_a_connection(to, request, due).await {
-            Ok((connection, source, response)) => {
+            Ok(CarriedRequest {
+                connection,
+                source,
+                response,
+                ..
+            }) => {
                 let acknowledged = response.and_then(acknowledgement_of);
                 let outcome = acknowledged.as_ref().map_or_else(
                     |failure| SentOutcome::Failed(failure.clone()),
@@ -1217,36 +1265,77 @@ impl DirectClient {
         )
     }
 
-    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, dropping that connection from its slot on any failure, and says which connection carried it, or why none was in hand.
+    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile is sent once more, to the card's next process.
     async fn exchange_over_a_connection(
         &self,
         to: EndpointId,
         request: Request,
         due: AckDue,
-    ) -> Result<
-        (
-            ConnectionId,
-            ConnectionSource,
-            Result<Response, DirectError>,
-        ),
-        DirectError,
-    > {
+    ) -> Result<CarriedRequest, DirectError> {
+        let is_message = matches!(request, Request::Message(_));
         let sealed = seal_request(&self.keys, request).map_err(DirectError::UnsealableRequest)?;
         let called = self.register.monotonic.now();
-        let (connection, source) = self
-            .connection_to(to, due.connection_due(called, self.timeouts.connect))
+        let connection_due = due.connection_due(called, self.timeouts.connect);
+        let first = self
+            .carried(to, &sealed, connection_due, |connected| {
+                due.ack_due(called, connected)
+            })
             .await?;
-        let response = self
-            .round_trip(
-                &connection,
-                &sealed,
-                due.ack_due(called, self.register.monotonic.now()),
-            )
-            .await;
+        if is_message && first.receiver_is_gone {
+            Ok(self.carried_to_the_next_process(to, &sealed, first).await)
+        } else {
+            Ok(first)
+        }
+    }
+
+    /// Sends the sealed request over the held or a freshly dialed connection, dropping that connection from its slot on any failure, or says why none was in hand when one was due.
+    async fn carried(
+        &self,
+        to: EndpointId,
+        sealed: &[u8],
+        connection_due: Option<Instant>,
+        ack_due_once: impl FnOnce(Instant) -> Option<Instant>,
+    ) -> Result<CarriedRequest, DirectError> {
+        let (connection, source) = self.connection_to(to, connection_due).await?;
+        let receiver_end = self.register.end_of_process_at(&connection);
+        let ack_due = ack_due_once(self.register.monotonic.now());
+        let response = self.round_trip(&connection, sealed, ack_due).await;
         if response.is_err() {
             self.forget_connection(to, &connection).await;
         }
-        Ok((ConnectionId::of(&connection), source, response))
+        Ok(CarriedRequest {
+            connection: ConnectionId::of(&connection),
+            source,
+            receiver_is_gone: response.is_err() && receiver_end.is_told(),
+            ack_due,
+            response,
+        })
+    }
+
+    /// Sends the sealed request once more, its acknowledgement due when the first one's was, and gives the first one's end when this one did not leave whole, since the process that is gone may have taken it.
+    async fn carried_to_the_next_process(
+        &self,
+        to: EndpointId,
+        sealed: &[u8],
+        first: CarriedRequest,
+    ) -> CarriedRequest {
+        let connect_due = self
+            .register
+            .monotonic
+            .now()
+            .checked_add(self.timeouts.connect);
+        let connection_due = first.ack_due.into_iter().chain(connect_due).min();
+        match self
+            .carried(to, sealed, connection_due, |_connected| first.ack_due)
+            .await
+        {
+            Ok(CarriedRequest {
+                response: Err(DirectError::Unreachable),
+                ..
+            })
+            | Err(_) => first,
+            Ok(again) => again,
+        }
     }
 
     /// Writes the sealed request on a new stream and reads the response, all before the register's clock reads the ack's due instant.
@@ -5762,5 +5851,210 @@ pub(crate) mod tests {
             connected.is_ok(),
             "the gossip dial did not reach the new process within {DIRECT_ANSWER_WAIT:?}"
         );
+    }
+
+    /// A client whose clock the test moves, with a request of its own under way over a connection to a scripted server, which has taken it and not answered.
+    struct UnderWay<Answer> {
+        clock: StandingClock,
+        register: HeldConnections,
+        server: ScriptedServer,
+        connected_at: tokio::time::Instant,
+        client: Arc<DirectClient>,
+        sending: tokio::task::JoinHandle<Result<Answer, DirectError>>,
+        _nodes: [NodeEndpoint; 2],
+        _router: StartedRouter,
+    }
+
+    /// Sends a Message to a server that follows the script, and returns once the server has taken its stream.
+    async fn message_under_way_to(script: Vec<StreamScript>) -> UnderWay<MessageAck> {
+        under_way_to(script, |client, peer| async move {
+            client
+                .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                .await
+        })
+        .await
+    }
+
+    /// Makes the request to a server that follows the script, and returns once the server has taken its stream.
+    async fn under_way_to<Answer: Send + 'static, Answering>(
+        script: Vec<StreamScript>,
+        request: impl FnOnce(Arc<DirectClient>, EndpointId) -> Answering,
+    ) -> UnderWay<Answer>
+    where
+        Answering: Future<Output = Result<Answer, DirectError>> + Send + 'static,
+    {
+        let clock = StandingClock::standing_now();
+        let register = HeldConnections::new(clock.monotonic(), dropping_transport());
+        let client_node = bind_node_holding(CLIENT_SEED, register.clone()).await;
+        let server_node = bind_node(SERVER_SEED).await;
+        let server = ScriptedServer::following(script);
+        let router = server_node
+            .endpoint()
+            .start_router(|protocols| protocols.accept(DIRECT_ALPN, server.clone()));
+        client_node.replace_address(server_node.endpoint().addr());
+        let peer = server_node.endpoint().id();
+        let client = Arc::new(DirectClient::new(
+            client_node.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            register.clone(),
+        ));
+        let connected_at = clock.now();
+        let sending = tokio::spawn(request(Arc::clone(&client), peer));
+        streams_taken_by(&server, 1).await;
+        UnderWay {
+            clock,
+            register,
+            server,
+            connected_at,
+            client,
+            sending,
+            _nodes: [client_node, server_node],
+            _router: router,
+        }
+    }
+
+    /// Waits until the server has taken as many streams.
+    async fn streams_taken_by(server: &ScriptedServer, streams: usize) {
+        found_within(
+            DIRECT_ANSWER_WAIT,
+            &format!("stream {streams} taken by the scripted server"),
+            async || (server.streams_taken() >= streams).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    impl<Answer> UnderWay<Answer> {
+        /// Takes the connection the request went out on for one of a process that is gone, as the news of the card's next process does.
+        fn told_of_the_next_process(&self) {
+            move_past_the_silence_of_a_gone_process(&self.clock);
+            self.register.close_silent_of(card_of(SERVER_SEED));
+        }
+    }
+
+    /// The one live connection to or from the card the register holds.
+    fn connection_held_of(register: &HeldConnections, card: wire::WirePublicKey) -> Connection {
+        let live: Vec<Connection> = register
+            .held()
+            .get(&card)
+            .into_iter()
+            .flat_map(|of_card| &of_card.connections)
+            .filter_map(|held_connection| held_connection.connection.upgrade())
+            .collect();
+        assert_eq!(live.len(), 1);
+        live[0].clone()
+    }
+
+    /// How long a Message has been under way when the news of its receiver's next process comes, about as long as a session takes to announce itself.
+    const NEWS_COMES_AFTER: Duration = Duration::from_secs(3);
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_sent_again_to_the_next_process_waits_no_longer_than_its_first_acknowledgement_was_due()
+     {
+        let under_way =
+            message_under_way_to(vec![StreamScript::Silent, StreamScript::Silent]).await;
+        under_way.clock.move_forward(NEWS_COMES_AFTER);
+
+        under_way.told_of_the_next_process();
+        streams_taken_by(&under_way.server, 2).await;
+        let first_due = under_way.connected_at.checked_add(ACK_TIMEOUT).unwrap();
+        under_way.clock.move_late_past(first_due);
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose acknowledgement is overdue",
+            under_way.sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::Timeout));
+        assert_eq!(under_way.server.connections(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_is_sent_again_once_alone() {
+        let under_way =
+            message_under_way_to(vec![StreamScript::Silent, StreamScript::Silent]).await;
+        under_way.told_of_the_next_process();
+        streams_taken_by(&under_way.server, 2).await;
+
+        under_way.told_of_the_next_process();
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message closed upon twice",
+            under_way.sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::AnswerLost));
+        assert_eq!(under_way.server.connections(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_connection_this_side_closes_while_its_receiver_is_heard_is_not_sent_again()
+     {
+        let accepting = StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID));
+        let under_way = message_under_way_to(vec![StreamScript::Silent, accepting]).await;
+
+        under_way.register.close_superseded(vec![connection_held_of(
+            &under_way.register,
+            card_of(SERVER_SEED),
+        )]);
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose connection was closed",
+            under_way.sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::AnswerLost));
+        assert_eq!(under_way.server.connections(), 1);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_probe_whose_connection_is_closed_for_a_gone_process_is_not_sent_again() {
+        let under_way = under_way_to(vec![StreamScript::Silent], |client, peer| async move {
+            client.probe(peer, PROBE_NONCE).await
+        })
+        .await;
+
+        under_way.told_of_the_next_process();
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Probe whose connection was closed",
+            under_way.sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::AnswerLost));
+        assert_eq!(under_way.server.connections(), 1);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_that_cannot_be_sent_again_fails_as_the_one_that_may_have_been_taken()
+     {
+        let under_way = message_under_way_to(vec![StreamScript::Silent]).await;
+
+        under_way.told_of_the_next_process();
+        under_way.client.release_endpoint().await;
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message with no endpoint left to send it again from",
+            under_way.sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::AnswerLost));
+        assert_eq!(under_way.server.connections(), 1);
     }
 }

@@ -6667,6 +6667,58 @@ pub(super) mod tests {
     /// The body of the message that follows the one whose arrivals a test counts.
     const SENT_AFTERWARDS: &str = "amy to the restarted bob, afterwards";
 
+    #[tokio::test]
+    async fn spec_3_10_a_message_sent_to_a_killed_process_reaches_the_next_process_of_its_card_once()
+     {
+        let scratch = Scratch::new("sent-to-killed").await;
+        let (first, first_address, killed) = first_and_a_second_on_its_own_runtime(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .or_fail_the_test();
+        found_within(
+            RESTARTED_LISTED_WAIT,
+            "connection held by the first member from one send to the next",
+            async || {
+                first.node.send(SECOND_HANDLE, MESSAGE_BODY).await.unwrap();
+                first
+                    .node
+                    .held_path_kind(&card(SECOND_SEED))
+                    .map(|_kind| ())
+            },
+        )
+        .await
+        .or_fail_the_test();
+        let killed = killed.vanish().await;
+
+        let (sent, restarted) = tokio::join!(
+            biased;
+            first.node.send(SECOND_HANDLE, FIRST_TO_THE_RESTARTED_SECOND),
+            member_reaching(
+                &scratch,
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .with_hosts(&[FIRST_SEED]),
+                &first_address,
+                RESTARTED_SECOND_INBOX,
+            ),
+        );
+        let sent_afterwards = first.node.send(SECOND_HANDLE, SENT_AFTERWARDS).await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert!(sent_afterwards.is_ok(), "{sent_afterwards:?}");
+        let bodies: Vec<serde_json::Value> = inbox_frames(&restarted, 2)
+            .await
+            .iter()
+            .map(|frame| frame["body"].clone())
+            .collect();
+        assert_eq!(bodies, [FIRST_TO_THE_RESTARTED_SECOND, SENT_AFTERWARDS]);
+        killed.forget().await;
+        drop(scratch);
+    }
+
     /// A direct client of the card of the seed that knows where the member is reached.
     async fn client_of_the_card_reaching(seed: u8, member: &Member) -> DirectClient {
         let endpoint = bind(seed).await;
