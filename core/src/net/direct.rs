@@ -1303,20 +1303,29 @@ impl DirectClient {
         Ok((held.insert(dialed).clone(), ConnectionSource::Dialed))
     }
 
-    /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address.
+    /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address, and in a network without a host looking for the peer's session at the ports of its card from then on, or once the dial has failed, as it does where a stranger took the port the session left.
     async fn dialed(&self, to: EndpointId) -> Result<Connection, DirectError> {
         let endpoint = self.endpoint().ok_or(DirectError::Unreachable)?;
+        let clock = &self.register.monotonic;
         let mut dial = Box::pin(endpoint.connect(to, DIRECT_ALPN));
+        let session_here = Box::pin(endpoint.connect_to_session_here(to, DIRECT_ALPN, clock));
         let dialed = tokio::select! {
-            dialed = &mut dial => dialed,
-            () = paused_for(&*self.register.monotonic, FIRST_FLIGHT_ANSWERED_WITHIN) => {
+            dialed = &mut dial => match dialed {
+                Ok(connection) => Some(connection),
+                Err(_failure) => session_here.await,
+            },
+            () = paused_for(&**clock, FIRST_FLIGHT_ANSWERED_WITHIN) => {
                 self.register
                     .give_up_unanswered_path_of(wire::WirePublicKey::from(to))
                     .await;
-                dial.await
+                tokio::select! {
+                    Ok(connection) = dial => Some(connection),
+                    Some(connection) = session_here => Some(connection),
+                    else => None,
+                }
             }
         };
-        dialed.map_err(|_failure| DirectError::Unreachable)
+        dialed.ok_or(DirectError::Unreachable)
     }
 
     /// How the selected path of the connection held for the next request to the peer reaches it, none while none is held, one is being dialed or no path is selected.
@@ -1436,8 +1445,13 @@ pub(crate) mod tests {
     use crate::crypto::{KEY_LEN, NetworkSecret};
     use crate::drawn_units::{CATCH_ALL_CASES, text_beside};
     use crate::each_arm::assert_each_arm;
+    use crate::net::contested_ports::HeldPorts;
     use crate::net::endpoint::{NodeEndpoint, StartedRouter};
+    use crate::net::loopback::loopback_ports_of;
+    use crate::net::placement::tests::card_with_ports_of_its_own;
+    use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::seeded_draws::Draws;
+    use crate::stream_items::join_all;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_within, found_within,
@@ -4972,6 +4986,209 @@ pub(crate) mod tests {
 
         assert_eq!(outcome, Err(DirectError::Unreachable));
         assert!(SPEC_CONNECT_TIMEOUT <= waited && waited < SPEC_CONNECT_TIMEOUT + TIMEOUT_SLACK);
+    }
+
+    /// Binds the card's node at the placement, measuring on the clock.
+    async fn bind_placed(
+        card: SecretKey,
+        clock: MonotonicClock,
+        placement: EndpointPlacement,
+    ) -> NodeEndpoint {
+        NodeEndpoint::bind(
+            card,
+            *keys().gate_key(),
+            crate::net::way_to_relays::WayOut::default(),
+            |nonce: &mut [u8; KEY_LEN]| *nonce = [0; KEY_LEN],
+            |_reason| {},
+            HeldConnections::new(clock, dropping_transport()),
+            placement,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Another estafette, of a network with a host, listening at the port.
+    async fn stranger_at(port: u16, seed: u64) -> SessionHere {
+        SessionHere::placed(
+            card_with_ports_of_its_own(seed),
+            Arc::new(RuntimeClock),
+            EndpointPlacement::OnEveryAddress(ChosenPlacement {
+                udp_port: std::num::NonZeroU16::new(port),
+                ..ChosenPlacement::default()
+            }),
+        )
+        .await
+    }
+
+    /// How long a send may take that nothing but the runtime holds up, longer than the connect timeout of one on the runtime's clock.
+    const SEND_ENDS_WITHIN: Duration = Duration::from_secs(15);
+
+    /// A session with the client its sends go through, and what it receives.
+    struct SessionHere {
+        client: DirectClient,
+        host: RecordingHost,
+        node: NodeEndpoint,
+        _router: StartedRouter,
+    }
+
+    impl SessionHere {
+        /// Starts the session of the card in a network without a host, on the clock.
+        async fn of(card: SecretKey, clock: MonotonicClock) -> Self {
+            Self::placed(card, clock, EndpointPlacement::OnLoopbackAlone).await
+        }
+
+        /// Starts the session of the card at the placement, on the clock.
+        async fn placed(
+            card: SecretKey,
+            clock: MonotonicClock,
+            placement: EndpointPlacement,
+        ) -> Self {
+            let host = RecordingHost::with_card(card.public().into());
+            let node = bind_placed(card, clock, placement).await;
+            let server = DirectServer::new(keys(), host.clone(), &node);
+            Self {
+                client: DirectClient::new(
+                    node.endpoint().clone(),
+                    keys(),
+                    ClientTimeouts::SPEC,
+                    node.held_connections(),
+                ),
+                host,
+                _router: node
+                    .endpoint()
+                    .start_router(|protocols| protocols.accept(DIRECT_ALPN, server)),
+                node,
+            }
+        }
+
+        /// Sends the card one message, failing the test by name when the send does not end, on whatever clock the session measures.
+        async fn send(&self, card: iroh::PublicKey) -> Result<MessageAck, DirectError> {
+            answered_within(
+                SEND_ENDS_WITHIN,
+                "end of the send",
+                self.client
+                    .send_message(card, message_to(card.into(), BODY)),
+            )
+            .await
+            .or_fail_the_test()
+        }
+
+        /// Tells the session that the card listened at the port of its own counted from 0, as the card announced it.
+        fn heard_of_the_card_at(&self, card: iroh::PublicKey, port: usize) {
+            self.node.replace_address(iroh::EndpointAddr::from_parts(
+                card,
+                [iroh::TransportAddr::Ip(
+                    loopback_ports_of(&card)[port].socket(),
+                )],
+            ));
+        }
+
+        /// The one socket the session listens at.
+        fn socket(&self) -> std::net::SocketAddr {
+            self.node.endpoint().direct_addresses()[0]
+        }
+    }
+
+    /// The bodies the host received, in the order received.
+    fn bodies_received(host: &RecordingHost) -> Vec<String> {
+        host.received()
+            .into_iter()
+            .map(|(_sender, message)| message.body)
+            .collect()
+    }
+
+    /// The dials a stranger hears of one send before the test has the moved session dial the sender: the one to the port that session left, the look for it at that port, and the first after the look.
+    const DIALS_LOST_TO_THE_STRANGER: usize = 3;
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_send_goes_on_past_a_stranger_at_the_port_the_session_left_until_the_session_is_reached_and_delivers_once()
+     {
+        let runtime_clock = || -> MonotonicClock { Arc::new(RuntimeClock) };
+        let sender = SessionHere::of(card_with_ports_of_its_own(301), runtime_clock()).await;
+        let stranger = SessionHere::of(card_with_ports_of_its_own(302), runtime_clock()).await;
+        let moved_card = card_with_ports_of_its_own(303);
+        let moved_key = moved_card.public();
+        let held = HeldPorts::of(&moved_key);
+        let moved = SessionHere::of(moved_card, runtime_clock()).await;
+        let contested = held.contested((0, stranger.socket()), (1, moved.socket()));
+        sender.heard_of_the_card_at(moved_key, 0);
+
+        let (sent, dialed) = tokio::join!(sender.send(moved_key), async {
+            contested.stranger_heard(DIALS_LOST_TO_THE_STRANGER).await;
+            moved
+                .node
+                .endpoint()
+                .connect(sender.node.endpoint().addr(), DIRECT_ALPN)
+                .await
+        });
+
+        assert_eq!(sent.map(|ack| ack.accepted), Ok(true));
+        assert_eq!(bodies_received(&moved.host), [BODY]);
+        assert_eq!(bodies_received(&stranger.host), Vec::<String>::new());
+        drop(dialed);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_send_reaches_a_session_that_moved_to_another_port_of_its_card_when_the_one_it_left_is_silent()
+     {
+        let clock = StandingClock::standing_an_hour_ahead();
+        let sender = SessionHere::of(card_with_ports_of_its_own(304), clock.monotonic()).await;
+        let moved_card = card_with_ports_of_its_own(305);
+        let moved_key = moved_card.public();
+        let _left_silent =
+            std::net::UdpSocket::bind(loopback_ports_of(&moved_key)[0].socket()).unwrap();
+        let moved = SessionHere::of(moved_card, clock.monotonic()).await;
+        sender.heard_of_the_card_at(moved_key, 0);
+
+        let (sent, ()) = tokio::join!(
+            sender.send(moved_key),
+            clock.moved_by_the_span_a_waiter_waits(
+                "the first flight unanswered",
+                BUILT_FIRST_FLIGHT_ANSWERED_WITHIN,
+            )
+        );
+
+        assert_eq!(sent.map(|ack| ack.accepted), Ok(true));
+        assert_eq!(bodies_received(&moved.host), [BODY]);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_card_nobody_runs_is_unreachable_at_the_connect_timeout_beside_strangers_and_at_once_when_they_hold_all_its_ports()
+     {
+        for (strangers, [senders_seed, absents_seed], strangers_seeds) in [
+            (1, [311, 312], [313, 314, 315]),
+            (2, [321, 322], [323, 324, 325]),
+            (3, [331, 332], [333, 334, 335]),
+        ] {
+            let clock = StandingClock::standing_an_hour_ahead();
+            let sender =
+                SessionHere::of(card_with_ports_of_its_own(senders_seed), clock.monotonic()).await;
+            let absent = card_with_ports_of_its_own(absents_seed).public();
+            let _listening = join_all(
+                loopback_ports_of(&absent)
+                    .into_iter()
+                    .zip(strangers_seeds)
+                    .take(strangers)
+                    .map(|(port, seed)| stranger_at(port.socket().port(), seed)),
+            )
+            .await;
+            sender.heard_of_the_card_at(absent, 0);
+
+            let sent = if strangers < 3 {
+                let (sent, ()) = tokio::join!(
+                    sender.send(absent),
+                    clock.moved_by_the_span_a_waiter_waits(
+                        "the connect timeout",
+                        SPEC_CONNECT_TIMEOUT
+                    )
+                );
+                sent
+            } else {
+                sender.send(absent).await
+            };
+
+            assert_eq!(sent, Err(DirectError::Unreachable), "{strangers} strangers");
+        }
     }
 
     const PROBE_FAILURE_SLACK: Duration = Duration::from_millis(500);
