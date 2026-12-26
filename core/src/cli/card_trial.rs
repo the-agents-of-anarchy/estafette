@@ -1,13 +1,14 @@
 //! The trial that tells whether a card of a network can be made: one is written as every card is, under names no session reads, and taken away again.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use estafette_private_entry::{remove_file_if_present, with_cleanup_outcome};
 use iroh::SecretKey;
 
-use crate::cli::cards::{CardFailure, CardPlace, write_new_card};
+use crate::cli::cards::{CardDirectories, CardFailure, CardPlace, write_new_card};
 use crate::dirs::{Directories, DirectoryFilesystem};
 use crate::handle::Handle;
 use crate::keys::render_public_key;
@@ -34,30 +35,42 @@ pub fn require_card_can_be_made(
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
     let name = trial_name(&seed);
-    let cards_directory = directories.cards_directory(network);
-    let place = CardPlace::holding(
-        directories,
-        network,
-        cards_directory.join(format!("{name}.{TRIAL_EXTENSION}")),
-        cards_directory.join(format!("{name}.{TRIAL_KEY_EXTENSION}")),
-    );
-    let stand_in = StandIn::for_the_first_missing_on_the_way_to(&cards_directory, &name);
-    let made_at = |path: &Path| {
-        stand_in
-            .as_ref()
-            .map_or_else(|| path.to_path_buf(), |stand_in| stand_in.path_for(path))
+    let needed = CardDirectories::of(directories, network);
+    let cards = TrialDirectory::for_the(&needed.cards, &name);
+    let place = CardPlace {
+        card_file: cards.path.join(format!("{name}.{TRIAL_EXTENSION}")),
+        key_file: cards.path.join(format!("{name}.{TRIAL_KEY_EXTENSION}")),
+        directories: CardDirectories {
+            data: needed
+                .data
+                .as_deref()
+                .map(|data| TrialDirectory::for_the(data, &name).path),
+            cards: cards.path,
+        },
     };
-    let tried = write_new_card(&place, made_at, filesystem, network, seed);
-    let card_taken_away = taken_away(&made_at(&place.card_file));
-    let key_taken_away = taken_away(&made_at(&place.key_file));
-    let all_taken_away = stand_in.as_ref().map_or_else(
-        || card_taken_away.and(key_taken_away),
-        |stand_in| stand_in.taken_away_with(&made_at(&cards_directory)),
-    );
+    let tried = write_new_card(&needed, &place, filesystem, network, seed);
+    let left_behind: Vec<(&Path, io::Error)> = [&place.card_file, &place.key_file]
+        .into_iter()
+        .map(|file| (file.as_path(), remove_file_if_present(file)))
+        .chain(
+            cards
+                .made
+                .iter()
+                .rev()
+                .map(|made| (made.as_path(), remove_directory_if_present(made))),
+        )
+        .filter_map(|(path, removed)| removed.err().map(|failure| (path, failure)))
+        .collect();
     tried?;
-    all_taken_away.map_err(|source| CardFailure::CardUnwritable {
-        directory: cards_directory,
-        source,
+    if left_behind.is_empty() {
+        return Ok(());
+    }
+    Err(CardFailure::CardUnwritable {
+        directory: needed.cards,
+        source: left_behind.into_iter().fold(
+            io::Error::other(CARD_MADE_ON_TRIAL),
+            |told, (path, failure)| with_cleanup_outcome(told, path, Err(failure)),
+        ),
     })
 }
 
@@ -66,57 +79,74 @@ fn trial_name(seed: &[u8; SEED_BYTES]) -> String {
     render_public_key(&SecretKey::from_bytes(seed).public())
 }
 
-/// Removes the file, counting one that is not there as removed, and names it when it stays.
-fn taken_away(file: &Path) -> io::Result<()> {
-    remove_file_if_present(file).map_err(|failure| left_behind(file, failure))
+/// The directory a trial writes in for a directory a card needs, and the directories that the trial makes on the way there, each after the one that holds it.
+struct TrialDirectory {
+    path: PathBuf,
+    made: Vec<PathBuf>,
 }
 
-/// The failure of a trial that made a card and left the path behind.
-fn left_behind(path: &Path, failure: io::Error) -> io::Error {
-    with_cleanup_outcome(io::Error::other(CARD_MADE_ON_TRIAL), path, Err(failure))
-}
-
-/// The directory a trial makes beside the first missing one on the way to the cards, so that nobody meets a directory that is taken away again.
-struct StandIn {
-    missing: PathBuf,
-    made: PathBuf,
-}
-
-impl StandIn {
-    /// The stand-in under the trial's name, none where every directory on the way stands or cannot be looked at.
-    fn for_the_first_missing_on_the_way_to(cards_directory: &Path, name: &str) -> Option<Self> {
-        cards_directory
-            .ancestors()
-            .take_while(|path| !path.as_os_str().is_empty() && is_missing(path))
-            .last()
-            .map(|missing| Self {
-                missing: missing.to_path_buf(),
-                made: missing.with_file_name(format!("{name}.{TRIAL_EXTENSION}")),
-            })
-    }
-
-    /// Where the trial makes what the path names: beneath the stand-in, or at the path itself where it does not lead through the missing directory.
-    fn path_for(&self, path: &Path) -> PathBuf {
-        path.strip_prefix(&self.missing).map_or_else(
-            |_not_beneath| path.to_path_buf(),
-            |rest| self.made.components().chain(rest.components()).collect(),
-        )
-    }
-
-    /// Removes the emptied directories from the given one up to the stand-in, which alone tells whether any stayed.
-    fn taken_away_with(&self, deepest: &Path) -> io::Result<()> {
-        for directory in deepest
-            .ancestors()
-            .take_while(|directory| directory.starts_with(&self.made) && *directory != self.made)
-        {
-            drop(fs::remove_dir(directory));
-        }
-        match fs::remove_dir(&self.made) {
-            Err(failure) if failure.kind() != io::ErrorKind::NotFound => {
-                Err(left_behind(&self.made, failure))
+impl TrialDirectory {
+    /// The way to the directory that uses each one that stands as it stands and makes each missing one under the trial's name, so that nobody meets a directory that is taken away again.
+    fn for_the(directory: &Path, name: &str) -> Self {
+        let mut standing = PathBuf::new();
+        let mut beneath_a_missing_one = Vec::new();
+        let mut missing_ones = Vec::new();
+        let mut trial = Self {
+            path: PathBuf::new(),
+            made: Vec::new(),
+        };
+        for step in directory.components() {
+            match step {
+                Component::ParentDir if !beneath_a_missing_one.is_empty() => {
+                    beneath_a_missing_one.pop();
+                    trial.path.push(step);
+                }
+                Component::Normal(_) if !beneath_a_missing_one.is_empty() => {
+                    beneath_a_missing_one.push(step);
+                    trial.make(step.as_os_str());
+                }
+                Component::Normal(_) if is_missing(&standing.join(step)) => {
+                    beneath_a_missing_one.push(step);
+                    let number = number_among(&mut missing_ones, standing.join(step));
+                    trial.make(format!("{name}.{number}.{TRIAL_EXTENSION}").as_ref());
+                }
+                Component::Prefix(_)
+                | Component::RootDir
+                | Component::CurDir
+                | Component::ParentDir
+                | Component::Normal(_) => {
+                    standing.push(step);
+                    trial.path.push(step);
+                }
             }
-            Ok(()) | Err(_) => Ok(()),
         }
+        trial
+    }
+
+    /// Takes the way on into a directory of this name that the trial makes.
+    fn make(&mut self, name: &OsStr) {
+        self.path.push(name);
+        self.made.push(self.path.clone());
+    }
+}
+
+/// The number of the missing directory among those met, the same whenever the way leads through it again.
+fn number_among(met: &mut Vec<PathBuf>, missing: PathBuf) -> usize {
+    let number = met
+        .iter()
+        .take_while(|earlier| **earlier != missing)
+        .count();
+    if number == met.len() {
+        met.push(missing);
+    }
+    number
+}
+
+/// Removes the empty directory, counting one that is not there as removed.
+fn remove_directory_if_present(directory: &Path) -> io::Result<()> {
+    match fs::remove_dir(directory) {
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
     }
 }
 

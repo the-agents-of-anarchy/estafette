@@ -406,6 +406,22 @@ impl CardsState {
         }
     }
 
+    /// No card, the cards directory named by a way that leads through a missing directory and back out of it.
+    const fn by_a_detour(
+        cards_of_their_own: &'static str,
+        standing: &'static str,
+        kept_from_its_user: &'static str,
+        mode: u32,
+    ) -> Self {
+        Self {
+            standing,
+            holds_a_card: false,
+            kept_from_its_user,
+            mode,
+            cards_of_their_own: Some(cards_of_their_own),
+        }
+    }
+
     /// A home in this state.
     fn home(&self, tag: &str) -> Home {
         let mut home = Home::empty(tag);
@@ -492,6 +508,12 @@ fn every_state_that_takes_no_card() -> Vec<CardsState> {
         CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, LOOSE_DIRECTORY_MODE),
         CardsState::ending_in(DEFAULT_CARDS_OF_LOCAL, UNLISTABLE_MODE),
         CardsState::apart_beneath("apart/cards/local", LOOSE_DIRECTORY_MODE),
+        CardsState::by_a_detour(
+            "kept/missing/../../apart/cards",
+            "apart/cards/local",
+            "kept",
+            UNWRITABLE_DIRECTORY_MODE,
+        ),
     ];
     closed_with_a_card
         .chain(ending)
@@ -562,12 +584,24 @@ fn states_that_take_a_card() -> Vec<CardsState> {
         CardsState::holding_a_card(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
         CardsState::apart_beneath(DEFAULT_DATA, UNWRITABLE_DIRECTORY_MODE),
         CardsState::apart_beneath("apart", PRIVATE_DIRECTORY_MODE),
+        CardsState::by_a_detour(
+            "missing/../apart/cards",
+            "apart/cards/local",
+            "apart",
+            PRIVATE_DIRECTORY_MODE,
+        ),
+        CardsState::by_a_detour(
+            "missing/../apart/cards",
+            "apart",
+            "apart",
+            PRIVATE_DIRECTORY_MODE,
+        ),
     ]
 }
 
-/// Every path under the home, from the home, once the directories kept from its user are open to it.
+/// Every path under the home, from the home, once the directories kept from its user that still stand are open to it.
 fn paths_once_open(home: &Home) -> Vec<PathBuf> {
-    for kept in &home.unwritable {
+    for kept in home.unwritable.iter().filter(|kept| kept.exists()) {
         fs::set_permissions(kept, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
     }
     home.paths()
