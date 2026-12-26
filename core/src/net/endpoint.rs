@@ -105,14 +105,8 @@ impl NodeEndpoint {
 
     /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and lets its sockets go once no one else holds it, keeping what the next one is bound with (spec 3.8, Rebind).
     pub(crate) async fn released(self) -> Binding {
-        self.released_with_its_drop_awaited_for(SHUTDOWN_BOUND)
-            .await
-    }
-
-    /// Releases the endpoint as `released` does, waiting for the end of its drop no longer than the bound given.
-    async fn released_with_its_drop_awaited_for(self, bound: Duration) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
-        self.endpoint.let_go(bound).await;
+        let_go(self.endpoint.iroh).await;
         Binding {
             ports_had: self.binding.placement.lets_a_rebind_keep(ports_had),
             ..self.binding
@@ -279,12 +273,6 @@ impl BoundEndpoint {
         within_the_bound(self.iroh.close()).await;
     }
 
-    /// Closes the endpoint and lets its sockets go once no one else holds it, waiting for the end of its drop no longer than the bound given.
-    async fn let_go(self, bound: Duration) {
-        self.close_within_bound().await;
-        dropped_off_the_runtime(self, bound).await;
-    }
-
     /// Spawns a gossip instance that runs on this endpoint.
     #[must_use]
     pub fn spawn_gossip(&self) -> Gossip {
@@ -360,15 +348,21 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Drops the endpoint on a thread outside the runtime, where a socket it is the last to hold is closed and not queued to be closed later, and awaits the end of that on a blocking thread, no longer than the bound even when none is free.
-async fn dropped_off_the_runtime(endpoint: BoundEndpoint, bound: Duration) {
+/// Closes the endpoint and lets its sockets go once no one else holds it, awaiting its close and then its drop, each no longer than the shutdown bound.
+async fn let_go(endpoint: Endpoint) {
+    within_the_bound(endpoint.close()).await;
+    dropped_off_the_runtime(endpoint).await;
+}
+
+/// Drops the endpoint on a thread outside the runtime, where a socket it is the last to hold is closed and not queued to be closed later, and awaits the end of that on a blocking thread, no longer than the shutdown bound even when none is free.
+async fn dropped_off_the_runtime(endpoint: Endpoint) {
     let (dropped, once_dropped) = std::sync::mpsc::channel();
     drop(std::thread::Builder::new().spawn(move || {
         drop(endpoint);
         dropped.send(())
     }));
-    let awaited = tokio::task::spawn_blocking(move || once_dropped.recv_timeout(bound));
-    drop(tokio::time::timeout(bound, awaited).await);
+    let awaited = tokio::task::spawn_blocking(move || once_dropped.recv_timeout(SHUTDOWN_BOUND));
+    drop(within_the_bound(awaited).await);
 }
 
 impl Binding {
@@ -400,7 +394,7 @@ impl Binding {
         })
     }
 
-    /// Binds an endpoint on every address of the machine, on the ports the last one had, taking any port at once in place of one that is held, or where its user chose when there was none. An endpoint that did not get every port asked for is let go with its sockets before the next one asks for the ports it got.
+    /// Binds an endpoint on every address of the machine, on the ports the last one had or where its user chose when there was none, letting go of an endpoint short of a held port before the next one asks for the ports it got and for any in place of the held one.
     ///
     /// # Errors
     /// `EndpointNotBound` when another process holds the chosen port or no socket can be bound.
@@ -423,9 +417,7 @@ impl Binding {
                 return bound;
             }
             if let Ok(short_of_a_port) = bound {
-                BoundEndpoint::of(short_of_a_port, AnnouncedAddresses::default())
-                    .let_go(SHUTDOWN_BOUND)
-                    .await;
+                let_go(short_of_a_port).await;
             }
             asked = got;
         }
@@ -854,6 +846,7 @@ impl CounterSnapshot {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::Cell;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
     use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -866,7 +859,6 @@ pub(crate) mod tests {
     };
     use iroh::protocol::{AcceptError, ProtocolHandler};
     use iroh::{EndpointId, TransportAddr};
-    use tokio::sync::Notify;
     use tokio::time::timeout;
     use tracing::Dispatch;
     use tracing::field::{Field, Visit};
@@ -1885,23 +1877,15 @@ pub(crate) mod tests {
         });
     }
 
-    /// A hook whose drop, and with it the drop of the endpoint that holds it, tells that it began and ends only once the other end of its channel is dropped.
+    /// A hook whose drop, and with it the drop of the endpoint that holds it, ends only once the other end of its channel is dropped.
     #[derive(Debug)]
-    struct DropHeldUp {
-        begun: Arc<Notify>,
-        until_dropped: Mutex<std::sync::mpsc::Receiver<()>>,
-    }
+    struct DropHeldUp(Mutex<std::sync::mpsc::Receiver<()>>);
 
     impl EndpointHooks for DropHeldUp {}
 
     impl Drop for DropHeldUp {
         fn drop(&mut self) {
-            self.begun.notify_one();
-            self.until_dropped
-                .get_mut()
-                .unwrap()
-                .recv()
-                .unwrap_or_default();
+            self.0.get_mut().unwrap().recv().unwrap_or_default();
         }
     }
 
@@ -1923,55 +1907,45 @@ pub(crate) mod tests {
     #[test]
     fn a_rebind_keeps_its_ports_6_a_release_that_waits_for_the_drop_lets_another_task_of_its_runtime_run()
      {
-        const PAST_THE_WAIT_FOR_THE_OTHER_TASK: Duration =
-            STEP_WITH_CLOSES_HELD_UP_WITHIN.saturating_mul(2);
         let (until_dropped, drop_held_up) = std::sync::mpsc::channel();
-        let (other_task_ran, once_other_task_ran) = std::sync::mpsc::channel();
+        let (release_awaited, at_the_other_tasks_turn) = std::sync::mpsc::channel();
         let member = std::thread::spawn(move || {
             on_a_single_blocking_thread(async {
-                let begun = Arc::new(Notify::new());
-                let old = bind_node_with(DropHeldUp {
-                    begun: Arc::clone(&begun),
-                    until_dropped: Mutex::new(drop_held_up),
-                })
-                .await;
+                let old = bind_node_with(DropHeldUp(Mutex::new(drop_held_up))).await;
+                old.endpoint.close_within_bound().await;
+                let released = Cell::new(false);
                 tokio::join!(
-                    old.released_with_its_drop_awaited_for(PAST_THE_WAIT_FOR_THE_OTHER_TASK),
+                    biased;
                     async {
-                        begun.notified().await;
-                        other_task_ran.send(()).unwrap();
+                        old.released().await;
+                        released.set(true);
                     },
+                    async { release_awaited.send(!released.get()).unwrap() },
                 );
             });
         });
 
-        let other_task_ran = once_other_task_ran.recv_timeout(STEP_WITH_CLOSES_HELD_UP_WITHIN);
+        let release_awaited = at_the_other_tasks_turn.recv_timeout(STEP_WITH_CLOSES_HELD_UP_WITHIN);
 
         drop(until_dropped);
         member.join().unwrap();
-        assert!(
-            other_task_ran.is_ok(),
-            "no turn of the other task while the drop was awaited within {STEP_WITH_CLOSES_HELD_UP_WITHIN:?}"
+        assert_eq!(
+            release_awaited,
+            Ok(true),
+            "whether the release still waited for the drop at the other task's turn"
         );
     }
 
     #[test]
     fn a_rebind_keeps_its_ports_6_an_old_endpoint_whose_drop_never_ends_holds_up_neither_the_rebind_past_its_bound_nor_the_runtimes_end()
      {
-        const DROP_AWAITED_FOR: Duration = Duration::from_millis(50);
         let (until_dropped, drop_held_up) = std::sync::mpsc::channel();
         let (ended, once_ended) = std::sync::mpsc::channel();
         let member = std::thread::spawn(move || {
             let awaited_for = on_a_single_blocking_thread(async {
-                let old = bind_node_with(DropHeldUp {
-                    begun: Arc::new(Notify::new()),
-                    until_dropped: Mutex::new(drop_held_up),
-                })
-                .await;
+                let old = bind_node_with(DropHeldUp(Mutex::new(drop_held_up))).await;
                 let began = Instant::now();
-                let released = old
-                    .released_with_its_drop_awaited_for(DROP_AWAITED_FOR)
-                    .await;
+                let released = old.released().await;
                 let awaited_for = began.elapsed();
                 released.bind(&BTreeSet::new()).await.unwrap();
                 awaited_for
@@ -1988,7 +1962,7 @@ pub(crate) mod tests {
                 "no end of the rebind and of its runtime within {STEP_WITH_CLOSES_HELD_UP_WITHIN:?}"
             )
         });
-        assert!(awaited_for >= DROP_AWAITED_FOR, "{awaited_for:?}");
+        assert!(awaited_for >= SHUTDOWN_BOUND, "{awaited_for:?}");
     }
 
     /// The families whose port somebody takes, IPv4 before IPv6, in each case the rebind is to tell apart.
