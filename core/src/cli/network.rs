@@ -11,7 +11,7 @@ use super::handed::{
     owner_line_of,
 };
 use super::host_setup::{
-    KeptHost, StandsBesideSetupLine, add_prepared_host, parse_new_host_domain,
+    KeptHost, StandsBesideSetupLine, add_prepared_host, left_to_do_for, parse_new_host_domain,
     prepare_host_long_about, record_prepared_host, write_setup_line,
 };
 use super::infra::{RelayDomain, start_from_the_hosts_files};
@@ -971,9 +971,9 @@ fn run_command(
                 fill_from_secure_source,
                 now_unix_seconds,
             )?;
-            let is_named_in_a_file_here = added.is_some();
+            let left_to_do = left_to_do_for(network, &setup, added.as_ref());
             write_setup_line(&setup, added, filesystem, result)?;
-            record_prepared_host(network, domain, is_named_in_a_file_here, record)
+            record_prepared_host(network, domain, left_to_do, record)
         }
     }
 }

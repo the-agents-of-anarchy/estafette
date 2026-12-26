@@ -55,7 +55,7 @@ pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub(crate) use process::LOSS_OF_AN_UNRECORDED_LINE;
 pub use process::{
     CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, HeldInMemory,
-    PanicLocation, ProcessEvent,
+    LeftToDo, PanicLocation, ProcessEvent,
 };
 pub(crate) use short_id::ShortId;
 pub use state::StateEvent;

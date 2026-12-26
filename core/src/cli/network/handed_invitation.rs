@@ -11,7 +11,7 @@ use super::{
     invited_network, io_failure, write_new_network_file,
 };
 use crate::cli::handed::{INVITATION_VARIABLE, handed_text};
-use crate::cli::lines::HOST_LINE_PLACEHOLDER;
+use crate::cli::lines::add_host_command;
 use crate::config::{ConfigError, HostAtTwoRelays, NetworkConfig};
 use crate::dirs::{Directories, is_out_of_reach};
 use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
@@ -207,10 +207,7 @@ pub(super) fn network_of_invitation(
                 network: network.clone(),
                 hosts: joined.hosts_not_moved,
                 variable: INVITATION_VARIABLE,
-                moving_command: format!(
-                    "estafette network add-host {} '{HOST_LINE_PLACEHOLDER}'",
-                    network.as_str()
-                ),
+                moving_command: add_host_command(&network),
             }
             .into(),
         );

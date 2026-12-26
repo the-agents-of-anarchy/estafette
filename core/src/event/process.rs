@@ -97,6 +97,31 @@ pub enum HeldInMemory {
     AddedHosts,
 }
 
+/// What is left to do once a prepared host serves, by where the network's file names it.
+pub enum LeftToDo {
+    /// The file here names it alone, and the guide has the steps to a second machine.
+    StepsToASecondMachine { guide: &'static str },
+    /// The file here names it beside others, through which running members learn of it.
+    Nothing,
+    /// No file here names it, so the machine that made the network must add it.
+    AddItWhereTheNetworkWasMade { adding_command: String },
+}
+
+impl LeftToDo {
+    /// What ends the line on a prepared host, from the period after its last sentence, empty where nothing is left.
+    fn as_line_end(&self) -> String {
+        match self {
+            Self::Nothing => String::new(),
+            Self::StepsToASecondMachine { guide } => {
+                format!(". What is left to do once it serves: {guide}#add-a-second-machine")
+            }
+            Self::AddItWhereTheNetworkWasMade { adding_command } => format!(
+                ". Nothing here records this host, so {LOSS_OF_AN_UNRECORDED_LINE}. Once it serves, run `{adding_command}` where the network was made, with the line that this host prints at its start, and then print the invitation there, since the one from before does not name this host"
+            ),
+        }
+    }
+}
+
 /// What the process records of its command, its clock and the claim init makes.
 pub enum ProcessEvent {
     /// The command ended in failure, stated for whoever ran it.
@@ -109,8 +134,7 @@ pub enum ProcessEvent {
         relay: RelayUrl,
         variable: Variable,
         command: &'static str,
-        guide: &'static str,
-        is_named_in_a_file_here: bool,
+        left_to_do: LeftToDo,
     },
     /// The disk could not take the file of the network an invitation names, so the process alone holds what the file lacks.
     NetworkServedFromMemory {
@@ -372,19 +396,12 @@ impl AreaEvent for ProcessEvent {
                 relay,
                 variable,
                 command,
-                guide,
-                is_named_in_a_file_here,
-            } => {
-                let network = network.as_str();
-                let unrecorded = if *is_named_in_a_file_here {
-                    String::new()
-                } else {
-                    format!("Nothing here records this host, so {LOSS_OF_AN_UNRECORDED_LINE}. ")
-                };
-                Some(format!(
-                    "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret. {unrecorded}What is left to do once it serves: {guide}#add-a-second-machine"
-                ))
-            }
+                left_to_do,
+            } => Some(format!(
+                "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret{}",
+                left_to_do.as_line_end(),
+                network = network.as_str()
+            )),
             Self::ProxyPassedOver { variable } => Some(format!(
                 "estafette cannot use the proxy in {variable}, whose address names another kind of proxy than http://, and goes on without it: through the next proxy variable, or directly"
             )),

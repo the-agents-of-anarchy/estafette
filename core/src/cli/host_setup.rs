@@ -17,6 +17,7 @@ use super::infra::{
     NETWORK_PLACEHOLDER, RUN_INFRASTRUCTURE_COMMAND, RelayDomain, RelayDomainRefused,
     behind_proxy_long_help, parse_relay_domain, proxy_port_parser, start_from_the_hosts_files,
 };
+use super::lines::add_host_command;
 use super::network::{
     Failure, GUIDE_ADDRESS, NetworkCommandError, NetworkFilesystem, configured_host,
     create_parent_directory, giving_a_network_up, invitation_naming_every_host, io_failure,
@@ -28,7 +29,7 @@ use crate::crypto::{
     verify_host_certificate,
 };
 use crate::dirs::{Directories, host_certificate_file_name, host_key_file_name};
-use crate::event::{LOSS_OF_AN_UNRECORDED_LINE, ProcessEvent, write_run_record};
+use crate::event::{LOSS_OF_AN_UNRECORDED_LINE, LeftToDo, ProcessEvent, write_run_record};
 use crate::handle::Handle;
 use crate::invite::{InviteError, parse_with_prefix, render_with_prefix};
 use crate::keys::{
@@ -150,11 +151,30 @@ pub(super) fn write_setup_line(
         })
 }
 
-/// Writes to the run record who the setup line makes a host and where it goes.
+/// What is left to do for the host of the setup line, which the network's file here names where it was added.
+pub(super) fn left_to_do_for(
+    network: &Handle,
+    setup: &HostSetup,
+    added: Option<&AddedHost>,
+) -> LeftToDo {
+    if added.is_none() {
+        LeftToDo::AddItWhereTheNetworkWasMade {
+            adding_command: add_host_command(network),
+        }
+    } else if setup.hosts.is_empty() {
+        LeftToDo::StepsToASecondMachine {
+            guide: GUIDE_ADDRESS,
+        }
+    } else {
+        LeftToDo::Nothing
+    }
+}
+
+/// Writes to the run record who the setup line makes a host, where the line goes and what is left to do.
 pub(super) fn record_prepared_host(
     network: &Handle,
     domain: &RelayDomain,
-    is_named_in_a_file_here: bool,
+    left_to_do: LeftToDo,
     record: &mut impl Write,
 ) -> Result<(), Failure> {
     write_run_record(
@@ -164,8 +184,7 @@ pub(super) fn record_prepared_host(
             relay: domain.url().clone(),
             variable: HOST_SETUP_VARIABLE,
             command: RUN_PREPARED_HOST_COMMAND,
-            guide: GUIDE_ADDRESS,
-            is_named_in_a_file_here,
+            left_to_do,
         }
         .into(),
     )
