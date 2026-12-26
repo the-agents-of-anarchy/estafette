@@ -47,7 +47,8 @@ impl Session {
 
     fn cached_plugin(&self) -> PathBuf {
         self.config()
-            .join("plugins/cache/estafette/estafette/0.1.0")
+            .join("plugins/cache/estafette/estafette")
+            .join(env!("CARGO_PKG_VERSION"))
     }
 
     fn write(path: &Path, text: &str) -> io::Result<()> {
@@ -72,8 +73,9 @@ impl Session {
         Self::write(
             &self.config().join("plugins/installed_plugins.json"),
             &format!(
-                r#"{{"version":2,"plugins":{{"{PLUGIN}":[{{{scope_fields},"installPath":"{}","version":"0.1.0"}}]}}}}"#,
-                self.cached_plugin().display()
+                r#"{{"version":2,"plugins":{{"{PLUGIN}":[{{{scope_fields},"installPath":"{}","version":"{}"}}]}}}}"#,
+                self.cached_plugin().display(),
+                env!("CARGO_PKG_VERSION")
             ),
         )
     }

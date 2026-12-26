@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "estafette"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "clap",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "estafette-bridge-claude"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "estafette-private-entry",
  "estafette-trace",
@@ -846,11 +846,11 @@ dependencies = [
 
 [[package]]
 name = "estafette-private-entry"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "estafette-trace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "estafette-private-entry",
  "serde_json",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "estafette-trace-reader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "estafette-trace",
  "serde",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 At the upgrade: restart every session and host that you update, because a running one keeps the old program. Before you add the new Claude Code plugin, run `claude mcp remove --scope user estafette`, and delete the `estafette-bridge-claude` hook from `~/.claude/settings.json`, if you wired these by hand.
 
