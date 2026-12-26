@@ -1076,12 +1076,10 @@ impl Outgoing<'_> {
     }
 }
 
-/// A request that went over a connection: which, whether it was held, whether the process it went to was found gone, when its acknowledgement was due, and its valid response or why none came.
+/// A request that went over a connection: which, whether it was held, and its valid response or why none came.
 struct CarriedRequest {
     connection: ConnectionId,
     source: ConnectionSource,
-    receiver_is_gone: bool,
-    ack_due: Option<Instant>,
     response: Result<Response, DirectError>,
 }
 
@@ -1244,7 +1242,6 @@ impl DirectClient {
                 connection,
                 source,
                 response,
-                ..
             }) => {
                 let acknowledged = response.and_then(acknowledgement_of);
                 let outcome = acknowledged.as_ref().map_or_else(
@@ -1306,9 +1303,12 @@ impl DirectClient {
             }
         };
         let ack_due = due.ack_due(called, self.register.monotonic.now());
+        let receiver_end = self.register.end_of_process_at(&connected.0);
         let first = self.carried(to, &sealed, connected, ack_due).await;
-        if is_message && first.receiver_is_gone {
-            Ok(self.carried_to_the_next_process(to, &sealed, first).await)
+        if is_message && first.response.is_err() && receiver_end.is_told() {
+            Ok(self
+                .carried_to_the_next_process(to, &sealed, ack_due, first)
+                .await)
         } else {
             Ok(first)
         }
@@ -1322,7 +1322,6 @@ impl DirectClient {
         (connection, source): (Connection, ConnectionSource),
         ack_due: Option<Instant>,
     ) -> CarriedRequest {
-        let receiver_end = self.register.end_of_process_at(&connection);
         let response = self.round_trip(&connection, sealed, ack_due).await;
         if response.is_err() {
             self.forget_connection(to, &connection).await;
@@ -1330,8 +1329,6 @@ impl DirectClient {
         CarriedRequest {
             connection: ConnectionId::of(&connection),
             source,
-            receiver_is_gone: response.is_err() && receiver_end.is_told(),
-            ack_due,
             response,
         }
     }
@@ -1341,6 +1338,7 @@ impl DirectClient {
         &self,
         to: EndpointId,
         sealed: &[u8],
+        ack_due: Option<Instant>,
         first: CarriedRequest,
     ) -> CarriedRequest {
         let connect_due = self
@@ -1348,11 +1346,11 @@ impl DirectClient {
             .monotonic
             .now()
             .checked_add(self.timeouts.connect);
-        let connection_due = first.ack_due.into_iter().chain(connect_due).min();
+        let connection_due = ack_due.into_iter().chain(connect_due).min();
         let Ok(connected) = self.connection_to(to, connection_due).await else {
             return first;
         };
-        let again = self.carried(to, sealed, connected, first.ack_due).await;
+        let again = self.carried(to, sealed, connected, ack_due).await;
         if again.response == Err(DirectError::Unreachable) {
             first
         } else {
