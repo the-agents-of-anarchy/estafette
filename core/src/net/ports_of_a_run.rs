@@ -1,4 +1,4 @@
-//! The UDP ports the cards of one run of these tests derive, kept where every other run on this machine reads them, so no two runs beside each other give a card the same port.
+//! The UDP ports the cards of one run of these tests derive, kept where every other run of the same user with the same temporary directory reads them, so no two such runs give a card the same port.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
@@ -34,9 +34,7 @@ fn directory_of_this_user() -> PathBuf {
 /// The ports one run was given, in a file it holds locked for as long as it lasts, which the operating system lets go however the run ends.
 struct PortsOfARun {
     directory: PathBuf,
-    name: String,
     record: File,
-    given: BTreeSet<u16>,
 }
 
 impl PortsOfARun {
@@ -48,33 +46,28 @@ impl PortsOfARun {
         record.try_lock().unwrap();
         Self {
             directory: directory.to_owned(),
-            name: name.to_owned(),
             record,
-            given: BTreeSet::new(),
         }
     }
 
     /// Gives the ports to the run, unless a run that lasts has one of them or they are refused; whether they were given.
     fn give(&mut self, ports: &BTreeSet<u16>, are_free: impl FnOnce() -> bool) -> bool {
         let _turn = turn_in(&self.directory);
-        let is_given = ports.is_disjoint(&self.given)
-            && ports.is_disjoint(&self.given_to_the_others())
-            && are_free();
+        let is_given = ports.is_disjoint(&self.given_to_runs_that_last()) && are_free();
         if is_given {
             for port in ports {
                 writeln!(self.record, "{port}").unwrap();
             }
-            self.given.extend(ports);
         }
         is_given
     }
 
-    /// The ports of every other run that lasts, removing the file of each that ended.
-    fn given_to_the_others(&self) -> BTreeSet<u16> {
+    /// The ports of every run that lasts, this one included, removing the file of each that ended.
+    fn given_to_runs_that_last(&self) -> BTreeSet<u16> {
         let mut given = BTreeSet::new();
         for entry in fs::read_dir(&self.directory).unwrap() {
             let entry = entry.unwrap();
-            if entry.file_name() == TURN || entry.file_name() == self.name.as_str() {
+            if entry.file_name() == TURN {
                 continue;
             }
             match File::open(entry.path()).unwrap().try_lock() {
