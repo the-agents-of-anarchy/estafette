@@ -305,7 +305,9 @@ mod stopping_a_claimed_member {
 
     use super::{INBOX_TOOL, Member};
     use crate::end_of_a_server::{events_of_an_end_that_left_nothing, standing_inbox_socket};
-    use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork};
+    use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_HANDLE, LocalNetwork};
+    use crate::mcp_server::{INIT_TOOL, PEERS_TOOL, SEND_TOOL, init_arguments, send_arguments};
+    use crate::message_body::BODY;
     use crate::scratch_machine::KeptFilesPolicy;
 
     /// How long a member may take to record a step of its stopping once it is signalled.
@@ -331,10 +333,12 @@ mod stopping_a_claimed_member {
         CONFIGURATION_REWRITE_DECIDED_EVENT,
         HELD_CONNECTIONS_DROPPED_EVENT,
     ];
-    /// The code an inbox call is answered with once the member is stopping (spec 3.8).
+    /// The tool a member sends one message to several members with (spec 3.10).
+    const BROADCAST_TOOL: &str = "broadcast";
+    /// The code each tool that needs the joined session is answered with once the member is stopping (spec 3.8).
     const REFUSED_CODE: &str = "refused";
-    /// The message an inbox call is answered with once the member is stopping (spec/member-wishes.md decision 2).
-    const REFUSED_MESSAGE: &str = "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.";
+    /// The message each of them is answered with then (spec/what-a-person-is-told-after-an-update-and-at-a-refusal.md decision 4).
+    const SESSION_ENDING_MESSAGE: &str = "This session is ending, so nothing was done. Once the server is started again, a new session joins by `init` with the same card.";
 
     /// A member that claimed a card through a stand-in host, with the network it lives in kept alive beside it.
     fn claimed_member(test_tag: &str) -> (Member, LocalNetwork) {
@@ -399,17 +403,27 @@ mod stopping_a_claimed_member {
     }
 
     #[test]
-    fn spec_3_8_the_inbox_tool_of_a_stopping_member_is_refused() {
-        let (mut member, _network) = claimed_member("inbox-while-stopping");
+    fn told_at_a_refusal_decision_4_every_tool_of_a_stopping_member_that_needs_its_session_says_that_the_session_is_ending()
+     {
+        let (mut member, _network) = claimed_member("tools-while-stopping");
 
         member.terminate();
         member.wait_for_event(DEPARTURE_HANDED_OVER_EVENT, STEP_WAIT);
-        let answer = member.server_mut().call(INBOX_TOOL, &json!({}));
+        let answers = [
+            (INBOX_TOOL, json!({})),
+            (PEERS_TOOL, json!({})),
+            (INIT_TOOL, init_arguments(AMY_CARD)),
+            (SEND_TOOL, send_arguments(BOB_HANDLE, BODY)),
+            (BROADCAST_TOOL, json!({ "to": [BOB_HANDLE], "body": BODY })),
+        ]
+        .map(|(tool, arguments)| (tool, member.server_mut().call(tool, &arguments)));
 
-        assert_eq!(
-            answer["error"],
-            json!({ "code": REFUSED_CODE, "message": REFUSED_MESSAGE }),
-            "{answer}"
-        );
+        for (tool, answer) in answers {
+            assert_eq!(
+                answer["error"],
+                json!({ "code": REFUSED_CODE, "message": SESSION_ENDING_MESSAGE }),
+                "{tool}: {answer}"
+            );
+        }
     }
 }

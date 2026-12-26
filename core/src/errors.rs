@@ -112,6 +112,8 @@ pub enum ErrorCode {
     },
     Timeout,
     Refused,
+    /// This session is stopping, so it does nothing more and claims no card.
+    SessionEnding,
     TooLarge,
     BadRequest,
     AlreadyJoined,
@@ -197,7 +199,7 @@ impl ErrorCode {
             | Self::NetworkUnopened { .. }
             | Self::OwnPortHeld { .. } => "unreachable",
             Self::Timeout => "timeout",
-            Self::Refused | Self::AnswerUnreadable => "refused",
+            Self::Refused | Self::SessionEnding | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
             Self::BadRequest
             | Self::AlreadyJoined
@@ -249,6 +251,9 @@ impl ErrorCode {
             )),
             Self::Refused => Cow::Borrowed(
                 "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
+            ),
+            Self::SessionEnding => Cow::Borrowed(
+                "This session is ending, so nothing was done. Once the server is started again, a new session joins by `init` with the same card.",
             ),
             Self::TooLarge => Cow::Owned(format!(
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes. Send it in parts."
@@ -541,6 +546,11 @@ pub mod tests {
                 ErrorCode::Refused,
                 "refused",
                 "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
+            ),
+            (
+                ErrorCode::SessionEnding,
+                "refused",
+                "This session is ending, so nothing was done. Once the server is started again, a new session joins by `init` with the same card.",
             ),
             (
                 ErrorCode::AnswerUnreadable,
