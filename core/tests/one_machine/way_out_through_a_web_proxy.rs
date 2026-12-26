@@ -1109,7 +1109,7 @@ fn told_that_no_host_answers(network: &LocalNetwork) -> String {
         .directories()
         .cards_directory(&NETWORK.parse().unwrap());
     format!(
-        "no host of this network answers, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor {NETWORK} --cards-dir '{}'` in a shell tells more",
+        "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor {NETWORK} --cards-dir '{}'` in a shell tells more",
         cards.parent().unwrap().display()
     )
 }

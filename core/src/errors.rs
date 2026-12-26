@@ -206,7 +206,7 @@ impl fmt::Display for NoHostAnswers {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "no host of this network answers, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; {} in a shell tells more",
+            "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; {} in a shell tells more",
             self.doctor
         )
     }
@@ -649,7 +649,7 @@ pub mod tests {
                 doctor: doctor_of_the_default_cards("acme"),
             }),
             ErrorCode::UnknownHandle.code(),
-            "Nothing was sent: no host of this network answers, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more.",
+            "Nothing was sent: no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more.",
         );
     }
 
