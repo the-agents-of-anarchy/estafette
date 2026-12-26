@@ -6,19 +6,19 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use iroh::EndpointId;
 use iroh::endpoint::{
     Closed, ClosedStream, Connection, ConnectionError, PathEvent, PathEventStream, ReadError,
     ReadToEndError, RecvStream, SendStream, StoppedError, VarInt, WeakConnectionHandle, WriteError,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler};
+use iroh::{EndpointId, TransportAddr};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::endpoint::{
-    BoundEndpoint, Close, CloseReason, ConnectionId, DIRECT_ALPN, Direction, LocationKind,
-    NodeEndpoint, PathChange, Protocol, QUIC_KEEP_ALIVE_INTERVAL, TransportRecord,
+    BoundEndpoint, Close, CloseReason, ConnectionId, DIRECT_ALPN, Direction, Location,
+    LocationKind, NodeEndpoint, PathChange, Protocol, QUIC_KEEP_ALIVE_INTERVAL, TransportRecord,
 };
 use crate::clock::{MonotonicClock, before_deadline, later_by, paused_for};
 use crate::crypto::NetworkKeys;
@@ -206,6 +206,11 @@ impl HeldConnections {
         event: impl FnOnce(&TransportRecord) -> Recorded,
     ) {
         self.transport.record(event(&self.transport));
+    }
+
+    /// The location of the address as this process's events file carries it.
+    pub(crate) fn locate(&self, address: &TransportAddr) -> Location {
+        self.transport.locate(address)
     }
 
     /// Holds a connection the gate just let through and follows what it hears until it closes, keeping it no more alive than its users do.

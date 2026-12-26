@@ -6,12 +6,12 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use iroh::endpoint::RelayStatus;
-use iroh::{RelayUrl, Watcher};
+use iroh::{RelayUrl, TransportAddr, Watcher};
 use tokio::sync::Mutex;
 
 use crate::clock::{MonotonicClock, before_deadline, later_by};
 use crate::event::TransportEvent;
-use crate::net::endpoint::NodeEndpoint;
+use crate::net::endpoint::{Location, NodeEndpoint};
 use crate::net::relay_check::{RELAY_ANSWER_DEADLINE, RelayAnswer, RelayCheck};
 use crate::net::way_to_relays::WebProxy;
 use crate::stream_items::{Stream, StreamExt};
@@ -70,6 +70,7 @@ impl Reach {
 /// The host's watch on its own relay.
 pub(super) struct OwnRelay {
     question: Question,
+    location: Location,
     statuses: Pin<Box<dyn Stream<Item = Vec<RelayStatus>> + Send + Sync>>,
     reach: Reach,
 }
@@ -90,6 +91,9 @@ impl OwnRelay {
         };
         Self {
             reach: Reach::Unreached(question.answered_once_due()),
+            location: endpoint
+                .held_connections()
+                .locate(&TransportAddr::Relay(question.relay.clone())),
             question,
             statuses: Box::pin(endpoint.endpoint().home_relay_status().stream()),
         }
@@ -109,6 +113,7 @@ impl OwnRelay {
                     self.reach = Reach::ToldUnreached;
                     return TransportEvent::OwnRelayUnreached {
                         relay: self.question.relay.clone(),
+                        location: self.location,
                         answer,
                     };
                 }
@@ -123,6 +128,7 @@ impl OwnRelay {
                 self.reach = Reach::Reached;
                 Some(TransportEvent::OwnRelayReached {
                     relay: self.question.relay.clone(),
+                    location: self.location,
                 })
             }
             (Reach::Reached | Reach::Unreached(_), true) => {
