@@ -105,9 +105,15 @@ impl NodeEndpoint {
 
     /// Closes the endpoint, a no-op when a router's shutdown has closed it already, giving it up when the close outlasts the shutdown bound, and lets its sockets go once no one else holds it, keeping what the next one is bound with (spec 3.8, Rebind).
     pub(crate) async fn released(self) -> Binding {
+        self.released_with_its_drop_awaited_for(SHUTDOWN_BOUND)
+            .await
+    }
+
+    /// Releases the endpoint as `released` does, waiting for the end of its drop no longer than the bound given.
+    async fn released_with_its_drop_awaited_for(self, bound: Duration) -> Binding {
         let ports_had = PortsHad::of(&self.endpoint.iroh.bound_sockets());
         self.endpoint.close_within_bound().await;
-        dropped_off_the_runtime(self.endpoint);
+        dropped_off_the_runtime(self.endpoint, bound).await;
         Binding {
             ports_had: self.binding.placement.lets_a_rebind_keep(ports_had),
             ..self.binding
@@ -349,11 +355,15 @@ pub(crate) async fn within_the_bound<Output>(
     tokio::time::timeout(SHUTDOWN_BOUND, future).await.ok()
 }
 
-/// Drops the endpoint on a thread outside the runtime and waits for it there, so a socket it is the last to hold is closed when this returns and not queued to be closed later.
-fn dropped_off_the_runtime(endpoint: BoundEndpoint) {
-    if let Ok(dropping) = std::thread::Builder::new().spawn(move || drop(endpoint)) {
-        drop(dropping.join());
-    }
+/// Drops the endpoint on a thread outside the runtime, where a socket it is the last to hold is closed and not queued to be closed later, and awaits the end of that on a blocking thread, no longer than the bound even when none is free.
+async fn dropped_off_the_runtime(endpoint: BoundEndpoint, bound: Duration) {
+    let (dropped, once_dropped) = std::sync::mpsc::channel();
+    drop(std::thread::Builder::new().spawn(move || {
+        drop(endpoint);
+        dropped.send(())
+    }));
+    let awaited = tokio::task::spawn_blocking(move || once_dropped.recv_timeout(bound));
+    drop(tokio::time::timeout(bound, awaited).await);
 }
 
 impl Binding {
@@ -842,7 +852,7 @@ pub(crate) mod tests {
 
     use iroh::endpoint::{
         ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
-        ReadExactError, WriteError,
+        EndpointHooks, ReadExactError, WriteError,
     };
     use iroh::protocol::{AcceptError, ProtocolHandler};
     use iroh::{EndpointId, TransportAddr};
@@ -1805,26 +1815,26 @@ pub(crate) mod tests {
         node
     }
 
-    /// A socket that takes the port on the family of the other socket alone.
-    fn taker_of_the_port_of(socket: &SocketAddr) -> UdpSocket {
+    /// A socket that takes the port on the family of the other socket alone, refused while that one is open.
+    fn taker_of_the_port_of(socket: &SocketAddr) -> std::io::Result<UdpSocket> {
         let loopback = match socket {
             SocketAddr::V4(_) => IpAddr::from(Ipv4Addr::LOCALHOST),
             SocketAddr::V6(_) => IpAddr::from(Ipv6Addr::LOCALHOST),
         };
-        UdpSocket::bind((loopback, socket.port())).unwrap()
+        UdpSocket::bind((loopback, socket.port()))
     }
 
     /// Past the shutdown bound, by which a step of a rebind that waits for no queued socket close must have ended.
     const STEP_WITH_CLOSES_HELD_UP_WITHIN: Duration = SHUTDOWN_BOUND.saturating_mul(2);
 
     /// Runs the test on a runtime with a single blocking thread, which one wait keeps from every socket close queued on it.
-    fn on_a_single_blocking_thread(test: impl Future<Output = ()>) {
+    fn on_a_single_blocking_thread<Output>(test: impl Future<Output = Output>) -> Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .max_blocking_threads(1)
             .build()
             .unwrap()
-            .block_on(test);
+            .block_on(test)
     }
 
     /// Keeps the runtime's single blocking thread busy, so no socket close queued on it runs, until what it gives is dropped.
@@ -1851,12 +1861,66 @@ pub(crate) mod tests {
             .or_fail_the_test();
 
             let mut closed = had.clone();
-            closed.retain(|socket| UdpSocket::bind(socket).is_ok());
+            closed.retain(|socket| taker_of_the_port_of(socket).is_ok());
             assert_eq!(closed, had);
             drop(held_up);
             let rebound = released.bind(&BTreeSet::new()).await.unwrap();
             assert_eq!(sockets_by_family(&rebound.endpoint), had);
         });
+    }
+
+    /// A hook whose drop, and with it the drop of the endpoint that holds it, ends only once the other end of its channel is dropped.
+    #[derive(Debug)]
+    struct DropHeldUp(Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl EndpointHooks for DropHeldUp {}
+
+    impl Drop for DropHeldUp {
+        fn drop(&mut self) {
+            self.0.get_mut().unwrap().recv().unwrap_or_default();
+        }
+    }
+
+    #[test]
+    fn a_rebind_keeps_its_ports_6_an_old_endpoint_whose_drop_never_ends_holds_up_neither_the_rebind_past_its_bound_nor_the_runtimes_end()
+     {
+        const DROP_AWAITED_FOR: Duration = Duration::from_millis(50);
+        let (until_dropped, drop_held_up) = std::sync::mpsc::channel();
+        let (ended, once_ended) = std::sync::mpsc::channel();
+        let member = std::thread::spawn(move || {
+            let awaited_for = on_a_single_blocking_thread(async {
+                let binding = bind_node(MEMBER_SEED, MEMBER_SECRET).await.released().await;
+                let held_up = binding
+                    .unplaced_builder(&BTreeSet::new())
+                    .hooks(DropHeldUp(Mutex::new(drop_held_up)))
+                    .bind()
+                    .await
+                    .unwrap();
+                let old = NodeEndpoint {
+                    endpoint: BoundEndpoint::of(held_up, AnnouncedAddresses::default()),
+                    binding,
+                };
+                let began = Instant::now();
+                let released = old
+                    .released_with_its_drop_awaited_for(DROP_AWAITED_FOR)
+                    .await;
+                let awaited_for = began.elapsed();
+                released.bind(&BTreeSet::new()).await.unwrap();
+                awaited_for
+            });
+            ended.send(awaited_for).unwrap();
+        });
+
+        let awaited_for = once_ended.recv_timeout(STEP_WITH_CLOSES_HELD_UP_WITHIN);
+
+        drop(until_dropped);
+        member.join().unwrap();
+        let awaited_for = awaited_for.unwrap_or_else(|_missed| {
+            panic!(
+                "no end of the rebind and of its runtime within {STEP_WITH_CLOSES_HELD_UP_WITHIN:?}"
+            )
+        });
+        assert!(awaited_for >= DROP_AWAITED_FOR, "{awaited_for:?}");
     }
 
     #[test]
@@ -1870,7 +1934,7 @@ pub(crate) mod tests {
                     .iter()
                     .zip(taken_by_family)
                     .filter(|(_socket, taken)| *taken)
-                    .map(|(socket, _taken)| taker_of_the_port_of(socket))
+                    .map(|(socket, _taken)| taker_of_the_port_of(socket).unwrap())
                     .collect();
                 let no_relays = BTreeSet::new();
                 let held_up = queued_closes_held_up();
