@@ -1224,7 +1224,7 @@ pub(super) mod tests {
         recorded_until_introduce_sent_to, was_taken_at,
     };
     use crate::net::direct::{DirectError, GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
-    use crate::net::endpoint::NodeEndpoint;
+    use crate::net::endpoint::{NodeEndpoint, TransportRecord};
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::EndpointPlacement;
     use crate::net::way_to_relays::WayOut;
@@ -6180,28 +6180,41 @@ pub(super) mod tests {
         OfThreeMembers,
     }
 
-    /// Runs the second member, vanishes it, restarts it under its card into the topic given, and requires the first member and the restarted one to list each other online and deliver a message each way (spec 3.15 test 18).
-    async fn a_restarted_second_and_the_first_list_each_other_and_exchange_both_ways(
-        tag: &str,
-        topic: RestartTopic,
-    ) {
-        let scratch = Scratch::new(tag).await;
-        let first_endpoint = bind(FIRST_SEED).await;
+    /// The first member of the plan, the address it is reached at, and the second member joined through it on a runtime of its own.
+    async fn first_and_a_second_on_its_own_runtime(
+        scratch: &Scratch,
+        plan: MemberPlan,
+    ) -> (Member, iroh::EndpointAddr, MemberOnItsOwnRuntime) {
+        let first_endpoint = plan.bound().await;
         let first_address = first_endpoint.endpoint().addr();
-        let first_session = MemberOnItsOwnRuntime::start(
-            &scratch,
+        let second = MemberOnItsOwnRuntime::start(
+            scratch,
             MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC).with_hosts(&[FIRST_SEED]),
             vec![(FIRST_SEED, first_address.clone())],
         )
         .await;
         let first = start_member(
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            plan,
             first_endpoint,
             (
                 scratch.inbox(FIRST_SEED),
                 scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
             ),
             scratch.network_file(FIRST_SEED),
+        )
+        .await;
+        (first, first_address, second)
+    }
+
+    /// Runs the second member, vanishes it, restarts it under its card into the topic given, and requires the first member and the restarted one to list each other online and deliver a message each way (spec 3.15 test 18).
+    async fn a_restarted_second_and_the_first_list_each_other_and_exchange_both_ways(
+        tag: &str,
+        topic: RestartTopic,
+    ) {
+        let scratch = Scratch::new(tag).await;
+        let (first, first_address, first_session) = first_and_a_second_on_its_own_runtime(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
         )
         .await;
         let listed_first_session = entry_meeting_within(
@@ -6279,6 +6292,279 @@ pub(super) mod tests {
         );
         assert_eq!(received_by_first[0]["body"], THE_RESTARTED_SECOND_TO_FIRST);
         first_session.forget().await;
+        drop(scratch);
+    }
+
+    /// The longest a connection to a vanished process stays open: its idle timeout of 10 s from the last datagram, and as long again on a machine that runs other tests beside it.
+    const TIMED_OUT_WITHIN: Duration = Duration::from_secs(20);
+
+    /// A process of the second member's card that speaks the direct protocol alone, over one connection to each peer, and queues every Message.
+    struct SpeakingDirectlyAsTheSecond {
+        client: DirectClient,
+        addr: Addr,
+        queued: Arc<Mutex<Vec<Message>>>,
+        router: StartedRouter,
+    }
+
+    /// The host of that process: it holds the second member's card and keeps what it is sent.
+    struct QueueingAsTheSecond {
+        addr: Addr,
+        queued: Arc<Mutex<Vec<Message>>>,
+    }
+
+    impl DirectHost for QueueingAsTheSecond {
+        fn is_stopping(&self) -> bool {
+            false
+        }
+
+        fn own_card(&self) -> Option<crate::wire::WirePublicKey> {
+            Some(card(SECOND_SEED))
+        }
+
+        fn is_attached(&self) -> bool {
+            false
+        }
+
+        fn receive_message(&self, _sender: crate::wire::WirePublicKey, message: Message) -> bool {
+            self.queued.lock().unwrap().push(message);
+            false
+        }
+
+        fn receive_introduce(
+            &self,
+            _sender: crate::wire::WirePublicKey,
+            _introduce: Introduce,
+        ) -> IntroduceAck {
+            let introduction = introduction_of_the_second(self.addr.clone());
+            IntroduceAck {
+                v: introduction.v,
+                handle: introduction.handle,
+                public: introduction.public,
+                attached: introduction.attached,
+                addr: introduction.addr,
+                mac: ZERO_MAC,
+            }
+        }
+    }
+
+    /// The introduction of a process of the second member's card reached at the address.
+    fn introduction_of_the_second(addr: Addr) -> Introduce {
+        Introduce {
+            v: Version::CURRENT,
+            handle: Some(SECOND_HANDLE.to_owned()),
+            public: SECOND_PUBLIC.to_vec(),
+            attached: false,
+            addr,
+            mac: ZERO_MAC,
+        }
+    }
+
+    impl SpeakingDirectlyAsTheSecond {
+        /// The process at a port of its own, knowing where the peer is reached.
+        async fn knowing(peer: &iroh::EndpointAddr) -> Self {
+            let endpoint = bind(SECOND_SEED).await;
+            endpoint.replace_address(peer.clone());
+            let addr = endpoint.endpoint().wire_addr();
+            let queued = Arc::new(Mutex::new(Vec::new()));
+            let router = endpoint.endpoint().start_router(|protocols| {
+                protocols.accept(
+                    DIRECT_ALPN,
+                    DirectServer::new(
+                        keys(),
+                        QueueingAsTheSecond {
+                            addr: addr.clone(),
+                            queued: Arc::clone(&queued),
+                        },
+                        &endpoint,
+                    ),
+                )
+            });
+            Self {
+                client: DirectClient::new(
+                    endpoint.endpoint().clone(),
+                    keys(),
+                    ClientTimeouts::SPEC,
+                    endpoint.held_connections(),
+                ),
+                addr,
+                queued,
+                router,
+            }
+        }
+
+        /// Tells the peer who it is and where it is reached.
+        async fn introduce_itself_to(&self, peer: EndpointId) {
+            self.client
+                .introduce(peer, introduction_of_the_second(self.addr.clone()))
+                .await
+                .unwrap();
+        }
+
+        /// Ends the process, closing its connections.
+        async fn end(self) {
+            self.router.shut_down_within_bound().await.unwrap();
+        }
+
+        /// The bodies of the messages it was sent, in order.
+        fn bodies(&self) -> Vec<String> {
+            self.queued
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|message| message.body.clone())
+                .collect()
+        }
+    }
+
+    /// A register on the runtime's clock whose transport events reach the record.
+    fn register_recording_to(record: RunRecord) -> HeldConnections {
+        HeldConnections::new(
+            Arc::new(RuntimeClock),
+            TransportRecord::new(record, crate::net::direct::tests::test_salt()),
+        )
+    }
+
+    /// The connections a member's record tells of, by the number each event names it by.
+    #[derive(Default)]
+    struct OpenConnections(BTreeSet<u64>);
+
+    impl OpenConnections {
+        /// Takes in one recorded event, which opens a connection, closes one or tells of neither.
+        fn note(&mut self, (name, fields): &RecordedEvent) {
+            let connection = || {
+                crate::net::direct::tests::field(fields, "connection")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap()
+            };
+            match *name {
+                "transport.connection_opened" => {
+                    self.0.insert(connection());
+                }
+                "transport.connection_closed" => {
+                    self.0.remove(&connection());
+                }
+                _ => {}
+            }
+        }
+
+        /// Takes in every event recorded so far.
+        fn note_all(&mut self, events: &mut UnboundedReceiver<RecordedEvent>) {
+            while let Ok(event) = events.try_recv() {
+                self.note(&event);
+            }
+        }
+
+        /// Waits until none of the connections open at the call is open any more.
+        async fn until_all_close(mut self, events: &mut UnboundedReceiver<RecordedEvent>) {
+            let open_at_the_call = self.0.clone();
+            answered_within(
+                TIMED_OUT_WITHIN,
+                "close of every connection to the vanished process",
+                async {
+                    while !self.0.is_disjoint(&open_at_the_call) {
+                        self.note(&events.recv().await.unwrap());
+                    }
+                },
+            )
+            .await
+            .or_fail_the_test();
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_message_reaches_a_card_whose_next_process_connected_before_the_connections_of_its_killed_one_timed_out()
+     {
+        let scratch = Scratch::new("timed-out").await;
+        let (record, mut events) = recorded_events();
+        let (first, first_address, killed) = first_and_a_second_on_its_own_runtime(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_register(register_recording_to(record)),
+        )
+        .await;
+        listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .or_fail_the_test();
+        let probed_before = first
+            .node
+            .rows()
+            .exchanges_with(card(SECOND_SEED), DirectContact::Probe)
+            .1
+            .len();
+        let killed = killed.vanish().await;
+        let mut to_the_killed = OpenConnections::default();
+        to_the_killed.note_all(&mut events);
+        let next = SpeakingDirectlyAsTheSecond::knowing(&first_address).await;
+        next.client
+            .probe(first.endpoint.id(), PROBE_NONCE)
+            .await
+            .unwrap();
+
+        to_the_killed.until_all_close(&mut events).await;
+        found_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "end of the first member's probe of its lost neighbor",
+            async || {
+                (first
+                    .node
+                    .rows()
+                    .exchanges_with(card(SECOND_SEED), DirectContact::Probe)
+                    .1
+                    .len()
+                    > probed_before)
+                    .then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+        next.introduce_itself_to(first.endpoint.id()).await;
+        let sent = first
+            .node
+            .send(SECOND_HANDLE, FIRST_TO_THE_RESTARTED_SECOND)
+            .await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(next.bodies(), [FIRST_TO_THE_RESTARTED_SECOND]);
+        killed.forget().await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_message_reaches_a_card_whose_next_process_connected_before_its_last_one_closed_its_connections_without_a_departure()
+     {
+        let scratch = Scratch::new("no-departure").await;
+        let (record, mut events) = recorded_events();
+        let first = start_members(
+            &scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_register(register_recording_to(record)),
+            ],
+        )
+        .await
+        .pop()
+        .unwrap();
+        let first_address = first.endpoint.addr();
+        let last = SpeakingDirectlyAsTheSecond::knowing(&first_address).await;
+        last.introduce_itself_to(first.endpoint.id()).await;
+        let mut to_the_last = OpenConnections::default();
+        to_the_last.note_all(&mut events);
+        let next = SpeakingDirectlyAsTheSecond::knowing(&first_address).await;
+        next.client
+            .probe(first.endpoint.id(), PROBE_NONCE)
+            .await
+            .unwrap();
+
+        last.end().await;
+        to_the_last.until_all_close(&mut events).await;
+        next.introduce_itself_to(first.endpoint.id()).await;
+        let sent = first
+            .node
+            .send(SECOND_HANDLE, FIRST_TO_THE_RESTARTED_SECOND)
+            .await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(next.bodies(), [FIRST_TO_THE_RESTARTED_SECOND]);
         drop(scratch);
     }
 }
