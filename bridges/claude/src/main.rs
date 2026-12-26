@@ -19,8 +19,8 @@ use estafette_bridge_claude::doctor::{
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
-    InboxClientError, InboxConnection, InboxFrame, PathSocketConnector, UnixStreamConnector,
-    connect_to_inbox_of, follow_inbox,
+    InboxClientError, InboxConnection, InboxFrame, InboxNotReached, PathSocketConnector,
+    UnixStreamConnector, connect_to_inbox_of, follow_inbox,
 };
 use estafette_bridge_claude::inject::SessionNotifier;
 use estafette_bridge_claude::owned_entry::{
@@ -1114,7 +1114,7 @@ fn run_doctor_command(
     working_dir: &Path,
     files: &impl Files,
     processes: &impl ProcessTable,
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
     output: &mut impl Write,
 ) -> Result<bool, CommandError> {
     let own = read_settings(

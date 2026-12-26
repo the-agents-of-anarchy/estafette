@@ -12,7 +12,7 @@ use crate::discover::{
     runtime_directory,
 };
 use crate::dropped_frames::DroppedFrames;
-use crate::inbox_client::InboxClientError;
+use crate::inbox_client::InboxNotReached;
 use crate::owned_entry::check_runtime_directory;
 use crate::permission_class::PermissionClass;
 use estafette_private_entry::EntryFacts;
@@ -199,7 +199,7 @@ pub fn run_doctor(
     read_text_file: &impl Fn(&Path) -> io::Result<String>,
     read_state_file: &impl Fn(&Path) -> Option<String>,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
 ) -> DoctorReport {
     let listing = processes.list().map_err(|fault| fault.to_string());
     let harness_pid = listing
@@ -450,7 +450,7 @@ fn judge_binary_process_found(
     entries: &[ProcessEntry],
     runtime_inputs: &RuntimeDirectoryInputs,
     inspect_entry: &impl Fn(&Path) -> io::Result<EntryFacts>,
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
 ) -> Verdict {
     let Some(harness_pid) = harness_pid else {
         return Verdict::Failed(
@@ -477,22 +477,16 @@ fn judge_binary_process_found(
 /// Judges the inbox sockets of the found processes, failing where some answer and each that does is another process's.
 fn judge_inbox_listeners(
     sockets: &[BinarySocket],
-    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
+    reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
 ) -> Verdict {
     let mut foreign = Vec::new();
     for socket in sockets {
         match reach_inbox(socket) {
             Ok(()) => return Verdict::Passed,
-            Err(InboxClientError::ForeignListener(listener)) => {
+            Err(InboxNotReached::ForeignListener(listener)) => {
                 foreign.push(format!("{}: {listener}", socket.path().display()));
             }
-            Err(
-                InboxClientError::ConnectFailed(_)
-                | InboxClientError::ResumeRequestFailed(_)
-                | InboxClientError::ReadFailed(_)
-                | InboxClientError::MalformedFrame(_)
-                | InboxClientError::FrameLineTooLong,
-            ) => {}
+            Err(InboxNotReached::ConnectFailed(_)) => {}
         }
     }
     if foreign.is_empty() {
@@ -919,7 +913,7 @@ fn hooks_file_starting_the_bridge(
 mod tests {
     use super::*;
     use crate::discover::{ProcessEntry, ProcessTableError};
-    use crate::inbox_client::ForeignListener;
+    use crate::peer_process::ForeignListener;
     use crate::seeded::next_below;
     use estafette_private_entry::EntryKind;
 
@@ -1314,7 +1308,7 @@ mod tests {
     }
 
     fn binary_process_verdict_when_inboxes_answer(
-        reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxClientError>,
+        reach_inbox: &impl Fn(&BinarySocket) -> Result<(), InboxNotReached>,
     ) -> Verdict {
         let (inputs, mut processes) = healthy_session();
         processes.0.push(ProcessEntry::from_plain_values(
@@ -1335,14 +1329,14 @@ mod tests {
         .clone()
     }
 
-    fn another_process_listens(_: &BinarySocket) -> Result<(), InboxClientError> {
-        Err(InboxClientError::ForeignListener(
+    fn another_process_listens(_: &BinarySocket) -> Result<(), InboxNotReached> {
+        Err(InboxNotReached::ForeignListener(
             ForeignListener::OutOfSight,
         ))
     }
 
-    fn nobody_listens(_: &BinarySocket) -> Result<(), InboxClientError> {
-        Err(InboxClientError::ConnectFailed(
+    fn nobody_listens(_: &BinarySocket) -> Result<(), InboxNotReached> {
+        Err(InboxNotReached::ConnectFailed(
             io::ErrorKind::ConnectionRefused.into(),
         ))
     }

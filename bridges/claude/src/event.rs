@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use estafette_bridge_claude::discover::{BinarySocket, Pid};
-use estafette_bridge_claude::inbox_client::{ForeignListener, InboxClientError, InboxFrame};
+use estafette_bridge_claude::inbox_client::{InboxClientError, InboxFrame};
 use estafette_bridge_claude::inject::{InjectError, NoticeOutcome, RefusedSenderName};
+use estafette_bridge_claude::peer_process::ForeignListener;
 use estafette_bridge_claude::permission_class::PermissionClass;
 use estafette_trace::{FRAME_FIELD, MESSAGE_FIELD, TraceRefused, VERSION_FIELD};
 use serde_json::Value;

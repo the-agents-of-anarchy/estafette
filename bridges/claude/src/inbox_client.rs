@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::discover::Pid;
-use crate::peer_process::{PROCESS_OUT_OF_SIGHT, PeerProcess};
+use crate::peer_process::{ForeignListener, InboxStream, PeerProcess};
 
 const RECONNECT_PAUSE: Duration = Duration::from_millis(500);
 const FRAME_LINE_TERMINATOR_BYTE: u8 = b'\n';
@@ -41,31 +41,18 @@ struct ResumeRequest {
     since: u64,
 }
 
-/// Why a socket is not known to be listened on by the process it is named for.
+/// Why an inbox socket gave no connection to the process it was found by.
 #[derive(Debug)]
-pub enum ForeignListener {
-    /// Another process listens.
-    Process(Pid),
-    /// A process this one cannot see listens, such as one of another container.
-    OutOfSight,
-    /// The system does not tell which process listens.
-    Untold(io::Error),
+pub enum InboxNotReached {
+    ConnectFailed(io::Error),
+    ForeignListener(ForeignListener),
 }
 
-impl fmt::Display for ForeignListener {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Process(pid) => write!(
-                formatter,
-                "process {pid} listens on the inbox socket, not the process it is named for"
-            ),
-            Self::OutOfSight => formatter.write_str(
-                "a process out of sight, such as one of another container, listens on the inbox socket, not the process it is named for",
-            ),
-            Self::Untold(source) => write!(
-                formatter,
-                "cannot tell which process listens on the inbox socket: {source}"
-            ),
+impl From<InboxNotReached> for InboxClientError {
+    fn from(not_reached: InboxNotReached) -> Self {
+        match not_reached {
+            InboxNotReached::ConnectFailed(source) => Self::ConnectFailed(source),
+            InboxNotReached::ForeignListener(listener) => Self::ForeignListener(listener),
         }
     }
 }
@@ -188,21 +175,16 @@ impl UnixStreamConnector for PathSocketConnector {
 
 /// Opens one connection to an inbox socket and keeps it only when the system names the process the socket was found by as the one that listens.
 /// # Errors
-/// Returns the `InboxClientError` of a failed connection, or of a listener not known to be that process.
+/// Returns the `InboxNotReached` of a failed connection, or of a listener not known to be that process.
 pub fn connect_to_inbox_of<C: UnixStreamConnector<Stream: PeerProcess>>(
     found_process: Pid,
     connector: &mut C,
-) -> Result<C::Stream, InboxClientError> {
-    let stream = connector
+) -> Result<InboxStream<C::Stream>, InboxNotReached> {
+    let connection = connector
         .connect()
-        .map_err(InboxClientError::ConnectFailed)?;
-    match stream.peer_pid() {
-        Ok(PROCESS_OUT_OF_SIGHT) => Err(ForeignListener::OutOfSight),
-        Ok(listening) if listening == found_process => Ok(stream),
-        Ok(listening) => Err(ForeignListener::Process(listening)),
-        Err(untold) => Err(ForeignListener::Untold(untold)),
-    }
-    .map_err(InboxClientError::ForeignListener)
+        .map_err(InboxNotReached::ConnectFailed)?;
+    InboxStream::of_found_process(connection, found_process)
+        .map_err(InboxNotReached::ForeignListener)
 }
 
 /// Delivers each inbox frame of the found process above `since` once, in order, reconnecting with the last seq seen whenever the socket closes, and reports each connection opened and closed.
@@ -228,7 +210,7 @@ pub fn follow_inbox<C: UnixStreamConnector<Stream: PeerProcess>>(
 
 /// Sends the resume request and delivers each frame newer than `since` until the stream closes, giving the last seq seen.
 fn deliver_until_close(
-    mut stream: impl Read + Write,
+    mut stream: InboxStream<impl Read + Write>,
     since: u64,
     deliver_frame: &mut impl FnMut(&InboxFrame),
 ) -> Result<u64, InboxClientError> {
@@ -246,7 +228,7 @@ fn deliver_until_close(
 }
 
 /// Writes the request to resume after the frame `since` as one terminated line.
-fn send_resume_request(stream: &mut impl Write, since: u64) -> io::Result<()> {
+fn send_resume_request(stream: &mut InboxStream<impl Write>, since: u64) -> io::Result<()> {
     let mut request = serde_json::to_string(&ResumeRequest { since })?;
     request.push(char::from(FRAME_LINE_TERMINATOR_BYTE));
     stream.write_all(request.as_bytes())?;
@@ -254,7 +236,9 @@ fn send_resume_request(stream: &mut impl Write, since: u64) -> io::Result<()> {
 }
 
 /// Reads one terminated line within the frame line cap, giving none at the end of the stream.
-fn read_complete_line(reader: &mut impl BufRead) -> Result<Option<String>, InboxClientError> {
+fn read_complete_line(
+    reader: &mut BufReader<InboxStream<impl Read>>,
+) -> Result<Option<String>, InboxClientError> {
     let mut bytes = Vec::new();
     reader
         .by_ref()
