@@ -2635,13 +2635,26 @@ pub(crate) mod tests {
     async fn connection_from_a_process_that_vanished(
         server: iroh::EndpointAddr,
     ) -> iroh::EndpointAddr {
+        connection_from_a_vanished_process_of(
+            SecretKey::from_bytes(&[CLIENT_SEED; KEY_LEN]),
+            server,
+        )
+        .await
+    }
+
+    /// Dials the server under the card from a process of its own, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at.
+    async fn connection_from_a_vanished_process_of(
+        card: SecretKey,
+        server: iroh::EndpointAddr,
+    ) -> iroh::EndpointAddr {
         tokio::task::spawn_blocking(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
             let vanished = runtime.block_on(async {
-                let node = bind_node(CLIENT_SEED).await;
+                let node =
+                    bind_placed(card, Arc::new(RuntimeClock), EndpointPlacement::default()).await;
                 let server_id = server.id;
                 node.replace_address(server);
                 let connection = node
@@ -6932,6 +6945,72 @@ pub(crate) mod tests {
                 assert_eq!(mark_and_connections_held_of(&register, card), (false, 0));
                 return;
             }
+        }
+        panic!(
+            "setup: no introduce left its connection off the path iroh selected in {RESTART_ATTEMPTS} attempts"
+        );
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_4_a_dial_of_the_look_closes_the_living_connection_a_card_has_beside_the_path_of_its_gone_process()
+     {
+        let runtime_clock = || -> MonotonicClock { Arc::new(RuntimeClock) };
+        let card = card_with_ports_of_its_own(309);
+        let card_key = card.public();
+        for _ in 0..RESTART_ATTEMPTS {
+            let clock = StandingClock::standing_now();
+            let looking = SessionHere::of(card_with_ports_of_its_own(310), clock.monotonic()).await;
+            let register = looking.node.held_connections();
+            connection_from_a_vanished_process_of(card.clone(), looking.node.endpoint().addr())
+                .await;
+            wait_until_every_datagram_of_is_noted(&register, card_key.into(), &clock).await;
+            move_past_the_silence_of_a_gone_process(&clock);
+            let next_process = SessionHere::of(card.clone(), runtime_clock()).await;
+            next_process
+                .node
+                .replace_address(looking.node.endpoint().addr());
+            next_process
+                .client
+                .introduce(looking.node.endpoint().id(), introduction_from_client())
+                .await
+                .unwrap();
+            if mark_and_connections_held_of(&register, card_key.into()) != (true, 1) {
+                continue;
+            }
+            let living = connection_held_of(
+                &next_process.node.held_connections(),
+                looking.node.endpoint().id().into(),
+            );
+
+            let found = answered_within(
+                LOOK_ENDS_WITHIN,
+                "end of the look",
+                looking.node.endpoint().connect_to_session_here(
+                    card_key,
+                    DIRECT_ALPN,
+                    &clock.monotonic(),
+                ),
+            )
+            .await
+            .or_fail_the_test();
+            let ended = answered_within(
+                DIRECT_ANSWER_WAIT,
+                "close of the living connection",
+                living.closed(),
+            )
+            .await
+            .or_fail_the_test();
+
+            assert!(found.is_some());
+            assert!(
+                matches!(
+                    &ended,
+                    ConnectionError::ApplicationClosed(close)
+                        if close.error_code == VarInt::from_u32(SUPERSEDED_CONNECTION_CLOSE_CODE)
+                ),
+                "{ended:?}"
+            );
+            return;
         }
         panic!(
             "setup: no introduce left its connection off the path iroh selected in {RESTART_ATTEMPTS} attempts"
