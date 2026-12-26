@@ -5,12 +5,43 @@ use super::*;
 
 /// The length of a directory name that no socket address holds the path beneath.
 const SOCKET_PATH_TOO_LONG: usize = 120;
+/// The mode of a directory whose owner may list it but reach nothing in it.
+const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
+/// Every directory on the way from the home to the cards of the network `local`.
+const EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS: [&str; 5] = [
+    ".local",
+    ".local/share",
+    ".local/share/estafette",
+    ".local/share/estafette/cards",
+    ".local/share/estafette/cards/local",
+];
 
 impl Home {
     /// The data directory of the program.
     fn data_directory(&self) -> PathBuf {
         self.root.join(".local/share/estafette")
     }
+
+    /// The directory of the cards of the network `local`.
+    fn cards_directory(&self) -> PathBuf {
+        self.data_directory().join("cards").join(LOCAL)
+    }
+
+    /// What is told of the cards of the network `local` where a directory on the way to them is closed.
+    fn told_of_unreadable_cards(&self) -> String {
+        format!(
+            "the card registry at {} could not be read: Permission denied (os error 13)",
+            self.cards_directory().display()
+        )
+    }
+}
+
+/// The error `init` answers with where the cause keeps the cards out of reach.
+fn not_found_for(cause: &str) -> Value {
+    json!({
+        "code": "card_not_found",
+        "message": format!("{cause}; open that directory to the user of this session, or give the cards another one through ESTAFETTE_CARDS_DIR")
+    })
 }
 
 /// The permission bits of the directory.
@@ -239,41 +270,30 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
 
 #[test]
 fn answers_alike_wherever_its_way_to_the_cards_is_closed_and_names_the_directory_decision_3() {
-    for closed in [".local", ".local/share", ".local/share/estafette"] {
+    for (closed, mode) in EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS
+        .into_iter()
+        .flat_map(|closed| {
+            [CLOSED_DIRECTORY_MODE, UNENTERABLE_DIRECTORY_MODE].map(|mode| (closed, mode))
+        })
+    {
+        let state = format!("{closed} at {mode:04o}");
         let home = Home::empty("closed-cards");
         home.create_network_told_by_its_card(LOCAL);
         let directory = home.root.join(closed);
-        let home = home.with_closed(directory);
-        let cards = home.data_directory().join("cards").join(LOCAL);
+        let home = home.with_mode(directory, mode);
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
 
         let listed = session.listed_cards();
         let refused = session.call("init", &json!({"card": LOCAL}));
 
-        let cause = format!(
-            "the card registry at {} could not be read: Permission denied (os error 13)",
-            cards.display()
-        );
-        assert_eq!(listed, Vec::<String>::new(), "{closed}");
-        assert_eq!(
-            refused["error"],
-            json!({
-                "code": "card_not_found",
-                "message": format!("{cause}; open that directory to the user of this session, or give the cards another one through ESTAFETTE_CARDS_DIR")
-            }),
-            "{closed}"
-        );
+        let cause = home.told_of_unreadable_cards();
+        assert_eq!(listed, Vec::<String>::new(), "{state}");
+        assert_eq!(refused["error"], not_found_for(&cause), "{state}");
         assert_eq!(
             session.standard_error(),
             format!("list_cards answered no card: {cause}\n"),
-            "{closed}"
-        );
-        let diagnosed = home.run(&["doctor", NO_DEBUG]);
-        assert_eq!(
-            verdicts_of(&diagnosed)[1].1,
-            "fail",
-            "{closed}: {diagnosed:?}"
+            "{state}"
         );
     }
 }

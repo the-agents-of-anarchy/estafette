@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Subcommand};
-use estafette_private_entry::OWNER_ONLY_FILE_MODE;
+use estafette_private_entry::{ITSELF_FROM_INSIDE, OWNER_ONLY_FILE_MODE};
 use estafette_trace::{Variable, require_path_without_a_secret_line};
 use iroh::PublicKey;
 
@@ -359,17 +359,19 @@ fn list_registry_cards(
 ///
 /// # Errors
 ///
-/// Fails when the directory exists and cannot be read.
+/// Fails when the directory exists and cannot be listed or entered, or a directory on the way to it cannot be entered.
 pub(crate) fn card_files_of(
     filesystem: &(impl CardRegistryReader + ?Sized),
     directories: &Directories,
     network: &Handle,
 ) -> io::Result<Vec<PathBuf>> {
-    let entries = match filesystem.read_directory(&directories.cards_directory(network)) {
+    let cards_directory = directories.cards_directory(network);
+    let entries = match filesystem.read_directory(&cards_directory) {
         Ok(entries) => entries,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => return Err(source),
     };
+    filesystem.path_exists(&cards_directory.join(ITSELF_FROM_INSIDE))?;
     Ok(entries
         .into_iter()
         .filter(|path| {
