@@ -2,7 +2,7 @@ use crate::card::PUBLIC_MAX_BYTES;
 use crate::dirs::{Directories, have_cards_elsewhere};
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
-use crate::node::DEPARTURE_WAIT;
+use crate::node::PORT_LET_GO_WITHIN;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
 use serde::Serialize;
 use serde::ser::{SerializeStruct, Serializer};
@@ -258,7 +258,7 @@ impl ErrorCode {
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
                 "This session did not join the network {}: {held}. If your own session on it just ended, call `init` again in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 network.as_str(),
-                DEPARTURE_WAIT.as_secs()
+                PORT_LET_GO_WITHIN.as_secs()
             )),
             Self::ArgumentNotAHandle {
                 argument,
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(held.code(), failed_init.code());
         assert_eq!(
             held.to_string(),
-            "This session did not join the network acme: another process holds UDP port 4242. If your own session on it just ended, call `init` again in 5 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+            "This session did not join the network acme: another process holds UDP port 4242. If your own session on it just ended, call `init` again in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
         );
     }
 

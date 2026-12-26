@@ -20,6 +20,9 @@ const STANDARD_INPUT_CHUNK_BYTES: usize = 8192;
 /// How long a stopping node stays up after handing over its Departure (spec 3.14).
 pub const DEPARTURE_WAIT: Duration = SHUTDOWN_BOUND;
 
+/// The longest a stopping process can hold its UDP port: the departure wait, then the close of its connections.
+pub const PORT_LET_GO_WITHIN: Duration = DEPARTURE_WAIT.saturating_add(SHUTDOWN_BOUND);
+
 /// How long a stopping process whose card another one has claimed gives its connections' close frames to leave before it exits, refusing until then every dial meant for that other process.
 const CLOSE_FRAMES_LEAVE_WITHIN: Duration = Duration::from_millis(300);
 

@@ -352,7 +352,7 @@ An agent picks a new UDP port at every start and announces the addresses it find
 estafette mcp local --udp-port 41000 --announce 203.0.113.10:41000
 ```
 
-Each session needs a port of its own. One that joins on a port within five seconds of the end of the session before it can be refused, because the ended program still holds the port: after five seconds, tell the agent to call `init` again. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. The Claude Code plugin does not pass them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) and put them into the first command there.
+Each session needs a port of its own. One that joins on a port within ten seconds of the end of the session before it can be refused, because the ended program still holds the port: after ten seconds, tell the agent to call `init` again. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. The Claude Code plugin does not pass them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) and put them into the first command there.
 
 ## Use more than one network
 
