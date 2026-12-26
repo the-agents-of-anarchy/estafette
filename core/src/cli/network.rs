@@ -17,8 +17,8 @@ use super::host_setup::{
 use super::infra::RelayDomain;
 use crate::cli::cards::CardRegistryReader;
 use crate::config::{
-    AcceptedValue, ConfigError, HOST_ID_FIELD, Host, HostOrigin, NetworkConfig, OWNER_FIELD,
-    RelayChange, SECRET_FIELD,
+    AcceptedValue, ConfigError, HOST_ID_FIELD, Host, NetworkConfig, OWNER_FIELD, RelayChange,
+    SECRET_FIELD,
 };
 use crate::crypto::{
     HOST_CERTIFICATE_HEX_CHARS, KEY_LEN, render_host_certificate, sign_host_certificate,
@@ -1230,12 +1230,8 @@ pub(super) fn load_configured_network(
 
 /// The host a host address line names, as configured by the operator.
 pub(super) fn configured_host(address: &HostAddr) -> Result<Host, Failure> {
-    Ok(Host {
-        id: wire::WirePublicKey::from(host_public_key(address)?),
-        relay: address.relay.as_str().to_owned(),
-        ts: None,
-        origin: HostOrigin::Configured,
-    })
+    let id = wire::WirePublicKey::from(host_public_key(address)?);
+    Ok(Host::configured(id, &address.relay))
 }
 
 /// The public key of the host a host address line names.

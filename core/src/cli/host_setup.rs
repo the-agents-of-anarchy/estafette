@@ -21,7 +21,7 @@ use super::network::{
     invitation_naming_every_host, io_failure, read_network_config, rewrite_network_config,
     write_new_owner_only_file,
 };
-use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, host_relay_url};
+use crate::config::{ConfigError, Host, NetworkConfig, host_relay_url};
 use crate::crypto::{
     HostKeySeed, KEY_LEN, parse_host_certificate, render_host_certificate, sign_host_certificate,
     verify_host_certificate,
@@ -34,7 +34,7 @@ use crate::keys::{
     generate_secret_key, parse_secret_key, render_network_secret, render_public_key,
     render_secret_key,
 };
-use crate::wire::{HostAddr, HostSetup, SignatureBytes, Version, WirePublicKey};
+use crate::wire::{HostSetup, SignatureBytes, WirePublicKey};
 pub use estafette_trace::HOST_SETUP_VARIABLE;
 use estafette_trace::SETUP_LINE_PREFIX;
 
@@ -225,11 +225,7 @@ pub(super) fn add_prepared_host(
     let key = generate_secret_key(fill_from_secure_source);
     let added = if stands {
         let id = WirePublicKey::from(key.public());
-        config.hosts.push(configured_host(&HostAddr {
-            v: Version::CURRENT,
-            id,
-            relay: domain.wire_url().clone(),
-        })?);
+        config.hosts.push(Host::configured(id, domain.wire_url()));
         let saved = rewrite_network_config(filesystem, &config, &config_file, now_unix_seconds)?;
         others
             .hosts
@@ -287,12 +283,10 @@ pub struct PreparedHost {
 impl PreparedHost {
     /// This host as the network's file of every member names it.
     fn as_configured(&self) -> Host {
-        Host {
-            id: WirePublicKey::from(self.key.public()),
-            relay: self.domain.wire_url().as_str().to_owned(),
-            ts: None,
-            origin: HostOrigin::Configured,
-        }
+        Host::configured(
+            WirePublicKey::from(self.key.public()),
+            self.domain.wire_url(),
+        )
     }
 
     /// The configuration a standing network file holds, refusing one of another secret or owner than the line's.
@@ -647,7 +641,7 @@ mod tests {
     use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, FileTextReader};
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
-    use crate::wire::WireRelayUrl;
+    use crate::wire::{HostAddr, Version, WireRelayUrl};
     use estafette_private_entry::{numbered_temporary_path, with_cleanup_outcome};
 
     /// A setup whose certificate the owner made for its key, naming one other host.
