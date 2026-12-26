@@ -64,19 +64,23 @@ const THE_INVITATION: &str = "the invitation";
 /// The help of the name a command that serves one network can do without.
 #[must_use]
 pub fn network_to_serve_help(command: ServingCommand) -> String {
-    let without_a_name = match command.where_none_stands() {
-        WhereNoneStands::MakeOne => format!(
-            "The network to serve, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here, else a new network `{LOCAL_NETWORK}`. With several and none named `{LOCAL_NETWORK}`, name one"
+    let (purpose, else_a_new_one, where_none_is_here) = match command.where_none_stands() {
+        WhereNoneStands::MakeOne => (
+            "serve",
+            format!(", else a new network `{LOCAL_NETWORK}`"),
+            String::new(),
         ),
-        WhereNoneStands::SayNoneIsHere => format!(
-            "The network to check, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here. With several and none named `{LOCAL_NETWORK}`, name one. Where no network is here yet, `{LOCAL_NETWORK}` or no name passes and says so"
+        WhereNoneStands::SayNoneIsHere => (
+            "check",
+            String::new(),
+            format!(
+                ". Where no network is here yet, `{LOCAL_NETWORK}` or no name passes and says so"
+            ),
         ),
-        WhereNoneStands::End => format!(
-            "The network to look into, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here. With several and none named `{LOCAL_NETWORK}`, name one"
-        ),
+        WhereNoneStands::End => ("look into", String::new(), String::new()),
     };
     format!(
-        "{without_a_name}. Where {INVITATION_VARIABLE} holds an invitation: the network it invites to and no other, joined here first"
+        "The network to {purpose}, which must exist. Without a name: `{LOCAL_NETWORK}`, else the only network here{else_a_new_one}. With several and none named `{LOCAL_NETWORK}`, name one{where_none_is_here}. Where {INVITATION_VARIABLE} holds an invitation: the network it invites to and no other, joined here first"
     )
 }
 
