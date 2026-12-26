@@ -2012,7 +2012,8 @@ pub(crate) mod tests {
     const SEED_OF_THE_STEP_AFTER_CLOSE_TEST: u64 = 1;
     const SEED_OF_THE_NEIGHBOR_DOWN_TEST: u64 = 2;
     const SEED_OF_THE_SLOW_NEIGHBOR_TEST: u64 = 3;
-    const SEED_OF_THE_LAST_CONNECTION_TEST: u64 = 4;
+    const SEED_OF_THE_NEWEST_CONNECTION_GOING_LAST: u64 = 4;
+    const SEED_OF_THE_NEWEST_CONNECTION_GOING_FIRST: u64 = 5;
 
     impl ManualActorLoop {
         /// Takes steps until the condition holds on the actor, failing under the condition's name at the bound.
@@ -2307,39 +2308,52 @@ pub(crate) mod tests {
     async fn when_the_latest_connection_was_made_is_kept_until_the_remotes_last_connection_is_gone()
     {
         let (relay_map, _relay_url, _guard) = iroh::test_utils::run_relay_server().await.unwrap();
-        let mut scene =
-            NeighborNotYetReading::join(SEED_OF_THE_LAST_CONNECTION_TEST, relay_map).await;
-        let second = scene
-            .neighbor_endpoint
-            .connect(scene.actor.endpoint.addr(), GOSSIP_ALPN)
-            .await
-            .unwrap();
-        scene
-            .actor
-            .steps_until("both connections are registered", |actor| {
-                actor.connection_tasks.len() == 2
-            })
-            .await;
+        for (seed, newest_goes_first) in [
+            (SEED_OF_THE_NEWEST_CONNECTION_GOING_LAST, false),
+            (SEED_OF_THE_NEWEST_CONNECTION_GOING_FIRST, true),
+        ] {
+            let mut scene = NeighborNotYetReading::join(seed, relay_map.clone()).await;
+            let newest = scene
+                .neighbor_endpoint
+                .connect(scene.actor.endpoint.addr(), GOSSIP_ALPN)
+                .await
+                .unwrap();
+            scene
+                .actor
+                .steps_until("both connections are registered", |actor| {
+                    actor.connection_tasks.len() == 2
+                })
+                .await;
+            let mut going = [scene.neighbor_connection.clone(), newest];
+            if newest_goes_first {
+                going.reverse();
+            }
+            let [first, last] = going;
 
-        scene
-            .neighbor_connection
-            .close(NEIGHBOR_CLOSE_CODE.into(), b"the first closes");
-        scene
-            .actor
-            .steps_until("the first connection is gone", |actor| {
-                actor.connection_tasks.len() == 1
-            })
-            .await;
-        assert!(scene.actor.latest_made.contains_key(&scene.neighbor_id));
+            first.close(NEIGHBOR_CLOSE_CODE.into(), b"the first goes");
+            scene
+                .actor
+                .steps_until("the first connection is gone", |actor| {
+                    actor.connection_tasks.len() == 1
+                })
+                .await;
+            assert!(
+                scene.actor.latest_made.contains_key(&scene.neighbor_id),
+                "gone with a connection left, newest goes first: {newest_goes_first}"
+            );
 
-        second.close(NEIGHBOR_CLOSE_CODE.into(), b"the last closes");
-        scene
-            .actor
-            .steps_until("the last connection is gone", |actor| {
-                actor.connection_tasks.is_empty()
-            })
-            .await;
-        assert!(scene.actor.latest_made.is_empty());
+            last.close(NEIGHBOR_CLOSE_CODE.into(), b"the last goes");
+            scene
+                .actor
+                .steps_until("the last connection is gone", |actor| {
+                    actor.connection_tasks.is_empty()
+                })
+                .await;
+            assert!(
+                scene.actor.latest_made.is_empty(),
+                "kept with no connection left, newest goes first: {newest_goes_first}"
+            );
+        }
     }
 
     #[tokio::test]
