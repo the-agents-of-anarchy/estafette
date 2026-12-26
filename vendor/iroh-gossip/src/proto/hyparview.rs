@@ -980,6 +980,25 @@ mod tests {
     }
 
     #[test]
+    fn a_member_refused_for_long_finds_a_free_place_within_the_longest_wait() {
+        let refused_for = LONGEST_WAIT_AFTER_REFUSALS * 10;
+        for seed in 0..SEEDS {
+            let mut member = ShortMember::new(seed, 1..5, 5..10);
+            member.loses(1);
+            member.runs_until(refused_for);
+            assert!(!member.state.active_view.contains(&7));
+            member.with_room.insert(7);
+
+            member.runs_until(refused_for + LONGEST_WAIT_AFTER_REFUSALS + MESSAGE_TAKES * 10);
+
+            assert!(
+                member.state.active_view.contains(&7),
+                "seed {seed}: the place free after {refused_for:?} was not found within {LONGEST_WAIT_AFTER_REFUSALS:?}"
+            );
+        }
+    }
+
+    #[test]
     fn news_of_members_brings_a_short_member_that_waits_no_more_askings() {
         for seed in 0..SEEDS {
             let mut member = ShortMember::new(seed, 1..5, 5..10);
