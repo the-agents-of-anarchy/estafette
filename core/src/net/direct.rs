@@ -1395,7 +1395,7 @@ impl DirectClient {
         )
     }
 
-    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection a rebind of this session ended, is sent once more.
+    /// Sends the request over the held or a freshly dialed connection and returns the valid response when it is due, and says which connection carried it, or why none was in hand; a Message whose receiver's process was found gone meanwhile, or whose connection ended after it was held for an earlier request or by a rebind of this session, is sent once more.
     async fn exchange_over_a_connection(
         &self,
         to: EndpointId,
@@ -1421,7 +1421,10 @@ impl DirectClient {
                 let receiver_end = self.register.end_of_process_at(&connected.connection);
                 let first = self.carried(to, &sealed, connected, ack_due).await;
                 let receiver_is_gone = first.response.is_err() && receiver_end.is_told();
-                if receiver_is_gone || (first.lost_its_connection() && has_rebound(&endpoint)) {
+                let was_held = first.source == ConnectionSource::Held;
+                if receiver_is_gone
+                    || (first.lost_its_connection() && (was_held || has_rebound(&endpoint)))
+                {
                     Ok(self
                         .carried_once_more(to, &sealed, ack_due, first, &mut endpoint)
                         .await)
@@ -2608,8 +2611,15 @@ pub(crate) mod tests {
         endpoint: &NodeEndpoint,
         card: wire::WirePublicKey,
     ) -> Vec<Connection> {
-        endpoint
-            .held_connections()
+        connections_open_with(&endpoint.held_connections(), card)
+    }
+
+    /// Every live connection to or from the card the register holds.
+    pub fn connections_open_with(
+        register: &HeldConnections,
+        card: wire::WirePublicKey,
+    ) -> Vec<Connection> {
+        register
             .held()
             .get(&card)
             .into_iter()
@@ -7030,13 +7040,7 @@ pub(crate) mod tests {
 
     /// The one live connection to or from the card the register holds.
     fn connection_held_of(register: &HeldConnections, card: wire::WirePublicKey) -> Connection {
-        let live: Vec<Connection> = register
-            .held()
-            .get(&card)
-            .into_iter()
-            .flat_map(|of_card| &of_card.connections)
-            .filter_map(|held_connection| held_connection.connection.upgrade())
-            .collect();
+        let live = connections_open_with(register, card);
         assert_eq!(live.len(), 1);
         live[0].clone()
     }
@@ -7090,7 +7094,41 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_a_message_whose_connection_this_side_closes_while_its_receiver_is_heard_is_not_sent_again()
+    async fn spec_3_10_a_message_whose_held_connection_this_side_closes_while_its_receiver_is_heard_goes_once_more_over_a_fresh_dial()
+     {
+        let answering_the_probe = StreamScript::Reply(sealed_probe_ack(PROBE_NONCE));
+        let accepting = StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID));
+        let under_way = under_way_to(
+            vec![answering_the_probe, StreamScript::Silent, accepting],
+            |client, peer| async move {
+                client.probe(peer, PROBE_NONCE).await.unwrap();
+                client
+                    .send_message(peer, message_to(card_of(SERVER_SEED), BODY))
+                    .await
+            },
+        )
+        .await;
+        streams_taken_by(&under_way.server, 2).await;
+
+        under_way.register.close_superseded(vec![connection_held_of(
+            &under_way.register,
+            card_of(SERVER_SEED),
+        )]);
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose held connection was closed",
+            under_way.sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Ok(accepting_ack(MESSAGE_ID)));
+        assert_eq!(under_way.server.connections(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_own_dials_connection_this_side_closes_while_its_receiver_is_heard_is_not_sent_again()
      {
         let accepting = StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID));
         let under_way = message_under_way_to(vec![StreamScript::Silent, accepting]).await;

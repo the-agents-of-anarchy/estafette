@@ -1291,7 +1291,8 @@ pub(super) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use iroh::{EndpointId, RelayUrl};
+    use iroh::endpoint::VarInt;
+    use iroh::{EndpointId, RelayUrl, TransportAddr};
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
@@ -1308,7 +1309,8 @@ pub(super) mod tests {
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT,
         SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        closed_within_the_documented_latency, recorded_until_introduce_sent_to, was_taken_at,
+        closed_within_the_documented_latency, connections_open_with,
+        recorded_until_introduce_sent_to, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
@@ -6610,17 +6612,19 @@ pub(super) mod tests {
     const LONGER_THAN_ANY_SILENCE: Duration = Duration::from_secs(3600);
     const INTRODUCED_WAIT: Duration = Duration::from_secs(10);
 
-    /// A peer holding the witness card that queues every Message it accepts and, at the first, has its register close every connection of the sender before the ack is written, as the rule closes a connection with a Message in flight.
-    struct ClosingAtTheFirstMessage {
+    /// How many of the first Messages it accepts a closing peer never acknowledges: one, and the same one sent once more.
+    const CLOSED_UPON: usize = 2;
+
+    /// A peer holding the witness card that queues every Message it accepts and, at the first ones, has its register close every connection of the sender before the ack is written, as the rule closes a connection with a Message in flight.
+    struct ClosingAtTheFirstMessages {
         addr: Addr,
         register: HeldConnections,
         register_clock: ShiftedClock,
-        closed_once: AtomicBool,
         queued: Arc<Mutex<Vec<Message>>>,
         introductions: Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    impl DirectHost for ClosingAtTheFirstMessage {
+    impl DirectHost for ClosingAtTheFirstMessages {
         fn is_stopping(&self) -> bool {
             false
         }
@@ -6634,8 +6638,12 @@ pub(super) mod tests {
         }
 
         fn receive_message(&self, sender: crate::wire::WirePublicKey, message: Message) -> bool {
-            self.queued.lock().unwrap().push(message);
-            if !self.closed_once.swap(true, Ordering::SeqCst) {
+            let queued = {
+                let mut queued = self.queued.lock().unwrap();
+                queued.push(message);
+                queued.len()
+            };
+            if queued <= CLOSED_UPON {
                 self.register_clock.move_forward(LONGER_THAN_ANY_SILENCE);
                 self.register.close_silent_of(sender);
                 self.register_clock.move_back(LONGER_THAN_ANY_SILENCE);
@@ -6661,7 +6669,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_a_message_whose_connection_its_recipient_closes_after_queueing_it_fails_at_its_sender_as_an_answer_lost_and_its_resend_is_queued_twice()
+    async fn spec_3_10_a_message_its_recipient_closes_the_connection_of_each_time_it_queues_it_comes_once_more_under_its_id_and_fails_at_its_sender_as_an_answer_lost()
      {
         let scratch = Scratch::new("cut").await;
         let register_clock = ShiftedClock::default();
@@ -6691,11 +6699,10 @@ pub(super) mod tests {
                 DIRECT_ALPN,
                 DirectServer::new(
                     keys(),
-                    ClosingAtTheFirstMessage {
+                    ClosingAtTheFirstMessages {
                         addr: endpoint.endpoint().wire_addr(),
                         register: endpoint.held_connections(),
                         register_clock,
-                        closed_once: AtomicBool::new(false),
                         queued: Arc::clone(&queued),
                         introductions: Arc::clone(&introductions),
                     },
@@ -6748,9 +6755,10 @@ pub(super) mod tests {
                 .iter()
                 .map(|message| message.body.as_str())
                 .collect::<Vec<_>>(),
-            vec![MESSAGE_BODY, MESSAGE_BODY]
+            vec![MESSAGE_BODY, MESSAGE_BODY, MESSAGE_BODY]
         );
-        assert_ne!(queued[0].id, queued[1].id);
+        assert_eq!(queued[0].id, queued[1].id);
+        assert_ne!(queued[1].id, queued[2].id);
         drop(scratch);
     }
 
@@ -6999,8 +7007,13 @@ pub(super) mod tests {
         /// The process at a port of its own, knowing where the peer is reached.
         async fn knowing(peer: &iroh::EndpointAddr) -> Self {
             let endpoint = bind(SECOND_SEED).await;
-            endpoint.replace_address(peer.clone());
             let addr = endpoint.endpoint().wire_addr();
+            Self::reached_at(addr, &endpoint, peer)
+        }
+
+        /// The process on the endpoint, which says that it is reached at the address, knowing where the peer is reached.
+        fn reached_at(addr: Addr, endpoint: &NodeEndpoint, peer: &iroh::EndpointAddr) -> Self {
+            endpoint.replace_address(peer.clone());
             let queued = Arc::new(Mutex::new(Vec::new()));
             let router = endpoint.endpoint().start_router(|protocols| {
                 protocols.accept(
@@ -7011,7 +7024,7 @@ pub(super) mod tests {
                             addr: addr.clone(),
                             queued: Arc::clone(&queued),
                         },
-                        &endpoint,
+                        endpoint,
                     ),
                 )
             });
@@ -7294,8 +7307,13 @@ pub(super) mod tests {
 
     /// A register on the runtime's clock whose transport events reach the record.
     fn register_recording_to(record: RunRecord) -> HeldConnections {
+        register_on(Arc::new(RuntimeClock), record)
+    }
+
+    /// A register on the clock whose transport events reach the record.
+    fn register_on(clock: MonotonicClock, record: RunRecord) -> HeldConnections {
         HeldConnections::new(
-            Arc::new(RuntimeClock),
+            clock,
             TransportRecord::new(record, crate::net::direct::tests::test_salt()),
         )
     }
@@ -7693,6 +7711,208 @@ pub(super) mod tests {
             .map(|frame| frame["body"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(queued, each_once_then_the_first_again);
+        drop(scratch);
+    }
+
+    /// How long iroh hears nothing on a direct path before it gives the path up.
+    const IROHS_PATH_GIVEN_UP_AFTER: Duration = Duration::from_secs(15);
+
+    /// The only way between two nodes, each on one address family alone, so that no datagram passes but by it and none while it is cut.
+    struct OnlyWay {
+        toward_the_second: std::net::SocketAddr,
+        toward_the_first: std::net::SocketAddr,
+        is_open: Arc<AtomicBool>,
+    }
+
+    impl OnlyWay {
+        /// The open way between the first node, on IPv4, and the second, on IPv6.
+        async fn between(first: &BoundEndpoint, second: &BoundEndpoint) -> Self {
+            let from_the_first = way_out_to(first).await;
+            let from_the_second = way_out_to(second).await;
+            let way = Self {
+                toward_the_second: from_the_first.local_addr().unwrap(),
+                toward_the_first: from_the_second.local_addr().unwrap(),
+                is_open: Arc::new(AtomicBool::new(true)),
+            };
+            let is_open = Arc::clone(&way.is_open);
+            tokio::spawn(async move {
+                tokio::join!(
+                    pass_on_while_open(&from_the_first, &from_the_second, &is_open),
+                    pass_on_while_open(&from_the_second, &from_the_first, &is_open),
+                )
+            });
+            way
+        }
+
+        /// Loses every datagram from now on.
+        fn cut(&self) {
+            self.is_open.store(false, Ordering::SeqCst);
+        }
+
+        /// Passes every datagram on again.
+        fn mend(&self) {
+            self.is_open.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A loopback socket that hears the node alone and sends to it alone.
+    async fn way_out_to(node: &BoundEndpoint) -> tokio::net::UdpSocket {
+        let node = node.bound_sockets()[0];
+        let own = tokio::net::UdpSocket::bind((node.ip(), 0)).await.unwrap();
+        own.connect(node).await.unwrap();
+        own
+    }
+
+    /// Passes each datagram that comes from the one side on to the other, but for those that come while the way is cut.
+    async fn pass_on_while_open(
+        from: &tokio::net::UdpSocket,
+        to: &tokio::net::UdpSocket,
+        is_open: &AtomicBool,
+    ) {
+        let mut datagram = [0; LARGEST_DATAGRAM_BYTES];
+        loop {
+            let length = from.recv(&mut datagram).await.unwrap();
+            if is_open.load(Ordering::SeqCst) {
+                to.send(&datagram[..length]).await.unwrap();
+            }
+        }
+    }
+
+    /// A started first member and a process of the second's card that reach each other by one way alone, the first holding the connection its next send to the second goes over, with what the first records.
+    struct JoinedByOneWay {
+        first: Member,
+        second: SpeakingDirectlyAsTheSecond,
+        seconds_register: HeldConnections,
+        way: OnlyWay,
+        events: UnboundedReceiver<RecordedEvent>,
+    }
+
+    impl JoinedByOneWay {
+        /// Starts both, the first's connections measured on the clock, the first giving up a path it hears nothing on for the span and having once dialed the second at the relays too, so that each connection it dials asks for a path by them.
+        async fn started(
+            scratch: &Scratch,
+            clock: MonotonicClock,
+            path_given_up_after: Duration,
+            relays: &[RelayUrl],
+        ) -> Self {
+            let (record, events) = recorded_events();
+            let plan = MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_register(register_on(clock, record));
+            let firsts_endpoint = plan
+                .bound()
+                .await
+                .bound_again_on(
+                    (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                    path_given_up_after,
+                )
+                .await;
+            let seconds_endpoint = bind(SECOND_SEED)
+                .await
+                .bound_again_on(
+                    (std::net::Ipv6Addr::LOCALHOST, 0).into(),
+                    IROHS_PATH_GIVEN_UP_AFTER,
+                )
+                .await;
+            let way =
+                OnlyWay::between(firsts_endpoint.endpoint(), seconds_endpoint.endpoint()).await;
+            let second = SpeakingDirectlyAsTheSecond::reached_at(
+                Addr::from_endpoint_report([], [way.toward_the_second]),
+                &seconds_endpoint,
+                &iroh::EndpointAddr::new(firsts_endpoint.endpoint().id())
+                    .with_ip_addr(way.toward_the_first),
+            );
+            let known_at = relays
+                .iter()
+                .cloned()
+                .map(TransportAddr::Relay)
+                .chain([TransportAddr::Ip(way.toward_the_second)]);
+            let dialed_once = firsts_endpoint
+                .endpoint()
+                .connect(
+                    iroh::EndpointAddr::from_parts(seconds_endpoint.endpoint().id(), known_at),
+                    DIRECT_ALPN,
+                )
+                .await
+                .unwrap();
+            drop(dialed_once);
+            let inbox_path = scratch.directories.inbox_socket_file(u32::from(FIRST_SEED));
+            let first = start_member(
+                plan,
+                firsts_endpoint,
+                (scratch.inbox(FIRST_SEED), inbox_path),
+                scratch.network_file(FIRST_SEED),
+            )
+            .await;
+            second.introduce_itself_to(first.endpoint.id()).await;
+            found_within(
+                ANY_DIRECT_ANSWER_WITHIN,
+                "connection held by the first to the second",
+                async || {
+                    let (_made, answered) = first
+                        .node
+                        .rows()
+                        .exchanges_with(card(SECOND_SEED), DirectContact::Introduce);
+                    (answered == [DirectOutcome::Acknowledged]).then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+            Self {
+                first,
+                second,
+                seconds_register: seconds_endpoint.held_connections(),
+                way,
+                events,
+            }
+        }
+
+        /// Has the second forget each connection the first dialed to it, of which the first learns nothing, as when the first slept past the connection's idle timeout.
+        async fn second_forgets_what_the_first_dialed(&self) {
+            self.way.cut();
+            for connection in connections_open_with(&self.seconds_register, card(FIRST_SEED)) {
+                if connection.side().is_server() {
+                    let forgotten = connection.weak_handle();
+                    connection.close(VarInt::from_u32(0), b"");
+                    drop(connection);
+                    found_within(
+                        ANY_DIRECT_ANSWER_WITHIN,
+                        "end of the second's own state of the connection",
+                        async || forgotten.upgrade().is_none().then_some(()),
+                    )
+                    .await
+                    .or_fail_the_test();
+                }
+            }
+            self.way.mend();
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_sent_over_a_held_connection_its_receiver_has_forgotten_arrives_once()
+     {
+        let scratch = Scratch::new("forgotten").await;
+        let mut joined = JoinedByOneWay::started(
+            &scratch,
+            Arc::new(RuntimeClock),
+            IROHS_PATH_GIVEN_UP_AFTER,
+            &[],
+        )
+        .await;
+        joined.second_forgets_what_the_first_dialed().await;
+
+        let sent = joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY).await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(joined.second.bodies(), [MESSAGE_BODY]);
+        next_recorded_described(
+            &mut joined.events,
+            "transport.connection_closed",
+            "that the second had forgotten",
+            |fields| crate::net::direct::tests::field(fields, "side") == Some(&"peer_reset".into()),
+            ANY_DIRECT_ANSWER_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
         drop(scratch);
     }
 }

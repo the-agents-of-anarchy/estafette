@@ -976,7 +976,7 @@ pub(crate) mod tests {
     };
     use crate::net::direct::tests::dropping_transport;
     use crate::net::placement::tests::card_with_ports_of_its_own;
-    use crate::net::placement::{AnnouncedAddress, HeldPort};
+    use crate::net::placement::{AnnouncedAddress, HeldPort, bind_on_loopback_socket};
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
@@ -988,6 +988,27 @@ pub(crate) mod tests {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
         pub(crate) fn relay_map(&self) -> RelayMap {
             self.binding.relay_map.clone()
+        }
+
+        /// The node bound again on that one socket alone, giving up a path it hears nothing on for the span.
+        pub(crate) async fn bound_again_on(
+            self,
+            socket: SocketAddr,
+            path_given_up_after: Duration,
+        ) -> Self {
+            let binding = self.released().await;
+            let builder = binding.unplaced_builder(&BTreeSet::new()).transport_config(
+                QuicTransportConfig::builder()
+                    .keep_alive_interval(QUIC_KEEP_ALIVE_INTERVAL)
+                    .max_idle_timeout(Some(QUIC_IDLE_TIMEOUT_MILLIS.into()))
+                    .default_path_max_idle_timeout(path_given_up_after)
+                    .build(),
+            );
+            let endpoint = bind_on_loopback_socket(builder, socket).await.unwrap();
+            Self {
+                endpoint: BoundEndpoint::of(endpoint, AnnouncedAddresses::default(), None),
+                binding,
+            }
         }
     }
 
