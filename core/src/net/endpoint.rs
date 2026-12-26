@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{
-    Builder, ConnectError, Connection, ConnectionError, QuicTransportConfig, RelayStatus, Side,
-    VarInt, presets,
+    Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig,
+    RelayStatus, Side, VarInt, presets,
 };
 use iroh::metrics::SocketMetrics;
 use iroh::protocol::{Router, RouterBuilder};
@@ -29,8 +29,9 @@ use super::placement::{
     AnnouncedAddresses, ChosenPlacement, EndpointNotBound, EndpointPlacement, PortsHad,
     bind_on_loopback,
 };
+use super::session_finder::SessionFinder;
 use super::way_to_relays::{WayOut, WayToRelays, WebProxy};
-use crate::clock::{MonotonicTime, before_deadline, later_by};
+use crate::clock::{MonotonicClock, MonotonicTime, before_deadline, later_by, paused_for};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
@@ -47,6 +48,9 @@ pub const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_millis(
 const LOCATION_HASH_BYTES: usize = 8;
 /// The longest a router's shutdown or an endpoint's close is awaited, which is also the departure wait: the longest wait at exit the limits table names.
 pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
+
+/// How long a dial another key answered is followed by none.
+const PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 
 /// What binding a node's endpoint yields, which every command that binds one awaits.
 pub(crate) type EndpointBinding =
@@ -204,12 +208,21 @@ impl NodeEndpoint {
 pub struct BoundEndpoint {
     iroh: Endpoint,
     announced: AnnouncedAddresses,
+    session_finder: Option<SessionFinder>,
 }
 
 impl BoundEndpoint {
-    /// The endpoint as callers outside the relay guard see it, with the addresses its user has it announce.
-    const fn of(iroh: Endpoint, announced: AnnouncedAddresses) -> Self {
-        Self { iroh, announced }
+    /// The endpoint as callers outside the relay guard see it, with the addresses its user has it announce and, on loopback alone, what finds the sessions of this machine.
+    const fn of(
+        iroh: Endpoint,
+        announced: AnnouncedAddresses,
+        session_finder: Option<SessionFinder>,
+    ) -> Self {
+        Self {
+            iroh,
+            announced,
+            session_finder,
+        }
     }
 
     /// The id the endpoint is reached by.
@@ -251,6 +264,27 @@ impl BoundEndpoint {
         self.iroh.connect(target, alpn).await
     }
 
+    /// Dials under the ALPN the port of this machine where the card's session answers, so this endpoint is told of no port as the card's that another program holds, and again when another key answers all the same, at an address the session left; none where no session answers as the card, or on an endpoint that is not on loopback alone.
+    pub(crate) async fn connect_to_session_here(
+        &self,
+        card: EndpointId,
+        alpn: &[u8],
+        clock: &MonotonicClock,
+    ) -> Option<Connection> {
+        let finder = self.session_finder.as_ref()?;
+        loop {
+            let socket = finder.socket_answering_as(card).await?;
+            let address = EndpointAddr::from_parts(card, [TransportAddr::Ip(socket)]);
+            match self.connect(address, alpn).await {
+                Ok(connection) => return Some(connection),
+                Err(failure) if is_answer_under_another_key(&failure) => {
+                    paused_for(&**clock, PAUSE_AFTER_ANOTHER_KEY).await;
+                }
+                Err(_unanswered) => return None,
+            }
+        }
+    }
+
     /// Each change of the endpoint's own address.
     #[must_use]
     pub(crate) fn watch_addr(&self) -> impl Watcher<Value = EndpointAddr> + use<> {
@@ -272,7 +306,13 @@ impl BoundEndpoint {
     /// Closes the endpoint and with it every connection it has, which its peers learn at once, giving it up once the clock reads the bound past its reading now.
     pub(crate) async fn close_within(&self, bound: Duration, clock: &dyn MonotonicTime) {
         let deadline = later_by(clock.now(), bound);
-        before_deadline(clock, Some(deadline), self.iroh.close()).await;
+        before_deadline(clock, Some(deadline), async {
+            tokio::join!(
+                self.iroh.close(),
+                close_finder(self.session_finder.as_ref())
+            )
+        })
+        .await;
     }
 
     /// Spawns a gossip instance that runs on this endpoint.
@@ -289,6 +329,7 @@ impl BoundEndpoint {
     ) -> StartedRouter {
         StartedRouter {
             router: register_protocols(Router::builder(self.iroh.clone())).spawn(),
+            session_finder: self.session_finder.clone(),
         }
     }
 }
@@ -297,6 +338,7 @@ impl BoundEndpoint {
 #[cfg_attr(test, derive(Clone))]
 pub struct StartedRouter {
     router: Router,
+    session_finder: Option<SessionFinder>,
 }
 
 /// Why a router's shutdown ended without finishing cleanly.
@@ -336,10 +378,37 @@ impl StartedRouter {
     /// # Errors
     /// `RouterShutdownFailure` when the router's task failed or the shutdown was still running at the bound.
     pub async fn shut_down_within_bound(&self) -> Result<(), RouterShutdownFailure> {
-        within_the_bound(self.router.shutdown()).await.map_or_else(
+        within_the_bound(async {
+            tokio::join!(
+                self.router.shutdown(),
+                close_finder(self.session_finder.as_ref())
+            )
+            .0
+        })
+        .await
+        .map_or_else(
             || Err(RouterShutdownFailure::left_at_its_bound()),
             |finished| finished.map_err(RouterShutdownFailure::TaskFailed),
         )
+    }
+}
+
+/// Closes what finds the sessions of this machine for an endpoint, if anything does.
+async fn close_finder(session_finder: Option<&SessionFinder>) {
+    if let Some(finder) = session_finder {
+        finder.close().await;
+    }
+}
+
+/// Whether something else than the dialed card's session answered the dial, which ends a handshake before its timeout.
+fn is_answer_under_another_key(failure: &ConnectError) -> bool {
+    match failure {
+        ConnectError::Connection { source, .. }
+        | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => Close::of(source) != Close::IdleTimeout,
+        _ => false,
     }
 }
 
@@ -376,22 +445,24 @@ impl Binding {
         &self,
         known_relays: &BTreeSet<RelayUrl>,
     ) -> Result<NodeEndpoint, EndpointNotBound> {
-        let bound = Box::pin(async {
+        let (bound, session_finder) = Box::pin(async {
             match &self.placement {
-                EndpointPlacement::OnEveryAddress(chosen) => {
-                    self.bind_on_every_address(chosen, known_relays).await
-                }
+                EndpointPlacement::OnEveryAddress(chosen) => self
+                    .bind_on_every_address(chosen, known_relays)
+                    .await
+                    .map(|bound| (bound, None)),
                 EndpointPlacement::OnLoopbackAlone => {
-                    bind_on_loopback(&self.secret_key.public(), || {
+                    let bound = bind_on_loopback(&self.secret_key.public(), || {
                         self.unplaced_builder(known_relays)
                     })
-                    .await
+                    .await?;
+                    Ok((bound, Some(SessionFinder::bind().await?)))
                 }
             }
         })
         .await?;
         Ok(NodeEndpoint {
-            endpoint: BoundEndpoint::of(bound, self.placement.announced()),
+            endpoint: BoundEndpoint::of(bound, self.placement.announced(), session_finder),
             binding: self.clone(),
         })
     }
@@ -1901,7 +1972,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         NodeEndpoint {
-            endpoint: BoundEndpoint::of(held_up, AnnouncedAddresses::default()),
+            endpoint: BoundEndpoint::of(held_up, AnnouncedAddresses::default(), None),
             binding,
         }
     }
