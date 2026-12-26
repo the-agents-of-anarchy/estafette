@@ -1351,7 +1351,7 @@ fn is_named_by_the_help_of_each_command_that_reads_it_decision_7() {
         assert_eq!(
             words
                 .join(" ")
-                .contains("an uninvited network with no file"),
+                .contains("a network that has no file here and no invitation"),
             command == "show-peers" || command == TEST_SEND[0],
             "{command}"
         );
