@@ -641,13 +641,12 @@ impl PresenceLoop {
         let own_addresses = own_address_changes(endpoint.endpoint());
         let relay_statuses = home_relay_changes(endpoint.endpoint());
         let registry_meeting = effects.read_registry_keys.map(|read_registry_keys| {
-            let rounds = RegistryMeeting::starting_at(
+            MemberMeeting::starting_with(RegistryMeeting::starting_at(
                 subscribed,
                 read_registry_keys,
                 network.keys.clone(),
                 network.owner,
-            );
-            MemberMeeting::starting_at(subscribed, rounds)
+            ))
         });
         let presence_loop = Self {
             state,
