@@ -181,7 +181,7 @@ impl Session {
         self.record(first);
     }
 
-    /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, then waits the departure wait and ends it for the node, recording each step as it ends except the node's end of the wait.
+    /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, waits the departure wait, ends it for the node and closes its connections, recording each step as it ends except the last two.
     async fn stop(&self, departure_wait: Duration) {
         let Some(claimed) = self.enter_stopping() else {
             return;
@@ -198,6 +198,7 @@ impl Session {
         self.record(ProcessEvent::DepartureWaitOver {
             waited: departure_wait,
         });
+        claimed.node.close_connections().await;
     }
 
     /// Takes the claim out of the session and leaves it Stopping.
@@ -325,6 +326,7 @@ mod tests {
     const LOCK_RELEASED: &str = "process.lock_released";
     const HELD_CONNECTIONS_DROPPED: &str = "process.held_connections_dropped";
     const DEPARTURE_WAIT_OVER: &str = "process.departure_wait_over";
+    const TOPIC_CLOSED: &str = "gossip.topic_closed";
     /// A departure wait that outlasts the joins and attaches a test makes while stopping by more than `NOTHING_MORE_WITHIN`, so the time a stopping node is watched to send nothing ends at an event of its own.
     const WITNESSED_DEPARTURE_WAIT: Duration = Duration::from_secs(5);
     const PAYLOAD_ACCEPTED: &str = "gossip.payload_accepted";
@@ -1885,7 +1887,7 @@ mod tests {
     /// A member with no gossip neighbor whose process has been stopped and whose stop is recorded, its wall clock standing at the moment of the stop, its departure wait not yet passed.
     struct LoneMemberStopped {
         endpoint: BoundEndpoint,
-        _node: Arc<Node>,
+        node: Arc<Node>,
         wall_clock: Arc<std::sync::atomic::AtomicU64>,
         stop_ms: u64,
         session_clock: StandingClock,
@@ -1939,7 +1941,7 @@ mod tests {
         .or_fail_the_test();
         LoneMemberStopped {
             endpoint: member.endpoint,
-            _node: node,
+            node,
             wall_clock,
             stop_ms,
             session_clock,
@@ -2020,6 +2022,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spec_3_8_a_stop_that_closes_its_connections_reports_no_topic_closed_under_the_node() {
+        let scratch = Scratch::new("no-topic-closed").await;
+        let mut stopped = lone_member_stopped(&scratch).await;
+
+        pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
+        stopped.exit.await.unwrap();
+        let reported = unexpectedly_found_within(NOTHING_MORE_WITHIN, async || {
+            recorded_so_far(&mut stopped.recorded)
+                .into_iter()
+                .find(|(name, _)| *name == TOPIC_CLOSED)
+        })
+        .await;
+
+        assert_eq!(reported, None);
+        drop(stopped.node);
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn spec_3_8_a_departure_wait_ended_before_any_stop_leaves_the_departure_of_the_later_stop_held_for_its_first_neighbor()
      {
         let scratch = Scratch::new("end-before-stop").await;
@@ -2041,15 +2062,7 @@ mod tests {
      {
         let scratch = Scratch::new("held-after-wait").await;
         let mut stopped = lone_member_stopped(&scratch).await;
-        pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
-        let (until_the_wait_is_over, _fields) = recorded_until(
-            &mut stopped.recorded,
-            DEPARTURE_WAIT_OVER,
-            |_fields| true,
-            CONNECTION_WAIT,
-        )
-        .await
-        .or_fail_the_test();
+        stopped.node.end_departure_wait();
 
         let witness = Witness::joined_through(WITNESS_SEED, None, &stopped.endpoint).await;
         witness.broadcast_marker(MARKER_SEED).await;
@@ -2064,11 +2077,11 @@ mod tests {
 
         assert_eq!(
             departure_broadcasts(&stopped.until_the_stop_counters)
-                + departure_broadcasts(&until_the_wait_is_over)
                 + departure_broadcasts(&until_the_marker),
             0,
             "a Departure was broadcast after the departure wait was over"
         );
+        pass_the_departure_wait(&stopped.session_clock, DEPARTURE_WAIT).await;
         stopped.exit.await.unwrap();
         drop(scratch);
     }
