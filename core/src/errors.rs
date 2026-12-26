@@ -107,6 +107,8 @@ pub enum ErrorCode {
         doctor: DoctorCommand,
     },
     UnknownHandle,
+    /// The handle is not listed, as none is in a session that has met no member while no host answers.
+    NoHostAnswers(NoHostAnswers),
     AmbiguousHandle {
         candidates: Vec<String>,
     },
@@ -194,6 +196,22 @@ impl fmt::Display for DoctorCommand {
     }
 }
 
+/// What a session that has met no member is told where no host of its network answers, with the command that tells more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoHostAnswers {
+    pub doctor: DoctorCommand,
+}
+
+impl fmt::Display for NoHostAnswers {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "no host of this network answers, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; {} in a shell tells more",
+            self.doctor
+        )
+    }
+}
+
 impl ErrorCode {
     /// The stable code that names this failure on the wire and in the envelope.
     #[must_use]
@@ -205,7 +223,7 @@ impl ErrorCode {
             Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
             Self::SidecarInvalid { .. } => "sidecar_invalid",
-            Self::UnknownHandle => "unknown_handle",
+            Self::UnknownHandle | Self::NoHostAnswers(_) => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
             Self::Unreachable
             | Self::AnswerLost
@@ -242,6 +260,9 @@ impl ErrorCode {
             Self::UnknownHandle => Cow::Borrowed(
                 "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
             ),
+            Self::NoHostAnswers(no_host_answers) => {
+                Cow::Owned(format!("Nothing was sent: {no_host_answers}."))
+            }
             Self::AmbiguousHandle { candidates } => Cow::Owned(format!(
                 "{AMBIGUOUS_HANDLE_MESSAGE} {CANDIDATES_LABEL} {}.",
                 candidates.join(", ")
@@ -618,6 +639,18 @@ pub mod tests {
         for (error, code, message) in expected {
             assert_renders(error, code, message);
         }
+    }
+
+    #[test]
+    fn told_at_a_refusal_decision_13_a_handle_unlisted_since_no_host_answers_keeps_its_code_and_is_told_of_the_host()
+     {
+        assert_renders(
+            ErrorCode::NoHostAnswers(NoHostAnswers {
+                doctor: doctor_of_the_default_cards("acme"),
+            }),
+            ErrorCode::UnknownHandle.code(),
+            "Nothing was sent: no host of this network answers, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more.",
+        );
     }
 
     #[test]

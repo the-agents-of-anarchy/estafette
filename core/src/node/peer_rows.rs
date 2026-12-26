@@ -1,5 +1,6 @@
 //! The peer table changes under one lock, each change recorded once the lock is released, an admission is recorded from the locked table that made it, and a taken Presence closes the held connections of its card after the lock is released.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 #[cfg(test)]
 use std::time::Duration;
@@ -27,6 +28,7 @@ use crate::wire::{self, Departure, Presence, Unreachable};
 /// The peer table of a node of any kind and the register of every connection its endpoint holds, changed together by the rows of spec 3.8 every such node applies, recording what each row decided.
 pub struct PeerRows {
     table: Mutex<PeerTable>,
+    has_listed_a_member: AtomicBool,
     held_connections: HeldConnections,
     report: RunRecord,
     #[cfg(test)]
@@ -91,6 +93,7 @@ impl PeerRows {
     ) -> Self {
         Self {
             table: Mutex::new(PeerTable::new(own_card)),
+            has_listed_a_member: AtomicBool::new(false),
             held_connections,
             report,
             #[cfg(test)]
@@ -133,9 +136,17 @@ impl PeerRows {
         operation(&mut self.table())
     }
 
-    /// Records each change of the table.
+    /// Whether the table has held another member since it was made, one forgotten since included.
+    pub(crate) fn has_listed_a_member(&self) -> bool {
+        self.has_listed_a_member.load(Ordering::SeqCst)
+    }
+
+    /// Records each change of the table, noting a member it lists.
     fn record_changes(&self, changes: Vec<TableChange>) {
         for change in changes {
+            if matches!(change, TableChange::Created { .. }) {
+                self.has_listed_a_member.store(true, Ordering::SeqCst);
+            }
             (self.report)(PeerTableEvent::of_change(change).into());
         }
     }
