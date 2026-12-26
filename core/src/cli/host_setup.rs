@@ -737,6 +737,10 @@ mod tests {
         fn user_id(&self) -> u32 {
             1000
         }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
     }
 
     impl FileTextReader for ContestedDisk<'_> {

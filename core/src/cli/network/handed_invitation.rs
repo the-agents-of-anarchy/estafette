@@ -362,6 +362,10 @@ mod tests {
         fn user_id(&self) -> u32 {
             USER
         }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
     }
 
     impl FileTextReader for MountedReadOnly {

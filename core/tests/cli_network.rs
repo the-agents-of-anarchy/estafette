@@ -1126,6 +1126,10 @@ mod network_commands {
         fn user_id(&self) -> u32 {
             self.filesystem.user_id()
         }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            self.filesystem.whole_path(path)
+        }
     }
 
     impl FileTextReader for ReplacesOnce {
@@ -1296,6 +1300,10 @@ mod network_commands {
         fn user_id(&self) -> u32 {
             self.filesystem.user_id()
         }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            self.filesystem.whole_path(path)
+        }
     }
 
     impl FileTextReader for OwnerKeyNameTakenAndTemporaryUnremovable {
@@ -1394,6 +1402,10 @@ mod network_commands {
         fn user_id(&self) -> u32 {
             self.filesystem.user_id()
         }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            self.filesystem.whole_path(path)
+        }
     }
 
     impl FileTextReader for ConfigWriteBlockedAfterOwnerKey {
@@ -1465,6 +1477,10 @@ mod network_commands {
 
         fn user_id(&self) -> u32 {
             self.filesystem.user_id()
+        }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            self.filesystem.whole_path(path)
         }
     }
 
@@ -2479,6 +2495,10 @@ mod network_commands {
         fn user_id(&self) -> u32 {
             self.filesystem.user_id()
         }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            self.filesystem.whole_path(path)
+        }
     }
 
     impl FileTextReader for SessionStartsOnceTheOwnerKeyIsWritten<'_> {
@@ -2641,6 +2661,10 @@ mod network_commands {
 
         fn user_id(&self) -> u32 {
             0
+        }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            Ok(path.to_path_buf())
         }
     }
 
