@@ -1077,10 +1077,31 @@ impl Outgoing<'_> {
     }
 }
 
-/// The connection a request goes out on, and whether it was held.
+/// Whether what a request writes shares its connection with the other requests on it, or leaves whole before what any later one writes.
+#[derive(Clone, Copy)]
+enum Leaving {
+    BesideTheOthers,
+    InTheOrderCalled,
+}
+
+impl Leaving {
+    /// Sets how the stream just opened for the request leaves.
+    fn apply_to(self, stream: &SendStream) -> Result<(), ClosedStream> {
+        match self {
+            Self::BesideTheOthers => Ok(()),
+            Self::InTheOrderCalled => {
+                let opened_before = i32::try_from(stream.id().index()).unwrap_or(i32::MAX);
+                stream.set_priority(i32::MAX.saturating_sub(opened_before))
+            }
+        }
+    }
+}
+
+/// The connection a request goes out on, whether it was held, and how what the request writes leaves by it.
 struct InHand {
     connection: Connection,
     source: ConnectionSource,
+    leaving: Leaving,
 }
 
 /// A request that went over a connection: which, whether it was held, and its valid response or why none came.
@@ -1111,6 +1132,7 @@ impl ClientEndpoint {
 pub struct DirectClient {
     endpoint: watch::Sender<ClientEndpoint>,
     awaits_no_endpoint: SetOnce<()>,
+    turn_to_dial: AsyncMutex<()>,
     keys: NetworkKeys,
     timeouts: ClientTimeouts,
     slots: Mutex<HashMap<EndpointId, PeerSlot>>,
@@ -1129,6 +1151,7 @@ impl DirectClient {
         Self {
             endpoint: watch::Sender::new(ClientEndpoint::Bound(endpoint)),
             awaits_no_endpoint: SetOnce::new(),
+            turn_to_dial: AsyncMutex::new(()),
             keys,
             timeouts,
             slots: Mutex::new(HashMap::new()),
@@ -1374,10 +1397,14 @@ impl DirectClient {
         &self,
         to: EndpointId,
         sealed: &[u8],
-        InHand { connection, source }: InHand,
+        InHand {
+            connection,
+            source,
+            leaving,
+        }: InHand,
         ack_due: Option<Instant>,
     ) -> CarriedRequest {
-        let response = self.round_trip(&connection, sealed, ack_due).await;
+        let response = self.round_trip(&connection, leaving, sealed, ack_due).await;
         if response.is_err() {
             self.forget_connection(to, &connection).await;
         }
@@ -1421,11 +1448,13 @@ impl DirectClient {
     async fn round_trip(
         &self,
         connection: &Connection,
+        leaving: Leaving,
         sealed_request: &[u8],
         ack_due: Option<Instant>,
     ) -> Result<Response, DirectError> {
         let response_bytes = before_deadline(&*self.register.monotonic, ack_due, async {
             let (mut send, mut recv) = connection.open_bi().await?;
+            leaving.apply_to(&send)?;
             send.write_all(sealed_request).await?;
             send.finish()?;
             Ok::<_, DirectError>(recv.read_to_end(WIRE_LIMIT_BYTES).await?)
@@ -1446,7 +1475,7 @@ impl DirectClient {
             .ok_or(DirectError::Unreachable)?
     }
 
-    /// The connection held for the peer or a new one, from the endpoint bound now or by a rebind under way, and from the next one when a rebind ends the dial; unreachable when no endpoint is awaited any more.
+    /// The connection held for the peer or a new one, from the endpoint bound now or by a rebind under way, and from the next one when a rebind ends the dial, the Messages a rebind held up leaving by it in the order called; unreachable when no endpoint is awaited any more.
     async fn connection_for_a_message(
         &self,
         to: EndpointId,
@@ -1454,8 +1483,17 @@ impl DirectClient {
     ) -> Result<InHand, DirectError> {
         let slot = self.slot_of(to);
         loop {
+            let leaving = if endpoint.borrow().is_bound() {
+                Leaving::BesideTheOthers
+            } else {
+                Leaving::InTheOrderCalled
+            };
             let connected = self
-                .held_or_dialed_connection(to, self.locked_once_bound(&slot, endpoint).await?)
+                .held_or_dialed_connection(
+                    to,
+                    self.locked_once_bound(&slot, endpoint).await?,
+                    leaving,
+                )
                 .await;
             if connected.is_ok() || !has_rebound(endpoint) {
                 return connected;
@@ -1463,25 +1501,35 @@ impl DirectClient {
         }
     }
 
-    /// The slot, locked once the client's endpoint is bound; unreachable when no endpoint is awaited any more.
+    /// The slot, locked once the client's endpoint is bound, the Messages a rebind held up asking for the lock in the order called and each before the next is told of the bind; unreachable when no endpoint is awaited any more.
     async fn locked_once_bound<'slot>(
         &self,
         slot: &'slot PeerSlot,
         endpoint: &mut watch::Receiver<ClientEndpoint>,
     ) -> Result<LockedSlot<'slot>, DirectError> {
+        let turn = self.turn_to_dial.lock().await;
         tokio::select! {
             biased;
             bound = endpoint.wait_for(ClientEndpoint::is_bound) => drop(bound),
             _ended = self.awaits_no_endpoint.wait() => return Err(DirectError::Unreachable),
         }
-        Ok(slot.lock().await)
+        let mut locking = std::pin::pin!(slot.lock());
+        tokio::select! {
+            biased;
+            held = &mut locking => Ok(held),
+            () = std::future::ready(()) => {
+                drop(turn);
+                Ok(locking.await)
+            }
+        }
     }
 
     /// The connection held for the peer or a new one, dialed from the endpoint as it stands, unreachable in a rebind.
     async fn connection_at_once(&self, to: EndpointId) -> Result<InHand, DirectError> {
         let slot = self.slot_of(to);
         let held = slot.lock().await;
-        self.held_or_dialed_connection(to, held).await
+        self.held_or_dialed_connection(to, held, Leaving::BesideTheOthers)
+            .await
     }
 
     /// The connection in the peer's slot, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, under the slot's lock and held, so concurrent callers share one dial.
@@ -1489,6 +1537,7 @@ impl DirectClient {
         &self,
         to: EndpointId,
         mut held: LockedSlot<'_>,
+        leaving: Leaving,
     ) -> Result<InHand, DirectError> {
         held.take_if(|connection| !is_reusable(connection));
         let (connection, source) = match held.as_ref() {
@@ -1498,7 +1547,11 @@ impl DirectClient {
                 ConnectionSource::Dialed,
             ),
         };
-        Ok(InHand { connection, source })
+        Ok(InHand {
+            connection,
+            source,
+            leaving,
+        })
     }
 
     /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address, and in a network without a host looking for the peer's session at the ports of its card from then on, or once the dial has failed, as it does where a stranger took the port the session left.
@@ -5719,10 +5772,12 @@ pub(crate) mod tests {
         assert_eq!(link.client.own_address(), address);
     }
 
-    /// A client on a clock the test moves, linked to a server, whose endpoint a rebind has closed and not yet let go.
+    /// A client on a clock the test moves, linked to a server, whose endpoint a rebind has closed and not yet let go, with the events it records.
     struct RebindBegun {
         clock: StandingClock,
+        events: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         client: DirectClient,
+        client_node: NodeEndpoint,
         server_node: NodeEndpoint,
         _router: StartedRouter,
     }
@@ -5738,21 +5793,34 @@ pub(crate) mod tests {
             }: Link,
         ) -> Self {
             let clock = StandingClock::standing_now();
+            let (record, events) = recorded_events();
             let client = DirectClient::new(
                 client_node.endpoint().clone(),
                 keys(),
                 ClientTimeouts::SPEC,
-                HeldConnections::new(clock.monotonic(), dropping_transport()),
+                HeldConnections::new(clock.monotonic(), TransportRecord::new(record, test_salt())),
             );
             client.begin_rebind();
             closed_within_the_documented_latency(client_node.endpoint().close()).await;
             Self {
                 clock,
+                events,
                 client,
+                client_node,
                 server_node,
                 _router: router,
             }
         }
+    }
+
+    /// The connection each request the events tell of was sent over.
+    fn connections_sent_over(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+    ) -> Vec<serde_json::Value> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|(name, _fields)| *name == REQUEST_SENT)
+            .map(|(_name, fields)| field(&fields, "connection").unwrap().clone())
+            .collect()
     }
 
     /// Ends the client's rebind: the closed endpoint is let go of, and the client follows the fresh one bound in its place, which is returned.
@@ -5772,6 +5840,70 @@ pub(crate) mod tests {
             .unwrap();
         client.follow(fresh.endpoint().clone());
         fresh
+    }
+
+    /// Waits until the client dials the peer, whose slot it then holds locked.
+    async fn dial_begun(client: &DirectClient, peer: EndpointId) {
+        found_within(
+            DIRECT_ANSWER_WAIT,
+            "dial of the peer from the fresh endpoint",
+            async || client.slot_of(peer).try_lock().is_err().then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    /// The length of each body, which tells the Messages of one rebind apart.
+    fn lengths_of(bodies: &[String]) -> Vec<usize> {
+        bodies.iter().map(String::len).collect()
+    }
+
+    /// How many Messages to one member a test calls during one rebind.
+    const MESSAGES_OF_ONE_REBIND: usize = 20;
+    /// How much shorter each Message of one rebind is than the one called before it, so that a datagram ends amid many of them and a later one is sooner whole.
+    const BYTES_EACH_LATER_MESSAGE_IS_SHORTER_BY: usize = 500;
+
+    #[tokio::test]
+    async fn spec_3_10_messages_called_one_after_another_in_a_rebind_reach_their_receiver_in_that_order()
+     {
+        let Rig { host, link } = rig().await;
+        let mut begun = RebindBegun::on(link).await;
+        let peer = begun.server_node.endpoint().id();
+        let bodies: Vec<String> = (0..MESSAGES_OF_ONE_REBIND)
+            .map(|call| {
+                "x".repeat((MESSAGES_OF_ONE_REBIND - call) * BYTES_EACH_LATER_MESSAGE_IS_SHORTER_BY)
+            })
+            .collect();
+        let mut sending = Vec::new();
+        for body in &bodies {
+            let mut one = Box::pin(
+                begun
+                    .client
+                    .send_message(peer, message_to(card_of(SERVER_SEED), body)),
+            );
+            begun_and_waiting(&mut one).await;
+            sending.push(one);
+        }
+
+        let (acks, _fresh) = tokio::join!(crate::stream_items::join_all(sending), async {
+            let fresh = rebound(&begun.client, begun.client_node).await;
+            dial_begun(&begun.client, peer).await;
+            begun.client.drop_held_connection(peer).await;
+            fresh
+        });
+
+        assert!(acks.iter().all(Result::is_ok), "{acks:?}");
+        let arrived: Vec<String> = host
+            .received()
+            .into_iter()
+            .map(|(_sender, message)| message.body)
+            .collect();
+        assert_eq!(lengths_of(&arrived), lengths_of(&bodies));
+        let sent_over = connections_sent_over(&mut begun.events);
+        assert_eq!(
+            sent_over,
+            vec![sent_over[0].clone(); MESSAGES_OF_ONE_REBIND]
+        );
     }
 
     #[tokio::test]
