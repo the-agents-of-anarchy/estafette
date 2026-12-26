@@ -1111,6 +1111,16 @@ struct CarriedRequest {
     response: Result<Response, DirectError>,
 }
 
+impl CarriedRequest {
+    /// Whether the request's connection ended before its response came, whether or not the request had left whole.
+    const fn lost_its_connection(&self) -> bool {
+        matches!(
+            self.response,
+            Err(DirectError::Unreachable | DirectError::AnswerLost)
+        )
+    }
+}
+
 /// The endpoint a client dials from: bound, closed by a rebind under way, or let go by that rebind until it binds a fresh one, with the address the old one was reached at.
 enum ClientEndpoint {
     Bound(BoundEndpoint),
@@ -1367,9 +1377,10 @@ impl DirectClient {
                 let ack_due = ack_due();
                 let receiver_end = self.register.end_of_process_at(&connected.connection);
                 let first = self.carried(to, &sealed, connected, ack_due).await;
-                if first.response.is_err() && receiver_end.is_told() {
+                let receiver_is_gone = first.response.is_err() && receiver_end.is_told();
+                if receiver_is_gone || (first.lost_its_connection() && has_rebound(&endpoint)) {
                     Ok(self
-                        .carried_to_the_next_process(to, &sealed, ack_due, first, &mut endpoint)
+                        .carried_once_more(to, &sealed, ack_due, first, &mut endpoint)
                         .await)
                 } else {
                     Ok(first)
@@ -1415,8 +1426,8 @@ impl DirectClient {
         }
     }
 
-    /// Sends the sealed request once more, its acknowledgement due when the first one's was, and gives the first one's end when this one did not leave whole, since the process that is gone may have taken it.
-    async fn carried_to_the_next_process(
+    /// Sends the sealed Message once more, its acknowledgement due when the first one's was, and gives the first one's end when this one did not leave whole, since the receiver may have taken the first.
+    async fn carried_once_more(
         &self,
         to: EndpointId,
         sealed: &[u8],
@@ -5981,6 +5992,101 @@ pub(crate) mod tests {
 
         assert_eq!(answered.map(|ack| ack.id), Ok(MESSAGE_ID));
         drop(silent_socket);
+    }
+
+    /// How many streams a peer lets this side hold open at once on one connection, the default of iroh's QUIC.
+    const STREAMS_OPEN_AT_ONCE: usize = 100;
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_a_rebind_ends_the_connection_of_before_it_has_left_goes_out_by_the_fresh_endpoint()
+     {
+        let mut script = vec![StreamScript::Silent; STREAMS_OPEN_AT_ONCE];
+        script.push(StreamScript::Reply(sealed_accepting_message_ack(
+            MESSAGE_ID,
+        )));
+        let server = ScriptedServer::following(script);
+        let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
+        let peer = link.server_node.endpoint().id();
+        let mut taking_every_stream = crate::stream_items::join_all(
+            (0..STREAMS_OPEN_AT_ONCE).map(|_| link.client.probe(peer, PROBE_NONCE)),
+        );
+        tokio::select! {
+            answers = &mut taking_every_stream => panic!("a silent server answered: {answers:?}"),
+            () = streams_taken_by(&server, STREAMS_OPEN_AT_ONCE) => {}
+        }
+        let mut sending = Box::pin(
+            link.client
+                .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
+        );
+        begun_and_waiting(&mut sending).await;
+
+        let (answered, _fresh) = tokio::join!(sending, async {
+            link.client.begin_rebind();
+            closed_within_the_documented_latency(link.client_node.endpoint().close()).await;
+            rebound(&link.client, link.client_node).await
+        });
+
+        assert_eq!(answered.map(|ack| ack.id), Ok(MESSAGE_ID));
+        assert_eq!(server.streams_taken(), STREAMS_OPEN_AT_ONCE + 1);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_answer_a_rebind_cuts_off_is_sent_again_once_by_the_fresh_endpoint()
+     {
+        let accepting = StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID));
+        let UnderWay {
+            server,
+            client,
+            sending,
+            _nodes: [client_node, _server_node],
+            _router,
+            ..
+        } = message_under_way_to(vec![StreamScript::Silent, accepting]).await;
+
+        client.begin_rebind();
+        closed_within_the_documented_latency(client_node.endpoint().close()).await;
+        let _fresh = rebound(&client, client_node).await;
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose answer a rebind cut off",
+            sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered.map(|ack| ack.id), Ok(MESSAGE_ID));
+        assert_eq!(server.streams_taken(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_probe_whose_answer_a_rebind_cuts_off_is_not_sent_again() {
+        let UnderWay {
+            server,
+            client,
+            sending,
+            _nodes: [client_node, _server_node],
+            _router,
+            ..
+        } = under_way_to(vec![StreamScript::Silent], |client, peer| async move {
+            client.probe(peer, PROBE_NONCE).await
+        })
+        .await;
+
+        client.begin_rebind();
+        closed_within_the_documented_latency(client_node.endpoint().close()).await;
+        let _fresh = rebound(&client, client_node).await;
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Probe whose answer a rebind cut off",
+            sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(answered, Err(DirectError::AnswerLost));
+        assert_eq!(server.streams_taken(), 1);
     }
 
     #[tokio::test]
