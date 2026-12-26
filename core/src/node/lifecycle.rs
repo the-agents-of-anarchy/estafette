@@ -50,8 +50,8 @@ enum DepartureWaitEnd {
 
 impl DepartureWaitEnd {
     /// The longest the node's process then waits for the close of its connections, short where the card is claimed and the node keeps to this machine, since a close frame to another machine can wait behind a slow way or be lost on one.
-    const fn close_bound_of(self, node: &Node) -> Duration {
-        match (self, node.keeps_to_this_machine()) {
+    const fn close_bound(self, keeps_to_this_machine: bool) -> Duration {
+        match (self, keeps_to_this_machine) {
             (Self::CardClaimedAgain, true) => CLOSE_FRAMES_LEAVE_WITHIN,
             (Self::CardClaimedAgain, false) | (Self::RanWhole, _) => SHUTDOWN_BOUND,
         }
@@ -221,7 +221,10 @@ impl Session {
         self.record(ProcessEvent::DepartureWaitOver { waited });
         claimed
             .node
-            .close_connections(end.close_bound_of(&claimed.node), &*self.monotonic)
+            .close_connections(
+                end.close_bound(claimed.node.keeps_to_this_machine()),
+                &*self.monotonic,
+            )
             .await;
     }
 
