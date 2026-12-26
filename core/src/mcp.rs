@@ -24,14 +24,12 @@ use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{Card, UsableCard};
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
-    CardFailure, CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
+    CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
 };
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{
-    Directories, InTheWay, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory,
-};
+use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
 use crate::errors::{CardsKeptAway, DoctorCommand, Envelope, ErrorCode, NoHostAnswers, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -300,8 +298,7 @@ impl Server {
             reason: if refusal.is_of_an_existing_card() {
                 format!("{refusal}: to use that card, call `init` with its name, else make one under another name")
             } else {
-                self.kept_away_by(&refusal)
-                    .map_or_else(|| refusal.to_string(), |kept_away| kept_away.to_string())
+                refusal.with_its_act(&self.served.directories, self.effects.registry.as_ref())
             },
         })?;
         Ok(ToolResult::CreatedCard {
@@ -465,32 +462,14 @@ impl Server {
         .err()
         .filter(RegistryFailure::is_of_a_closed_directory)
         .map(|closed| {
-            ErrorCode::CardsOutOfReach(self.cards_kept_away(
+            ErrorCode::CardsOutOfReach(CardsKeptAway::of(
                 closed.to_string(),
                 &closed.path,
                 &closed.source,
+                &self.served.directories,
+                self.effects.registry.as_ref(),
             ))
         })
-    }
-
-    /// The cards kept away by the failure to make one, none where no directory's disk or modes are at fault.
-    fn kept_away_by(&self, failure: &CardFailure) -> Option<CardsKeptAway> {
-        let (directory, source) = failure.directory_that_takes_no_card()?;
-        Some(self.cards_kept_away(failure.to_string(), directory, source))
-    }
-
-    /// The cards kept away for the reason, which names the directory and what the system said of it.
-    fn cards_kept_away(
-        &self,
-        reason: String,
-        directory: &Path,
-        source: &io::Error,
-    ) -> CardsKeptAway {
-        CardsKeptAway {
-            reason,
-            in_the_way: InTheWay::of(directory, source, self.effects.registry.as_ref()),
-            elsewhere: self.served.directories.have_cards_elsewhere(),
-        }
     }
 
     /// The directory that keeps a card from being made, none where one can be made or none is tried, or where the directory is refused as one not private to the user.
@@ -502,7 +481,9 @@ impl Server {
             |seed| (self.effects.fill_card_seed)(seed),
         )?
         .err()
-        .and_then(|failure| self.kept_away_by(&failure))
+        .and_then(|failure| {
+            failure.kept_away(&self.served.directories, self.effects.registry.as_ref())
+        })
         .map(ErrorCode::CardsOutOfReach)
     }
 

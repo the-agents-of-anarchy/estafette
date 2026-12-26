@@ -217,6 +217,7 @@ enum Failure {
         refusal: String,
     },
     Card(CardFailure),
+    CardNotMade(String),
     Session(ErrorCode),
     NoPresentMember {
         network: Handle,
@@ -244,6 +245,7 @@ impl fmt::Display for Failure {
             Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
             Self::KeyFile { path, refusal } => write!(formatter, "{}: {refusal}", path.display()),
             Self::Card(source) => write!(formatter, "{source}"),
+            Self::CardNotMade(refusal) => formatter.write_str(refusal),
             Self::Session(code) => write!(formatter, "the session did not take the node: {code}"),
             Self::TopicClosed => formatter.write_str("the gossip topic closed"),
             Self::RouterShutdown(source) => {
@@ -296,6 +298,7 @@ impl ObserverCommandError {
             | Failure::Io { .. }
             | Failure::KeyFile { .. }
             | Failure::Card(_)
+            | Failure::CardNotMade(_)
             | Failure::Session(_)
             | Failure::NoPresentMember { .. }
             | Failure::NotDelivered(_)
@@ -550,7 +553,10 @@ async fn claim_operator_card(
         path: card_file.clone(),
         source,
     };
-    if !filesystem.path_exists(&card_file).map_err(unreadable)? {
+    let card_is_seen_to_stand = filesystem
+        .path_exists(&card_file)
+        .is_ok_and(|stands| stands);
+    if !card_is_seen_to_stand {
         create_card_in_registry(
             directories,
             filesystem,
@@ -563,7 +569,7 @@ async fn claim_operator_card(
                 fill_seed(seed);
             },
         )
-        .map_err(Failure::Card)?;
+        .map_err(|failure| Failure::CardNotMade(failure.with_its_act(directories, filesystem)))?;
     }
     let text = filesystem.read_text(&card_file).map_err(unreadable)?;
     let (card, usable) = judge_card_text(&text, &card_file, network).map_err(Failure::Card)?;

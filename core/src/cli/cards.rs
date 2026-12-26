@@ -23,6 +23,7 @@ use crate::dirs::{
     CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem, FileTextReader,
     KEY_EXTENSION, OperatingSystemFilesystem,
 };
+use crate::errors::CardsKeptAway;
 use crate::handle::{AnnouncedHandle, Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{
@@ -154,6 +155,32 @@ impl CardFailure {
             | Self::CardUnusable { .. }
             | Self::OutputUnwritable(_) => None,
         }
+    }
+
+    /// The cards kept away by this failure to make one, none where no directory's disk or modes are at fault.
+    pub(crate) fn kept_away(
+        &self,
+        directories: &Directories,
+        filesystem: &(impl FileTextReader + ?Sized),
+    ) -> Option<CardsKeptAway> {
+        let (directory, source) = self.directory_that_takes_no_card()?;
+        Some(CardsKeptAway::of(
+            self.to_string(),
+            directory,
+            source,
+            directories,
+            filesystem,
+        ))
+    }
+
+    /// The refusal to make a card, with the act that ends it where a directory's disk or modes are at fault.
+    pub(crate) fn with_its_act(
+        &self,
+        directories: &Directories,
+        filesystem: &(impl FileTextReader + ?Sized),
+    ) -> String {
+        self.kept_away(directories, filesystem)
+            .map_or_else(|| self.to_string(), |kept_away| kept_away.to_string())
     }
 
     /// Whether the failure names the `chmod` that ends it.

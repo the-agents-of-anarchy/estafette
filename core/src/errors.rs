@@ -1,5 +1,5 @@
 use crate::card::PUBLIC_MAX_BYTES;
-use crate::dirs::{Directories, InTheWay};
+use crate::dirs::{Directories, FileTextReader, InTheWay};
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
@@ -9,6 +9,8 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt;
+use std::io;
+use std::path::Path;
 
 /// The envelope's status of a caller that holds no card.
 const STATUS_UNCLAIMED: &str = "unclaimed";
@@ -54,6 +56,23 @@ pub struct CardsKeptAway {
     pub in_the_way: InTheWay,
     /// What a person does to have cards in another directory.
     pub elsewhere: String,
+}
+
+impl CardsKeptAway {
+    /// The cards kept away for the reason, which names the directory where the system failed so to read or to make them.
+    pub(crate) fn of(
+        reason: String,
+        directory: &Path,
+        failure: &io::Error,
+        directories: &Directories,
+        filesystem: &(impl FileTextReader + ?Sized),
+    ) -> Self {
+        Self {
+            reason,
+            in_the_way: InTheWay::of(directory, failure, filesystem),
+            elsewhere: directories.have_cards_elsewhere(),
+        }
+    }
 }
 
 impl fmt::Display for CardsKeptAway {
@@ -362,12 +381,9 @@ impl Serialize for Envelope {
 
 #[cfg(test)]
 pub mod tests {
-    use std::io;
     use std::num::NonZeroU16;
-    use std::path::Path;
 
     use super::*;
-    use crate::dirs::FileTextReader;
     use serde_json::json;
 
     /// The command for the network of that name in a run that keeps its cards in the default directory.

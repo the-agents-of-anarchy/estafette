@@ -431,16 +431,17 @@ fn binary_no_command_that_looks_for_sessions_tells_of_unread_cards_where_the_way
     )
     .unwrap();
 
-    let operator_card = on_the_way.join(NETWORK).join("operator.yaml");
+    let cards_of_the_network = on_the_way.join(NETWORK);
     assert_eq!(
         said,
         [
             String::new(),
             String::new(),
             format!(
-                "{}: {}\n",
-                operator_card.display(),
-                io::Error::from_raw_os_error(PERMISSION_DENIED)
+                "cannot create {}: {}; open {} to the user of this session; or give the cards another directory through ESTAFETTE_CARDS_DIR\n",
+                cards_of_the_network.display(),
+                io::Error::from_raw_os_error(PERMISSION_DENIED),
+                on_the_way.display()
             )
         ]
     );

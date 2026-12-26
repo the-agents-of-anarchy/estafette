@@ -33,12 +33,62 @@ const FAILED_CHECK_CODE: i32 = 3;
 const SERVING_COMMANDS: [&str; 3] = ["mcp", "doctor", "show-peers"];
 /// A test message to a handle that nobody has, on the network of the invitation.
 const TEST_SEND: [&str; 5] = ["test-send", INVITED, "nobody", "hello", NO_DEBUG];
+/// Each state of a cards directory in which no card of the invited network can be made there.
+const CARDS_DIRECTORIES_THAT_TAKE_NO_CARD: [NoCardThere; 6] = [
+    NoCardThere {
+        tag: "closed-above",
+        beneath_cards: None,
+        kept_by: KeptBy::Mode(CLOSED_DIRECTORY_MODE),
+    },
+    NoCardThere {
+        tag: "cannot-create",
+        beneath_cards: None,
+        kept_by: KeptBy::Mode(UNWRITABLE_DIRECTORY_MODE),
+    },
+    NoCardThere {
+        tag: "cannot-write",
+        beneath_cards: Some(INVITED),
+        kept_by: KeptBy::Mode(UNWRITABLE_DIRECTORY_MODE),
+    },
+    NoCardThere {
+        tag: "closed",
+        beneath_cards: Some(INVITED),
+        kept_by: KeptBy::Mode(CLOSED_DIRECTORY_MODE),
+    },
+    NoCardThere {
+        tag: "file-above",
+        beneath_cards: None,
+        kept_by: KeptBy::AFile,
+    },
+    NoCardThere {
+        tag: "file",
+        beneath_cards: Some(INVITED),
+        kept_by: KeptBy::AFile,
+    },
+];
 /// The characters of a secret's text that no output may hold in a row.
 const LEAKED_PART_LENGTH: usize = 12;
 /// How many characters lie between two ends at which a test cuts an invitation, fewer than a leaked part has.
 const CUTS_APART: usize = 7;
 /// The widths a test wraps an invitation at, some narrower and some wider than a secret's text.
 const TERMINAL_WIDTHS: [usize; 5] = [20, 40, 60, 80, 120];
+
+/// A cards directory in which no card can be made.
+struct NoCardThere {
+    /// What tells this state from the others.
+    tag: &'static str,
+    /// What is kept from the user beneath the cards directory, none where that is the directory itself.
+    beneath_cards: Option<&'static str>,
+    kept_by: KeptBy,
+}
+
+/// What keeps a directory from taking a card.
+enum KeptBy {
+    /// Its mode.
+    Mode(u32),
+    /// A file that stands in its place.
+    AFile,
+}
 
 /// 32 bytes that no other seed gives.
 fn bytes_of(seed: u8) -> [u8; 32] {
@@ -1202,12 +1252,24 @@ fn has_a_test_send_leave_the_network_file_that_show_peers_leaves_decision_7() {
 #[test]
 fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_create_card_does_decision_7()
  {
-    for (tag, unwritable_in_cards) in [("cannot-create", ""), ("cannot-write", INVITED)] {
-        let home = Home::empty(&format!("test-send-{tag}"));
+    for state in CARDS_DIRECTORIES_THAT_TAKE_NO_CARD {
+        let mut home = Home::empty(&format!("test-send-{}", state.tag));
         let cards = home.root.join("cards");
         fs::create_dir(&cards).unwrap();
         fs::set_permissions(&cards, Permissions::from_mode(PRIVATE_DIRECTORY_MODE)).unwrap();
-        let home = home.with_unwritable(cards.join(unwritable_in_cards));
+        let in_the_way = state
+            .beneath_cards
+            .map_or_else(|| cards.clone(), |name| cards.join(name));
+        home = match state.kept_by {
+            KeptBy::Mode(mode) => home.with_mode(in_the_way, mode),
+            KeptBy::AFile => {
+                if in_the_way == cards {
+                    fs::remove_dir(&cards).unwrap();
+                }
+                fs::write(&in_the_way, "").unwrap();
+                home
+            }
+        };
         let mut home = home.handed(&line_of(&invitation()));
         home.variables
             .push(("ESTAFETTE_CARDS_DIR", cards.to_str().unwrap().to_owned()));
@@ -1222,10 +1284,7 @@ fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_create
         let told = told_by(&sent);
         let named = cards.join(INVITED);
         assert!(told.contains(named.to_str().unwrap()), "{told}");
-        assert!(
-            answered.starts_with(&format!("{}; ", told.trim_end())),
-            "{told} and {answered}"
-        );
+        assert_eq!(told, format!("{answered}\n"), "{}", state.tag);
     }
 }
 
