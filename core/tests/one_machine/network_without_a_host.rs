@@ -429,7 +429,7 @@ fn network_on_one_machine_decisions_12_and_13_the_doctor_passes_every_check_of_a
     assert_eq!(
         printed,
         format!(
-            "config\tpass\t{} has permissions 0600\ncards\tpass\tcards valid: 2\nsidecars\tpass\tsidecars matching: 2\nrelays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host\npeers\tpass\tpeers seen by the observer: 2\n",
+            "config\tpass\t{} has permissions 0600\ncards\tpass\tcards valid: 2\nsidecars\tpass\tkey files matching: 2\nrelays\tpass\tthe network names no host, so its sessions meet only here. To meet sessions elsewhere, join their network by its invitation (`ESTAFETTE_INVITATION`, or `estafette network join '<invitation>'`), or give this one a host\npeers\tpass\tpeers seen by the observer: 2\n",
             config.display()
         )
     );

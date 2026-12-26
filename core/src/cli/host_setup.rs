@@ -580,17 +580,16 @@ fn write_unless_another_start_did(
     create_parent_directory(filesystem, path)?;
     match filesystem.create_new_owner_only_file(path, contents) {
         Ok(()) => Ok(None),
-        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-            match left_behind_of(source) {
-                None => filesystem
-                    .read_text(path)
-                    .map(Some)
-                    .map_err(io_failure(path)),
-                Some(left_behind) => {
-                    Err(io_failure(path)(io::Error::other(left_behind.sentence())))
-                }
-            }
-        }
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => left_behind_of(source)
+            .map_or_else(
+                || {
+                    filesystem
+                        .read_text(path)
+                        .map(Some)
+                        .map_err(io_failure(path))
+                },
+                |left_behind| Err(io_failure(path)(io::Error::other(left_behind.sentence()))),
+            ),
         Err(source) => Err(io_failure(path)(source)),
     }
 }

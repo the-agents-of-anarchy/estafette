@@ -594,7 +594,7 @@ mod a_session_that_names_no_network {
             ),
             (
                 Some(USAGE_ERROR_CODE),
-                "this machine has several networks and none is named local: garden, work; name the one to serve: estafette doctor garden\n",
+                "there are several networks here and none is named local: garden, work; name one, as in `estafette doctor garden`\n",
                 &[][..]
             )
         );
@@ -684,14 +684,20 @@ mod a_session_that_names_no_network {
     fn leaves_the_help_of_the_doctor_and_show_peers_to_say_which_network_they_look_into() {
         let home = Home::empty("help-of-lookers");
 
-        for command in ["doctor", "show-peers"] {
+        for (command, told) in [
+            (
+                "doctor",
+                "The network to check, which must exist. Without a name: `local`, else the only network here. With several and none named `local`, name one. Where no network is here yet, `local` or no name passes and says so",
+            ),
+            (
+                "show-peers",
+                "The network to look into, which must exist. Without a name: `local`, else the only network here. With several and none named `local`, name one",
+            ),
+        ] {
             let help = String::from_utf8(home.run(&[command, "--help"]).stdout).unwrap();
 
             let words: Vec<&str> = help.split_whitespace().collect();
-            assert!(
-                words.join(" ").contains("The network to look into, which must exist. Without a name: `local`, else the only network here. With several and none named `local`, name one"),
-                "{command}: {help}"
-            );
+            assert!(words.join(" ").contains(told), "{command}: {help}");
         }
     }
 
@@ -1038,7 +1044,10 @@ mod a_session_that_names_no_network {
             )
         );
         assert!(made.status.success(), "{made:?}");
-        assert!(sent.starts_with("delivery was not confirmed: "), "{sent}");
+        assert!(
+            sent.starts_with("the message was not delivered: No present member has that handle"),
+            "{sent}"
+        );
     }
 
     #[test]

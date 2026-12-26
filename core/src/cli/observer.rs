@@ -2090,7 +2090,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             refusal.to_string(),
-            "the message was not delivered: The body exceeds the size limit."
+            "delivery was not confirmed: The message is over the limit of 1048576 bytes. Send it in parts."
         );
         drop(lab);
     }
