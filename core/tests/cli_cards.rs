@@ -142,6 +142,10 @@ impl DirectoryFilesystem for CannedRegistry {
     fn user_id(&self) -> u32 {
         0
     }
+
+    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+        Ok(path.to_path_buf())
+    }
 }
 
 impl FileTextReader for CannedRegistry {

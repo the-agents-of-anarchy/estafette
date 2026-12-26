@@ -172,6 +172,10 @@ mod tests {
         fn user_id(&self) -> u32 {
             self.filesystem.user_id()
         }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            self.filesystem.whole_path(path)
+        }
     }
 
     impl TrialFilesystem for KeepsWhatIsPicked {

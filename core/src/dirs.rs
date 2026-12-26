@@ -55,9 +55,7 @@ pub trait DirectoryFilesystem {
     /// # Errors
     ///
     /// Fails when the path is empty, or is relative and that directory cannot be told.
-    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
-        std::path::absolute(path)
-    }
+    fn whole_path(&self, path: &Path) -> io::Result<PathBuf>;
 }
 
 /// What the trial of a card does on a file system beside making directories, supplied by the composition root.
@@ -160,6 +158,10 @@ impl DirectoryFilesystem for OperatingSystemFilesystem {
 
     fn user_id(&self) -> u32 {
         self.user_id
+    }
+
+    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+        std::path::absolute(path)
     }
 }
 
@@ -678,6 +680,10 @@ mod tests {
 
         fn user_id(&self) -> u32 {
             FAKE_USER_ID
+        }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            Ok(path.to_path_buf())
         }
     }
 
