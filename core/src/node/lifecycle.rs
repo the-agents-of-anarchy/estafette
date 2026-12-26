@@ -20,6 +20,9 @@ const STANDARD_INPUT_CHUNK_BYTES: usize = 8192;
 /// How long a stopping node stays up after handing over its Departure (spec 3.14).
 pub const DEPARTURE_WAIT: Duration = SHUTDOWN_BOUND;
 
+/// How long a stopping process whose card another one has claimed gives its connections' close frames to leave before it exits, refusing until then every dial meant for that other process.
+const CLOSE_FRAMES_LEAVE_WITHIN: Duration = Duration::from_millis(300);
+
 /// A signal that starts Stopping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShutdownSignal {
@@ -33,6 +36,23 @@ pub enum ShutdownSignal {
 pub enum Exit {
     AtOnce,
     Stopped,
+}
+
+/// What ended the departure wait: the wait itself, run whole, or another process that claimed the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DepartureWaitEnd {
+    RanWhole,
+    CardClaimedAgain,
+}
+
+impl DepartureWaitEnd {
+    /// The longest the process then waits for the close of its connections.
+    const fn close_bound(self) -> Duration {
+        match self {
+            Self::RanWhole => SHUTDOWN_BOUND,
+            Self::CardClaimedAgain => CLOSE_FRAMES_LEAVE_WITHIN,
+        }
+    }
 }
 
 /// The card this session claimed and the effective handle its node assigned itself.
@@ -193,27 +213,32 @@ impl Session {
         claimed.node.rewrite_configuration_if_newer();
         claimed.node.drop_held_connections().await;
         self.record(ProcessEvent::HeldConnectionsDropped);
-        let waited = self.wait_to_depart(departure_wait, released).await;
+        let (waited, end) = self.wait_to_depart(departure_wait, released).await;
         claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver { waited });
-        claimed.node.close_connections().await;
+        claimed
+            .node
+            .close_connections(end.close_bound(), &*self.monotonic)
+            .await;
     }
 
-    /// Waits the departure wait, or until another process has claimed the card, whose connections this one's would stand in the way of, and says how long that took.
+    /// Waits the departure wait, or until another process has claimed the card, whose connections this one's would stand in the way of, and says how long that took and which of the two ended it.
     async fn wait_to_depart(
         &self,
         departure_wait: Duration,
         released: io::Result<ReleasedSidecar>,
-    ) -> Duration {
+    ) -> (Duration, DepartureWaitEnd) {
         let began = self.monotonic.now();
-        tokio::select! {
-            () = paused_for(&*self.monotonic, departure_wait) => {}
-            () = claimed_again(released, &*self.monotonic) => {}
-        }
-        self.monotonic
+        let end = tokio::select! {
+            () = paused_for(&*self.monotonic, departure_wait) => DepartureWaitEnd::RanWhole,
+            () = claimed_again(released, &*self.monotonic) => DepartureWaitEnd::CardClaimedAgain,
+        };
+        let waited = self
+            .monotonic
             .now()
             .saturating_duration_since(began)
-            .min(departure_wait)
+            .min(departure_wait);
+        (waited, end)
     }
 
     /// Takes the claim out of the session and leaves it Stopping.
@@ -311,7 +336,7 @@ mod tests {
     use crate::event::{Event, RunRecord};
     use crate::net::direct::tests::SPEC_DEAF_TIMEOUT;
     use crate::net::direct::{ClientTimeouts, DirectClient, GONE_PROCESS_SILENCE, HeldConnections};
-    use crate::net::endpoint::{BoundEndpoint, TransportRecord};
+    use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, TransportRecord};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::net::relay_check::RelayCheck;
     use crate::node::presence::tests::{
@@ -330,9 +355,10 @@ mod tests {
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
     use crate::test_relays::answered_by;
     use crate::test_waits::{
-        BUILT_CLAIM_LOOK_INTERVAL, OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed,
-        answered_within, found_within, next_recorded_meeting, record_dropping_every_event,
-        recorded_events, recorded_until, unexpectedly_found_within, wall_clock_ms,
+        BUILT_CLAIM_LOOK_INTERVAL, LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent,
+        WaitMissed, answered_within, found_within, next_recorded_meeting,
+        record_dropping_every_event, recorded_events, recorded_until, unexpectedly_found_within,
+        wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::udp_port_for_one_test::udp_port_for_one_test;
@@ -912,6 +938,144 @@ mod tests {
     #[tokio::test]
     async fn spec_3_8_a_message_reaches_a_session_closed_and_started_again_twice_in_a_row() {
         a_card_started_again_is_reached("closed-twice", 2).await;
+    }
+
+    const CLOSE_WAITER: &str = "the close of a stopping process's connections";
+
+    /// A stopping second member with one connection a peer holds and one dial nobody answers, whose close outlasts every wait of these tests, and the lock of its card, which the stop let go.
+    struct StoppingWithAnUnansweredDial {
+        second: ClaimedSecond,
+        clock: StandingClock,
+        exit: JoinHandle<Exit>,
+        held_by_a_peer: iroh::endpoint::Connection,
+        _peer: NodeEndpoint,
+        _held_by_the_member: iroh::endpoint::Connection,
+        _never_answers: tokio::net::UdpSocket,
+        dial: JoinHandle<()>,
+    }
+
+    async fn stopping_with_an_unanswered_dial(
+        scratch: &Scratch,
+        departure_wait: Duration,
+    ) -> StoppingWithAnUnansweredDial {
+        let (second, clock) = claimed_second(scratch).await;
+        let peer = bind(WITNESS_SEED).await;
+        let (held_by_the_member, held_by_a_peer) = tokio::join!(
+            second.endpoint.connect(peer.endpoint().addr(), DIRECT_ALPN),
+            async { peer.endpoint().accept().await.unwrap().await },
+        );
+        let never_answers = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+            .await
+            .unwrap();
+        let nobody = iroh::EndpointAddr::from_parts(
+            crate::test_waits::secret_key(MARKER_SEED).public(),
+            [iroh::TransportAddr::Ip(never_answers.local_addr().unwrap())],
+        );
+        let dialing = second.endpoint.clone();
+        let dial = tokio::spawn(async move {
+            drop(dialing.connect(nobody, DIRECT_ALPN).await);
+        });
+        answered_within(
+            CONNECTION_WAIT,
+            "first packet of the dial nobody answers",
+            never_answers.recv_from(&mut [0]),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+        let stopping = run(&second.session, departure_wait);
+        stopping.input_ended.send(()).unwrap();
+        second_gone_at_first_within(&second.first, SPEC_GONE_WITHIN)
+            .await
+            .or_fail_the_test();
+        StoppingWithAnUnansweredDial {
+            second,
+            clock,
+            exit: stopping.exit,
+            held_by_a_peer: held_by_a_peer.unwrap(),
+            _peer: peer,
+            _held_by_the_member: held_by_the_member.unwrap(),
+            _never_answers: never_answers,
+            dial,
+        }
+    }
+
+    impl StoppingWithAnUnansweredDial {
+        /// Requires the close to have reached the peer that holds a connection, then the stopping process to exit once its clock has read the bound of the close and not before the close asked for it, the close itself unfinished.
+        async fn exits_at_the_bound_of_its_close(self, bound: Duration) {
+            let told = answered_within(
+                CONNECTION_WAIT,
+                "close of the connection the peer holds",
+                self.held_by_a_peer.closed(),
+            )
+            .await
+            .or_fail_the_test();
+            assert_eq!(
+                told,
+                iroh::endpoint::ConnectionError::ApplicationClosed(
+                    iroh::endpoint::ApplicationClose {
+                        error_code: iroh::endpoint::VarInt::from_u32(0),
+                        reason: Vec::new().into(),
+                    }
+                )
+            );
+            self.clock
+                .moved_by_the_span_a_waiter_waits(CLOSE_WAITER, bound)
+                .await;
+            let exit = answered_within(
+                CONNECTION_WAIT,
+                "exit of the stopping process at the bound of its close",
+                self.exit,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+            assert_eq!(exit, Exit::Stopped);
+            assert!(
+                !self.second.endpoint.is_closed(),
+                "the exit waited for the end of the close"
+            );
+            self.dial.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stopping_process_whose_card_another_one_claimed_exits_once_its_close_frames_have_left_though_a_dial_never_drains()
+     {
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
+        let scratch = Scratch::new("claimed-undrained").await;
+        let stopping = stopping_with_an_unanswered_dial(&scratch, LONG_DEPARTURE_WAIT).await;
+        let _claimed_by_another = sidecar::claim(
+            &stopping.second.sidecar_path,
+            card(SECOND_SEED).as_bytes(),
+            &RuntimeClock,
+        )
+        .await
+        .unwrap();
+        stopping
+            .clock
+            .moved_through_the_looks_that_tell_a_claim()
+            .await;
+
+        stopping
+            .exits_at_the_bound_of_its_close(CLOSE_FRAMES_LEAVE_WITHIN)
+            .await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stopping_process_whose_card_nobody_claimed_gives_its_close_the_whole_shutdown_bound()
+     {
+        let scratch = Scratch::new("alone-undrained").await;
+        let stopping = stopping_with_an_unanswered_dial(&scratch, TEST_DEPARTURE_WAIT).await;
+        pass_the_departure_wait(&stopping.clock, TEST_DEPARTURE_WAIT).await;
+
+        stopping
+            .exits_at_the_bound_of_its_close(SHUTDOWN_BOUND)
+            .await;
+        drop(scratch);
     }
 
     #[tokio::test]
@@ -2229,7 +2393,7 @@ mod tests {
             pass_the_departure_wait(&clock, TEST_DEPARTURE_WAIT),
         );
 
-        assert_eq!(waited, TEST_DEPARTURE_WAIT);
+        assert_eq!(waited, (TEST_DEPARTURE_WAIT, DepartureWaitEnd::RanWhole));
     }
 
     #[tokio::test]
@@ -2258,7 +2422,7 @@ mod tests {
             .await
             .or_fail_the_test();
 
-        assert_eq!(waited, TEST_DEPARTURE_WAIT);
+        assert_eq!(waited, (TEST_DEPARTURE_WAIT, DepartureWaitEnd::RanWhole));
         drop(scratch);
     }
 

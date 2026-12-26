@@ -248,11 +248,11 @@ impl Node {
         self.client.drop_all_held_connections().await;
     }
 
-    /// Ends the presence loop, which would take the end of its topic for a failure, then closes the node's endpoint, so each peer learns that every connection of this process is over.
-    pub(super) async fn close_connections(&self) {
+    /// Ends the presence loop, which would take the end of its topic for a failure, then closes the node's endpoint, so each peer learns that every connection of this process is over, giving the close up once the clock reads the bound past its reading now.
+    pub(super) async fn close_connections(&self, bound: Duration, clock: &dyn MonotonicTime) {
         self.presence_loop.abort();
         if let Some(endpoint) = self.client.endpoint() {
-            endpoint.close_within_bound().await;
+            endpoint.close_within(bound, clock).await;
         }
     }
 
