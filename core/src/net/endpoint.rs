@@ -866,6 +866,7 @@ pub(crate) mod tests {
     };
     use iroh::protocol::{AcceptError, ProtocolHandler};
     use iroh::{EndpointId, TransportAddr};
+    use tokio::sync::Notify;
     use tokio::time::timeout;
     use tracing::Dispatch;
     use tracing::field::{Field, Visit};
@@ -1884,16 +1885,74 @@ pub(crate) mod tests {
         });
     }
 
-    /// A hook whose drop, and with it the drop of the endpoint that holds it, ends only once the other end of its channel is dropped.
+    /// A hook whose drop, and with it the drop of the endpoint that holds it, tells that it began and ends only once the other end of its channel is dropped.
     #[derive(Debug)]
-    struct DropHeldUp(Mutex<std::sync::mpsc::Receiver<()>>);
+    struct DropHeldUp {
+        begun: Arc<Notify>,
+        until_dropped: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
 
     impl EndpointHooks for DropHeldUp {}
 
     impl Drop for DropHeldUp {
         fn drop(&mut self) {
-            self.0.get_mut().unwrap().recv().unwrap_or_default();
+            self.begun.notify_one();
+            self.until_dropped
+                .get_mut()
+                .unwrap()
+                .recv()
+                .unwrap_or_default();
         }
+    }
+
+    /// A node whose endpoint holds the hook, and so is dropped only once the hook lets it.
+    async fn bind_node_with(drop_held_up: DropHeldUp) -> NodeEndpoint {
+        let binding = bind_node(MEMBER_SEED, MEMBER_SECRET).await.released().await;
+        let held_up = binding
+            .unplaced_builder(&BTreeSet::new())
+            .hooks(drop_held_up)
+            .bind()
+            .await
+            .unwrap();
+        NodeEndpoint {
+            endpoint: BoundEndpoint::of(held_up, AnnouncedAddresses::default()),
+            binding,
+        }
+    }
+
+    #[test]
+    fn a_rebind_keeps_its_ports_6_a_release_that_waits_for_the_drop_lets_another_task_of_its_runtime_run()
+     {
+        const PAST_THE_WAIT_FOR_THE_OTHER_TASK: Duration =
+            STEP_WITH_CLOSES_HELD_UP_WITHIN.saturating_mul(2);
+        let (until_dropped, drop_held_up) = std::sync::mpsc::channel();
+        let (other_task_ran, once_other_task_ran) = std::sync::mpsc::channel();
+        let member = std::thread::spawn(move || {
+            on_a_single_blocking_thread(async {
+                let begun = Arc::new(Notify::new());
+                let old = bind_node_with(DropHeldUp {
+                    begun: Arc::clone(&begun),
+                    until_dropped: Mutex::new(drop_held_up),
+                })
+                .await;
+                tokio::join!(
+                    old.released_with_its_drop_awaited_for(PAST_THE_WAIT_FOR_THE_OTHER_TASK),
+                    async {
+                        begun.notified().await;
+                        other_task_ran.send(()).unwrap();
+                    },
+                );
+            });
+        });
+
+        let other_task_ran = once_other_task_ran.recv_timeout(STEP_WITH_CLOSES_HELD_UP_WITHIN);
+
+        drop(until_dropped);
+        member.join().unwrap();
+        assert!(
+            other_task_ran.is_ok(),
+            "no turn of the other task while the drop was awaited within {STEP_WITH_CLOSES_HELD_UP_WITHIN:?}"
+        );
     }
 
     #[test]
@@ -1904,17 +1963,11 @@ pub(crate) mod tests {
         let (ended, once_ended) = std::sync::mpsc::channel();
         let member = std::thread::spawn(move || {
             let awaited_for = on_a_single_blocking_thread(async {
-                let binding = bind_node(MEMBER_SEED, MEMBER_SECRET).await.released().await;
-                let held_up = binding
-                    .unplaced_builder(&BTreeSet::new())
-                    .hooks(DropHeldUp(Mutex::new(drop_held_up)))
-                    .bind()
-                    .await
-                    .unwrap();
-                let old = NodeEndpoint {
-                    endpoint: BoundEndpoint::of(held_up, AnnouncedAddresses::default()),
-                    binding,
-                };
+                let old = bind_node_with(DropHeldUp {
+                    begun: Arc::new(Notify::new()),
+                    until_dropped: Mutex::new(drop_held_up),
+                })
+                .await;
                 let began = Instant::now();
                 let released = old
                     .released_with_its_drop_awaited_for(DROP_AWAITED_FOR)
