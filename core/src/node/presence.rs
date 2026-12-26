@@ -2462,11 +2462,13 @@ pub(super) mod tests {
         })
     }
 
-    /// Whether a member at the placement holds the relay of a host in its relay map once it has taken that host's record.
-    async fn takes_the_relay_of_a_host_it_learns(tag: &str, placement: EndpointPlacement) -> bool {
-        let scratch = Scratch::new(tag).await;
+    /// A member's loop at the placement, not yet running, that took the record of its first host.
+    pub(super) async fn member_that_learned_a_host(
+        scratch: &Scratch,
+        placement: EndpointPlacement,
+    ) -> Box<PresenceLoop> {
         let mut member = idle_presence_loop(
-            &scratch,
+            scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                 .placed(placement)
                 .with_clock(frozen_clock(FROZEN_CLOCK_MS)),
@@ -2474,6 +2476,13 @@ pub(super) mod tests {
         .await;
         let record = opened_record(HOST_SEED, HOST_RELAY, FROZEN_CLOCK_MS / MILLIS_PER_SECOND);
         member.take_payload(record.unwrap(), FROZEN_CLOCK_MS).await;
+        member
+    }
+
+    /// Whether a member at the placement holds the relay of a host in its relay map once it has taken that host's record.
+    async fn takes_the_relay_of_a_host_it_learns(tag: &str, placement: EndpointPlacement) -> bool {
+        let scratch = Scratch::new(tag).await;
+        let member = member_that_learned_a_host(&scratch, placement).await;
         let takes = member.endpoint.relay_map().contains(&relay_url(HOST_RELAY));
         drop(scratch);
         takes
