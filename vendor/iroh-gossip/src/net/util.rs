@@ -476,3 +476,29 @@ impl<T> Timers<T> {
         self.map.pop_before(now)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use n0_future::time::timeout;
+
+    use super::*;
+
+    const JUST_SHORT_OF_THE_SPAN: Duration = Duration::from_secs(29);
+    const FAR_PAST_EVERY_SPAN: Duration = Duration::from_secs(600);
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_is_never_left_for_one_made_just_short_of_the_span_after_it() {
+        let latest = watch::Sender::new(Instant::now());
+        let mut first = Made::just_now(&latest);
+        let made_at = first.at;
+        tokio::time::advance(JUST_SHORT_OF_THE_SPAN).await;
+        let _second = Made::just_now(&latest);
+
+        let left = timeout(FAR_PAST_EVERY_SPAN, first.left_by_both_sides(made_at)).await;
+
+        assert!(
+            left.is_err(),
+            "left for a connection made {JUST_SHORT_OF_THE_SPAN:?} after it"
+        );
+    }
+}
