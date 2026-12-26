@@ -19,6 +19,7 @@ use super::infra::{
 use super::network::{
     Failure, NetworkCommandError, NetworkFilesystem, configured_host, create_parent_directory,
     invitation_naming_every_host, io_failure, read_network_config, rewrite_network_config,
+    write_new_owner_only_file,
 };
 use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, host_relay_url};
 use crate::crypto::{
@@ -294,13 +295,41 @@ impl PreparedHost {
         }
     }
 
-    /// Whether the configuration is of the network this host serves.
-    fn serves_the_network_of(&self, standing: &NetworkConfig) -> bool {
-        (&standing.secret, &standing.owner)
-            == (
-                &self.config_without_this_host.secret,
-                &self.config_without_this_host.owner,
-            )
+    /// The configuration a standing network file holds, refusing one of another secret or owner than the line's.
+    fn own_network_in(&self, config_file: &Path, text: String) -> Result<NetworkConfig, Failure> {
+        let standing = NetworkConfig::from_read(config_file, Ok(text))
+            .map_err(Failure::StandingNetworkFileUnreadable)?;
+        let own = &self.config_without_this_host;
+        if (&standing.secret, &standing.owner) == (&own.secret, &own.owner) {
+            Ok(standing)
+        } else {
+            Err(Failure::BesideSetupLine(
+                StandsBesideSetupLine::AnotherNetwork {
+                    network: self.network.clone(),
+                    config_file: config_file.to_owned(),
+                },
+            ))
+        }
+    }
+
+    /// Refuses a standing file of a host whose text is another host's.
+    fn require_own(&self, file: HostFile, path: &Path, text: &str) -> Result<(), Failure> {
+        let is_own = match file {
+            HostFile::Key => parse_secret_key(text)
+                .is_ok_and(|standing| standing.to_bytes() == self.key.to_bytes()),
+            HostFile::Certificate => parse_host_certificate(text) == Some(self.certificate),
+        };
+        if is_own {
+            Ok(())
+        } else {
+            Err(Failure::BesideSetupLine(
+                StandsBesideSetupLine::AnotherHost {
+                    network: self.network.clone(),
+                    differing: file,
+                    path: path.to_owned(),
+                },
+            ))
+        }
     }
 
     /// The command that runs this host once its files stand.
@@ -442,44 +471,84 @@ fn place_host_files(
     filesystem: &impl NetworkFilesystem,
     now_unix_seconds: u64,
 ) -> Result<(), Failure> {
-    standing_network(prepared, directories, filesystem)?;
-    let missing = [HostFile::Key, HostFile::Certificate]
-        .into_iter()
-        .filter_map(|file| {
-            is_standing(file, prepared, directories, filesystem)
-                .map(|stands| (!stands).then_some(file))
-                .transpose()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    for file in missing {
-        let path = file.path(&prepared.network, directories);
-        write_private_file(filesystem, &path, &file.contents(prepared))?;
+    let network = &prepared.network;
+    let config_file = directories.network_config_file(network);
+    if let Some(text) = standing_text(&config_file, filesystem)? {
+        prepared.own_network_in(&config_file, text)?;
     }
-    name_host_in_network_file(prepared, directories, filesystem, now_unix_seconds)
+    let mut missing = Vec::new();
+    for file in [HostFile::Key, HostFile::Certificate] {
+        let path = file.path(network, directories);
+        match standing_text(&path, filesystem)? {
+            Some(text) => prepared.require_own(file, &path, &text)?,
+            None => missing.push((file, path)),
+        }
+    }
+    for (file, path) in missing {
+        let contents = file.contents(prepared);
+        if let Some(text) = write_unless_another_start_did(network, &path, &contents, filesystem)? {
+            prepared.require_own(file, &path, &text)?;
+        }
+    }
+    name_host_in_network_file(prepared, &config_file, filesystem, now_unix_seconds)
 }
 
 /// Makes the network's file name this host as it serves, writing a new file where none stands and leaving one that names it so.
 fn name_host_in_network_file(
     prepared: &PreparedHost,
-    directories: &Directories,
+    config_file: &Path,
     filesystem: &impl NetworkFilesystem,
     now_unix_seconds: u64,
 ) -> Result<(), Failure> {
-    let config_file = directories.network_config_file(&prepared.network);
-    let naming_this_host =
-        |config: &NetworkConfig| config.naming(prepared.as_configured(), now_unix_seconds);
-    let Some(standing) = standing_network(prepared, directories, filesystem)? else {
-        let text =
-            naming_this_host(&prepared.config_without_this_host).validated_text(&config_file)?;
-        return write_private_file(filesystem, &config_file, &text);
+    let text_naming_this_host = |config: &NetworkConfig| {
+        config
+            .naming(prepared.as_configured(), now_unix_seconds)
+            .validated_text(config_file)
     };
-    let named = naming_this_host(&standing);
-    if named == standing {
+    let standing = match standing_text(config_file, filesystem)? {
+        Some(text) => Some(text),
+        None => write_unless_another_start_did(
+            &prepared.network,
+            config_file,
+            &text_naming_this_host(&prepared.config_without_this_host)?,
+            filesystem,
+        )?,
+    };
+    let Some(standing) = standing else {
+        return Ok(());
+    };
+    let standing = prepared.own_network_in(config_file, standing)?;
+    let named = text_naming_this_host(&standing)?;
+    if named == standing.validated_text(config_file)? {
         return Ok(());
     }
     filesystem
-        .replace_file(&config_file, &named.validated_text(&config_file)?)
-        .map_err(io_failure(&config_file))
+        .replace_file(config_file, &named)
+        .map_err(io_failure(config_file))
+}
+
+/// Writes a new file readable by its owner alone, in a private directory, returning the text of the one that another start wrote there first, none where this start wrote its own.
+fn write_unless_another_start_did(
+    network: &Handle,
+    path: &Path,
+    contents: &str,
+    filesystem: &impl NetworkFilesystem,
+) -> Result<Option<String>, Failure> {
+    create_parent_directory(filesystem, path)?;
+    match write_new_owner_only_file(filesystem, network, path, contents) {
+        Ok(()) => Ok(None),
+        Err(Failure::NetworkAlreadyExists {
+            left_behind: None, ..
+        }) => filesystem
+            .read_text(path)
+            .map(Some)
+            .map_err(io_failure(path)),
+        Err(Failure::NetworkAlreadyExists {
+            left_behind: Some(left_behind),
+            ..
+        }) => Err(io_failure(path)(io::Error::other(left_behind.sentence()))),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// What stands on this machine under the setup line's network name and is another than the line's.
@@ -556,60 +625,6 @@ impl HostFile {
             }
         }
     }
-
-    /// Whether the text of a standing file is the prepared host's.
-    fn is_of(self, prepared: &PreparedHost, text: &str) -> bool {
-        match self {
-            Self::Key => parse_secret_key(text)
-                .is_ok_and(|standing| standing.to_bytes() == prepared.key.to_bytes()),
-            Self::Certificate => parse_host_certificate(text) == Some(prepared.certificate),
-        }
-    }
-}
-
-/// The configuration of the network's file, none where no file stands, refusing one of another secret or owner than the line's.
-fn standing_network(
-    prepared: &PreparedHost,
-    directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<Option<NetworkConfig>, Failure> {
-    let config_file = directories.network_config_file(&prepared.network);
-    let Some(text) = standing_text(&config_file, filesystem)? else {
-        return Ok(None);
-    };
-    let standing = NetworkConfig::from_read(&config_file, Ok(text))
-        .map_err(Failure::StandingNetworkFileUnreadable)?;
-    if prepared.serves_the_network_of(&standing) {
-        Ok(Some(standing))
-    } else {
-        Err(Failure::BesideSetupLine(
-            StandsBesideSetupLine::AnotherNetwork {
-                network: prepared.network.clone(),
-                config_file,
-            },
-        ))
-    }
-}
-
-/// Whether the file stands, refusing one that is another host's.
-fn is_standing(
-    file: HostFile,
-    prepared: &PreparedHost,
-    directories: &Directories,
-    filesystem: &impl NetworkFilesystem,
-) -> Result<bool, Failure> {
-    let path = file.path(&prepared.network, directories);
-    match standing_text(&path, filesystem)? {
-        None => Ok(false),
-        Some(text) if file.is_of(prepared, &text) => Ok(true),
-        Some(_of_another_host) => Err(Failure::BesideSetupLine(
-            StandsBesideSetupLine::AnotherHost {
-                network: prepared.network.clone(),
-                differing: file,
-                path,
-            },
-        )),
-    }
 }
 
 /// The text of the file at the path, none where no file stands.
@@ -624,25 +639,16 @@ fn standing_text(
     }
 }
 
-/// Writes a new file readable by its owner alone, in a private directory.
-fn write_private_file(
-    filesystem: &impl NetworkFilesystem,
-    path: &Path,
-    contents: &str,
-) -> Result<(), Failure> {
-    create_parent_directory(filesystem, path)?;
-    filesystem
-        .create_new_owner_only_file(path, contents)
-        .map_err(io_failure(path))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::crypto::NetworkSecret;
+    use crate::dirs::scratch::scratch_environment;
+    use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, FileTextReader};
     use crate::secret_leak_forms::{SECRET_DEBUG_CASES, text_forms_of};
     use crate::seeded_draws::Draws;
     use crate::wire::WireRelayUrl;
+    use estafette_private_entry::{numbered_temporary_path, with_cleanup_outcome};
 
     /// A setup whose certificate the owner made for its key, naming one other host.
     fn certified_setup() -> HostSetup {
@@ -663,6 +669,73 @@ mod tests {
             key: HostKeySeed::from_bytes(key.to_bytes()),
             certificate: SignatureBytes(sign_host_certificate(&owner, &key.public()).to_bytes()),
         }
+    }
+
+    /// A disk on which another start wins every write and the loser's temporary file cannot be removed.
+    struct KeepingTheLosersTemporaryFile;
+
+    impl DirectoryFilesystem for KeepingTheLosersTemporaryFile {
+        fn create_private_directory(&self, _path: &Path) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn user_id(&self) -> u32 {
+            1000
+        }
+    }
+
+    impl FileTextReader for KeepingTheLosersTemporaryFile {
+        fn read_text(&self, _path: &Path) -> io::Result<String> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+
+        fn path_exists(&self, _path: &Path) -> io::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    impl NetworkFilesystem for KeepingTheLosersTemporaryFile {
+        fn create_new_owner_only_file(&self, path: &Path, _contents: &str) -> io::Result<()> {
+            Err(with_cleanup_outcome(
+                io::ErrorKind::AlreadyExists.into(),
+                &numbered_temporary_path(path, 0),
+                Err(io::ErrorKind::PermissionDenied.into()),
+            ))
+        }
+
+        fn replace_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+
+        fn remove_file(&self, _path: &Path) -> io::Result<()> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    #[test]
+    fn host_from_one_line_decision_6_a_start_that_leaves_a_temporary_file_beside_anothers_names_it()
+    {
+        let line = render_with_prefix(SETUP_LINE_PREFIX, &certified_setup()).unwrap();
+        let prepared = prepared_host_in(Some(&line)).ok().unwrap();
+        let directories = Directories::establish(
+            scratch_environment(Path::new("/scratch")),
+            &KeepingTheLosersTemporaryFile,
+            CardsDirectoryOverride::NotOffered,
+        )
+        .unwrap();
+        let key_file = directories.infrastructure_key_file(&prepared.network);
+
+        let refusal = write_host_files(&prepared, &directories, &KeepingTheLosersTemporaryFile, 1)
+            .unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "{}: {} was left behind: permission denied",
+                key_file.display(),
+                numbered_temporary_path(&key_file, 0).display()
+            )
+        );
     }
 
     fn refusal_of(setup: &HostSetup) -> Option<SetupLineRefused> {

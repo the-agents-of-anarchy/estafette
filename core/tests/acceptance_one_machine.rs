@@ -2,6 +2,10 @@
 #[path = "one_machine/announced_addresses_of_a_member.rs"]
 mod announced_addresses_of_a_member;
 #[cfg(test)]
+#[cfg(feature = "relay")]
+#[path = "common/bounded_lines.rs"]
+mod bounded_lines;
+
 #[path = "one_machine/chosen_port_of_a_member.rs"]
 mod chosen_port_of_a_member;
 #[cfg(test)]
