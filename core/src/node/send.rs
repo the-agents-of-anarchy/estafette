@@ -1088,7 +1088,7 @@ mod tests {
             ErrorCode::CardNotFound,
             ErrorCode::CardsOutOfReach(CardsKeptAway {
                 reason: String::new(),
-                closed_above: None,
+                in_the_way: crate::dirs::InTheWay::TheOneNamed,
                 elsewhere: String::new(),
             }),
             ErrorCode::CardHeld,

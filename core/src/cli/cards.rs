@@ -138,13 +138,13 @@ pub(crate) enum CardFailure {
 }
 
 impl CardFailure {
-    /// The directory whose disk or modes keep a card from being made, none where a directory that stands was refused as not private to the user, or where the failure is of no directory.
-    pub(crate) fn directory_that_takes_no_card(&self) -> Option<&Path> {
+    /// The directory whose disk or modes keep a card from being made, with what the system said of it, none where a directory that stands was refused as not private to the user, or where the failure is of no directory.
+    pub(crate) fn directory_that_takes_no_card(&self) -> Option<(&Path, &io::Error)> {
         match self {
             Self::CardsDirectoryUncreatable { path, source } if !is_unsafe_directory(source) => {
-                Some(path)
+                Some((path, source))
             }
-            Self::CardUnwritable { directory, .. } => Some(directory),
+            Self::CardUnwritable { directory, source } => Some((directory, source)),
             Self::CardsDirectoryUncreatable { .. }
             | Self::Directories(_)
             | Self::Sidecar(_)

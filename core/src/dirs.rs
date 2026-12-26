@@ -105,8 +105,48 @@ pub(crate) fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?
         .is_err_and(|failure| tells_of_a_closed_directory(&failure))
 }
 
+/// The directory in the way of what a path names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InTheWay {
+    /// One above it that the user may not enter.
+    Closed(PathBuf),
+    /// The nearest one above it that stands, which the user may enter and not write in.
+    Unwritable(PathBuf),
+    /// The nearest one that stands, itself or above it, on a disk that is mounted read-only.
+    OnReadOnlyDisk(PathBuf),
+    /// None but the one the path names.
+    TheOneNamed,
+}
+
+impl InTheWay {
+    /// The directory in the way where the system failed so to read or to make what the path names.
+    pub(crate) fn of(
+        path: &Path,
+        failure: &io::Error,
+        filesystem: &(impl FileTextReader + ?Sized),
+    ) -> Self {
+        let nearest_standing = || {
+            path.ancestors()
+                .find(|directory| filesystem.path_exists(directory).is_ok_and(|stands| stands))
+                .map(Path::to_path_buf)
+        };
+        if failure.kind() == io::ErrorKind::ReadOnlyFilesystem {
+            return nearest_standing().map_or(Self::TheOneNamed, Self::OnReadOnlyDisk);
+        }
+        if let Some(closed) = closed_directory_above(path, filesystem) {
+            return Self::Closed(closed);
+        }
+        if !tells_of_a_closed_directory(failure) {
+            return Self::TheOneNamed;
+        }
+        nearest_standing()
+            .filter(|standing| standing != path)
+            .map_or(Self::TheOneNamed, Self::Unwritable)
+    }
+}
+
 /// The first directory above the path, from the root down, that the user may not enter, none where nothing above it is closed.
-pub(crate) fn closed_directory_above(
+fn closed_directory_above(
     path: &Path,
     filesystem: &(impl FileTextReader + ?Sized),
 ) -> Option<PathBuf> {

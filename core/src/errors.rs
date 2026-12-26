@@ -1,5 +1,5 @@
 use crate::card::PUBLIC_MAX_BYTES;
-use crate::dirs::Directories;
+use crate::dirs::{Directories, InTheWay};
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
@@ -9,7 +9,6 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt;
-use std::path::PathBuf;
 
 /// The envelope's status of a caller that holds no card.
 const STATUS_UNCLAIMED: &str = "unclaimed";
@@ -52,8 +51,7 @@ pub enum Envelope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardsKeptAway {
     pub reason: String,
-    /// The directory above the one named that the user may not enter, where one is.
-    pub closed_above: Option<PathBuf>,
+    pub in_the_way: InTheWay,
     /// What a person does to have cards in another directory.
     pub elsewhere: String,
 }
@@ -62,17 +60,29 @@ impl fmt::Display for CardsKeptAway {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             reason,
-            closed_above,
+            in_the_way,
             elsewhere,
         } = self;
         write!(formatter, "{reason}; ")?;
-        match closed_above {
-            Some(closed) => write!(
+        match in_the_way {
+            InTheWay::Closed(closed) => write!(
                 formatter,
                 "open {} to the user of this session",
                 closed.display()
             ),
-            None => formatter.write_str(
+            InTheWay::Unwritable(unwritable) => write!(
+                formatter,
+                "let the user of this session write in {}",
+                unwritable.display()
+            ),
+            InTheWay::OnReadOnlyDisk(standing) => {
+                return write!(
+                    formatter,
+                    "{} is on a disk that is mounted read-only, so {elsewhere}",
+                    standing.display()
+                );
+            }
+            InTheWay::TheOneNamed => formatter.write_str(
                 "make that directory if it is missing, and open it to the user of this session alone",
             ),
         }?;
@@ -331,9 +341,12 @@ impl Serialize for Envelope {
 
 #[cfg(test)]
 pub mod tests {
+    use std::io;
     use std::num::NonZeroU16;
+    use std::path::Path;
 
     use super::*;
+    use crate::dirs::FileTextReader;
     use serde_json::json;
 
     /// The command for the network of that name in a run that keeps its cards in the default directory.
@@ -462,7 +475,7 @@ pub mod tests {
      {
         let out_of_reach = ErrorCode::CardsOutOfReach(CardsKeptAway {
             reason: "the reason".to_owned(),
-            closed_above: None,
+            in_the_way: InTheWay::TheOneNamed,
             elsewhere: "go elsewhere".to_owned(),
         });
 
@@ -471,6 +484,41 @@ pub mod tests {
             out_of_reach.to_string(),
             "the reason; make that directory if it is missing, and open it to the user of this session alone; or go elsewhere"
         );
+    }
+
+    /// A file system on which this directory stands, with every one above it and nothing beneath it.
+    struct StandsDownTo(&'static Path);
+
+    impl FileTextReader for StandsDownTo {
+        fn read_text(&self, _path: &Path) -> io::Result<String> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+
+        fn path_exists(&self, path: &Path) -> io::Result<bool> {
+            Ok(self.0.starts_with(path))
+        }
+    }
+
+    #[test]
+    fn told_at_a_refusal_decision_7_cards_on_a_read_only_disk_are_told_of_the_directory_that_stands_there_and_of_another_place_alone()
+     {
+        let cards = Path::new("/volume/cards/local");
+        for standing in cards.ancestors() {
+            let read_only = io::ErrorKind::ReadOnlyFilesystem.into();
+            let kept_away = CardsKeptAway {
+                reason: "the reason".to_owned(),
+                in_the_way: InTheWay::of(cards, &read_only, &StandsDownTo(standing)),
+                elsewhere: "go elsewhere".to_owned(),
+            };
+
+            assert_eq!(
+                kept_away.to_string(),
+                format!(
+                    "the reason; {} is on a disk that is mounted read-only, so go elsewhere",
+                    standing.display()
+                )
+            );
+        }
     }
 
     #[test]

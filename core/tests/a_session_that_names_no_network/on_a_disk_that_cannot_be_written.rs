@@ -54,24 +54,39 @@ fn told_of_unreadable(cards: &Path) -> String {
     )
 }
 
-/// What a person does about cards kept away, by the directory above them that is closed, where one is.
-fn act_for(closed_above: Option<&Path>) -> String {
-    closed_above.map_or_else(
-        || "make that directory if it is missing, and open it to the user of this session alone; or give the cards another directory through ESTAFETTE_CARDS_DIR".to_owned(),
-        |closed| {
-            format!(
-                "open {} to the user of this session; or give the cards another directory through ESTAFETTE_CARDS_DIR",
-                closed.display()
-            )
-        },
-    )
+/// The directory that keeps the cards away.
+enum InTheWay {
+    /// One above the cards that the user may not enter.
+    Closed(PathBuf),
+    /// One above the cards that the user may enter and not write in.
+    Unwritable(PathBuf),
+    /// The one the cause names.
+    TheOneNamed,
+}
+
+/// What a person does about cards kept away, by the directory in the way.
+fn act_for(in_the_way: &InTheWay) -> String {
+    let act = match in_the_way {
+        InTheWay::Closed(closed) => {
+            format!("open {} to the user of this session", closed.display())
+        }
+        InTheWay::Unwritable(unwritable) => format!(
+            "let the user of this session write in {}",
+            unwritable.display()
+        ),
+        InTheWay::TheOneNamed => {
+            "make that directory if it is missing, and open it to the user of this session alone"
+                .to_owned()
+        }
+    };
+    format!("{act}; or give the cards another directory through ESTAFETTE_CARDS_DIR")
 }
 
 /// The error `init` answers with where the cause keeps the cards out of reach.
-fn not_found_for(cause: &str, closed_above: Option<&Path>) -> Value {
+fn not_found_for(cause: &str, in_the_way: &InTheWay) -> Value {
     json!({
         "code": "card_not_found",
-        "message": format!("{cause}; {}", act_for(closed_above))
+        "message": format!("{cause}; {}", act_for(in_the_way))
     })
 }
 
@@ -309,7 +324,8 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
     assert!(made.status.success(), "{made:?}");
     let data = home.data_directory();
     fs::remove_dir(&data).unwrap();
-    let home = home.with_unwritable(data.parent().unwrap().to_path_buf());
+    let above = data.parent().unwrap().to_path_buf();
+    let home = home.with_unwritable(above.clone());
     let mut session = home.start_session("session", &[]);
 
     session.shake_hands();
@@ -325,7 +341,7 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
             "message": format!(
                 "cannot create {}: Permission denied (os error 13); {}",
                 data.display(),
-                act_for(None)
+                act_for(&InTheWay::Unwritable(above))
             )
         }),
         "{refused}"
@@ -356,11 +372,15 @@ fn answers_alike_wherever_its_way_to_the_cards_is_closed_until_the_directory_it_
 
         let cards = home.cards_directory();
         let cause = told_of_unreadable(&cards);
-        let closed_above = (directory != cards).then_some(directory.as_path());
+        let in_the_way = if directory == cards {
+            InTheWay::TheOneNamed
+        } else {
+            InTheWay::Closed(directory)
+        };
         assert_eq!(listed, Vec::<String>::new(), "{state}");
         assert_eq!(
             refused["error"],
-            not_found_for(&cause, closed_above),
+            not_found_for(&cause, &in_the_way),
             "{state}"
         );
         assert_eq!(claimed["ok"], json!(true), "{state}: {claimed}");
@@ -513,11 +533,17 @@ impl CardsState {
             .join(LOCAL)
     }
 
-    /// The directory that is closed above the one named, none where that one alone is at fault.
-    fn closed_above(&self, named: &Path, home: &Home) -> Option<PathBuf> {
+    /// The directory in the way of the one named.
+    fn in_the_way_of(&self, named: &Path, home: &Home) -> InTheWay {
         let kept = home.root.join(self.kept_from_its_user);
-        let is_closed = [CLOSED_DIRECTORY_MODE, UNENTERABLE_DIRECTORY_MODE].contains(&self.mode);
-        (is_closed && named != kept && named.starts_with(&kept)).then_some(kept)
+        if named == kept || !named.starts_with(&kept) {
+            return InTheWay::TheOneNamed;
+        }
+        match self.mode {
+            CLOSED_DIRECTORY_MODE | UNENTERABLE_DIRECTORY_MODE => InTheWay::Closed(kept),
+            UNWRITABLE_DIRECTORY_MODE => InTheWay::Unwritable(kept),
+            _ => InTheWay::TheOneNamed,
+        }
     }
 
     /// The state in words, for a failing assertion.
@@ -609,7 +635,7 @@ fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decisi
                 .into_iter()
                 .find(|directory| why.contains(&format!(" {}: ", directory.display())))
                 .unwrap();
-            let act = format!("; {}", act_for(state.closed_above(&named, home).as_deref()));
+            let act = format!("; {}", act_for(&state.in_the_way_of(&named, home)));
             let cause = why.strip_suffix(&act).unwrap_or(why);
             let names_a_chmod = why.contains(": run `chmod 700 '");
             let expected = if state.leaves_its_card_to_be_taken() {
@@ -653,6 +679,35 @@ fn given_a_cards_directory_by_the_flag_is_told_of_the_flag_in_place_of_the_varia
     let elsewhere = home.root.join("elsewhere");
     let mut session = home.start_session("again", &[flag[0], elsewhere.to_str().unwrap()]);
     session.take_part_as("ada");
+}
+
+#[test]
+fn makes_the_card_once_the_unwritable_directory_that_create_card_names_lets_it_write_told_at_a_refusal_decision_7()
+ {
+    for mode in [UNWRITABLE_DIRECTORY_MODE, 0o555] {
+        let state = CardsState::apart_beneath("apart", mode);
+        let home = state.home("open-above");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+        let refused = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
+        let named = home.root.join("apart");
+        let told = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            told.contains(&format!(
+                "; let the user of this session write in {};",
+                named.display()
+            )),
+            "{told}"
+        );
+
+        let opened = Command::new("/bin/chmod")
+            .args([Path::new("u+w"), &named])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+
+        assert!(opened.status.success(), "{opened:?}");
+        session.take_a_new_card_as("ada");
+    }
 }
 
 /// States of the directories in which a card can be made.
@@ -701,7 +756,7 @@ fn has_init_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
                     let cards = state.cards_directory_of(&home);
                     not_found_for(
                         &told_of_unreadable(&cards),
-                        state.closed_above(&cards, &home).as_deref(),
+                        &state.in_the_way_of(&cards, &home),
                     )
                 }
             };
@@ -746,7 +801,7 @@ fn has_init_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
                 "cannot create {}: Permission denied (os error 13)",
                 missing.display()
             ),
-            None
+            &InTheWay::Unwritable(above)
         )
     );
     assert_eq!(answered["error"]["message"], json!(NO_CARD_OF_THAT_NAME));
