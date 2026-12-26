@@ -32,6 +32,8 @@ pub(crate) use payload_records::{
     taken_without_a_row_record,
 };
 pub(crate) use peer_rows::PeerRows;
+#[cfg(test)]
+pub(crate) use presence::tests::LARGEST_DATAGRAM_BYTES;
 pub(crate) use presence::{
     Clock, GossipNeighbors, ProbeNonceSource, RegistryMeeting, card_answered, presence_request,
     record_counters, serve, snapshot_due_after,

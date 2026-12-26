@@ -9,9 +9,9 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use super::loopback::{PORTS_OF_A_CARD, loopback_ports_of};
+use crate::node::LARGEST_DATAGRAM_BYTES;
 use crate::test_waits::{LOOPBACK_ANY_PORT, OrFailTheTest, answered_within};
 
-const LARGEST_DATAGRAM_BYTES: usize = 2048;
 /// The bit of a QUIC packet's first byte that a long header sets, which every packet of a dial not yet answered has (RFC 8999, section 5.1).
 const LONG_HEADER: u8 = 0x80;
 /// The place in a QUIC packet with a long header of its first connection id, the destination's, which a byte that counts its bytes precedes, as one precedes the source's after it (RFC 8999, section 5.1).

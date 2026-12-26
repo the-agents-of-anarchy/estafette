@@ -1667,8 +1667,12 @@ mod tests {
 
     impl SessionsBesideAStranger {
         /// Starts both sessions on this runtime, the stranger behind one port of the second's card and the second's session behind another, each port counted from 0, the three cards drawn from the seeds.
-        async fn with_the_ports(strangers: usize, sessions: usize, seeds: [u64; 3]) -> Self {
-            let scratch = Scratch::new(&format!("beside-{strangers}")).await;
+        async fn with_the_ports(
+            strangers_port: usize,
+            sessions_port: usize,
+            seeds: [u64; 3],
+        ) -> Self {
+            let scratch = Scratch::new(&format!("beside-{strangers_port}")).await;
             let [hidden_card, sought_card, strangers_card] = seeds.map(card_with_ports_of_its_own);
             let sought = sought_card.public();
             let held = (HeldPorts::of(&hidden_card.public()), HeldPorts::of(&sought));
@@ -1689,10 +1693,10 @@ mod tests {
             .remove(0);
             let contested = held.1.contested(
                 (
-                    strangers,
+                    strangers_port,
                     stranger.endpoint.endpoint().direct_addresses()[0],
                 ),
-                (sessions, found.endpoint.direct_addresses()[0]),
+                (sessions_port, found.endpoint.direct_addresses()[0]),
             );
             let finding = start_members(
                 &scratch,
@@ -1718,12 +1722,13 @@ mod tests {
     #[tokio::test]
     async fn network_on_one_machine_decision_4_a_session_is_met_and_sent_a_message_whichever_port_of_its_card_a_stranger_that_always_answers_first_holds()
      {
-        for (strangers, sessions, seeds) in [
+        for (strangers_port, sessions_port, seeds) in [
             (0, 1, [201, 202, 203]),
             (1, 0, [204, 205, 206]),
             (2, 0, [207, 208, 209]),
         ] {
-            let beside = SessionsBesideAStranger::with_the_ports(strangers, sessions, seeds).await;
+            let beside =
+                SessionsBesideAStranger::with_the_ports(strangers_port, sessions_port, seeds).await;
 
             found_within(
                 NEIGHBOR_WAIT,
@@ -1741,7 +1746,7 @@ mod tests {
                 .into_iter()
                 .map(|frame| frame["body"].clone())
                 .collect();
-            assert_eq!(received, BODIES, "the stranger at port {strangers}");
+            assert_eq!(received, BODIES, "the stranger at port {strangers_port}");
             drop(beside);
         }
     }
