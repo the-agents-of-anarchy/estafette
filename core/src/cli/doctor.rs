@@ -13,8 +13,8 @@ use iroh::{PublicKey, RelayUrl};
 use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
-    CardFailure, CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of,
-    key_file_refusal,
+    CardFailure, CardRegistryReader, CardsDirectoryArg, NeededDirectory, card_files_of,
+    card_name_of, key_file_refusal,
 };
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
@@ -415,12 +415,11 @@ fn require_data_directory_of_cards(
     directories
         .data_directory_of_cards()
         .map_or(Ok(()), |data| {
-            filesystem.create_private_directory(data).map_err(|source| {
-                CardFailure::CardsDirectoryUncreatable {
-                    path: data.to_path_buf(),
-                    source,
-                }
-            })
+            NeededDirectory {
+                named: data.to_path_buf(),
+                made_at: data.to_path_buf(),
+            }
+            .make(filesystem)
         })
 }
 
