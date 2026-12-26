@@ -635,6 +635,8 @@ fn standing_text(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::OnceCell;
+
     use super::*;
     use crate::crypto::NetworkSecret;
     use crate::dirs::scratch::scratch_environment;
@@ -665,10 +667,13 @@ mod tests {
         }
     }
 
-    /// A disk on which another start wins every write and the loser's temporary file cannot be removed.
-    struct KeepingTheLosersTemporaryFile;
+    /// A disk with no file at the start, where each write of a new file ends as `write_new` says and a read finds the text that `written_meanwhile` holds by then.
+    struct ContestedDisk<'a> {
+        write_new: &'a dyn Fn(&Path) -> io::Result<()>,
+        written_meanwhile: &'a OnceCell<String>,
+    }
 
-    impl DirectoryFilesystem for KeepingTheLosersTemporaryFile {
+    impl DirectoryFilesystem for ContestedDisk<'_> {
         fn create_private_directory(&self, _path: &Path) -> io::Result<()> {
             Ok(())
         }
@@ -678,23 +683,22 @@ mod tests {
         }
     }
 
-    impl FileTextReader for KeepingTheLosersTemporaryFile {
+    impl FileTextReader for ContestedDisk<'_> {
         fn read_text(&self, _path: &Path) -> io::Result<String> {
-            Err(io::ErrorKind::NotFound.into())
+            self.written_meanwhile
+                .get()
+                .cloned()
+                .ok_or_else(|| io::ErrorKind::NotFound.into())
         }
 
         fn path_exists(&self, _path: &Path) -> io::Result<bool> {
-            Ok(false)
+            Ok(self.written_meanwhile.get().is_some())
         }
     }
 
-    impl NetworkFilesystem for KeepingTheLosersTemporaryFile {
+    impl NetworkFilesystem for ContestedDisk<'_> {
         fn create_new_owner_only_file(&self, path: &Path, _contents: &str) -> io::Result<()> {
-            Err(with_cleanup_outcome(
-                io::ErrorKind::AlreadyExists.into(),
-                &numbered_temporary_path(path, 0),
-                Err(io::ErrorKind::PermissionDenied.into()),
-            ))
+            (self.write_new)(path)
         }
 
         fn replace_file(&self, _path: &Path, _contents: &str) -> io::Result<()> {
@@ -706,29 +710,87 @@ mod tests {
         }
     }
 
+    /// The directories every disk here is asked for.
+    fn directories() -> Directories {
+        Directories::establish(
+            scratch_environment(Path::new("/scratch")),
+            &ContestedDisk {
+                write_new: &|_path| Ok(()),
+                written_meanwhile: &OnceCell::new(),
+            },
+            CardsDirectoryOverride::NotOffered,
+        )
+        .unwrap()
+    }
+
+    /// How a start from the certified setup's line is refused on the disk.
+    fn refusal_on(disk: &ContestedDisk<'_>) -> String {
+        let line = render_with_prefix(SETUP_LINE_PREFIX, &certified_setup()).unwrap();
+        let prepared = prepared_host_in(Some(&line)).ok().unwrap();
+        write_host_files(&prepared, &directories(), disk, 1)
+            .unwrap_err()
+            .to_string()
+    }
+
     #[test]
     fn host_from_one_line_decision_6_a_start_that_leaves_a_temporary_file_beside_anothers_names_it()
     {
-        let line = render_with_prefix(SETUP_LINE_PREFIX, &certified_setup()).unwrap();
-        let prepared = prepared_host_in(Some(&line)).ok().unwrap();
-        let directories = Directories::establish(
-            scratch_environment(Path::new("/scratch")),
-            &KeepingTheLosersTemporaryFile,
-            CardsDirectoryOverride::NotOffered,
-        )
-        .unwrap();
-        let key_file = directories.infrastructure_key_file(&prepared.network);
+        let key_file = directories().infrastructure_key_file(&"acme".parse().unwrap());
 
-        let refusal = write_host_files(&prepared, &directories, &KeepingTheLosersTemporaryFile, 1)
-            .unwrap_err();
+        let refusal = refusal_on(&ContestedDisk {
+            write_new: &|path| {
+                Err(with_cleanup_outcome(
+                    io::ErrorKind::AlreadyExists.into(),
+                    &numbered_temporary_path(path, 0),
+                    Err(io::ErrorKind::PermissionDenied.into()),
+                ))
+            },
+            written_meanwhile: &OnceCell::new(),
+        });
 
         assert_eq!(
-            refusal.to_string(),
+            refusal,
             format!(
                 "{}: {} was left behind: permission denied",
                 key_file.display(),
                 numbered_temporary_path(&key_file, 0).display()
             )
+        );
+    }
+
+    #[test]
+    fn host_from_one_line_decision_6_another_network_made_between_the_look_and_the_write_is_refused_and_not_rewritten()
+     {
+        let network: Handle = "acme".parse().unwrap();
+        let config_file = directories().network_config_file(&network);
+        let another_network = NetworkConfig {
+            secret: render_network_secret(&NetworkSecret::from_bytes([9; KEY_LEN])),
+            owner: render_public_key(&SecretKey::from_bytes(&[1; KEY_LEN]).public()),
+            hosts: Vec::new(),
+        }
+        .validated_text(&config_file)
+        .unwrap();
+        let written_meanwhile = OnceCell::new();
+
+        let refusal = refusal_on(&ContestedDisk {
+            write_new: &|path| {
+                if path == config_file {
+                    written_meanwhile.set(another_network.clone()).unwrap();
+                    Err(io::ErrorKind::AlreadyExists.into())
+                } else {
+                    Ok(())
+                }
+            },
+            written_meanwhile: &written_meanwhile,
+        });
+
+        assert_eq!(
+            refusal,
+            StandsBesideSetupLine::AnotherNetwork {
+                network,
+                config_file,
+            }
+            .to_string()
         );
     }
 
