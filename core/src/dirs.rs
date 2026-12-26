@@ -49,6 +49,15 @@ pub trait DirectoryFilesystem {
 
     /// The numeric id of the user who uses the filesystem.
     fn user_id(&self) -> u32;
+
+    /// The path from the root, a relative one being meant from the directory where this process runs.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path is empty, or is relative and that directory cannot be told.
+    fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+        std::path::absolute(path)
+    }
 }
 
 /// The reads of a path, supplied by the composition root.
@@ -131,8 +140,19 @@ impl DirectoryFilesystem for OperatingSystemFilesystem {
 #[derive(Debug)]
 pub enum DirectoriesError {
     BaseUnresolvable(BaseDirectoryUnresolvable),
-    CreationFailed { path: PathBuf, source: io::Error },
-    RuntimeCreationFailed { path: PathBuf, source: io::Error },
+    CreationFailed {
+        path: PathBuf,
+        source: io::Error,
+    },
+    RuntimeCreationFailed {
+        path: PathBuf,
+        source: io::Error,
+    },
+    /// The cards directory is not given from the root, and the directory it is meant from cannot be told.
+    CardsOfUnknownPlace {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for DirectoriesError {
@@ -149,6 +169,11 @@ impl fmt::Display for DirectoriesError {
                     path.display()
                 )
             }
+            Self::CardsOfUnknownPlace { path, source } => write!(
+                formatter,
+                "cannot tell where the cards directory {} is: {source}; give its path from the root",
+                path.display()
+            ),
         }
     }
 }
@@ -248,17 +273,24 @@ impl Directories {
             xdg_base_directory(&environment, CONFIG_HOME_VARIABLE, CONFIG_HOME_UNDER_HOME)?
                 .join(PRODUCT_NAME);
         let data = estafette_trace::data_base_directory(&environment)?;
-        create_base_directory_where_writable(filesystem, &config, unwritable.config)?;
-        create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
-        let runtime =
-            runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
-        create_runtime_directory(filesystem, &runtime)?;
         let named_cards = match cards_directory_override {
             CardsDirectoryOverride::Offered(flag) => {
                 flag.or_else(|| non_empty_variable(&environment, CARDS_DIRECTORY_VARIABLE))
             }
             CardsDirectoryOverride::NotOffered => None,
         };
+        let named_cards = named_cards
+            .map(|path| {
+                filesystem
+                    .whole_path(&path)
+                    .map_err(|source| DirectoriesError::CardsOfUnknownPlace { path, source })
+            })
+            .transpose()?;
+        create_base_directory_where_writable(filesystem, &config, unwritable.config)?;
+        create_base_directory_where_writable(filesystem, &data, unwritable.data)?;
+        let runtime =
+            runtime_parent(&environment).join(format!("{PRODUCT_NAME}-{}", filesystem.user_id()));
+        create_runtime_directory(filesystem, &runtime)?;
         Ok(Self {
             cards: named_cards.unwrap_or_else(|| data.join(CARDS_SUBDIRECTORY)),
             config,
@@ -304,8 +336,7 @@ impl Directories {
         if self.cards == self.data.join(CARDS_SUBDIRECTORY) {
             return String::new();
         }
-        let whole_path = std::path::absolute(&self.cards).unwrap_or_else(|_| self.cards.clone());
-        format!(" --cards-dir {}", shell_word(&whole_path))
+        format!(" --cards-dir {}", shell_word(&self.cards))
     }
 
     /// The file of a card.
@@ -606,6 +637,25 @@ mod tests {
         }
     }
 
+    /// A filesystem of a process that runs in the directory, or in one that nobody can tell any more.
+    struct RunningIn(Option<&'static str>);
+
+    impl DirectoryFilesystem for RunningIn {
+        fn create_private_directory(&self, _path: &Path) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn user_id(&self) -> u32 {
+            FAKE_USER_ID
+        }
+
+        fn whole_path(&self, path: &Path) -> io::Result<PathBuf> {
+            self.0
+                .map(|directory| Path::new(directory).join(path))
+                .ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+    }
+
     fn environment_of(pairs: &[(Variable, &str)]) -> impl Fn(Variable) -> Option<OsString> {
         let owned: Vec<(Variable, String)> = pairs
             .iter()
@@ -893,6 +943,40 @@ mod tests {
         assert_eq!(
             option_with(Some("/ana's"), "/from env"),
             r" --cards-dir '/ana'\''s'"
+        );
+    }
+
+    /// The directories of a process that runs there and is given a relative cards directory by the flag, or else by the variable.
+    fn given_relative_cards(
+        filesystem: &RunningIn,
+        flag: Option<&str>,
+    ) -> Result<Directories, DirectoriesError> {
+        Directories::establish(
+            environment_of(&[(CARDS_DIRECTORY_VARIABLE, "cards"), (HOME_VARIABLE, "/h")]),
+            filesystem,
+            CardsDirectoryOverride::Offered(flag.map(PathBuf::from)),
+        )
+    }
+
+    #[test]
+    fn a_relative_cards_directory_is_told_from_the_root_to_whoever_runs_elsewhere() {
+        for (flag, option) in [
+            (None, " --cards-dir '/w/cards'"),
+            (Some("own/cards"), " --cards-dir '/w/own/cards'"),
+        ] {
+            let directories = given_relative_cards(&RunningIn(Some("/w")), flag).unwrap();
+
+            assert_eq!(directories.cards_directory_option(), option);
+        }
+    }
+
+    #[test]
+    fn a_relative_cards_directory_of_a_process_that_runs_nowhere_is_refused_with_what_to_give() {
+        let refused = given_relative_cards(&RunningIn(None), None).unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "cannot tell where the cards directory cards is: entity not found; give its path from the root"
         );
     }
 

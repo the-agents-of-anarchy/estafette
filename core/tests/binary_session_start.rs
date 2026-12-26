@@ -1022,6 +1022,54 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
+    fn given_a_relative_cards_directory_names_a_command_that_works_from_elsewhere() {
+        let home = Home::empty("relative-cards");
+        home.run(&["network", "create", LOCAL]);
+        let cards = home.root.join("cards");
+        fs::create_dir(&cards).unwrap();
+        let cards = cards.canonicalize().unwrap();
+        let from_the_home = |arguments: &[&str]| {
+            home.command(arguments)
+                .current_dir(&home.root)
+                .output_within(COMMAND_ENDS_WITHIN)
+                .unwrap()
+        };
+        from_the_home(&[
+            "create-card",
+            LOCAL,
+            "operator",
+            "operator",
+            "--cards-dir",
+            "cards",
+        ]);
+        let key_file = cards.join("local/operator.key");
+        fs::rename(&key_file, home.root.join("operator.key")).unwrap();
+
+        let refused = first_line_told(&from_the_home(&[
+            "test-send",
+            LOCAL,
+            "ben",
+            "hi",
+            "--cards-dir",
+            "cards",
+            NO_DEBUG,
+        ]));
+
+        assert!(
+            refused.contains(&format!(" --cards-dir '{}'`", cards.display())),
+            "{refused}"
+        );
+        fs::rename(
+            cards.join("local/operator.yaml"),
+            home.root.join("operator.yaml"),
+        )
+        .unwrap();
+        let made = run_as_pasted(&home, &refused, "estafette create-card ");
+        assert!(made.status.success(), "{made:?}");
+        assert!(key_file.exists());
+    }
+
+    #[test]
     fn a_test_send_without_the_operator_s_key_file_goes_on_after_the_act_it_names() {
         let home = Home::empty("operator-key");
         home.run(&["network", "create", LOCAL]);
