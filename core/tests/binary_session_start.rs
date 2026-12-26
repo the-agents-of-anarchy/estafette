@@ -679,6 +679,22 @@ mod a_session_that_names_no_network {
             assert!(help.contains(told), "{told}: {help}");
         }
     }
+
+    #[test]
+    fn leaves_the_help_of_the_doctor_and_show_peers_to_say_which_network_they_look_into() {
+        let home = Home::empty("help-of-lookers");
+
+        for command in ["doctor", "show-peers"] {
+            let help = String::from_utf8(home.run(&[command, "--help"]).stdout).unwrap();
+
+            let words: Vec<&str> = help.split_whitespace().collect();
+            assert!(
+                words.join(" ").contains("The network to look into, which must exist. Without a name: `local`, else the only network here. With several and none named `local`, name one"),
+                "{command}: {help}"
+            );
+        }
+    }
+
     #[test]
     fn that_starts_together_with_another_on_a_machine_with_no_network_shares_one_network_with_it_decision_9()
      {
