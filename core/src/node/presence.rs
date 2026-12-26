@@ -968,7 +968,7 @@ impl PresenceLoop {
         ));
     }
 
-    /// Applies the effects the direct server handed over and the answer of each request this node sent.
+    /// Applies the effects the direct server handed over and the answer of each request this node sent, asking every member to announce itself when a card that stands departed gave it.
     async fn take_loop_event(&mut self, event: LoopEvent) {
         let now_ms = self.state.now_ms();
         match event {
@@ -989,8 +989,12 @@ impl PresenceLoop {
                 {
                     self.forget_meeting(node);
                 }
+                let asks_for_presence = self.state.rows.take_presence_ask(&answer, now_ms);
                 let effects = self.state.rows.take_direct_answer(answer, now_ms);
                 self.perform(effects).await;
+                if asks_for_presence {
+                    self.request_presence().await;
+                }
                 #[cfg(test)]
                 self.state.rows.note_direct_exchanges([answered]);
             }
@@ -1345,7 +1349,7 @@ pub(super) mod tests {
     const NOT_NEWER_THAN_HELD_RULE: &str = "not_newer_than_held";
     const NOT_NEWER_THAN_DEPARTURE_RULE: &str = "not_newer_than_departure";
     const FROM_OWN_CARD_RULE: &str = "from_own_card";
-    const DEPARTURE_KIND: &str = "departure";
+    pub(in crate::node) const DEPARTURE_KIND: &str = "departure";
     const OLDER_THAN_MAX_AGE_RULE: &str = "older_than_max_age";
     const AHEAD_OF_MAX_AGE_RULE: &str = "ahead_of_max_age";
     const PINNED_TEXT_CASES: u64 = 64;
