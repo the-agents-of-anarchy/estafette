@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU16;
 use std::str::FromStr;
 
-use iroh::endpoint::{BindError, Builder, InvalidSocketAddr, PortmapperConfig};
+use iroh::endpoint::{BindError, BindOpts, Builder, InvalidSocketAddr, PortmapperConfig};
 use iroh::{Endpoint, PublicKey};
 
 use super::loopback::{ANY_LOOPBACK_SOCKET, loopback_ports_of};
@@ -170,10 +170,10 @@ impl fmt::Display for EndpointNotBound {
 
 impl EndpointPlacement {
     /// The ports the next endpoint is to be bound on in place of one that had these, none where its user chose the port and none on loopback alone, where no member rebinds.
-    pub(super) fn lets_a_rebind_keep(&self, ports: PortsHad) -> Option<PortsHad> {
+    pub(super) fn lets_a_rebind_keep(&self, ports: PortsHad) -> PortsHad {
         match self {
-            Self::OnEveryAddress(chosen) => chosen.udp_port.is_none().then_some(ports),
-            Self::OnLoopbackAlone => None,
+            Self::OnEveryAddress(chosen) if chosen.udp_port.is_none() => ports,
+            Self::OnEveryAddress(_) | Self::OnLoopbackAlone => PortsHad::default(),
         }
     }
 
@@ -239,7 +239,7 @@ impl ChosenPlacement {
 }
 
 /// The UDP ports an endpoint had, one for each family, none for a family it had no socket on or whose port is left to the operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct PortsHad {
     ipv4: Option<NonZeroU16>,
     ipv6: Option<NonZeroU16>,
@@ -260,35 +260,29 @@ impl PortsHad {
         }
     }
 
-    /// These ports without the IPv4 one when it is held, so a bind on both does not fail with the IPv6 one bound and its close still queued.
-    pub(super) fn without_a_held_ipv4_port(self) -> Self {
+    /// Those of these ports the endpoint is bound to.
+    pub(super) fn got_by(self, endpoint: &Endpoint) -> Self {
+        let bound = Self::of(&endpoint.bound_sockets());
         Self {
-            ipv4: self.ipv4.filter(|port| is_free_on_ipv4(*port)),
-            ..self
+            ipv4: self.ipv4.filter(|port| bound.ipv4 == Some(*port)),
+            ipv6: self.ipv6.filter(|port| bound.ipv6 == Some(*port)),
         }
     }
 
-    /// The ports to try in turn: both, then each alone, for one of them may be held.
-    pub(super) const fn both_then_each_alone(self) -> [Self; 3] {
-        [
-            self,
-            Self { ipv6: None, ..self },
-            Self { ipv4: None, ..self },
-        ]
-    }
-
-    /// The builder bound to these ports, both of them required and the IPv6 one first, so a held one fails the bind before the IPv4 one is bound, and to any port on a family that has none here.
-    pub(super) fn place(self, builder: Builder) -> Result<Builder, EndpointNotBound> {
+    /// The builder asked for these ports, whose endpoint has no socket on the family of one that is held, and for any port on a family that has none here.
+    pub(super) fn asked_of(self, builder: Builder) -> Result<Builder, EndpointNotBound> {
         let sockets = [
-            self.ipv6
-                .map(|port| SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.get()))),
             self.ipv4
                 .map(|port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port.get()))),
+            self.ipv6
+                .map(|port| SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.get()))),
         ];
         sockets
             .into_iter()
             .flatten()
-            .try_fold(builder, Builder::bind_addr)
+            .try_fold(builder, |builder, socket| {
+                builder.bind_addr_with_opts(socket, BindOpts::default().set_is_required(false))
+            })
             .map_err(EndpointNotBound::AddressRefused)
     }
 }
@@ -324,11 +318,6 @@ async fn bind_on_loopback_socket(
 /// Binds any free port on IPv6 and releases it at once, which a machine without IPv6 refuses.
 fn bind_any_ipv6_port() -> io::Result<()> {
     UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).map(drop)
-}
-
-/// Whether an endpoint could bind the port on IPv4 now, by a socket bound there and closed at once.
-fn is_free_on_ipv4(port: NonZeroU16) -> bool {
-    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.get())).is_ok()
 }
 
 /// Whether the machine has IPv6, by what a probe of it answered: an error that names no missing address family or address says nothing of it, and stays an error.
