@@ -4978,6 +4978,7 @@ pub(crate) mod tests {
         Silent,
         Reply(Vec<u8>),
         Reset,
+        ResetOnceTold(Arc<tokio::sync::Notify>),
     }
 
     #[derive(Debug, Clone)]
@@ -5033,6 +5034,11 @@ pub(crate) mod tests {
                             send.finish().unwrap();
                         }
                         StreamScript::Reset => {
+                            send.reset(VarInt::from_u32(UNANSWERED_RESET_CODE_ON_THE_WIRE))
+                                .unwrap();
+                        }
+                        StreamScript::ResetOnceTold(told) => {
+                            told.notified().await;
                             send.reset(VarInt::from_u32(UNANSWERED_RESET_CODE_ON_THE_WIRE))
                                 .unwrap();
                         }
@@ -6123,6 +6129,51 @@ pub(crate) mod tests {
 
         assert_eq!(answered, Err(DirectError::AnswerLost));
         assert_eq!(server.streams_taken(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_refused_once_a_rebind_has_begun_is_not_sent_again() {
+        let refuse = Arc::new(tokio::sync::Notify::new());
+        let refusing = StreamScript::ResetOnceTold(Arc::clone(&refuse));
+        let accepting = StreamScript::Reply(sealed_accepting_message_ack(MESSAGE_ID));
+        let UnderWay {
+            server,
+            client,
+            sending,
+            _nodes: [client_node, server_node],
+            _router,
+            ..
+        } = message_under_way_to(vec![refusing, accepting]).await;
+        let peer = server_node.endpoint().id();
+
+        client.begin_rebind();
+        refuse.notify_one();
+        found_within(
+            DIRECT_ANSWER_WAIT,
+            "the client's drop of the connection the Message was refused on",
+            async || {
+                client
+                    .slot_of(peer)
+                    .try_lock()
+                    .is_ok_and(|held| held.is_none())
+                    .then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+        closed_within_the_documented_latency(client_node.endpoint().close()).await;
+        let _fresh = rebound(&client, client_node).await;
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message refused in a rebind",
+            sending,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        assert_eq!(server.streams_taken(), 1);
+        assert_eq!(answered, Err(DirectError::Refused));
     }
 
     #[tokio::test]
