@@ -6838,4 +6838,75 @@ pub(super) mod tests {
         assert_eq!(next.bodies(), [FIRST_TO_THE_RESTARTED_SECOND]);
         drop(scratch);
     }
+
+    /// The second member of the card that was killed, started again into the first one's topic, once the first lists the new process and has answered its Introduce, with what the new process recorded.
+    async fn second_started_again_and_introduced(
+        scratch: &Scratch,
+        first: &Member,
+        first_address: &iroh::EndpointAddr,
+        killed_ms: u64,
+    ) -> (Member, UnboundedReceiver<RecordedEvent>) {
+        let (record, recorded) = recorded_events();
+        let restarted = member_reaching(
+            scratch,
+            MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                .with_hosts(&[FIRST_SEED])
+                .with_report(record),
+            first_address,
+            RESTARTED_SECOND_INBOX,
+        )
+        .await;
+        entry_meeting_within(
+            first,
+            SECOND_SEED,
+            "restarted second member listed online by the first",
+            |peer| peer.status == Status::Online && peer.last_seen > killed_ms,
+            RESTARTED_LISTED_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        restarted
+            .node
+            .rows()
+            .settled_direct_answers(card(FIRST_SEED), DirectContact::Introduce)
+            .await;
+        (restarted, recorded)
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_card_killed_and_started_again_keeps_its_only_neighbor_and_is_gone_there_once_it_stops()
+     {
+        let scratch = Scratch::new("keeps-neighbor").await;
+        let (first, first_address, killed) = first_and_a_second_on_its_own_runtime(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+        )
+        .await;
+        listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .or_fail_the_test();
+        let killed = killed.vanish().await;
+        let (restarted, mut recorded) =
+            second_started_again_and_introduced(&scratch, &first, &first_address, wall_clock_ms())
+                .await;
+
+        restarted.node.start_stopping();
+        let listed_after_the_stop = entry_meeting_within(
+            &first,
+            SECOND_SEED,
+            "restarted second member gone at the first once it stopped",
+            |peer| matches!(peer.status, Status::Gone { .. }),
+            PAYLOAD_WAIT,
+        )
+        .await;
+        let neighbors_lost = crate::net::direct::tests::recorded_so_far(&mut recorded)
+            .into_iter()
+            .filter(|(name, _)| *name == NEIGHBOR_DOWN)
+            .count();
+
+        listed_after_the_stop.or_fail_the_test();
+        assert_eq!(neighbors_lost, 0);
+        killed.forget().await;
+        drop(scratch);
+    }
 }

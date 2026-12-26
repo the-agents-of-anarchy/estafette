@@ -2087,6 +2087,15 @@ mod tests {
         seen: &Seen,
         clock: &StandingClock,
     ) -> Peer {
+        let host = host_on_a_clock_standing_off_its_join_timeout(seen, clock).await;
+        Peer::joined_through(PEER_SEED, &host).await
+    }
+
+    /// The host's endpoint once its clock stands off the timeout of its gossip join, so that a wake asked for its next record is told from one asked for that timeout.
+    async fn host_on_a_clock_standing_off_its_join_timeout(
+        seen: &Seen,
+        clock: &StandingClock,
+    ) -> BoundEndpoint {
         let host = bound_endpoint(seen, 0).await;
         let join_timeout = deadline_of_the_gossip_join_timeout(clock)
             .first()
@@ -2096,7 +2105,7 @@ mod tests {
             .asked_to_wake("the host's gossip join timeout", join_timeout)
             .await;
         clock.move_forward(CLOCK_MOVED_OFF_THE_JOIN_TIMEOUT);
-        Peer::joined_through(PEER_SEED, &host).await
+        host
     }
 
     /// Moves the host's clock to the reading one record interval past the one it stands at, once the host has asked to be woken at exactly that reading.
@@ -2468,6 +2477,91 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![SPEC_RELAY_URL]
         );
+    }
+
+    /// A peer whose runtime is no longer driven, gone the way a killed process is: its connections fall silent and none is closed.
+    struct VanishedPeer {
+        runtime: tokio::runtime::Runtime,
+        peer: Peer,
+    }
+
+    impl VanishedPeer {
+        /// Joins a peer through the host from a runtime of its own and stops driving that runtime.
+        async fn once_joined_through(seed: u8, host: &BoundEndpoint) -> Self {
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let peer = runtime.block_on(Peer::joined_through(seed, &host));
+                Self { runtime, peer }
+            })
+            .await
+            .unwrap()
+        }
+
+        /// Drops the peer inside its runtime, then the runtime, off the test's own runtime.
+        async fn forget(self) {
+            tokio::task::spawn_blocking(move || {
+                let Self { runtime, peer } = self;
+                runtime.block_on(async move { drop(peer) });
+                drop(runtime);
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    /// How many times a test moves the host's clock by a record interval for a killed peer to read as gone: once for the last of what it sent to be noted, once for the silence to pass.
+    const MOVES_THAT_MAKE_A_KILLED_PEER_SILENT: usize = 2;
+
+    #[tokio::test]
+    async fn spec_3_8_a_host_goes_on_reaching_a_card_killed_and_started_again_after_its_introduce()
+    {
+        let scratch = Scratch::new("restarted");
+        scratch.configure_network();
+        scratch.certify(HOST_SEED);
+        let seen = Seen::default();
+        let (stop, stopped) = stopped_on_signal();
+        let clock = StandingClock::standing_now();
+        let plan = Plan {
+            stopped,
+            monotonic: clock.monotonic(),
+            ..Plan::new(HOST_SEED)
+        };
+
+        let ((_printed, outcome), (introduced, heard_after_the_introduce)) =
+            tokio::join!(run_planned(&scratch, plan, &seen), async {
+                let host = host_on_a_clock_standing_off_its_join_timeout(&seen, &clock).await;
+                let killed = VanishedPeer::once_joined_through(PEER_SEED, &host).await;
+                let mut restarted = Peer::joined_through(PEER_SEED, &host).await;
+                for _ in 0..MOVES_THAT_MAKE_A_KILLED_PEER_SILENT {
+                    clock_moved_to_the_next_record_due(&clock).await;
+                    restarted
+                        .next_host_record(HOST_LEARNED_WAIT)
+                        .await
+                        .or_fail_the_test();
+                }
+
+                let introduced = DirectClient::new(
+                    restarted.endpoint.endpoint().clone(),
+                    network_keys(),
+                    ClientTimeouts::SPEC,
+                    crate::net::direct::tests::unrecorded_register(),
+                )
+                .introduce(host.id(), introduction_from_peer())
+                .await;
+                clock_moved_to_the_next_record_due(&clock).await;
+                let heard = restarted.next_host_record(HOST_LEARNED_WAIT).await;
+                killed.forget().await;
+                stop.send(()).unwrap();
+                (introduced, heard)
+            });
+
+        outcome.unwrap();
+        assert!(introduced.is_ok(), "{:?}", introduced.err());
+        heard_after_the_introduce.or_fail_the_test();
     }
 
     fn configured_host(seed: u8, relay: &str) -> Host {
