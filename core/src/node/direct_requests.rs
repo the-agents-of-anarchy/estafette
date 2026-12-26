@@ -173,7 +173,11 @@ async fn run_requests<R: DirectRequester>(
             DirectRequest::SendIntroduce(card) => {
                 let seq_held_at_send = requester.seq_held(card);
                 let answer = match endpoint_id(&card) {
-                    Some(id) => client.introduce(id, requester.introduction()).await,
+                    Some(id) => {
+                        client
+                            .introduce_once_connected(id, || requester.introduction())
+                            .await
+                    }
                     None => Err(DirectError::Unreachable),
                 };
                 requester.hand_answer(DirectAnswer::Introduce {

@@ -1256,9 +1256,10 @@ pub(super) mod tests {
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
-        OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed, answered_within,
-        found_within, next_recorded_described, next_recorded_meeting, record_dropping_every_event,
-        recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
+        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent, TOPIC_JOINED, WaitMissed,
+        answered_within, found_within, next_recorded_described, next_recorded_meeting,
+        record_dropping_every_event, recorded_events, recorded_until, secret_key, short_id_field,
+        wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
     use estafette_trace::Variable;
@@ -6522,6 +6523,157 @@ pub(super) mod tests {
         }
 
         assert_eq!(listed_attached, [true, false, true, true, false]);
+        drop(scratch);
+    }
+
+    /// The most bytes of a datagram the port in front of a node passes on, above every one iroh sends.
+    const LARGEST_DATAGRAM_BYTES: usize = 2048;
+
+    /// A port in front of a node that holds a dial back: it keeps what the dialer sends until the test opens it, then passes every datagram on both ways.
+    struct HeldBackPort {
+        address: std::net::SocketAddr,
+        dialed: oneshot::Receiver<()>,
+        open: oneshot::Sender<()>,
+    }
+
+    impl HeldBackPort {
+        /// A port of 127.0.0.1 in front of the endpoint's own.
+        async fn in_front_of(endpoint: &BoundEndpoint) -> Self {
+            let node_port = endpoint
+                .addr()
+                .ip_addrs()
+                .find(|address| address.is_ipv4())
+                .map(std::net::SocketAddr::port)
+                .unwrap();
+            let to_the_dialer = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+                .await
+                .unwrap();
+            let to_the_node = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+                .await
+                .unwrap();
+            to_the_node
+                .connect((std::net::Ipv4Addr::LOCALHOST, node_port))
+                .await
+                .unwrap();
+            let address = to_the_dialer.local_addr().unwrap();
+            let (tell_dialed, dialed) = oneshot::channel();
+            let (open, opened) = oneshot::channel();
+            tokio::spawn(async move {
+                to_the_dialer.readable().await.unwrap();
+                tell_dialed.send(()).unwrap();
+                if opened.await.is_ok() {
+                    pass_on_both_ways(&to_the_dialer, &to_the_node).await;
+                }
+            });
+            Self {
+                address,
+                dialed,
+                open,
+            }
+        }
+    }
+
+    /// Passes each datagram of the dialer on to the node and each answer back to where the dialer last sent from.
+    async fn pass_on_both_ways(
+        to_the_dialer: &tokio::net::UdpSocket,
+        to_the_node: &tokio::net::UdpSocket,
+    ) {
+        let mut sent = [0; LARGEST_DATAGRAM_BYTES];
+        let mut answered = [0; LARGEST_DATAGRAM_BYTES];
+        let (first_length, mut dialer) = to_the_dialer.recv_from(&mut sent).await.unwrap();
+        to_the_node.send(&sent[..first_length]).await.unwrap();
+        loop {
+            tokio::select! {
+                from_the_dialer = to_the_dialer.recv_from(&mut sent) => {
+                    let (length, sender) = from_the_dialer.unwrap();
+                    dialer = sender;
+                    to_the_node.send(&sent[..length]).await.unwrap();
+                }
+                from_the_node = to_the_node.recv(&mut answered) => {
+                    let length = from_the_node.unwrap();
+                    to_the_dialer.send_to(&answered[..length], dialer).await.unwrap();
+                }
+            }
+        }
+    }
+
+    /// Whether the loop's table lists the card of the seed with a client attached to its inbox, none when it lists no such card.
+    fn attached_listed(presence_loop: &PresenceLoop, seed: u8) -> Option<bool> {
+        presence_loop.state.rows.read(|table| {
+            table
+                .peers(wall_clock_ms())
+                .find(|peer| peer.card == card(seed))
+                .map(|peer| peer.attached)
+        })
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_an_introduce_whose_dial_a_newer_presence_of_its_sender_overtakes_leaves_what_that_presence_told()
+     {
+        let scratch = Scratch::new("late-introduce").await;
+        let (sender, mut witness) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            None,
+        )
+        .await;
+        let mut receiver = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC),
+        )
+        .await;
+        let held_back = HeldBackPort::in_front_of(receiver.endpoint.endpoint()).await;
+        witness
+            .broadcast_as(
+                SECOND_SEED,
+                Payload::Presence(Presence {
+                    addr: Addr::from_endpoint_report([], [held_back.address]),
+                    ..unattached_presence_of(
+                        SECOND_SEED,
+                        SECOND_HANDLE,
+                        SECOND_PUBLIC,
+                        wall_clock_ms(),
+                    )
+                }),
+            )
+            .await;
+        answered_within(
+            PAYLOAD_WAIT,
+            "dial of the receiver by the sender's Introduce",
+            held_back.dialed,
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+
+        let _client = attached_client(&sender).await;
+        let Payload::Presence(newer) = witness
+            .payload_where(
+                PAYLOAD_WAIT,
+                |payload| matches!(payload, Payload::Presence(told) if told.card == card(FIRST_SEED) && told.attached),
+            )
+            .await
+            .or_fail_the_test()
+        else {
+            panic!("the witness picks a Presence alone");
+        };
+        receiver
+            .take_payload(OpenedPayload::Presence(newer), wall_clock_ms())
+            .await;
+        assert_eq!(attached_listed(&receiver, FIRST_SEED), Some(true));
+        held_back.open.send(()).unwrap();
+        sender
+            .node
+            .rows()
+            .settled_direct_answers(card(SECOND_SEED), DirectContact::Introduce)
+            .await;
+
+        let (_made, answered) = sender
+            .node
+            .rows()
+            .exchanges_with(card(SECOND_SEED), DirectContact::Introduce);
+        assert_eq!(answered, [DirectOutcome::Acknowledged]);
+        assert_eq!(attached_listed(&receiver, FIRST_SEED), Some(true));
         drop(scratch);
     }
 
