@@ -11,6 +11,7 @@ Members of this version, of 0.2.0, and of 0.1.0 talk to each other, and your net
 - On Linux, after an update in place, each message could show twice until the sessions were started again, and `estafette-bridge-claude doctor` did not see the programs that still ran the old files.
 - A message sent while a killed session was starting again could fail, and now usually arrives if the new session is up before `send` gives up. One that the killed session had already taken may reach the new one too.
 - A session that was killed and started again could lose its link to another member moments later, so that member did not notice when it left; this is now rarer.
+- A message sent just after a computer wakes, while the session is still finding its way back to the network, now waits and arrives where it failed at once; when that takes longer than 5 seconds the `send` still says that it failed.
 - In a network without a host, another program on one of a session's ports no longer keeps others from reaching it. A program that takes the port a session has just left can still get in the way for a while, at times for more than a minute; if a `send` fails, send again.
 - A member that had come back and answered could stay listed as `gone` for up to 5 minutes.
 - A message that arrived late could set its sender's `attached` in `peers` back to an earlier value; this is now rarer.
