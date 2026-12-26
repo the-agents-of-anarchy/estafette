@@ -1199,3 +1199,37 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(refused_once_met, [not_listed.clone(), not_listed]);
 }
+
+#[test]
+fn told_at_a_refusal_decision_13_a_session_with_no_neighbor_and_no_member_met_keeps_the_old_words_where_a_relay_answers()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp34");
+    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let mut amy = network.network.start_member();
+
+    let claimed = amy
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&amy_card.name));
+    let refused = refusals_to(&mut amy, BOB_HANDLE);
+
+    let neighbors_gained = amy.wait_until(
+        "home relay connected",
+        HOME_RELAY_CONNECTED_WITHIN,
+        |lines| {
+            let is_connected = lines.iter().any(|line| {
+                line.event == HOME_RELAY_EVENT && line.value(CONNECTED_FIELD) == Some(&json!(true))
+            });
+            is_connected.then(|| {
+                lines
+                    .iter()
+                    .filter(|line| line.event == NEIGHBOR_UP_EVENT)
+                    .count()
+            })
+        },
+    );
+    assert_eq!(neighbors_gained, 0);
+    assert!(call_succeeded(&claimed), "{claimed}");
+    assert_eq!(claimed["result"].get("reach"), None, "{claimed}");
+    let not_listed = unknown_handle(NO_PRESENT_MEMBER);
+    assert_eq!(refused, [not_listed.clone(), not_listed]);
+}
