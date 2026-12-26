@@ -279,7 +279,7 @@ mod tests {
     use tokio::sync::watch;
     use tokio::time::Instant;
 
-    use super::{PresenceLoop, ReadRegistryKeys};
+    use super::{PresenceLoop, ReadRegistryKeys, RegistryMeeting};
     use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::dirs::OperatingSystemFilesystem;
     use crate::handle::Handle;
@@ -1600,6 +1600,37 @@ mod tests {
             }
         }
         drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn network_on_one_machine_decision_3_a_round_ends_every_dial_of_the_round_before_it() {
+        const ROUNDS: usize = 3;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let silent_card = card_with_ports_of_its_own(107).public();
+        let _silent = HeldPorts::of(&silent_card);
+        let session = GossipOffTheTopic::serving(
+            card_with_ports_of_its_own(108),
+            EndpointPlacement::OnLoopbackAlone,
+        )
+        .await;
+        let mut meeting = RegistryMeeting::starting_at(
+            clock.now(),
+            ScriptedRegistry::of(vec![silent_card]).reader(),
+            keys(),
+            secret_key(FIRST_SEED).public(),
+        );
+
+        let dials_after_each_round = [(); ROUNDS].map(|()| {
+            meeting.dial_cards(
+                session.endpoint.endpoint(),
+                &clock.monotonic(),
+                &|_event| {},
+                &[],
+            );
+            meeting.dials.len()
+        });
+
+        assert_eq!(dials_after_each_round, [1; ROUNDS]);
     }
 
     #[tokio::test]
