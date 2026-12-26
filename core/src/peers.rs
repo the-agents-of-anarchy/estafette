@@ -10,6 +10,8 @@ use crate::wire::{
 const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
 /// How long a member that left stays listed.
 pub const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
+/// How often, at most, a node asks every member to announce itself because a card whose Departure it holds answered it: more than once, since an ask or its answer is lost with the link it goes over.
+const PRESENCE_ASKS_PER_DEPARTURE: u8 = 3;
 const ONLINE_STATUS_WORD: &str = "online";
 const UNREACHABLE_STATUS_WORD: &str = "unreachable";
 const GONE_STATUS_WORD: &str = "gone";
@@ -130,11 +132,25 @@ pub enum Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SeqHeld(Option<u64>);
 
-/// The seq of an accepted Departure, and when this node recorded it.
+/// The seq of an accepted Departure, when this node recorded it, and how often it may still ask for a Presence of the card.
 #[derive(Debug)]
 struct Tombstone {
     seq: u64,
     recorded_ms: u64,
+    presence_asks_left: u8,
+}
+
+impl Tombstone {
+    /// Uses up one ask for a Presence of the card, or tells that none is left.
+    const fn take_presence_ask(&mut self) -> bool {
+        match self.presence_asks_left.checked_sub(1) {
+            Some(left) => {
+                self.presence_asks_left = left;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// The input that created or moved an entry: a payload, a request or its answer, or the outcome of a direct contact.
@@ -347,6 +363,7 @@ impl PeerTable {
                 Tombstone {
                     seq: departure.seq,
                     recorded_ms: now_ms,
+                    presence_asks_left: PRESENCE_ASKS_PER_DEPARTURE,
                 },
                 now_ms,
             );
@@ -452,6 +469,25 @@ impl PeerTable {
         now_ms: u64,
     ) -> Operated<Vec<Effect>> {
         self.receive_introduction(card, ack, seq_held_at_send, now_ms)
+    }
+
+    /// Whether the `IntroduceAck` of `card` calls for asking every member to announce itself: a member's card that stands departed and answers is here and shows it by a Presence alone, asked for a bounded number of times for each Departure.
+    pub(crate) fn take_presence_ask(
+        &mut self,
+        card: WirePublicKey,
+        ack: &IntroduceAck,
+        now_ms: u64,
+    ) -> bool {
+        let answers_as_a_member = matches!(
+            admissible_introduction_handle(ack.handle.as_deref(), &ack.public),
+            Ok(Some(_))
+        );
+        answers_as_a_member
+            && self.stands_departed(card, now_ms)
+            && self
+                .tombstones
+                .get_mut(&card, now_ms)
+                .is_some_and(Tombstone::take_presence_ask)
     }
 
     /// The highest seq this node holds for `card`, or none when it holds no entry or an entry no Presence or Departure reached.
