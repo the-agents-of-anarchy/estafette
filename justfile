@@ -10,6 +10,7 @@ mod dev 'just/dev.just'
 mod awake 'just/awake.just'
 mod usage 'just/usage.just'
 mod vendored 'just/vendored.just'
+mod leftovers 'just/leftovers.just'
 
 # `just records` runs records::check, the [default] recipe of that module.
 
