@@ -221,7 +221,7 @@ pub async fn run(
     let a_host_serves = matches!(relays, Verdict::Passed(_))
         && known_relays(served, directories, filesystem).is_ok_and(|relays| !relays.is_empty());
     let nobody_seen = if a_host_serves && !cards_held.is_empty() {
-        sessions_from_before_the_host(&cards_held)
+        nobody_seen_beside_held_cards(&cards_held)
     } else {
         NOBODY_ELSE_SEEN.to_owned()
     };
@@ -231,9 +231,9 @@ pub async fn run(
 }
 
 /// What the peers check says when its observer saw no member through a host that serves, though these cards are held here.
-fn sessions_from_before_the_host(cards_held: &[Handle]) -> String {
+fn nobody_seen_beside_held_cards(cards_held: &[Handle]) -> String {
     format!(
-        "nobody else was seen in the network, though running sessions here hold its cards: {}. They were started before the network had its host, so start each of them again",
+        "nobody else was seen in the network, though running sessions here hold its cards: {}. One that was started before the network had its first host keeps to this machine until it is started again; any other joins by itself once it reaches a host, so run this again in half a minute",
         names_of(cards_held)
     )
 }

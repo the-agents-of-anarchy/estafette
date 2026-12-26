@@ -1025,11 +1025,11 @@ fn session_from_what_it_is_handed_decisions_8_and_10_the_doctor_tries_a_relay_di
 
 /// What the doctor says of a network in which it met nobody.
 const NOBODY_ELSE_SEEN: &str = "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached";
-/// What the doctor says where the sessions that hold the cards here began before the network had its first host.
-const SESSIONS_FROM_BEFORE_THE_HOST: &str = "peers\tfail\tnobody else was seen in the network, though running sessions here hold its cards: amy-card. They were started before the network had its host, so start each of them again";
+/// What the doctor says where a host answers and it met nobody, though a session here holds amy's card.
+const NOBODY_SEEN_BESIDE_A_HELD_CARD: &str = "peers\tfail\tnobody else was seen in the network, though running sessions here hold its cards: amy-card. One that was started before the network had its first host keeps to this machine until it is started again; any other joins by itself once it reaches a host, so run this again in half a minute";
 
 #[test]
-fn told_at_a_refusal_decision_9_the_doctor_says_that_sessions_from_before_the_first_host_must_be_started_again()
+fn told_at_a_refusal_decision_9_the_doctor_names_the_card_of_a_session_from_before_the_first_host_and_both_acts()
  {
     let network = NetworkBehindAWebProxy::start_reached_directly("wp30");
     let config_file = network
@@ -1055,10 +1055,28 @@ fn told_at_a_refusal_decision_9_the_doctor_says_that_sessions_from_before_the_fi
 
     assert_eq!(
         line_of_check(&beside_amy, "peers"),
-        SESSIONS_FROM_BEFORE_THE_HOST
+        NOBODY_SEEN_BESIDE_A_HELD_CARD
     );
     assert_eq!(line_of_check(&with_no_session, "peers"), NOBODY_ELSE_SEEN);
     assert_eq!(beside_amy.status.code(), with_no_session.status.code());
+}
+
+#[test]
+fn told_at_a_refusal_decision_9_the_doctor_says_the_same_of_a_session_that_joined_through_a_host_since_restarted()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp33");
+    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let amy = network.member_claiming(&amy_card);
+    amy.wait_for_event(NEIGHBOR_UP_EVENT, HOME_RELAY_CONNECTED_WITHIN);
+    let (network, ()) = network.with_its_host_stopped(|_network| ());
+
+    let diagnosed = network.diagnosed();
+
+    assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tpass\t"));
+    assert_eq!(
+        line_of_check(&diagnosed, "peers"),
+        NOBODY_SEEN_BESIDE_A_HELD_CARD
+    );
 }
 
 #[test]
