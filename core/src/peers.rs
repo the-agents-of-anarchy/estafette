@@ -110,6 +110,8 @@ pub struct Peer {
     /// When this node, by its own clock, last took a Presence, Introduce, `IntroduceAck` or Message from the card.
     pub last_seen: u64,
     seq: Option<u64>,
+    /// When the Presence or Message that last set `attached` was sent, by its sender's clock.
+    attached_told_at: Option<u64>,
     last_direct_contact_ms: Option<u64>,
 }
 
@@ -519,7 +521,7 @@ impl PeerTable {
             }
             let effects = table.insert_if_unseen(changes, card, &handle, now_ms, message);
             table.change_entry(changes, card, now_ms, message, |peer| {
-                peer.take_message(message.attached, now_ms);
+                peer.take_message(message, now_ms);
             });
             effects
         })
@@ -860,6 +862,7 @@ impl Peer {
             status: Status::Online,
             last_seen: now_ms,
             seq: None,
+            attached_told_at: None,
             last_direct_contact_ms: None,
         }
     }
@@ -873,6 +876,7 @@ impl Peer {
     fn take_presence(&mut self, presence: &Presence, now_ms: u64) {
         self.public = Some(presence.public.clone());
         self.attached = presence.attached;
+        self.attached_told_at = Some(presence.seq);
         self.addr = Some(presence.addr.clone());
         self.seq = Some(presence.seq);
         self.last_seen = now_ms;
@@ -920,9 +924,15 @@ impl Peer {
         self.status = Status::Gone { since_ms: now_ms };
     }
 
-    /// Records a Message: its attached flag, seen now, a direct contact.
-    const fn take_message(&mut self, attached: bool, now_ms: u64) {
-        self.attached = attached;
+    /// Records a Message: its attached flag unless a Presence or Message sent after it told that, seen now, a direct contact.
+    fn take_message(&mut self, message: &Message, now_ms: u64) {
+        if self
+            .attached_told_at
+            .is_none_or(|told_at| told_at <= message.sent_at)
+        {
+            self.attached = message.attached;
+            self.attached_told_at = Some(message.sent_at);
+        }
         self.last_seen = now_ms;
         self.take_direct_contact(now_ms);
     }
