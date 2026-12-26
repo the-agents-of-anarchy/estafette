@@ -1309,8 +1309,8 @@ pub(super) mod tests {
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT,
         SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        closed_within_the_documented_latency, connections_open_with,
-        recorded_until_introduce_sent_to, was_taken_at,
+        ScriptedServer, closed_within_the_documented_latency, connections_open_with,
+        recorded_until_introduce_sent_to, streams_taken_by, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
@@ -7933,6 +7933,64 @@ pub(super) mod tests {
         )
         .await
         .or_fail_the_test();
+        drop(scratch);
+    }
+
+    /// Waits for the next dial that reaches the endpoint, which its dialer refuses, since the endpoint answers under a key that it did not dial.
+    async fn hear_a_dial_it_is_refused_on(stranger: &BoundEndpoint) {
+        let refused = answered_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "dial of the second's card at the stranger",
+            async { stranger.accept().await.unwrap().accept().unwrap().await },
+        )
+        .await
+        .or_fail_the_test();
+        drop(refused.unwrap_err());
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_sent_again_goes_on_past_a_stranger_at_an_address_its_receiver_had_until_the_receivers_next_process_is_there()
+     {
+        let scratch = Scratch::new("stranger").await;
+        let first = start_members(
+            &scratch,
+            vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)],
+        )
+        .await
+        .pop()
+        .unwrap();
+        let stranger = bind(THIRD_SEED).await;
+        let last = bind(SECOND_SEED).await;
+        last.replace_address(first.endpoint.addr());
+        let taking_and_silent = ScriptedServer::replying(None);
+        let router = last
+            .endpoint()
+            .start_router(|protocols| protocols.accept(DIRECT_ALPN, taking_and_silent.clone()));
+        DirectClient::new(
+            last.endpoint().clone(),
+            keys(),
+            ClientTimeouts::SPEC,
+            last.held_connections(),
+        )
+        .introduce(
+            first.endpoint.id(),
+            introduction_of_the_second(stranger.endpoint().wire_addr()),
+        )
+        .await
+        .unwrap();
+        streams_taken_by(&taking_and_silent, 1).await;
+
+        let (sent, next) = tokio::join!(first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
+            streams_taken_by(&taking_and_silent, 2).await;
+            router.shut_down_within_bound().await.unwrap();
+            hear_a_dial_it_is_refused_on(stranger.endpoint()).await;
+            let next = SpeakingDirectlyAsTheSecond::knowing(&first.endpoint.addr()).await;
+            next.introduce_itself_to(first.endpoint.id()).await;
+            next
+        });
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(next.bodies(), [MESSAGE_BODY]);
         drop(scratch);
     }
 

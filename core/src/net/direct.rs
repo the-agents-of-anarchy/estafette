@@ -1124,6 +1124,13 @@ impl Leaving {
     }
 }
 
+/// What the dial for a request does once something else than the peer's session has answered it, at an address the session left.
+#[derive(Clone, Copy)]
+enum AnsweredByAnother {
+    FailsAtOnce,
+    GoesOn,
+}
+
 /// The connection a request goes out on, whether it was held, and how what the request writes leaves by it.
 struct InHand {
     connection: Connection,
@@ -1603,6 +1610,7 @@ impl DirectClient {
                     to,
                     self.locked_once_bound(&slot, endpoint).await,
                     leaving,
+                    AnsweredByAnother::GoesOn,
                 )
                 .await;
             if connected.is_ok() || !has_rebound(endpoint) {
@@ -1634,8 +1642,13 @@ impl DirectClient {
     async fn connection_at_once(&self, to: EndpointId) -> Result<InHand, DirectError> {
         let slot = self.slot_of(to);
         let held = slot.lock().await;
-        self.held_or_dialed_connection(to, held, Leaving::BesideTheOthers)
-            .await
+        self.held_or_dialed_connection(
+            to,
+            held,
+            Leaving::BesideTheOthers,
+            AnsweredByAnother::FailsAtOnce,
+        )
+        .await
     }
 
     /// The connection in the peer's slot, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, under the slot's lock and held, so concurrent callers share one dial.
@@ -1644,6 +1657,7 @@ impl DirectClient {
         to: EndpointId,
         locked: LockedSlot<'_>,
         leaving: Leaving,
+        answered_by_another: AnsweredByAnother,
     ) -> Result<InHand, DirectError> {
         locked
             .slot
@@ -1653,7 +1667,7 @@ impl DirectClient {
         let (connection, source) = match reusable {
             Some(connection) => (connection, ConnectionSource::Held),
             None => (
-                self.dialed_into(&locked, to).await?,
+                self.dialed_into(&locked, to, answered_by_another).await?,
                 ConnectionSource::Dialed,
             ),
         };
@@ -1669,8 +1683,9 @@ impl DirectClient {
         &self,
         locked: &LockedSlot<'_>,
         to: EndpointId,
+        answered_by_another: AnsweredByAnother,
     ) -> Result<Connection, DirectError> {
-        let dialed = self.dialed(to).await?;
+        let dialed = self.dialed(to, answered_by_another).await?;
         let mut held = locked.slot.held();
         if !self.winding_down.initialized() {
             *held = Some(dialed.clone());
@@ -1679,23 +1694,32 @@ impl DirectClient {
         Ok(dialed)
     }
 
-    /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address, and in a network without a host looking for the peer's session at the ports of its card from then on, or once the dial has failed, as it does where a stranger took the port the session left.
-    async fn dialed(&self, to: EndpointId) -> Result<Connection, DirectError> {
+    /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address, and in a network without a host looking for the peer's session at the ports of its card from then on, or once the dial has failed, as it does where a stranger took the port the session left, past which a dial that goes on is made again where a host is named.
+    async fn dialed(
+        &self,
+        to: EndpointId,
+        answered_by_another: AnsweredByAnother,
+    ) -> Result<Connection, DirectError> {
         let endpoint = self.endpoint().ok_or(DirectError::Unreachable)?;
         let clock = &self.register.monotonic;
-        let mut dial = Box::pin(endpoint.connect(to, DIRECT_ALPN));
+        let mut dial = Box::pin(async {
+            match answered_by_another {
+                AnsweredByAnother::FailsAtOnce => endpoint.connect(to, DIRECT_ALPN).await.ok(),
+                AnsweredByAnother::GoesOn => endpoint.connect_to_card(to, DIRECT_ALPN, clock).await,
+            }
+        });
         let session_here = Box::pin(endpoint.connect_to_session_here(to, DIRECT_ALPN, clock));
         let dialed = tokio::select! {
             dialed = &mut dial => match dialed {
-                Ok(connection) => Some(connection),
-                Err(_failure) => session_here.await,
+                Some(connection) => Some(connection),
+                None => session_here.await,
             },
             () = paused_for(&**clock, FIRST_FLIGHT_ANSWERED_WITHIN) => {
                 self.register
                     .give_up_unanswered_path_of(wire::WirePublicKey::from(to))
                     .await;
                 tokio::select! {
-                    Ok(connection) = dial => Some(connection),
+                    Some(connection) = dial => Some(connection),
                     Some(connection) = session_here => Some(connection),
                     else => None,
                 }
@@ -5090,7 +5114,7 @@ pub(crate) mod tests {
     }
 
     #[derive(Debug, Clone)]
-    enum StreamScript {
+    pub enum StreamScript {
         Silent,
         Reply(Vec<u8>),
         Reset,
@@ -5098,14 +5122,14 @@ pub(crate) mod tests {
     }
 
     #[derive(Debug, Clone)]
-    struct ScriptedServer {
+    pub struct ScriptedServer {
         script: Vec<StreamScript>,
         connections: Arc<AtomicUsize>,
         streams: Arc<AtomicUsize>,
     }
 
     impl ScriptedServer {
-        fn replying(reply: Option<Vec<u8>>) -> Self {
+        pub fn replying(reply: Option<Vec<u8>>) -> Self {
             Self::following(vec![
                 reply.map_or(StreamScript::Silent, StreamScript::Reply),
             ])
@@ -5890,7 +5914,11 @@ pub(crate) mod tests {
         let peer = link.server_node.endpoint().id();
         let slot = link.client.slot_of(peer);
         let locked = slot.lock().await;
-        let mut dialing = Box::pin(link.client.dialed_into(&locked, peer));
+        let mut dialing = Box::pin(link.client.dialed_into(
+            &locked,
+            peer,
+            AnsweredByAnother::GoesOn,
+        ));
         begun_and_waiting(&mut dialing).await;
 
         link.client.wind_down();
@@ -7061,7 +7089,7 @@ pub(crate) mod tests {
     }
 
     /// Waits until the server has taken as many streams.
-    async fn streams_taken_by(server: &ScriptedServer, streams: usize) {
+    pub async fn streams_taken_by(server: &ScriptedServer, streams: usize) {
         found_within(
             DIRECT_ANSWER_WAIT,
             &format!("stream {streams} taken by the scripted server"),

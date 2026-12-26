@@ -49,7 +49,7 @@ const LOCATION_HASH_BYTES: usize = 8;
 /// The longest a router's shutdown or an endpoint's close is awaited, which is also the departure wait: the longest wait at exit the limits table names.
 pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 
-/// How long the first dial of a look that another key answered is followed by none, each later one twice as long as the one before.
+/// How long the first dial that another key answered is followed by none, each later one twice as long as the one before.
 const FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
 /// The longest a dial another key answered is followed by none, so a session that reaches this one meanwhile is dialed soon after.
 const LONGEST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(320);
@@ -268,7 +268,21 @@ impl BoundEndpoint {
         self.iroh.connect(target, alpn).await
     }
 
-    /// Looks for the card's session on this machine and connects to it under the ALPN; none where no session answers as the card, once the clock reads the look's length past its reading now, or on an endpoint that is not on loopback alone.
+    /// Dials the card under the ALPN at every address known for it, and again after each answer under another key on an endpoint that has no other way to look for the card's session; none when the card does not answer.
+    pub(crate) async fn connect_to_card(
+        &self,
+        card: EndpointId,
+        alpn: &[u8],
+        clock: &MonotonicClock,
+    ) -> Option<Connection> {
+        if self.session_finder.is_some() {
+            self.connect(card, alpn).await.ok()
+        } else {
+            self.connect_past_other_keys(card.into(), alpn, clock).await
+        }
+    }
+
+    /// Looks for the card's session on this machine and connects to it under the ALPN, dialing the port where the session answers, the only one this endpoint is told of as the card's, asked for once, since asking before each dial was seen to lose more of them; none where no session answers as the card, once the clock reads the look's length past its reading now, or on an endpoint that is not on loopback alone.
     pub(crate) async fn connect_to_session_here(
         &self,
         card: EndpointId,
@@ -277,25 +291,22 @@ impl BoundEndpoint {
     ) -> Option<Connection> {
         let finder = self.session_finder.as_ref()?;
         let look_ends_at = later_by(clock.now(), LOOK_LASTS);
-        before_deadline(
-            &**clock,
-            Some(look_ends_at),
-            self.connect_past_other_keys(finder, card, alpn, clock),
-        )
+        before_deadline(&**clock, Some(look_ends_at), async {
+            let socket = finder.socket_answering_as(card).await?;
+            let address = EndpointAddr::from_parts(card, [TransportAddr::Ip(socket)]);
+            self.connect_past_other_keys(address, alpn, clock).await
+        })
         .await
         .flatten()
     }
 
-    /// Dials the port where the card's session answers, the only one this endpoint is told of as the card's, asked for once, since asking before each dial was seen to lose more of them, and dials it again after a growing pause each time another key answers all the same, at an address the session left; none when no session answers as the card.
+    /// Dials the address, and again after a growing pause each time another key answers, at an address the card's session left; none when no session answers as the card.
     async fn connect_past_other_keys(
         &self,
-        finder: &SessionFinder,
-        card: EndpointId,
+        address: EndpointAddr,
         alpn: &[u8],
         clock: &MonotonicClock,
     ) -> Option<Connection> {
-        let socket = finder.socket_answering_as(card).await?;
-        let address = EndpointAddr::from_parts(card, [TransportAddr::Ip(socket)]);
         let mut pause = FIRST_PAUSE_AFTER_ANOTHER_KEY;
         loop {
             match self.connect(address.clone(), alpn).await {
