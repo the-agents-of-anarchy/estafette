@@ -11,6 +11,8 @@ const SOCKET_PATH_TOO_LONG: usize = 120;
 const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
 /// How the name of a trace's file of events ends.
 const EVENTS_FILE_ENDING: &str = ".events.jsonl";
+/// What `init` says of a name that no card has, where cards can be made.
+const NO_CARD_OF_THAT_NAME: &str = "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`.";
 /// Every directory on the way from the home to the cards of the network `local`.
 const EVERY_DIRECTORY_ON_THE_WAY_TO_THE_CARDS: [&str; 5] = [
     ".local",
@@ -36,16 +38,16 @@ impl Home {
 
     /// The directory of the cards of the network `local`.
     fn cards_directory(&self) -> PathBuf {
-        self.data_directory().join("cards").join(LOCAL)
+        self.root.join(DEFAULT_CARDS_OF_LOCAL)
     }
+}
 
-    /// What is told of the cards of the network `local` where a directory on the way to them is closed.
-    fn told_of_unreadable_cards(&self) -> String {
-        format!(
-            "the card registry at {} could not be read: Permission denied (os error 13)",
-            self.cards_directory().display()
-        )
-    }
+/// What is told of a cards directory that is closed, or stands beneath one that is.
+fn told_of_unreadable(cards: &Path) -> String {
+    format!(
+        "the card registry at {} could not be read: Permission denied (os error 13)",
+        cards.display()
+    )
 }
 
 /// The error `init` answers with where the cause keeps the cards out of reach.
@@ -299,7 +301,7 @@ fn answers_alike_wherever_its_way_to_the_cards_is_closed_and_names_the_directory
         let listed = session.listed_cards();
         let refused = session.call("init", &json!({"card": LOCAL}));
 
-        let cause = home.told_of_unreadable_cards();
+        let cause = told_of_unreadable(&home.cards_directory());
         assert_eq!(listed, Vec::<String>::new(), "{state}");
         assert_eq!(refused["error"], not_found_for(&cause), "{state}");
         assert_eq!(
@@ -439,6 +441,13 @@ impl CardsState {
         home.with_mode(kept, self.mode)
     }
 
+    /// The cards directory of `local` in a home of this state.
+    fn cards_directory_of(&self, home: &Home) -> PathBuf {
+        home.root
+            .join(self.cards_of_their_own.unwrap_or(DEFAULT_CARDS))
+            .join(LOCAL)
+    }
+
     /// The state in words, for a failing assertion.
     fn told(&self) -> String {
         format!(
@@ -557,6 +566,53 @@ fn paths_once_open(home: &Home) -> Vec<PathBuf> {
         .iter()
         .map(|path| path.strip_prefix(&home.root).unwrap().to_path_buf())
         .collect()
+}
+
+#[test]
+fn has_init_name_the_directory_that_keeps_a_card_from_being_found_or_made_decision_3() {
+    let disagreements: Vec<String> = every_state_that_takes_no_card()
+        .iter()
+        .flat_map(|state| {
+            let home = state.home("no-init");
+            let mut session = home.start_session("session", &[]);
+            session.shake_hands();
+            let unmade = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
+            let expected = match state.mode {
+                LOOSE_DIRECTORY_MODE => {
+                    json!({"code": "card_not_found", "message": NO_CARD_OF_THAT_NAME})
+                }
+                UNWRITABLE_DIRECTORY_MODE => {
+                    not_found_for(unmade["error"]["message"].as_str().unwrap())
+                }
+                _ => not_found_for(&told_of_unreadable(&state.cards_directory_of(&home))),
+            };
+            ["zed", "No Handle"]
+                .into_iter()
+                .filter_map(|name| {
+                    let refused = session.call("init", &json!({"card": name}));
+                    (refused["error"] != expected)
+                        .then(|| format!("{}, init {name}\n  {}", state.told(), refused["error"]))
+                })
+                .collect::<Vec<String>>()
+        })
+        .collect();
+
+    assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+}
+
+#[test]
+fn takes_the_card_that_stands_where_no_other_can_be_made_decision_3() {
+    for mode in [UNWRITABLE_DIRECTORY_MODE, LOOSE_DIRECTORY_MODE] {
+        let home = CardsState::holding_a_card(DEFAULT_CARDS_OF_LOCAL, mode).home("one-card");
+        let mut session = home.start_session("session", &[]);
+        session.shake_hands();
+
+        assert_eq!(session.listed_cards(), [LOCAL], "{mode:04o}");
+        let claimed = session.call("init", &json!({"card": LOCAL}));
+
+        assert_eq!(claimed["ok"], json!(true), "{mode:04o}: {claimed}");
+        assert_eq!(session.standard_error(), "", "{mode:04o}");
+    }
 }
 
 #[test]

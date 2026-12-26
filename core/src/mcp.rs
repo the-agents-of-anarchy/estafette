@@ -22,8 +22,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{Card, UsableCard};
+use crate::cli::card_trial::require_card_can_be_made;
 use crate::cli::cards::{
     CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
+    tells_of_cards_out_of_reach,
 };
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
@@ -132,9 +134,9 @@ impl RegistryFailure {
         }
     }
 
-    /// Whether the cards directory or one on the way to it is closed to the user, where a session has no card.
-    pub(crate) fn is_out_of_reach(&self) -> bool {
-        self.source.kind() == io::ErrorKind::PermissionDenied
+    /// Whether the cards are out of the user's reach, where a session has none.
+    fn is_out_of_reach(&self) -> bool {
+        tells_of_cards_out_of_reach(&self.source)
     }
 }
 
@@ -345,7 +347,10 @@ impl Server {
         input: InitInput,
     ) -> Result<(Handle, Node, HeldSidecar), InitRefusal> {
         self.refuse_a_second_claim()?;
-        let name = card_name(&input.card)?;
+        let name: Handle = input
+            .card
+            .parse()
+            .map_err(|_no_card_has_this_name| self.why_no_card_is_found())?;
         let card = self.registry_card(&name)?;
         let usable = card
             .check_usable_on(self.served.network.as_str())
@@ -382,7 +387,14 @@ impl Server {
             .effects
             .registry
             .read_text(&card_path)
-            .map_err(|unread| self.refusal_of_an_unread_card(&unread))?;
+            .map_err(|unread| {
+                if unread.kind() == io::ErrorKind::NotFound {
+                    self.why_no_card_is_found()
+                } else {
+                    self.why_the_cards_are_out_of_reach()
+                        .unwrap_or_else(|| self.card_invalid())
+                }
+            })?;
         text.parse().map_err(|_invalid| self.card_invalid())
     }
 
@@ -398,19 +410,40 @@ impl Server {
         DoctorCommand::of_cards(&self.served.network, &self.served.directories)
     }
 
-    /// Why the registry gives no text of a card, the directory's failure before the card file's own.
-    fn refusal_of_an_unread_card(&self, unread: &io::Error) -> ErrorCode {
-        match card_files_in(
+    /// What `init` answers for a card that is not found: which directory keeps cards from being read or made, or, where none does, that no card has that name.
+    fn why_no_card_is_found(&self) -> ErrorCode {
+        self.why_the_cards_are_out_of_reach()
+            .or_else(|| self.why_the_disk_takes_no_card())
+            .unwrap_or(ErrorCode::CardNotFound)
+    }
+
+    /// The closed directory that keeps the cards from being read, none where they can be read or fail to for another cause.
+    fn why_the_cards_are_out_of_reach(&self) -> Option<ErrorCode> {
+        card_files_in(
             &self.served.directories,
             &self.served.network,
             self.effects.registry.as_ref(),
-        ) {
-            Err(closed) if closed.is_out_of_reach() => ErrorCode::CardsOutOfReach {
-                reason: closed.to_string(),
-            },
-            Ok(_) | Err(_) if unread.kind() == io::ErrorKind::NotFound => ErrorCode::CardNotFound,
-            Ok(_) | Err(_) => self.card_invalid(),
-        }
+        )
+        .err()
+        .filter(RegistryFailure::is_out_of_reach)
+        .map(|closed| ErrorCode::CardsOutOfReach {
+            reason: closed.to_string(),
+        })
+    }
+
+    /// The directory that keeps a card from being made, none where one can be made or the directory is refused as one not private to the user.
+    fn why_the_disk_takes_no_card(&self) -> Option<ErrorCode> {
+        require_card_can_be_made(
+            &self.served.directories,
+            self.effects.card_directories.as_ref(),
+            &self.served.network,
+            |seed| (self.effects.fill_card_seed)(seed),
+        )
+        .err()
+        .filter(|failure| !failure.refuses_an_unsafe_directory())
+        .map(|failure| ErrorCode::CardsOutOfReach {
+            reason: failure.to_string(),
+        })
     }
 
     /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
@@ -704,12 +737,6 @@ fn known_host_relays(config: &NetworkConfig) -> Vec<RelayUrl> {
 /// The tool's arguments read as its input, `bad_request` when they do not match its schema.
 fn input_of<Input: DeserializeOwned>(arguments: JsonObject) -> Result<Input, ErrorCode> {
     serde_json::from_value(Value::Object(arguments)).map_err(|_mismatch| ErrorCode::BadRequest)
-}
-
-/// The card name the input gives, `card_not_found` for a name no registry of the network can hold.
-fn card_name(card: &str) -> Result<Handle, ErrorCode> {
-    card.parse()
-        .map_err(|_not_a_card_name| ErrorCode::CardNotFound)
 }
 
 /// The argument's value as a handle, refused in the words of the command line when it is none, which show no value that may hold a secret.

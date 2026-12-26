@@ -14,7 +14,7 @@ use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::card_trial::require_card_can_be_made;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, card_files_of, card_name_of,
-    key_file_refusal,
+    key_file_refusal, tells_of_cards_out_of_reach,
 };
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
@@ -358,13 +358,6 @@ struct RegistryUnreadable {
     source: io::Error,
 }
 
-impl RegistryUnreadable {
-    /// Whether the cards directory or one on the way to it is closed to the user, where a session has no card.
-    fn is_out_of_reach(&self) -> bool {
-        self.source.kind() == io::ErrorKind::PermissionDenied
-    }
-}
-
 impl fmt::Display for RegistryUnreadable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.directory.display(), self.source)
@@ -453,7 +446,7 @@ async fn sidecars_verdict(
 ) -> Verdict {
     let cards = match registry {
         Ok(cards) => cards.as_slice(),
-        Err(closed) if closed.is_out_of_reach() => &[],
+        Err(unread) if tells_of_cards_out_of_reach(&unread.source) => &[],
         Err(_unreadable) => {
             return Verdict::Failed(String::from("the card registry cannot be read"));
         }
