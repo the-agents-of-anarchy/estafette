@@ -9,10 +9,10 @@ use iroh::endpoint::RelayStatus;
 use iroh::{RelayUrl, TransportAddr, Watcher};
 use tokio::sync::Mutex;
 
-use crate::clock::{MonotonicClock, before_deadline, later_by};
+use crate::clock::{MonotonicClock, later_by};
 use crate::event::TransportEvent;
 use crate::net::endpoint::{Location, NodeEndpoint};
-use crate::net::relay_check::{RELAY_ANSWER_DEADLINE, RelayAnswer, RelayCheck};
+use crate::net::relay_check::{RelayAnswer, RelayCheck, answer_in_time};
 use crate::net::way_to_relays::WebProxy;
 use crate::stream_items::{Stream, StreamExt};
 
@@ -38,15 +38,14 @@ impl Question {
         let question = self.clone();
         Mutex::new(Box::pin(async move {
             question.clock.reached(due).await;
-            question.answered_in_time().await
+            answer_in_time(
+                &question.check_relay,
+                question.relay,
+                question.web_proxy.as_ref(),
+                &*question.clock,
+            )
+            .await
         }))
-    }
-
-    /// What answers at the relay now, none when nothing does in the time a relay may take.
-    async fn answered_in_time(self) -> Option<RelayAnswer> {
-        let deadline = later_by(self.clock.now(), RELAY_ANSWER_DEADLINE);
-        let answer = (self.check_relay)(self.relay, self.web_proxy.as_ref());
-        before_deadline(&*self.clock, Some(deadline), answer).await
     }
 }
 

@@ -12,9 +12,10 @@ use iroh_relay::client::ConnectError;
 use iroh_relay::tls::{CaTlsConfig, default_provider};
 
 use super::way_to_relays::{WebProxy, relay_client};
+use crate::clock::{MonotonicTime, before_deadline, later_by};
 
 /// How long a relay may take to answer when a person is to be told what answers there.
-pub(crate) const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
+const RELAY_ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 
 /// What answered a connection to a relay, each failure with its cause.
 #[derive(Debug)]
@@ -73,6 +74,17 @@ pub fn relay_check_as_a_member(
                 .map_or_else(answer_of_failure, |_connected| RelayAnswer::Relay)
         })
     }))
+}
+
+/// What answers at the relay asked now, none when nothing does before the relay answer deadline.
+pub(crate) async fn answer_in_time(
+    check_relay: &RelayCheck,
+    relay: RelayUrl,
+    web_proxy: Option<&WebProxy>,
+    clock: &dyn MonotonicTime,
+) -> Option<RelayAnswer> {
+    let deadline = later_by(clock.now(), RELAY_ANSWER_DEADLINE);
+    before_deadline(clock, Some(deadline), check_relay(relay, web_proxy)).await
 }
 
 /// The reason the relay fails the check, none for one that answered as a relay.
