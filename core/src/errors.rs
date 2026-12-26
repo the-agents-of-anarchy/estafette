@@ -10,6 +10,7 @@ use serde::ser::{SerializeStruct, Serializer};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt;
+use std::path::PathBuf;
 
 /// The envelope's status of a caller that holds no card.
 const STATUS_UNCLAIMED: &str = "unclaimed";
@@ -48,14 +49,40 @@ pub enum Envelope {
     Failure { you: You, error: ErrorCode },
 }
 
+/// Why no card can be read or made, naming the directory of the cards, and what a person does about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardsKeptAway {
+    pub reason: String,
+    /// The directory above the one named that the user may not enter, where one is.
+    pub closed_above: Option<PathBuf>,
+}
+
+impl fmt::Display for CardsKeptAway {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            reason,
+            closed_above,
+        } = self;
+        match closed_above {
+            Some(closed) => write!(
+                formatter,
+                "{reason}; open {} to the user of this session, or give the cards another directory through {CARDS_DIRECTORY_VARIABLE}",
+                closed.display()
+            ),
+            None => write!(
+                formatter,
+                "{reason}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
+            ),
+        }
+    }
+}
+
 /// The closed list of failures a tool may report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
     NotClaimed,
     CardNotFound,
-    CardsOutOfReach {
-        reason: String,
-    },
+    CardsOutOfReach(CardsKeptAway),
     CardHeld,
     CardInvalid {
         doctor: DoctorCommand,
@@ -152,7 +179,7 @@ impl ErrorCode {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NotClaimed => "not_claimed",
-            Self::CardNotFound | Self::CardsOutOfReach { .. } => "card_not_found",
+            Self::CardNotFound | Self::CardsOutOfReach(_) => "card_not_found",
             Self::CardHeld => "card_held",
             Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
@@ -187,9 +214,7 @@ impl ErrorCode {
                 "A card's file here cannot be read, is damaged, or is for another network. {doctor} in a shell names it."
             )),
             Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
-            Self::CardsOutOfReach { reason } => Cow::Owned(format!(
-                "{reason}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
-            )),
+            Self::CardsOutOfReach(kept_away) => Cow::Owned(kept_away.to_string()),
             Self::SidecarInvalid { doctor } => Cow::Owned(format!(
                 "This card's key file is missing or cannot be used. {doctor} in a shell names the file and the fault."
             )),
@@ -412,9 +437,10 @@ mod tests {
     #[test]
     fn session_from_what_it_is_handed_decision_3_cards_out_of_reach_are_not_found_and_the_reason_is_told()
      {
-        let out_of_reach = ErrorCode::CardsOutOfReach {
+        let out_of_reach = ErrorCode::CardsOutOfReach(CardsKeptAway {
             reason: "the reason".to_owned(),
-        };
+            closed_above: None,
+        });
 
         assert_eq!(out_of_reach.code(), ErrorCode::CardNotFound.code());
         assert_eq!(
