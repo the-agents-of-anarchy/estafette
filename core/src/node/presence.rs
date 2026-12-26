@@ -768,17 +768,17 @@ impl PresenceLoop {
             Wake::Loop(event) => self.take_loop_event(event).await,
             Wake::AttachedChanged => self.announce_presence().await,
             Wake::InboxGone => self.inbox = InboxWatch::Gone,
-            Wake::OwnAddressChanged => self.reconsider_own_address().await,
+            Wake::OwnAddressChanged => self.reconsider_announcement().await,
             Wake::HomeRelaysChanged(statuses) => {
                 self.endpoint.record_home_relays(&statuses);
                 self.relay_loss
                     .observe(&home_relays(&statuses), self.monotonic.now());
-                self.reconsider_own_address().await;
+                self.reconsider_announcement().await;
             }
             Wake::ObserverWaitOver => self.advance_init(InitEvent::ObserverWaitOver).await,
             Wake::ReannounceDue => {
                 self.announcer.end_put_off();
-                self.reconsider_own_address().await;
+                self.reconsider_announcement().await;
             }
             Wake::RelayLossDue => self.remove_lost_relays().await,
             Wake::RebindDue(cause) => return self.rebind(cause).await,
@@ -974,7 +974,10 @@ impl PresenceLoop {
         match event {
             LoopEvent::Depart { stopped_at_ms } => self.depart(stopped_at_ms).await,
             LoopEvent::Effects { effects } => self.perform(effects).await,
-            LoopEvent::LostFromSight => self.announce_presence().await,
+            LoopEvent::LostFromSight => {
+                self.announcer.owe_presence();
+                self.reconsider_announcement().await;
+            }
             LoopEvent::Answered { answer } => {
                 #[cfg(test)]
                 let answered = answer.answered();
@@ -1119,8 +1122,8 @@ impl PresenceLoop {
         broadcast_recording_outcome(&self.topic, &self.card_key, payload, &*self.report).await;
     }
 
-    /// Announces a changed address now, or once the re-announce interval since the last Presence has passed.
-    async fn reconsider_own_address(&mut self) {
+    /// Announces a changed address or a Presence owed now, or once the re-announce interval since the last Presence has passed.
+    async fn reconsider_announcement(&mut self) {
         let now = self.monotonic.now();
         match self.announcer.reannounce_step(&self.state.own_addr(), now) {
             ReannounceStep::Unchanged => {}
@@ -3270,16 +3273,24 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_d20_a_member_announces_itself_when_a_card_it_has_long_listed_introduces_itself_and_not_when_a_newcomer_does()
+    async fn spec_d20_a_member_announces_itself_at_once_and_then_once_an_interval_to_cards_it_has_long_listed_that_introduce_themselves_and_not_to_a_newcomer()
      {
         let scratch = Scratch::new("lost-sight").await;
-        let (clock, reading) = settable_clock(FROZEN_CLOCK_MS);
-        let (member, mut witness) = start_witnessed(
+        let (wall_clock, reading) = settable_clock(FROZEN_CLOCK_MS);
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (member_endpoint, starting) = spawn_member(
             &scratch,
-            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_clock(clock),
-            Some(WITNESS_HANDLE),
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_clock(wall_clock)
+                .with_monotonic(clock.monotonic()),
         )
         .await;
+        let mut witness =
+            Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &member_endpoint).await;
+        clock
+            .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+            .await;
+        let member = starting.await.unwrap();
         witness
             .broadcast_as(
                 WITNESS_SEED,
@@ -3291,37 +3302,62 @@ pub(super) mod tests {
                 ),
             )
             .await;
-        listed_within(&member, WITNESS_SEED, PAYLOAD_WAIT)
-            .await
-            .or_fail_the_test();
+        witness_listed(&member, Status::Online).await;
         settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
         drop(witness.ready_presence_seqs_of(FIRST_SEED).await);
+        clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
         let endpoint = witness.node_endpoint.endpoint().clone();
-        witness
-            .node_endpoint
-            .replace_address(member.endpoint.addr());
-        let introduced = async || {
+        let introduced_after = async |silences: u64| {
+            let now_ms = FROZEN_CLOCK_MS + silences * SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS;
+            reading.store(now_ms, std::sync::atomic::Ordering::SeqCst);
             introduced_at(
                 &endpoint,
                 Some(WITNESS_HANDLE),
                 endpoint.wire_addr(),
-                &member.endpoint,
+                &member_endpoint,
             )
             .await;
+            now_ms
         };
+        let mut announced_at = Vec::new();
 
-        introduced().await;
-        let long_after = FROZEN_CLOCK_MS + SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS;
-        reading.store(long_after, std::sync::atomic::Ordering::SeqCst);
-        introduced().await;
-
-        let (announced_at, _attached) = presence_fields(
+        introduced_after(0).await;
+        let first_lost = introduced_after(1).await;
+        announced_at.push(
             witness
                 .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
                 .await,
         );
-        assert_eq!(announced_at, long_after);
+        introduced_after(2).await;
+        let last_lost = introduced_after(3).await;
+        clock
+            .moved_by_the_span_a_waiter_waits("the Presence put off", SPEC_REANNOUNCE_INTERVAL)
+            .await;
+        announced_at.push(
+            witness
+                .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+                .await,
+        );
+
+        let announced_at: Vec<u64> = announced_at
+            .into_iter()
+            .map(|presence| presence_fields(presence).0)
+            .collect();
+        assert_eq!(announced_at, [first_lost, last_lost]);
         drop(scratch);
+    }
+
+    /// Waits until the member lists the witness under the status.
+    async fn witness_listed(member: &Member, wanted: Status) {
+        status_within(
+            member,
+            WITNESS_SEED,
+            &format!("witness listed {wanted:?}"),
+            |status| status == wanted,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
     }
 
     /// Every event the member recorded until its neighbor of the seed went.
@@ -4514,6 +4550,36 @@ pub(super) mod tests {
                     ReannounceStep::Unchanged
                 );
             }
+        }
+    }
+
+    #[test]
+    fn spec_d20_a_presence_owed_is_announced_once_though_the_address_stands_no_sooner_than_the_reannounce_interval()
+     {
+        let origin = Instant::now();
+        for case in 0..PROPERTY_CASES {
+            let mut draws = Draws::seeded(case);
+            let mut announcer = Announcer::default();
+            let address = drawn_addr(&mut draws);
+            let interval_over = origin + SPEC_REANNOUNCE_INTERVAL;
+            let now = origin + Duration::from_millis(draws.below(STEPS_UNTIL_NOW));
+            announcer.record(1, address.clone(), origin);
+
+            announcer.owe_presence();
+            let owed = announcer.reannounce_step(&address, now);
+            announcer.record(2, address.clone(), now);
+            let settled = announcer.reannounce_step(&address, now + SPEC_REANNOUNCE_INTERVAL);
+
+            let expected = if now >= interval_over {
+                ReannounceStep::AnnounceNow
+            } else {
+                ReannounceStep::AnnounceAt(interval_over)
+            };
+            assert_eq!(
+                (owed, settled),
+                (expected, ReannounceStep::Unchanged),
+                "case {case}"
+            );
         }
     }
 
