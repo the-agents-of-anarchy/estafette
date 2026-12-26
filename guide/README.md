@@ -238,7 +238,7 @@ relay.example.com {
 }
 ```
 
-On a container platform, give the same image the variable `ESTAFETTE_HOST_SETUP` as a secret, a volume at `/data`, and HTTPS on your domain in front of TCP port 8080.
+On a container platform, give the same image the variable `ESTAFETTE_HOST_SETUP` as a secret, a volume at `/data`, and HTTPS on your domain in front of TCP port 8080. The volume must be writable by user 65532, as whom the host runs; where the platform gives it to `root`, run the container as `root`.
 
 Without a container, install the `infrastructure` archive and use the service of step 3, with this line in place of its `ExecStart`:
 
