@@ -1085,13 +1085,25 @@ mod a_session_that_names_no_network {
 
         let diagnosed = home.run(&["doctor", LOCAL, NO_DEBUG]);
 
+        let shown = |name: &str| file_of(name).display().to_string();
         let faults = [
-            ("Bad.yaml", "is not a valid card name: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"),
-            ("closed.yaml", "cannot be read: Permission denied (os error 13)"),
-            ("damaged.yaml", "is not a valid card: card must be exactly one YAML document holding a mapping"),
-            ("garden.yaml", "is not usable: names network garden, not this one"),
-        ]
-        .map(|(name, fault)| format!("{} {fault}", file_of(name).display()));
+            format!(
+                "{} is not a valid card name: a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
+                shown("Bad.yaml")
+            ),
+            format!(
+                "cannot read {}: Permission denied (os error 13)",
+                shown("closed.yaml")
+            ),
+            format!(
+                "{} is not a valid card: card must be exactly one YAML document holding a mapping",
+                shown("damaged.yaml")
+            ),
+            format!(
+                "{} is not usable here: names network garden, not this one",
+                shown("garden.yaml")
+            ),
+        ];
         let told = String::from_utf8(diagnosed.stdout).unwrap();
         assert_eq!(
             told.lines().nth(1).unwrap(),

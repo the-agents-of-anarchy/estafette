@@ -505,12 +505,23 @@ pub(crate) fn judge_card_text(
     Ok((card, usable))
 }
 
-/// Returns the card name and the listing line of one card file.
-fn describe_card_file(
+/// A card file read and judged usable on the network, with the name it is stored under.
+pub(crate) struct ReadCard {
+    pub(crate) name: Handle,
+    pub(crate) card: Card,
+    pub(crate) usable: UsableCard,
+}
+
+/// Reads one card file and judges its name, its text and its use on the network, naming the file when one is refused.
+///
+/// # Errors
+///
+/// Fails when the name is no card's, the file cannot be read, or the text is not a valid card or not usable on the network.
+pub(crate) fn read_card_file(
     filesystem: &impl CardRegistryReader,
     card_file: &Path,
     network: &Handle,
-) -> Result<(String, String), CardFailure> {
+) -> Result<ReadCard, CardFailure> {
     let name = card_name_of(card_file).map_err(|source| CardFailure::CardNameRefused {
         path: card_file.to_owned(),
         source,
@@ -521,7 +532,17 @@ fn describe_card_file(
             path: card_file.to_owned(),
             source,
         })?;
-    let (card, _usable) = judge_card_text(&text, card_file, network)?;
+    let (card, usable) = judge_card_text(&text, card_file, network)?;
+    Ok(ReadCard { name, card, usable })
+}
+
+/// Returns the card name and the listing line of one card file.
+fn describe_card_file(
+    filesystem: &impl CardRegistryReader,
+    card_file: &Path,
+    network: &Handle,
+) -> Result<(String, String), CardFailure> {
+    let ReadCard { name, card, .. } = read_card_file(filesystem, card_file, network)?;
     let line = tab_separated_line(&[name.as_str(), card.handle(), card.public_key()]);
     Ok((name.as_str().to_owned(), line))
 }

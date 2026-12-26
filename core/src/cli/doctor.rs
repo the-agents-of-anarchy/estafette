@@ -4,17 +4,15 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::time::Duration;
 
 use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
-use crate::card::{Card, CardInvalid, CardUnusable};
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
-    CardFailure, CardRegistryReader, CardsDirectoryArg, NeededDirectory, card_files_of,
-    card_name_of, key_file_refusal,
+    CardFailure, CardRegistryReader, CardsDirectoryArg, NeededDirectory, ReadCard, card_files_of,
+    key_file_refusal, read_card_file,
 };
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
@@ -30,7 +28,7 @@ use crate::dirs::{
     OperatingSystemFilesystem, TrialFilesystem, tells_of_a_closed_directory,
 };
 use crate::event::{Event, ExitStatus};
-use crate::handle::{AnnouncedHandle, Handle, HandleError};
+use crate::handle::{AnnouncedHandle, Handle};
 use crate::net::relay_check::{RelayAnswer, RelayCheck};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
@@ -322,7 +320,7 @@ fn networks_here(directories: &Directories, filesystem: &impl CardRegistryReader
 /// A card file of the registry, read and validated.
 struct RegistryCard {
     file: PathBuf,
-    validated: Result<ValidCard, CardProblem>,
+    validated: Result<ValidCard, CardFailure>,
 }
 
 /// A card of the registry that parses and is usable on the network.
@@ -330,26 +328,6 @@ struct ValidCard {
     name: Handle,
     handle: AnnouncedHandle,
     public_key: PublicKey,
-}
-
-/// Why a card file of the registry is not valid, said as what follows the file's name.
-#[derive(Debug)]
-enum CardProblem {
-    NameRefused(HandleError),
-    Unreadable(io::Error),
-    Invalid(CardInvalid),
-    Unusable(CardUnusable),
-}
-
-impl fmt::Display for CardProblem {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NameRefused(source) => write!(formatter, "is not a valid card name: {source}"),
-            Self::Unreadable(source) => write!(formatter, "cannot be read: {source}"),
-            Self::Invalid(source) => write!(formatter, "is not a valid card: {source}"),
-            Self::Unusable(source) => write!(formatter, "is not usable: {source}"),
-        }
-    }
 }
 
 /// The cards directory that could not be read, with the reason.
@@ -386,20 +364,13 @@ fn read_registry(
     Ok(cards)
 }
 
-/// Reads a card file and judges its name, text and usability on the network.
+/// Reads the card file and keeps what its key file is held against.
 fn validate_card_file(
     filesystem: &impl CardRegistryReader,
     file: &Path,
     network: &Handle,
-) -> Result<ValidCard, CardProblem> {
-    let name = card_name_of(file).map_err(CardProblem::NameRefused)?;
-    let text = filesystem
-        .read_text(file)
-        .map_err(CardProblem::Unreadable)?;
-    let card = Card::from_str(&text).map_err(CardProblem::Invalid)?;
-    let usable = card
-        .check_usable_on(network.as_str())
-        .map_err(CardProblem::Unusable)?;
+) -> Result<ValidCard, CardFailure> {
+    let ReadCard { name, usable, .. } = read_card_file(filesystem, file, network)?;
     Ok(ValidCard {
         name,
         handle: usable.requested_handle,
@@ -448,16 +419,11 @@ fn cards_verdict(
     Verdict::of_failures(format!("cards valid: {valid}"), &failures)
 }
 
-/// What is wrong with each card file that is not valid, by its name.
+/// What is wrong with each card file that is not valid.
 fn problems_of(cards: &[RegistryCard]) -> Vec<String> {
     cards
         .iter()
-        .filter_map(|card| {
-            card.validated
-                .as_ref()
-                .err()
-                .map(|problem| format!("{} {problem}", card.file.display()))
-        })
+        .filter_map(|card| card.validated.as_ref().err().map(CardFailure::to_string))
         .collect()
 }
 
