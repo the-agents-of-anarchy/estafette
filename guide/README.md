@@ -356,7 +356,7 @@ Each session needs a port of its own. One that joins on a port within five secon
 
 ## Use more than one network
 
-`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if it is here, else the only network here. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other. The Claude Code plugin gives no name: to have it serve `mynet`, start Claude Code as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`. That needs a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host) in `mynet`, since a network without one has no invitation; to serve one without, [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
+`estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if it is here, else the only network here. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other. The Claude Code plugin gives no name: to have it serve `mynet`, start Claude Code as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`. That needs a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host) in `mynet`, since a network without one has no invitation. Without a host, the plugin serves `mynet` only if it is the only network here; else [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand).
 
 ## Connect Claude Code by hand
 
@@ -367,7 +367,7 @@ The plugin of the front page does both steps for you. If `claude` is no command 
 /plugin install estafette@estafette
 ```
 
-Take the steps below only if you want no plugin, the options of a fixed port, or a network that has no host and is not named `local`. An agent sends through the MCP server and receives through the bridge, a small program beside the session. Both programs must be on the `PATH` with which Claude Code starts.
+Take the steps below only if you want no plugin, the options of a fixed port, or a network that has no host, is not named `local`, and is not the only one here. An agent sends through the MCP server and receives through the bridge, a small program beside the session. Both programs must be on the `PATH` with which Claude Code starts.
 
 1. Register the MCP server for all your projects:
 
