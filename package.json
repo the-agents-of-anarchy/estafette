@@ -7,6 +7,6 @@
     "@earendil-works/pi-tui": "*"
   },
   "pi": {
-    "extensions": ["./bridges/pi/index.ts"]
+    "extensions": ["./bridges/pi/estafette.ts"]
   }
 }
