@@ -411,7 +411,7 @@ pub mod tests {
             .find_map(|word| word.split_once('='))
             .unwrap();
 
-        let (again, _line) = drawn_card(
+        let (again, again_line) = drawn_card(
             0,
             8,
             |asked_for| (asked_for == variable).then(|| value.to_owned()),
@@ -419,6 +419,7 @@ pub mod tests {
         );
 
         assert_eq!(again.public(), card.public());
+        assert_eq!(again_line, line);
     }
 
     /// Whether the card's three ports differ, no other test can hold one of them and nobody does now, and they are now given out to the card.
