@@ -886,7 +886,7 @@ mod a_session_that_names_no_network {
     }
 
     #[test]
-    fn is_refused_a_card_by_the_tool_in_the_words_of_the_command_when_its_directory_cannot_be_made_decision_10()
+    fn is_refused_a_card_by_the_tool_in_the_words_of_the_command_and_told_what_to_do_when_its_directory_cannot_be_made_decision_10()
      {
         let home = Home::empty("blocked-card");
         let mut session = home.start_session("session", &[]);
@@ -900,7 +900,10 @@ mod a_session_that_names_no_network {
         assert!(told.starts_with("cannot create "), "{told}");
         assert_eq!(
             refused["error"],
-            json!({"code": "card_not_created", "message": told})
+            json!({
+                "code": "card_not_created",
+                "message": format!("{told}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR")
+            })
         );
     }
     #[test]
