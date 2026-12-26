@@ -1,3 +1,4 @@
+mod card_trial;
 pub mod cards;
 pub mod debug;
 pub mod doctor;
