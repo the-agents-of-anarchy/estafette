@@ -311,6 +311,16 @@ mod tests {
     use super::*;
     use crate::seeded_draws::Draws;
 
+    impl WayToRelays {
+        /// The way past every web proxy that trusts the authorities given.
+        pub(crate) fn trusting(authorities: CaTlsConfig) -> Self {
+            Self {
+                authorities,
+                ..Self::default()
+            }
+        }
+    }
+
     const PROPERTY_CASES: u64 = 2000;
     const PROXY_USER: &str = "planted-user";
     const PROXY_PASSWORD: &str = "planted-password";

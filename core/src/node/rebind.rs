@@ -721,6 +721,7 @@ pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
     use std::ops::ControlFlow;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
@@ -744,9 +745,11 @@ pub(super) mod tests {
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
         SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
         closed_within_the_documented_latency, counters_snapshot_one_interval_on,
-        deadline_of_the_gossip_join_timeout, field, test_salt, was_taken_at,
+        deadline_of_the_gossip_join_timeout, dropping_transport, field, test_salt, was_taken_at,
     };
-    use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost, DirectServer};
+    use crate::net::direct::{
+        ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, HeldConnections,
+    };
     use crate::net::endpoint::tests::{
         ROUTER_SHUTDOWN_FAILED_EVENT, router_shutdown_left_at_its_bound_line,
         router_whose_shutdown_never_ends,
@@ -759,7 +762,7 @@ pub(super) mod tests {
     use crate::net::gossip::{GossipEvent, NetworkTopic};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::net::relay_check::{RelayCheck, relay_check_as_a_member};
-    use crate::net::way_to_relays::WayOut;
+    use crate::net::way_to_relays::{WayOut, WayToRelays};
     use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
@@ -769,7 +772,7 @@ pub(super) mod tests {
         SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, UnansweredDial, WITNESS_HANDLE,
         WITNESS_SEED, Witness, bind, card, config_with_hosts, entry_meeting_within,
         entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
-        joined_and_asked_for_presence, keys, lookup_entry, member_that_learned_a_host,
+        joined_and_asked_for_presence, keys, lookup_entry, member_that_learned_a_host, message_to,
         presence_from, presence_request_by, relay_url, short_peer_id, spawn_member, start_members,
         start_members_reaching, status_within, unreachable_about,
     };
@@ -1625,6 +1628,76 @@ pub(super) mod tests {
         );
         assert!(counters_at_rebound, "no counters at moment rebound");
         peer.introduce_to(presence_loop.endpoint.endpoint()).await;
+        drop(scratch);
+    }
+
+    /// A way out no endpoint can be bound with once the binds are refused, its authorities being read at each bind.
+    fn way_out_until_refused(binds_refused: Arc<AtomicBool>) -> WayOut {
+        let authorities = CaTlsConfig::custom_server_cert_verifier(Arc::new(move |provider| {
+            if binds_refused.load(Ordering::SeqCst) {
+                Err(std::io::Error::other("the authorities cannot be read"))
+            } else {
+                CaTlsConfig::default().server_cert_verifier(provider)
+            }
+        }));
+        WayOut {
+            way_to_relays: Arc::new(WayToRelays::trusting(authorities)),
+            ..WayOut::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_rebind_that_binds_no_endpoint_answers_the_send_it_held_up_and_a_later_one_at_once()
+     {
+        let scratch = Scratch::new("bind-refused").await;
+        let binds_refused = Arc::new(AtomicBool::new(false));
+        let presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .going_out(way_out_until_refused(Arc::clone(&binds_refused)))
+                .with_register(HeldConnections::new(
+                    StandingClock::standing_now().monotonic(),
+                    dropping_transport(),
+                )),
+        )
+        .await;
+        let client = Arc::clone(&presence_loop.client);
+        let send = || {
+            client.send_message(
+                secret_key(PEER_SEED).public(),
+                message_to(PEER_SEED, FIRST_HANDLE),
+            )
+        };
+        binds_refused.store(true, Ordering::SeqCst);
+        let mut rebinding =
+            Box::pin(async { presence_loop.rebind(RebindCause::Deaf).await.is_break() });
+        begun_and_waiting(&mut rebinding).await;
+        let mut held_up = Box::pin(send());
+        begun_and_waiting(&mut held_up).await;
+
+        let stopped_the_loop = answered_within(REBIND_ENDS_WITHIN, "end of the rebind", rebinding)
+            .await
+            .or_fail_the_test();
+        let held_up = answered_within(
+            PAYLOAD_WAIT,
+            "answer of the send held up by a rebind that bound no endpoint",
+            held_up,
+        )
+        .await
+        .or_fail_the_test();
+        let later = answered_within(
+            PAYLOAD_WAIT,
+            "answer of a send called after a rebind that bound no endpoint",
+            send(),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(stopped_the_loop, "the rebind bound an endpoint");
+        assert_eq!(
+            [held_up, later],
+            [Err(DirectError::Unreachable), Err(DirectError::Unreachable)]
+        );
         drop(scratch);
     }
 
