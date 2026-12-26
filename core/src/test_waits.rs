@@ -271,6 +271,17 @@ pub async fn answered_within<Answer>(
         .map_err(|_elapsed| WaitMissed::new(awaited, within))
 }
 
+/// Begins the request, which has to wait, failing the test when it ends at once.
+pub async fn begun_and_waiting<Answer: std::fmt::Debug>(
+    request: &mut (impl Future<Output = Answer> + Unpin),
+) {
+    tokio::select! {
+        biased;
+        answer = request => panic!("a request that has to wait was answered at once: {answer:?}"),
+        () = std::future::ready(()) => {}
+    }
+}
+
 /// What a wait that missed was waiting for, and how it ended without it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WaitMissed {

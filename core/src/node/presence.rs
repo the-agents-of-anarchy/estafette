@@ -451,9 +451,10 @@ impl NodeState {
         self.client.own_address()
     }
 
-    /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
+    /// Starts refusing Messages and ignoring Probes and Introduces, ends the wait of every send for a rebind, and hands the Departure to the presence loop.
     fn start_stopping(&self) {
         drop(self.stop.set(Stop::just_begun()));
+        self.client.await_no_endpoint();
         self.hand_to_loop(LoopEvent::Depart {
             stopped_at_ms: self.now_ms(),
         });

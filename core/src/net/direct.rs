@@ -14,7 +14,7 @@ use iroh::endpoint::{
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{EndpointId, TransportAddr};
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::watch;
+use tokio::sync::{SetOnce, watch};
 use tokio::time::Instant;
 
 use super::endpoint::{
@@ -1059,6 +1059,7 @@ fn judge_message(
 }
 
 type PeerSlot = Arc<AsyncMutex<Option<Connection>>>;
+type LockedSlot<'slot> = tokio::sync::MutexGuard<'slot, Option<Connection>>;
 
 /// A request on its way out: written before its connection is in hand, or an Introduce composed once it is, so nothing this node said during the dial is newer than it.
 enum Outgoing<'compose> {
@@ -1076,6 +1077,12 @@ impl Outgoing<'_> {
     }
 }
 
+/// The connection a request goes out on, and whether it was held.
+struct InHand {
+    connection: Connection,
+    source: ConnectionSource,
+}
+
 /// A request that went over a connection: which, whether it was held, and its valid response or why none came.
 struct CarriedRequest {
     connection: ConnectionId,
@@ -1083,15 +1090,27 @@ struct CarriedRequest {
     response: Result<Response, DirectError>,
 }
 
-/// The endpoint a client dials from, or none between the close of a rebind's old endpoint and the bind of its fresh one, with the address the old one was reached at.
+/// The endpoint a client dials from: bound, closed by a rebind under way, or let go by that rebind until it binds a fresh one, with the address the old one was reached at.
 enum ClientEndpoint {
     Bound(BoundEndpoint),
+    Closed(BoundEndpoint),
     Released { last_address: wire::Addr },
+}
+
+impl ClientEndpoint {
+    /// Whether no rebind stands between the client and its next dial.
+    const fn is_bound(&self) -> bool {
+        match self {
+            Self::Bound(_) => true,
+            Self::Closed(_) | Self::Released { .. } => false,
+        }
+    }
 }
 
 /// The client half of the direct protocol, holding one connection per peer in that peer's slot, which a dial fills under the slot's lock, over the node's current endpoint.
 pub struct DirectClient {
-    endpoint: Mutex<ClientEndpoint>,
+    endpoint: watch::Sender<ClientEndpoint>,
+    awaits_no_endpoint: SetOnce<()>,
     keys: NetworkKeys,
     timeouts: ClientTimeouts,
     slots: Mutex<HashMap<EndpointId, PeerSlot>>,
@@ -1108,7 +1127,8 @@ impl DirectClient {
         register: HeldConnections,
     ) -> Self {
         Self {
-            endpoint: Mutex::new(ClientEndpoint::Bound(endpoint)),
+            endpoint: watch::Sender::new(ClientEndpoint::Bound(endpoint)),
+            awaits_no_endpoint: SetOnce::new(),
             keys,
             timeouts,
             slots: Mutex::new(HashMap::new()),
@@ -1116,11 +1136,13 @@ impl DirectClient {
         }
     }
 
-    /// The endpoint the client dials from now, none while a rebind has bound no fresh one.
+    /// The endpoint the client holds now, none once a rebind has let go of it and bound no fresh one.
     #[must_use]
     pub(crate) fn endpoint(&self) -> Option<BoundEndpoint> {
-        match &*self.client_endpoint() {
-            ClientEndpoint::Bound(endpoint) => Some(endpoint.clone()),
+        match &*self.endpoint.borrow() {
+            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closed(endpoint) => {
+                Some(endpoint.clone())
+            }
             ClientEndpoint::Released { .. } => None,
         }
     }
@@ -1128,27 +1150,41 @@ impl DirectClient {
     /// The address the client's endpoint is reached at now, or was reached at last while a rebind has bound no fresh one.
     #[must_use]
     pub(crate) fn own_address(&self) -> wire::Addr {
-        match &*self.client_endpoint() {
-            ClientEndpoint::Bound(endpoint) => endpoint.wire_addr(),
+        match &*self.endpoint.borrow() {
+            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closed(endpoint) => {
+                endpoint.wire_addr()
+            }
             ClientEndpoint::Released { last_address } => last_address.clone(),
         }
+    }
+
+    /// Has every Message wait for the endpoint the rebind that begins now will bind, before that rebind closes the one held (spec 3.8, Rebind).
+    pub(crate) fn begin_rebind(&self) {
+        self.endpoint.send_if_modified(|held| {
+            let ClientEndpoint::Bound(endpoint) = held else {
+                return false;
+            };
+            *held = ClientEndpoint::Closed(endpoint.clone());
+            true
+        });
+    }
+
+    /// Ends every Message's wait for a rebind's fresh endpoint, from now on, for a node that is stopping or whose rebind bound none.
+    pub(crate) fn await_no_endpoint(&self) {
+        drop(self.awaits_no_endpoint.set(()));
     }
 
     /// Lets go of the endpoint a rebind closes and of every connection held on it, so nothing here keeps its sockets, and reaches no peer until it follows the fresh one (spec 3.8, Rebind).
     pub(crate) async fn release_endpoint(&self) {
         let last_address = self.own_address();
-        *self.client_endpoint() = ClientEndpoint::Released { last_address };
+        self.endpoint
+            .send_replace(ClientEndpoint::Released { last_address });
         self.drop_all_held_connections().await;
     }
 
     /// Dials from the endpoint a rebind bound from here on (spec 3.8, Rebind).
     pub(crate) fn follow(&self, endpoint: BoundEndpoint) {
-        *self.client_endpoint() = ClientEndpoint::Bound(endpoint);
-    }
-
-    /// The endpoint the client holds, locked.
-    fn client_endpoint(&self) -> MutexGuard<'_, ClientEndpoint> {
-        self.endpoint.lock().unwrap_or_else(PoisonError::into_inner)
+        self.endpoint.send_replace(ClientEndpoint::Bound(endpoint));
     }
 
     /// Sends the message to the peer and returns its acknowledgement of that message id, accepted or not.
@@ -1292,25 +1328,44 @@ impl DirectClient {
     ) -> Result<CarriedRequest, DirectError> {
         let seal =
             |request| seal_request(&self.keys, request).map_err(DirectError::UnsealableRequest);
-        let is_message = matches!(request, Outgoing::Written(Request::Message(_)));
         let called = self.register.monotonic.now();
-        let connecting = self.connection_to(to, due.connection_due(called, self.timeouts.connect));
-        let (sealed, connected) = match request {
-            Outgoing::Written(request) => (seal(request)?, connecting.await?),
-            Outgoing::ComposedOnceConnected(compose) => {
-                let connected = connecting.await?;
-                (seal(Request::Introduce(compose()))?, connected)
+        let connection_due = due.connection_due(called, self.timeouts.connect);
+        let ack_due = || due.ack_due(called, self.register.monotonic.now());
+        match request {
+            Outgoing::Written(message @ Request::Message(_)) => {
+                let sealed = seal(message)?;
+                let mut endpoint = self.endpoint.subscribe();
+                let connected = self
+                    .in_hand_by(
+                        connection_due,
+                        self.connection_for_a_message(to, &mut endpoint),
+                    )
+                    .await?;
+                let ack_due = ack_due();
+                let receiver_end = self.register.end_of_process_at(&connected.connection);
+                let first = self.carried(to, &sealed, connected, ack_due).await;
+                if first.response.is_err() && receiver_end.is_told() {
+                    Ok(self
+                        .carried_to_the_next_process(to, &sealed, ack_due, first, &mut endpoint)
+                        .await)
+                } else {
+                    Ok(first)
+                }
             }
-        };
-        let ack_due = due.ack_due(called, self.register.monotonic.now());
-        let receiver_end = self.register.end_of_process_at(&connected.0);
-        let first = self.carried(to, &sealed, connected, ack_due).await;
-        if is_message && first.response.is_err() && receiver_end.is_told() {
-            Ok(self
-                .carried_to_the_next_process(to, &sealed, ack_due, first)
-                .await)
-        } else {
-            Ok(first)
+            Outgoing::Written(request) => {
+                let sealed = seal(request)?;
+                let connected = self
+                    .in_hand_by(connection_due, self.connection_at_once(to))
+                    .await?;
+                Ok(self.carried(to, &sealed, connected, ack_due()).await)
+            }
+            Outgoing::ComposedOnceConnected(compose) => {
+                let connected = self
+                    .in_hand_by(connection_due, self.connection_at_once(to))
+                    .await?;
+                let sealed = seal(Request::Introduce(compose()))?;
+                Ok(self.carried(to, &sealed, connected, ack_due()).await)
+            }
         }
     }
 
@@ -1319,7 +1374,7 @@ impl DirectClient {
         &self,
         to: EndpointId,
         sealed: &[u8],
-        (connection, source): (Connection, ConnectionSource),
+        InHand { connection, source }: InHand,
         ack_due: Option<Instant>,
     ) -> CarriedRequest {
         let response = self.round_trip(&connection, sealed, ack_due).await;
@@ -1340,6 +1395,7 @@ impl DirectClient {
         sealed: &[u8],
         ack_due: Option<Instant>,
         first: CarriedRequest,
+        endpoint: &mut watch::Receiver<ClientEndpoint>,
     ) -> CarriedRequest {
         let connect_due = self
             .register
@@ -1347,7 +1403,10 @@ impl DirectClient {
             .now()
             .checked_add(self.timeouts.connect);
         let connection_due = ack_due.into_iter().chain(connect_due).min();
-        let Ok(connected) = self.connection_to(to, connection_due).await else {
+        let Ok(connected) = self
+            .in_hand_by(connection_due, self.connection_for_a_message(to, endpoint))
+            .await
+        else {
             return first;
         };
         let again = self.carried(to, sealed, connected, ack_due).await;
@@ -1376,34 +1435,70 @@ impl DirectClient {
         open_response(&self.keys, &response_bytes).map_err(DirectError::InvalidAck)
     }
 
-    /// The held connection to the peer, or a new one dialed by card id and held, saying which, unreachable when neither is in hand before the register's clock reads the connection's due instant.
-    async fn connection_to(
+    /// What the connecting puts in hand, unreachable when it has put nothing there before the register's clock reads the connection's due instant.
+    async fn in_hand_by(
         &self,
-        to: EndpointId,
         connection_due: Option<Instant>,
-    ) -> Result<(Connection, ConnectionSource), DirectError> {
-        before_deadline(
-            &*self.register.monotonic,
-            connection_due,
-            self.held_or_dialed_connection(to),
-        )
-        .await
-        .ok_or(DirectError::Unreachable)?
+        connecting: impl Future<Output = Result<InHand, DirectError>>,
+    ) -> Result<InHand, DirectError> {
+        before_deadline(&*self.register.monotonic, connection_due, connecting)
+            .await
+            .ok_or(DirectError::Unreachable)?
     }
 
-    /// The connection held for the peer, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, under the slot's lock and held, so concurrent callers share one dial.
+    /// The connection held for the peer or a new one, from the endpoint bound now or by a rebind under way, and from the next one when a rebind ends the dial; unreachable when no endpoint is awaited any more.
+    async fn connection_for_a_message(
+        &self,
+        to: EndpointId,
+        endpoint: &mut watch::Receiver<ClientEndpoint>,
+    ) -> Result<InHand, DirectError> {
+        let slot = self.slot_of(to);
+        loop {
+            let connected = self
+                .held_or_dialed_connection(to, self.locked_once_bound(&slot, endpoint).await?)
+                .await;
+            if connected.is_ok() || !has_rebound(endpoint) {
+                return connected;
+            }
+        }
+    }
+
+    /// The slot, locked once the client's endpoint is bound; unreachable when no endpoint is awaited any more.
+    async fn locked_once_bound<'slot>(
+        &self,
+        slot: &'slot PeerSlot,
+        endpoint: &mut watch::Receiver<ClientEndpoint>,
+    ) -> Result<LockedSlot<'slot>, DirectError> {
+        tokio::select! {
+            biased;
+            bound = endpoint.wait_for(ClientEndpoint::is_bound) => drop(bound),
+            _ended = self.awaits_no_endpoint.wait() => return Err(DirectError::Unreachable),
+        }
+        Ok(slot.lock().await)
+    }
+
+    /// The connection held for the peer or a new one, dialed from the endpoint as it stands, unreachable in a rebind.
+    async fn connection_at_once(&self, to: EndpointId) -> Result<InHand, DirectError> {
+        let slot = self.slot_of(to);
+        let held = slot.lock().await;
+        self.held_or_dialed_connection(to, held).await
+    }
+
+    /// The connection in the peer's slot, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, under the slot's lock and held, so concurrent callers share one dial.
     async fn held_or_dialed_connection(
         &self,
         to: EndpointId,
-    ) -> Result<(Connection, ConnectionSource), DirectError> {
-        let slot = self.slot_of(to);
-        let mut held = slot.lock().await;
+        mut held: LockedSlot<'_>,
+    ) -> Result<InHand, DirectError> {
         held.take_if(|connection| !is_reusable(connection));
-        if let Some(connection) = held.as_ref() {
-            return Ok((connection.clone(), ConnectionSource::Held));
-        }
-        let dialed = self.dialed(to).await?;
-        Ok((held.insert(dialed).clone(), ConnectionSource::Dialed))
+        let (connection, source) = match held.as_ref() {
+            Some(connection) => (connection.clone(), ConnectionSource::Held),
+            None => (
+                held.insert(self.dialed(to).await?).clone(),
+                ConnectionSource::Dialed,
+            ),
+        };
+        Ok(InHand { connection, source })
     }
 
     /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address, and in a network without a host looking for the peer's session at the ports of its card from then on, or once the dial has failed, as it does where a stranger took the port the session left.
@@ -1517,6 +1612,11 @@ impl From<ReadToEndError> for DirectError {
     }
 }
 
+/// Whether a rebind has begun since the client's endpoint was last awaited.
+fn has_rebound(endpoint: &watch::Receiver<ClientEndpoint>) -> bool {
+    endpoint.has_changed().unwrap_or(false)
+}
+
 /// Whether the next request to a peer goes over the connection held for it, which a closed one never does.
 fn is_reusable(connection: &Connection) -> bool {
     connection.close_reason().is_none()
@@ -1557,7 +1657,8 @@ pub(crate) mod tests {
     use crate::stream_items::join_all;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_within, found_within,
+        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_within, begun_and_waiting,
+        found_within,
     };
 
     const NETWORK_SECRET: [u8; KEY_LEN] = [7; KEY_LEN];
@@ -5618,6 +5719,138 @@ pub(crate) mod tests {
         assert_eq!(link.client.own_address(), address);
     }
 
+    /// A client on a clock the test moves, linked to a server, whose endpoint a rebind has closed and not yet let go.
+    struct RebindBegun {
+        clock: StandingClock,
+        client: DirectClient,
+        server_node: NodeEndpoint,
+        _router: StartedRouter,
+    }
+
+    impl RebindBegun {
+        /// A client on the link's own endpoint, its rebind begun and that endpoint closed.
+        async fn on(
+            Link {
+                client_node,
+                server_node,
+                _router: router,
+                ..
+            }: Link,
+        ) -> Self {
+            let clock = StandingClock::standing_now();
+            let client = DirectClient::new(
+                client_node.endpoint().clone(),
+                keys(),
+                ClientTimeouts::SPEC,
+                HeldConnections::new(clock.monotonic(), dropping_transport()),
+            );
+            client.begin_rebind();
+            closed_within_the_documented_latency(client_node.endpoint().close()).await;
+            Self {
+                clock,
+                client,
+                server_node,
+                _router: router,
+            }
+        }
+    }
+
+    /// Ends the client's rebind: the closed endpoint is let go of, and the client follows the fresh one bound in its place, which is returned.
+    async fn rebound(client: &DirectClient, closed: NodeEndpoint) -> NodeEndpoint {
+        answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the client's release of the closed endpoint",
+            client.release_endpoint(),
+        )
+        .await
+        .or_fail_the_test();
+        let fresh = closed
+            .released()
+            .await
+            .bind(&BTreeSet::new())
+            .await
+            .unwrap();
+        client.follow(fresh.endpoint().clone());
+        fresh
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_rebind_outlasts_the_connect_timeout_from_its_call_is_unreachable_then_and_not_a_millisecond_before()
+     {
+        let begun =
+            RebindBegun::on(link_to(ScriptedServer::replying(None), ClientTimeouts::SPEC).await)
+                .await;
+        let peer = begun.server_node.endpoint().id();
+        let mut sending = Box::pin(
+            begun
+                .client
+                .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
+        );
+        begun_and_waiting(&mut sending).await;
+
+        begun
+            .clock
+            .move_forward(SPEC_CONNECT_TIMEOUT.saturating_sub(ONE_MILLISECOND_SHORT));
+        begun_and_waiting(&mut sending).await;
+        begun.clock.move_forward(ONE_MILLISECOND_SHORT);
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Message whose rebind goes on",
+            sending,
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(answered, Err(DirectError::Unreachable));
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_probe_called_in_a_rebind_is_unreachable_at_once() {
+        let link = link_to(ScriptedServer::replying(None), ClientTimeouts::SPEC).await;
+        let begun = RebindBegun::on(link).await;
+
+        let answered = answered_within(
+            DIRECT_ANSWER_WAIT,
+            "the end of a Probe on a clock that stands",
+            begun
+                .client
+                .probe(begun.server_node.endpoint().id(), PROBE_NONCE),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(answered, Err(DirectError::Unreachable));
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_dial_its_own_sessions_rebind_ends_is_dialed_again_from_the_fresh_endpoint()
+     {
+        let accepting = sealed_accepting_message_ack(MESSAGE_ID);
+        let link = link_to(
+            ScriptedServer::replying(Some(accepting)),
+            ClientTimeouts::SPEC,
+        )
+        .await;
+        let peer = link.server_node.endpoint().id();
+        let silent_socket = point_the_server_at_a_silent_socket(&link);
+        let mut sending = Box::pin(
+            link.client
+                .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
+        );
+        begun_and_waiting(&mut sending).await;
+
+        let (answered, _fresh) = tokio::join!(sending, async {
+            link.client.begin_rebind();
+            closed_within_the_documented_latency(link.client_node.endpoint().close()).await;
+            link.client_node
+                .replace_address(link.server_node.endpoint().addr());
+            rebound(&link.client, link.client_node).await
+        });
+
+        assert_eq!(answered.map(|ack| ack.id), Ok(MESSAGE_ID));
+        drop(silent_socket);
+    }
+
     #[tokio::test]
     async fn spec_3_6_concurrent_first_requests_to_one_peer_dial_once() {
         let server = ScriptedServer::replying(Some(sealed_probe_ack(PROBE_NONCE)));
@@ -6350,6 +6583,13 @@ pub(crate) mod tests {
 
         under_way.told_of_the_next_process();
         under_way.client.release_endpoint().await;
+        under_way
+            .clock
+            .moved_by_the_span_a_waiter_waits(
+                "a connection for the Message sent again",
+                SPEC_CONNECT_TIMEOUT,
+            )
+            .await;
         let answered = answered_within(
             DIRECT_ANSWER_WAIT,
             "the end of a Message with no endpoint left to send it again from",

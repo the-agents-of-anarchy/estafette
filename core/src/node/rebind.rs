@@ -328,7 +328,7 @@ impl PresenceLoop {
         }
     }
 
-    /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, forgets the neighbors of the topic that ends, and closes the endpoint.
+    /// Records the rebind with the known hosts it skips and the endpoint's counters, counts the rebind interval from now, forgets the neighbors of the topic that ends, and closes the endpoint, every send from here on waiting for the fresh one.
     async fn close_for_rebind(&mut self, cause: RebindCause) {
         (self.report)(
             TransportEvent::Rebinding {
@@ -341,6 +341,7 @@ impl PresenceLoop {
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.now());
         self.neighbors = GossipNeighbors::default();
+        self.client.begin_rebind();
         self.close_endpoint().await;
     }
 
@@ -385,6 +386,7 @@ impl PresenceLoop {
             Ok(endpoint) => endpoint,
             Err(failure) => {
                 (self.report)(TransportEvent::RebindFailed(failure).into());
+                self.client.await_no_endpoint();
                 return ControlFlow::Break(());
             }
         };
@@ -766,7 +768,7 @@ pub(super) mod tests {
         PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
         SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, Scratch, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
         card, config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
-        idle_presence_loop, joined_and_asked_for_presence, keys, lookup_entry,
+        idle_presence_loop, inbox_frames, joined_and_asked_for_presence, keys, lookup_entry,
         member_that_learned_a_host, presence_from, presence_request_by, relay_url, short_peer_id,
         spawn_member, start_members, start_members_reaching, status_within, unreachable_about,
     };
@@ -782,8 +784,8 @@ pub(super) mod tests {
     use crate::test_relays::{RelayBehindAPort, RelayWithAGuestBook};
     use crate::test_waits::{
         KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, answered_within,
-        events_kept, found_within, next_recorded, recorded_events, recorded_until, secret_key,
-        wall_clock_ms,
+        begun_and_waiting, events_kept, found_within, next_recorded, recorded_events,
+        recorded_until, secret_key, wall_clock_ms,
     };
     use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Presence, Version};
@@ -2888,16 +2890,18 @@ pub(super) mod tests {
             host_relays,
             probe_relay,
             &WayOut::default(),
+            &EndpointPlacement::default(),
         )
         .await
     }
 
-    /// The two members of `two_members_whose_running_host_has_gone`, their endpoints bound with the way out given.
+    /// The two members of `two_members_whose_running_host_has_gone`, their endpoints bound with the way out given and the first one's where it is placed.
     async fn two_members_going_out_whose_running_host_has_gone(
         scratch: &Scratch,
         host_relays: &[(u8, &str)],
         probe_relay: &RelayCheck,
         way_out: &WayOut,
+        first_placed: &EndpointPlacement,
     ) -> (MemberOnItsClock, MemberOnItsClock) {
         let host = QuietNode::start(HOST_SEED).await;
         let running_host = [(HOST_SEED, host.addr())];
@@ -2931,7 +2935,8 @@ pub(super) mod tests {
                         SECOND_SEED,
                         &clocks[0],
                         first_record,
-                    ),
+                    )
+                    .placed(first_placed.clone()),
                     plan(
                         SECOND_SEED,
                         SECOND_HANDLE,
@@ -3059,6 +3064,84 @@ pub(super) mod tests {
 
         recorded_until_about(&mut first_events, NEIGHBOR_UP, SECOND_SEED).await;
         first.send(SECOND_HANDLE, SENT_BODY).await.unwrap();
+        drop(scratch);
+    }
+
+    /// Two members whose only host has gone, the first in a rebind that waits for its chosen port, which its old endpoint holds until the test drops it.
+    async fn two_members_the_first_in_a_rebind_that_waits_for_its_port(
+        scratch: &Scratch,
+    ) -> (MemberOnItsClock, MemberOnItsClock) {
+        let (first, second) = two_members_going_out_whose_running_host_has_gone(
+            scratch,
+            &[(HOST_SEED, DEAD_RELAY)],
+            &answering_only(DEAD_RELAY),
+            &WayOut::default(),
+            &EndpointPlacement::OnEveryAddress(ChosenPlacement {
+                udp_port: Some(udp_port_for_one_test()),
+                ..ChosenPlacement::default()
+            }),
+        )
+        .await;
+        first.clock.move_forward(SPEC_DEAF_TIMEOUT);
+        first
+            .waits_for(PORT_RETRY_WAITER, WISHED_PORT_RETRY_INTERVAL)
+            .await;
+        (first, second)
+    }
+
+    /// What the call ends with when it begins while the member's rebind waits for the port its old endpoint holds, which is let go once the call has begun.
+    async fn called_until_the_port_is_free<Ended>(
+        clock: &StandingClock,
+        old_endpoint: BoundEndpoint,
+        call: impl Future<Output = Ended>,
+    ) -> Ended {
+        tokio::select! {
+            (ended, ()) = async { tokio::join!(call, async { drop(old_endpoint) }) } => ended,
+            () = async {
+                loop {
+                    moved_to_the_next_try(clock).await;
+                }
+            } => panic!("the clock stopped moving"),
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_send_called_in_its_own_sessions_rebind_goes_out_by_the_fresh_endpoint() {
+        let scratch = Scratch::new("send-in-rebind").await;
+        let (first, second) =
+            two_members_the_first_in_a_rebind_that_waits_for_its_port(&scratch).await;
+        let Member { node, endpoint, .. } = first.member;
+
+        let sent = called_until_the_port_is_free(
+            &first.clock,
+            endpoint,
+            node.send(SECOND_HANDLE, SENT_BODY),
+        )
+        .await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(inbox_frames(&second.member, 1).await[0]["body"], SENT_BODY);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_broadcast_called_in_its_own_sessions_rebind_goes_out_by_the_fresh_endpoint()
+     {
+        let scratch = Scratch::new("cast-in-rebind").await;
+        let (first, second) =
+            two_members_the_first_in_a_rebind_that_waits_for_its_port(&scratch).await;
+        let Member { node, endpoint, .. } = first.member;
+        let to_the_second = [SECOND_HANDLE.to_owned()];
+
+        let results = called_until_the_port_is_free(
+            &first.clock,
+            endpoint,
+            node.broadcast(&to_the_second, SENT_BODY),
+        )
+        .await;
+
+        assert!(results[0].outcome.is_ok(), "{results:?}");
+        assert_eq!(inbox_frames(&second.member, 1).await[0]["body"], SENT_BODY);
         drop(scratch);
     }
 
@@ -3840,6 +3923,36 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    #[tokio::test]
+    async fn spec_3_10_a_send_called_while_its_own_sessions_rebind_asks_the_relays_goes_out_by_the_fresh_endpoint()
+     {
+        const RELAY_ASKED_BY_THE_LOOK_AND_BY_THE_REBIND: usize = 2;
+        let scratch = Scratch::new("send-at-probe").await;
+        let (mut first, second, relays) =
+            two_members_the_first_at_a_look_that_waits(&scratch).await;
+        let peer = QuietNode::answering(PEER_SEED, &[DEAD_RELAY]).await;
+        introduced_both_ways(&peer, &first.member, PEER_SEED).await;
+        closed_within_the_documented_latency(second.member.endpoint.close()).await;
+        first.rebinds_deaf().await;
+        found_within(
+            REBIND_ENDS_WITHIN,
+            "question of the rebind to the relay",
+            async || (relays.asked() == RELAY_ASKED_BY_THE_LOOK_AND_BY_THE_REBIND).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        let mut sending = Box::pin(first.member.node.send(PEER_HANDLE, SENT_BODY));
+        begun_and_waiting(&mut sending).await;
+
+        first.clock.move_forward(SPEC_LOOK_BOUND);
+        let sent = answered_within(REBIND_ENDS_WITHIN, "answer of the send", sending)
+            .await
+            .or_fail_the_test();
+
+        assert!(sent.is_ok(), "{sent:?}");
+        drop(scratch);
+    }
+
     #[cfg(feature = "relay")]
     #[tokio::test]
     async fn members_without_a_host_7_a_look_asks_every_known_relay_at_once_so_two_that_stall_cost_one_bound()
@@ -3881,6 +3994,7 @@ pub(super) mod tests {
             &[(HOST_SEED, relay.url())],
             &asked_as_production_asks([relay.certificate()]),
             &relay.way_out(),
+            &EndpointPlacement::default(),
         )
         .await;
         let member = first.member.endpoint.id();

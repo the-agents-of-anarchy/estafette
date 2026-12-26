@@ -363,7 +363,7 @@ mod tests {
     use crate::test_relays::answered_by;
     use crate::test_waits::{
         BUILT_CLAIM_LOOK_INTERVAL, LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, RecordedEvent,
-        WaitMissed, answered_within, found_within, next_recorded_meeting,
+        WaitMissed, answered_within, begun_and_waiting, found_within, next_recorded_meeting,
         record_dropping_every_event, recorded_events, recorded_until, unexpectedly_found_within,
         wall_clock_ms,
     };
@@ -2150,6 +2150,68 @@ mod tests {
             exit: stopping.exit,
             recorded,
         }
+    }
+
+    const SENT_IN_A_REBIND: &str = "a send that waits for its own session's rebind";
+    /// How long a send that waits may take to be answered once its session stops, less than the connect timeout of 5000 ms after which it is answered without a stop.
+    const ANSWERED_AT_THE_STOP_WITHIN: Duration = Duration::from_millis(1000);
+
+    #[tokio::test]
+    async fn spec_3_8_a_stop_answers_a_send_that_waits_for_a_rebind_and_is_held_up_by_none() {
+        let scratch = Scratch::new("stop-send-waits").await;
+        let (record, mut recorded) = recorded_events();
+        let mut held = member_on_a_standing_clock(
+            &scratch,
+            &record,
+            &mut recorded,
+            Arc::new(wall_clock_ms),
+            placed_on_a_chosen_port(),
+        )
+        .await;
+        held.witness
+            .announce_itself(WITNESS_SEED, WITNESS_HANDLE)
+            .await;
+        listed_within(&held.member, WITNESS_SEED, CONNECTION_WAIT)
+            .await
+            .or_fail_the_test();
+        let session_clock = StandingClock::standing_now();
+        let session = Arc::new(Session::new(record, session_clock.monotonic()));
+        let (_, lock) = scratch.locked_card(FIRST_SEED).await;
+        let node = session
+            .claim(card_named(FIRST_CARD), held.member.node, lock)
+            .unwrap();
+        hold_the_node_loop_at_its_bind(
+            &held.clock,
+            &mut held.probe_asked,
+            &held.release_probe,
+            &mut recorded,
+        )
+        .await;
+        let mut sending = Box::pin(node.send(WITNESS_HANDLE, SENT_IN_A_REBIND));
+        begun_and_waiting(&mut sending).await;
+
+        let stopping = run(&session, DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+        let answered = answered_within(
+            ANSWERED_AT_THE_STOP_WITHIN,
+            "answer of the send that waits at the stop",
+            sending,
+        )
+        .await
+        .or_fail_the_test();
+        pass_the_departure_wait(&session_clock, DEPARTURE_WAIT).await;
+        let exit = answered_within(EXITS_AT_ONCE_WITHIN, "exit of the session", stopping.exit)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+        assert_eq!(
+            answered.map_err(|undelivered| undelivered.code().clone()),
+            Err(ErrorCode::Unreachable)
+        );
+        assert_eq!(exit, Exit::Stopped);
+        drop(held.witness);
+        drop(scratch);
     }
 
     /// How many broadcasts of a Departure the events hold.
