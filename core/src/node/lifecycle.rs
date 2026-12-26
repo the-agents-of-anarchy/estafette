@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     impl StoppingWithAnUnansweredDial {
-        /// Requires the close to have reached the peer that holds a connection, then the stopping process to exit once its clock has read the bound of the close and not before the close asked for it, the close itself unfinished.
+        /// Requires the close to have reached the peer that holds a connection and to have ended the dial, then the stopping process to exit once its clock has read the bound of the close and not before the close asked for it, the close itself unfinished.
         async fn exits_at_the_bound_of_its_close(self, bound: Duration) {
             let told = answered_within(
                 CONNECTION_WAIT,
@@ -1022,6 +1022,14 @@ mod tests {
                     }
                 )
             );
+            answered_within(
+                CONNECTION_WAIT,
+                "end of the dial nobody answers once the close began",
+                self.dial,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
             self.clock
                 .moved_by_the_span_a_waiter_waits(CLOSE_WAITER, bound)
                 .await;
@@ -1039,7 +1047,6 @@ mod tests {
                 !self.second.endpoint.is_closed(),
                 "the exit waited for the end of the close"
             );
-            self.dial.abort();
         }
     }
 
