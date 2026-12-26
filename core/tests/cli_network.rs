@@ -1949,13 +1949,68 @@ mod network_commands {
         assert_eq!(String::from_utf8(joined.stdout).unwrap(), "");
         assert_eq!(
             String::from_utf8(joined.stderr).unwrap(),
-            "joined network home-lab, but a session started without a name serves network local, which is here too. To serve home-lab, name it, as in `estafette mcp home-lab`. The Claude Code plugin gives no name: for it, connect by hand as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand shows, with home-lab in place of local\n"
+            "joined network home-lab, but a session started without a name serves network local, which is here too. To serve home-lab in Claude Code with the estafette plugin, start it as `ESTAFETTE_INVITATION=\"$(estafette network show-invitation home-lab)\" claude`. Elsewhere, name it, as in `estafette mcp home-lab`\n"
         );
         assert!(
             String::from_utf8(judged_without_a_name.stdout)
                 .unwrap()
                 .contains(machine.config_file(LOCAL).to_str().unwrap())
         );
+    }
+
+    #[test]
+    fn claude_code_started_as_join_says_hands_its_programs_the_joined_network() {
+        let machine = Machine::fresh("join-then-claude");
+        stdout_of(&machine.run(&["network", "create", LOCAL]));
+        let joined = machine.run(&[
+            "network",
+            "join",
+            &invitation_to(NETWORK, "join-then-claude-owner"),
+        ]);
+        let told = String::from_utf8(joined.stderr).unwrap();
+        let start = told
+            .split('`')
+            .find(|quoted| quoted.ends_with(" claude"))
+            .unwrap();
+        let claude = machine.root.join("claude");
+        fs::write(&claude, "#!/bin/sh\nexec estafette doctor\n").unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut shell = machine.command(&[]);
+        let environment: Vec<_> = shell
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
+            .collect();
+        shell = Command::new("/bin/sh");
+        shell.args(["-c", start]).env_clear().envs(environment).env(
+            "PATH",
+            std::env::join_paths([&machine.root, Path::new(BINARY).parent().unwrap()]).unwrap(),
+        );
+
+        let started = shell.output_within(COMMAND_ENDS_WITHIN).unwrap();
+
+        assert!(
+            String::from_utf8(started.stdout)
+                .unwrap()
+                .contains(machine.config_file(NETWORK).to_str().unwrap()),
+            "{:?}",
+            String::from_utf8(started.stderr)
+        );
+    }
+
+    #[test]
+    fn joining_where_an_invitation_is_handed_over_says_nothing_of_a_session_without_a_name() {
+        let machine = Machine::fresh("join-handed");
+        stdout_of(&machine.run(&["network", "create", LOCAL]));
+        let invitation = invitation_to(NETWORK, "join-handed-owner");
+
+        let joined = machine
+            .command(&["network", "join", &invitation])
+            .env(INVITATION_VARIABLE, &invitation)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+
+        assert_eq!(joined.status.code(), Some(0), "{joined:?}");
+        assert_eq!(String::from_utf8(joined.stderr).unwrap(), "");
     }
 
     #[test]
