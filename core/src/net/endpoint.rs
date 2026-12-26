@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -416,22 +415,15 @@ impl StartedRouter {
     }
 }
 
-/// Awaits the end of an endpoint, closing first what finds the sessions of this machine for it, if anything does, and never waiting for that close, whose dials carry nothing a peer needs and drain for seconds where nobody answers.
+/// Awaits the end of an endpoint while what finds the sessions of this machine for it, if anything does, closes on a task of its own, which nobody waits for, since its dials carry nothing a peer needs and drain for seconds where nobody answers.
 async fn ending_the_look<Ended>(
     session_finder: Option<&SessionFinder>,
     end: impl Future<Output = Ended>,
 ) -> Ended {
-    let look_closing = async {
-        if let Some(finder) = session_finder {
-            finder.close().await;
-        }
-        std::future::pending::<Infallible>().await
-    };
-    tokio::select! {
-        biased;
-        never = look_closing => match never {},
-        ended = end => ended,
+    if let Some(finder) = session_finder.cloned() {
+        tokio::spawn(async move { finder.close().await });
     }
+    end.await
 }
 
 /// Whether something else than the dialed card's session answered the dial, which ends a handshake before its timeout.
@@ -1388,6 +1380,13 @@ pub(crate) mod tests {
             .or_fail_the_test()
             .unwrap();
             assert!(found.is_none());
+            found_within(
+                STOP_WHILE_ASKING_WITHIN,
+                "end of the close of the sockets that looked",
+                async || finder.is_closed().then_some(()),
+            )
+            .await
+            .or_fail_the_test();
         }
     }
 
