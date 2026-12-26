@@ -477,6 +477,13 @@ impl PeerTable {
         self.receive_introduction(card, ack, seq_held_at_send, now_ms)
     }
 
+    /// Whether this node lists `card` and not online.
+    pub(crate) fn lists_as_absent(&self, card: WirePublicKey, now_ms: u64) -> bool {
+        self.peers
+            .get(&card, now_ms)
+            .is_some_and(|peer| peer.status != Status::Online)
+    }
+
     /// Whether `card`, introducing itself at `now_ms`, has lost sight of this node: a card introduces itself to those it does not list online, and one held here and not heard just now is no newcomer.
     pub(crate) fn has_lost_sight_of_this_node(&self, card: WirePublicKey, now_ms: u64) -> bool {
         self.peers.get(&card, now_ms).is_some_and(|peer| {

@@ -943,12 +943,22 @@ impl PresenceLoop {
         drop(assigned.send(own_handle));
     }
 
-    /// Applies the row of spec 3.8 for a verified payload: Presence, Departure, Unreachable or Infrastructure.
+    /// Applies the row of spec 3.8 for a verified payload: Presence, Departure, Unreachable or Infrastructure, announcing this node when a Presence brings a card back that may hold no Presence of it.
     async fn take_payload(&mut self, payload: OpenedPayload, now_ms: u64) {
         match payload {
             OpenedPayload::Presence(presence) => {
+                let is_absent = || {
+                    self.state
+                        .rows
+                        .read(|table| table.lists_as_absent(presence.card, now_ms))
+                };
+                let was_absent = is_absent();
                 let effects = self.state.rows.take_presence(&presence, now_ms);
+                let is_back = was_absent && !is_absent();
                 self.perform(effects).await;
+                if is_back {
+                    self.announce_to_a_card_that_may_lack_this_node().await;
+                }
             }
             OpenedPayload::Departure(departure) => {
                 let effects = self.state.rows.take_departure(&departure, now_ms);
@@ -1018,10 +1028,7 @@ impl PresenceLoop {
         match event {
             LoopEvent::Depart { stopped_at_ms } => self.depart(stopped_at_ms).await,
             LoopEvent::Effects { effects } => self.perform(effects).await,
-            LoopEvent::LostFromSight => {
-                self.announcer.owe_presence();
-                self.reconsider_announcement().await;
-            }
+            LoopEvent::LostFromSight => self.announce_to_a_card_that_may_lack_this_node().await,
             LoopEvent::Answered { answer } => {
                 #[cfg(test)]
                 let answered = answer.answered();
@@ -1161,6 +1168,12 @@ impl PresenceLoop {
     /// Signs and broadcasts the payload under the card key, recording its kind and stamp once sent and a failure otherwise.
     async fn broadcast(&self, payload: Payload) {
         broadcast_recording_outcome(&self.topic, &self.card_key, payload, &*self.report).await;
+    }
+
+    /// Owes a Presence, which cannot fail as a dial does and so sets off no exchange, and sends it now or once the re-announce interval since the last Presence has passed.
+    async fn announce_to_a_card_that_may_lack_this_node(&mut self) {
+        self.announcer.owe_presence();
+        self.reconsider_announcement().await;
     }
 
     /// Announces a changed address or a Presence owed now, or once the re-announce interval since the last Presence has passed.
@@ -3434,8 +3447,8 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// How many payloads of the kind the member broadcast from here until it has taken the Presence the witness relays of the card of the seed and applied the answer of each Introduce that called for, known by its dropping the payload older than the max age that the witness sends after.
-    async fn broadcasts_for_a_presence_relayed(
+    /// How many Unreachable reports and how many Presences the member broadcast until it had taken the Presence the witness relays of the card and applied the answer of each Introduce that called for, known by its dropping the too old Presences the witness relays after it.
+    async fn reports_and_presences_sent_for_a_relayed_presence(
         (member, events): (&Member, &mut UnboundedReceiver<RecordedEvent>),
         witness: &Witness,
         (seed, handle, seq): (u8, &str, u64),
@@ -3493,16 +3506,16 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_d18_a_member_beside_a_card_it_cannot_reach_that_answers_unreachable_with_presence_says_so_once_and_then_sends_nothing()
+    async fn spec_d18_a_member_beside_a_card_it_cannot_reach_that_answers_unreachable_with_presence_says_so_once_announces_itself_once_and_then_sends_nothing()
      {
         let scratch = Scratch::new("no-endless-exchange").await;
         let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
 
-        let mut said = Vec::new();
+        let mut sent = Vec::new();
         for exchange in 1..=3 {
             let seq = FROZEN_CLOCK_MS.saturating_add(exchange * SEQS_OF_ONE_EXCHANGE);
-            said.push(
-                broadcasts_for_a_presence_relayed(
+            sent.push(
+                reports_and_presences_sent_for_a_relayed_presence(
                     (&member, &mut events),
                     &witness,
                     (MARKER_SEED, MARKER_HANDLE, seq),
@@ -3512,10 +3525,86 @@ pub(super) mod tests {
             clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
         }
 
-        let [unreachable_said, presences_said]: [Vec<usize>; 2] =
-            [0, 1].map(|kind| said.iter().map(|counts| counts[kind]).collect());
-        assert_eq!(unreachable_said, [1, 0, 0]);
-        assert_eq!(presences_said.last(), Some(&0));
+        assert_eq!(sent, [[1, 0], [0, 1], [0, 0]]);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_d18_a_member_announces_itself_once_when_a_card_is_back_from_unreachable_or_gone_and_no_oftener_than_the_reannounce_interval()
+     {
+        let scratch = Scratch::new("back-unanswered").await;
+        let (member, mut events, clock, witness) = member_that_may_announce_at_once(&scratch).await;
+        let seq_of = |step: u64| FROZEN_CLOCK_MS.saturating_add(step * SEQS_OF_ONE_EXCHANGE);
+        let mut answered = async |step: u64| {
+            let counts = reports_and_presences_sent_for_a_relayed_presence(
+                (&member, &mut events),
+                &witness,
+                (MARKER_SEED, MARKER_HANDLE, seq_of(step)),
+            )
+            .await;
+            (step, counts)
+        };
+        let listed = async |wanted: &str, is_wanted: fn(Status) -> bool| {
+            status_within(
+                &member,
+                MARKER_SEED,
+                &format!("card that comes and goes listed {wanted}"),
+                is_wanted,
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+        };
+
+        let newcomer_out_of_reach = answered(2).await;
+        listed("unreachable", |status| status == Status::Unreachable).await;
+        let old_presence = answered(1).await;
+        let back_from_unreachable = answered(3).await;
+        clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+        let still_here = answered(4).await;
+        witness
+            .broadcast_as(MARKER_SEED, departure_of(MARKER_SEED, seq_of(5)))
+            .await;
+        listed("gone", |status| matches!(status, Status::Gone { .. })).await;
+        let back_from_gone = answered(6).await;
+        witness
+            .broadcast_as(
+                WITNESS_SEED,
+                unreachable_about(MARKER_SEED, WITNESS_SEED, seq_of(7)),
+            )
+            .await;
+        listed("unreachable", |status| status == Status::Unreachable).await;
+        let back_within_the_interval = answered(8).await;
+
+        assert_eq!(
+            [
+                newcomer_out_of_reach,
+                old_presence,
+                back_from_unreachable,
+                still_here,
+                back_from_gone,
+                back_within_the_interval,
+            ],
+            [
+                (2, [1, 0]),
+                (1, [0, 0]),
+                (3, [0, 1]),
+                (4, [0, 0]),
+                (6, [0, 1]),
+                (8, [0, 0]),
+            ],
+        );
+        clock
+            .moved_by_the_span_a_waiter_waits("the Presence put off", SPEC_REANNOUNCE_INTERVAL)
+            .await;
+        recorded_until(
+            &mut events,
+            PAYLOAD_BROADCAST,
+            |fields| fields.contains(&(KIND, PRESENCE_KIND.into())),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
         drop(scratch);
     }
 

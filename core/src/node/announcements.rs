@@ -66,7 +66,7 @@ impl Announcer {
         self.last.as_ref().map(|last| last.seq)
     }
 
-    /// Notes that a card lost sight of this node, which owes it a Presence though its address stands.
+    /// Notes that a card may hold no Presence of this node, which owes it one though its address stands.
     pub(super) const fn owe_presence(&mut self) {
         self.is_owed = true;
     }
