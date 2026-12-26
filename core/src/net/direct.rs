@@ -1133,7 +1133,8 @@ struct InHand {
 
 /// A request that went over a connection: which, whether it was held, and its valid response or why none came.
 struct CarriedRequest {
-    connection: ConnectionId,
+    connection: WeakConnectionHandle,
+    connection_id: ConnectionId,
     source: ConnectionSource,
     response: Result<Response, DirectError>,
 }
@@ -1347,6 +1348,7 @@ impl DirectClient {
         let (sent, acknowledged) = match self.exchange_over_a_connection(to, request, due).await {
             Ok(CarriedRequest {
                 connection,
+                connection_id,
                 source,
                 response,
             }) => {
@@ -1356,12 +1358,12 @@ impl DirectClient {
                     |(outcome, _)| outcome.clone(),
                 );
                 if acknowledged.is_err() {
-                    self.forget_connection(to, connection);
+                    self.forget_connection(to, &connection);
                 }
                 let sent = SentRequest::OverAConnection {
                     request: summary,
                     peer,
-                    connection,
+                    connection: connection_id,
                     source,
                     outcome,
                     elapsed_ms: self.elapsed_ms_since(started),
@@ -1458,12 +1460,13 @@ impl DirectClient {
     ) -> CarriedRequest {
         let response = self.round_trip(&connection, leaving, sealed, ack_due).await;
         let carried = CarriedRequest {
-            connection: ConnectionId::of(&connection),
+            connection: connection.weak_handle(),
+            connection_id: ConnectionId::of(&connection),
             source,
             response,
         };
         if carried.response.is_err() || carried.was_refused() {
-            self.forget_connection(to, carried.connection);
+            self.forget_connection(to, &carried.connection);
         }
         carried
     }
@@ -1698,11 +1701,13 @@ impl DirectClient {
             .collect()
     }
 
-    /// Empties the peer's slot at once when it still holds the failed connection, leaving a newer connection in place.
-    fn forget_connection(&self, to: EndpointId, failed: ConnectionId) {
-        self.slot_of(to)
-            .held()
-            .take_if(|connection| ConnectionId::of(connection) == failed);
+    /// Empties the peer's slot at once when it still holds the failed connection, leaving a newer connection in place, also one that took a freed one's id.
+    fn forget_connection(&self, to: EndpointId, failed: &WeakConnectionHandle) {
+        if let Some(failed) = failed.upgrade() {
+            self.slot_of(to)
+                .held()
+                .take_if(|connection| ConnectionId::of(connection) == ConnectionId::of(&failed));
+        }
     }
 
     /// The slot of the peer, created on first use.
@@ -2386,6 +2391,8 @@ pub(crate) mod tests {
         bytes
     }
     const SENDER_DIRECT_ADDRESS: &str = "127.0.0.1:4000";
+    /// How many dials one after another, each connection freed as the next takes its slot, put some connection where an earlier one stood in memory.
+    const DIALS_UNTIL_A_PLACE_IN_MEMORY_COMES_AGAIN: usize = 300;
     pub const SPEC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
     const SPEC_ACK_TIMEOUT: Duration = Duration::from_secs(10);
     pub const SPEC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -5785,6 +5792,24 @@ pub(crate) mod tests {
         link.client.probe(peer, PROBE_NONCE).await.unwrap();
 
         assert_eq!(server.connections(), 2);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_failure_on_a_freed_connection_leaves_held_a_later_one_in_its_place_in_memory()
+     {
+        let link = link_to(ScriptedServer::replying(None), ClientTimeouts::SPEC).await;
+        let peer = link.server_node.endpoint().id();
+        let slot = link.client.slot_of(peer);
+        let mut failed = Vec::new();
+
+        for _dial in 0..DIALS_UNTIL_A_PLACE_IN_MEMORY_COMES_AGAIN {
+            let connection = link.client.dialed_into(&slot, peer).await.unwrap();
+            for earlier in &failed {
+                link.client.forget_connection(peer, earlier);
+            }
+            assert!(slot.held().is_some());
+            failed.push(connection.weak_handle());
+        }
     }
 
     #[tokio::test]
