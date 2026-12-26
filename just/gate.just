@@ -12,9 +12,9 @@ built_binary := "target/debug/estafette"
 claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
 
 [default]
-[doc("The whole gate: the light gate, then the installer's test, then the heavy gate, then the tests of bridges/peers/ on the program that the heavy gate built; CI runs it")]
+[doc("The whole gate: the light gate, then the installer's test, then the pi extension's gate, then the heavy gate, then the tests of bridges/peers/ on the program that the heavy gate built; CI runs it")]
 [group('verify')]
-check: check-light check-installer check-heavy (check-peers built_binary)
+check: check-light check-installer check-pi check-heavy (check-peers built_binary)
 
 [doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list; stops at the first failure")]
 [group('verify')]
