@@ -10,6 +10,7 @@ mod peer_rows;
 mod presence;
 mod relay_loss;
 mod send;
+mod taken_messages;
 
 pub(crate) use addresses::replace_lookup_entry;
 #[cfg(test)]
