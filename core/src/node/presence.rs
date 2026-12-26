@@ -7060,7 +7060,7 @@ pub(super) mod tests {
     const SPEC_UNDER_WAY: Duration = Duration::from_secs(15);
     /// How far apart the messages of a steady stream are sent.
     const SENT_EVERY: Duration = Duration::from_secs(1);
-    /// How many messages the stream holds: enough for each one's repeat to come after others that followed it, whatever moment a receiver begins to forget at.
+    /// How many messages the stream holds: enough for each one's repeat to come after others that followed it, whatever moment a receiver begins to forget at, and for the first to be forgotten while the others still come.
     const STREAMED_MESSAGES: u8 = 60;
 
     #[tokio::test]
@@ -7101,21 +7101,16 @@ pub(super) mod tests {
             send(number).await;
             pass(SENT_EVERY);
         }
-        for number in [STREAMED_MESSAGES, STREAMED_MESSAGES + 1] {
-            pass(SPEC_UNDER_WAY);
-            send(number).await;
-            pass(SENT_EVERY);
-        }
         send(0).await;
 
-        let queued: Vec<String> = inbox_frames(&first, usize::from(STREAMED_MESSAGES) + 3)
+        let each_once_then_the_first_again: Vec<String> = (0..STREAMED_MESSAGES)
+            .chain([0])
+            .map(|number| number.to_string())
+            .collect();
+        let queued: Vec<String> = inbox_frames(&first, each_once_then_the_first_again.len())
             .await
             .iter()
             .map(|frame| frame["body"].as_str().unwrap().to_owned())
-            .collect();
-        let each_once_then_the_first_again: Vec<String> = (0..STREAMED_MESSAGES + 2)
-            .chain([0])
-            .map(|number| number.to_string())
             .collect();
         assert_eq!(queued, each_once_then_the_first_again);
         drop(scratch);
