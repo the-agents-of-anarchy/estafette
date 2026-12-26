@@ -20,7 +20,7 @@ use super::endpoint::{
     BoundEndpoint, Close, CloseReason, ConnectionId, DIRECT_ALPN, Direction, LocationKind,
     NodeEndpoint, PathChange, Protocol, QUIC_KEEP_ALIVE_INTERVAL, TransportRecord,
 };
-use crate::clock::{MonotonicClock, before_deadline, later_by};
+use crate::clock::{MonotonicClock, before_deadline, later_by, paused_for};
 use crate::crypto::NetworkKeys;
 use crate::errors::ErrorCode;
 use crate::event::{DirectEvent, Event, ShortId, TransportEvent};
@@ -36,6 +36,8 @@ use crate::wire::{
 
 const SERVER_READ_TIMEOUT: Duration = Duration::from_millis(10_000);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(5000);
+/// How long the first flight of a dial may go unanswered before the path it went to is doubted, less than the 999 ms after which QUIC repeats the flight.
+const FIRST_FLIGHT_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
 const ACK_TIMEOUT: Duration = Duration::from_millis(10_000);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
 const RESET_CODE_OVER_WIRE_LIMIT: u32 = 1;
@@ -144,6 +146,26 @@ impl HeldConnections {
         }
         self.introduce_answers_in_flight.settled(card).await;
         self.close_silent_of(card);
+    }
+
+    /// Closes the card's connections once a dial was left unanswered on a path none of them reports as the one iroh selected, since iroh keeps that path until the card's last connection closes.
+    async fn give_up_unanswered_path_of(&self, card: wire::WirePublicKey) {
+        self.introduce_answers_in_flight.settled(card).await;
+        let off_the_path = self
+            .held()
+            .get_mut(&card)
+            .filter(|of_card| {
+                !of_card
+                    .connections
+                    .iter()
+                    .any(HeldConnection::reports_a_selected_path)
+            })
+            .map(|of_card| std::mem::take(&mut of_card.connections))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|held_connection| held_connection.connection.upgrade())
+            .collect();
+        self.close_superseded(off_the_path);
     }
 
     /// Closes every connection to or from the card that has heard nothing from its peer for as long as a gone process is silent, but the spared one, and then, when this pass or an earlier one found a gone process and none left reports a path iroh selected, every other but the spared one too.
@@ -1275,13 +1297,24 @@ impl DirectClient {
         self.register
             .close_gone_path_of(wire::WirePublicKey::from(to))
             .await;
-        let dialed = self
-            .endpoint()
-            .ok_or(DirectError::Unreachable)?
-            .connect(to, DIRECT_ALPN)
-            .await
-            .map_err(|_failure| DirectError::Unreachable)?;
+        let dialed = self.dialed(to).await?;
         Ok((held.insert(dialed).clone(), ConnectionSource::Dialed))
+    }
+
+    /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address.
+    async fn dialed(&self, to: EndpointId) -> Result<Connection, DirectError> {
+        let endpoint = self.endpoint().ok_or(DirectError::Unreachable)?;
+        let mut dial = Box::pin(endpoint.connect(to, DIRECT_ALPN));
+        let dialed = tokio::select! {
+            dialed = &mut dial => dialed,
+            () = paused_for(&*self.register.monotonic, FIRST_FLIGHT_ANSWERED_WITHIN) => {
+                self.register
+                    .give_up_unanswered_path_of(wire::WirePublicKey::from(to))
+                    .await;
+                dial.await
+            }
+        };
+        dialed.map_err(|_failure| DirectError::Unreachable)
     }
 
     /// How the selected path of the connection held for the next request to the peer reaches it, none while none is held, one is being dialed or no path is selected.
