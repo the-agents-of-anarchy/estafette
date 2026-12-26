@@ -39,7 +39,7 @@ Machines behind home routers cannot find each other alone, so a network of two m
    estafette network show-invitation local
    ```
 
-4. On the second machine, install estafette by the [first step of the front page](https://github.com/the-agents-of-anarchy/estafette#start), and join before you connect Claude Code. The command prints nothing when it worked:
+4. On the second machine, install estafette by the [first step of the front page](https://github.com/the-agents-of-anarchy/estafette#start), and join before you connect Claude Code. When it worked, the command prints nothing, or one line that tells which other network a session started without a name serves here:
 
    ```sh
    estafette network join 'estafette-invite-1:...'
