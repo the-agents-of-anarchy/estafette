@@ -3575,29 +3575,34 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_d18_a_member_asks_for_presence_and_announces_itself_once_when_it_hears_a_host_again_though_no_neighbor_came_or_went()
+    async fn spec_d18_a_member_asks_for_presence_and_announces_itself_once_when_a_new_record_of_a_host_ends_a_silence_of_10_s_though_no_neighbor_came_or_went()
      {
         let scratch = Scratch::new("host-heard-again").await;
         let (_member, mut events, clock, witness) =
             member_that_may_announce_at_once(&scratch).await;
-        let mut ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
 
         let mut sent = Vec::new();
-        for since_the_last_record in [
-            Duration::ZERO,
-            SPEC_RECORD_INTERVAL,
-            SPEC_RECORD_INTERVAL * 2,
-            SPEC_RECORD_INTERVAL,
-            JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST,
+        for (since_the_last_record, ts) in [
+            (Duration::ZERO, first_ts),
+            (SPEC_RECORD_INTERVAL, first_ts + 10),
+            (SPEC_RECORD_INTERVAL * 2, first_ts + 20),
+            (SPEC_RECORD_INTERVAL, first_ts + 30),
+            (JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST, first_ts + 40),
+            (SPEC_RECORD_INTERVAL * 2, first_ts + 35),
+            (Duration::ZERO, first_ts + 50),
         ] {
             clock.move_forward(since_the_last_record);
-            ts = ts.saturating_add(SPEC_RECORD_INTERVAL.as_secs());
             sent.push(
                 requests_and_presences_sent_for_a_host_record(&mut events, &witness, ts).await,
             );
         }
 
-        assert_eq!(sent, [[0, 0], [0, 0], [1, 1], [0, 0], [0, 0]]);
+        assert_eq!(
+            sent,
+            [[0, 0], [0, 0], [1, 1], [0, 0], [0, 0], [0, 0], [1, 1]],
+            "at the first record, one 5 s later, one 10 s later, two sooner than that, an old one 10 s later and a new one after it"
+        );
         drop(scratch);
     }
 
