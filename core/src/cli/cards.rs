@@ -19,9 +19,9 @@ use iroh::PublicKey;
 use crate::card::{Card, CardInvalid, CardUnusable, UsableCard};
 use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
-    CARD_EXTENSION, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY, CardsDirectoryOverride,
-    Directories, DirectoriesError, DirectoryFilesystem, FileTextReader, KEY_EXTENSION,
-    OperatingSystemFilesystem,
+    CARD_EXTENSION, CARDS_DIRECTORY_FLAG, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY,
+    CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem, FileTextReader,
+    KEY_EXTENSION, OperatingSystemFilesystem,
 };
 use crate::handle::{AnnouncedHandle, Handle, HandleError};
 use crate::keys::render_public_key;
@@ -31,7 +31,6 @@ use crate::sidecar::{
 };
 
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
-const CARDS_DIRECTORY_FLAG: &str = "--cards-dir";
 const LIST_CARDS_ABOUT: &str = "List the cards of a network";
 /// What the help says of the name of a network that is here.
 pub(super) const NETWORK_HELP: &str =

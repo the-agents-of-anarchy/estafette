@@ -28,6 +28,8 @@ pub use estafette_trace::{
 const CONFIG_HOME_UNDER_HOME: &str = ".config";
 const SYSTEM_TEMPORARY_DIRECTORY: &str = "/tmp";
 pub(crate) const CARDS_SUBDIRECTORY: &str = "cards";
+/// The option that names the cards directory, over the variable that does.
+pub(crate) const CARDS_DIRECTORY_FLAG: &str = "--cards-dir";
 const NETWORKS_SUBDIRECTORY: &str = "networks";
 const INFRASTRUCTURE_SUBDIRECTORY: &str = "infra";
 const NETWORK_CONFIG_EXTENSION: &str = "toml";
@@ -101,11 +103,6 @@ pub(crate) fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?
     filesystem
         .path_exists(path)
         .is_err_and(|failure| tells_of_a_closed_directory(&failure))
-}
-
-/// What a person does to have cards where their own directory takes none.
-pub(crate) fn have_cards_elsewhere() -> String {
-    format!("give the cards another directory through {CARDS_DIRECTORY_VARIABLE}")
 }
 
 /// The first directory above the path, from the root down, that the user may not enter, none where nothing above it is closed.
@@ -278,6 +275,7 @@ pub struct Directories {
     data: PathBuf,
     runtime: PathBuf,
     cards: PathBuf,
+    cards_are_named_by_the_flag: bool,
 }
 
 /// The name of a network's configuration file.
@@ -337,6 +335,10 @@ impl Directories {
             xdg_base_directory(&environment, CONFIG_HOME_VARIABLE, CONFIG_HOME_UNDER_HOME)?
                 .join(PRODUCT_NAME);
         let data = estafette_trace::data_base_directory(&environment)?;
+        let cards_are_named_by_the_flag = matches!(
+            cards_directory_override,
+            CardsDirectoryOverride::Offered(Some(_))
+        );
         let named_cards = match cards_directory_override {
             CardsDirectoryOverride::Offered(flag) => {
                 flag.or_else(|| non_empty_variable(&environment, CARDS_DIRECTORY_VARIABLE))
@@ -357,6 +359,7 @@ impl Directories {
         create_runtime_directory(filesystem, &runtime)?;
         Ok(Self {
             cards: named_cards.unwrap_or_else(|| data.join(CARDS_SUBDIRECTORY)),
+            cards_are_named_by_the_flag,
             config,
             data,
             runtime,
@@ -400,7 +403,19 @@ impl Directories {
         if self.cards == self.data.join(CARDS_SUBDIRECTORY) {
             return String::new();
         }
-        format!(" --cards-dir {}", shell_word(&self.cards))
+        format!(" {CARDS_DIRECTORY_FLAG} {}", shell_word(&self.cards))
+    }
+
+    /// What a person does to have cards where their own directory takes none, by the option where this run was given it, since it overrides the variable.
+    pub(crate) fn have_cards_elsewhere(&self) -> String {
+        let named_by = if self.cards_are_named_by_the_flag {
+            format!(
+                "`{CARDS_DIRECTORY_FLAG}`, or through {CARDS_DIRECTORY_VARIABLE} where a session is started without that option"
+            )
+        } else {
+            CARDS_DIRECTORY_VARIABLE.to_string()
+        };
+        format!("give the cards another directory through {named_by}")
     }
 
     /// The file of a card.

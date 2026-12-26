@@ -1,5 +1,5 @@
 use crate::card::PUBLIC_MAX_BYTES;
-use crate::dirs::{Directories, have_cards_elsewhere};
+use crate::dirs::Directories;
 use crate::handle::{Handle, HandleError, LocalHandle};
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
@@ -54,6 +54,8 @@ pub struct CardsKeptAway {
     pub reason: String,
     /// The directory above the one named that the user may not enter, where one is.
     pub closed_above: Option<PathBuf>,
+    /// What a person does to have cards in another directory.
+    pub elsewhere: String,
 }
 
 impl fmt::Display for CardsKeptAway {
@@ -61,6 +63,7 @@ impl fmt::Display for CardsKeptAway {
         let Self {
             reason,
             closed_above,
+            elsewhere,
         } = self;
         write!(formatter, "{reason}; ")?;
         match closed_above {
@@ -73,7 +76,7 @@ impl fmt::Display for CardsKeptAway {
                 "make that directory if it is missing, and open it to the user of this session alone",
             ),
         }?;
-        write!(formatter, "; or {}", have_cards_elsewhere())
+        write!(formatter, "; or {elsewhere}")
     }
 }
 
@@ -460,12 +463,13 @@ pub mod tests {
         let out_of_reach = ErrorCode::CardsOutOfReach(CardsKeptAway {
             reason: "the reason".to_owned(),
             closed_above: None,
+            elsewhere: "go elsewhere".to_owned(),
         });
 
         assert_eq!(out_of_reach.code(), ErrorCode::CardNotFound.code());
         assert_eq!(
             out_of_reach.to_string(),
-            "the reason; make that directory if it is missing, and open it to the user of this session alone; or give the cards another directory through ESTAFETTE_CARDS_DIR"
+            "the reason; make that directory if it is missing, and open it to the user of this session alone; or go elsewhere"
         );
     }
 

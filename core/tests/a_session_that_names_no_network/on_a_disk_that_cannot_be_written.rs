@@ -11,6 +11,8 @@ const SOCKET_PATH_TOO_LONG: usize = 120;
 const UNENTERABLE_DIRECTORY_MODE: u32 = 0o600;
 /// How the name of a trace's file of events ends.
 const EVENTS_FILE_ENDING: &str = ".events.jsonl";
+/// What a session or a doctor given `--cards-dir` says a person does to have cards elsewhere.
+const THE_CARDS_ELSEWHERE_BY_THE_FLAG: &str = " give the cards another directory through `--cards-dir`, or through ESTAFETTE_CARDS_DIR where a session is started without that option";
 /// What `init` says of a name that no card has, where cards can be made.
 const NO_CARD_OF_THAT_NAME: &str = "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`.";
 /// Every directory on the way from the home to the cards of the network `local`.
@@ -623,6 +625,34 @@ fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decisi
         .collect();
 
     assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+}
+
+#[test]
+fn given_a_cards_directory_by_the_flag_is_told_of_the_flag_in_place_of_the_variable_it_overrides_told_at_a_refusal_decision_6()
+ {
+    let home = Home::empty("flagged-cards");
+    home.run(&["network", "create", LOCAL]);
+    let closed = home.root.join("closed");
+    let cards = closed.join("cards");
+    let flag = ["--cards-dir", cards.to_str().unwrap()];
+    let home = home.with_closed(closed);
+    let mut session = home.start_session("session", &flag);
+    session.shake_hands();
+
+    let refused_claim = session.call("init", &json!({"card": "ada"}));
+    let refused_card = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
+    let diagnosed = home.run(&["doctor", NO_DEBUG, flag[0], flag[1]]);
+
+    for told in [
+        refused_claim["error"]["message"].as_str().unwrap(),
+        refused_card["error"]["message"].as_str().unwrap(),
+        line_of_check(&diagnosed, "cards"),
+    ] {
+        assert!(told.ends_with(THE_CARDS_ELSEWHERE_BY_THE_FLAG), "{told}");
+    }
+    let elsewhere = home.root.join("elsewhere");
+    let mut session = home.start_session("again", &[flag[0], elsewhere.to_str().unwrap()]);
+    session.take_part_as("ada");
 }
 
 /// States of the directories in which a card can be made.
