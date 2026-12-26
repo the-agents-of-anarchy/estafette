@@ -78,6 +78,13 @@ impl Announcer {
         self.put_off_until = None;
     }
 
+    /// Whether the last Presence this node sent is less than the re-announce interval old.
+    pub(super) fn has_just_announced(&self, now: Instant) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|last| now < later_by(last.at, REANNOUNCE_INTERVAL))
+    }
+
     /// The instant the announcement put off falls due, if one is put off.
     pub(super) const fn put_off_until(&self) -> Option<Instant> {
         self.put_off_until

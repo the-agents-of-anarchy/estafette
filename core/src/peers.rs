@@ -494,6 +494,13 @@ impl PeerTable {
                 .is_some_and(Tombstone::take_presence_ask)
     }
 
+    /// Whether this node lists `card` and not online.
+    pub(crate) fn lists_as_absent(&self, card: WirePublicKey, now_ms: u64) -> bool {
+        self.peers
+            .get(&card, now_ms)
+            .is_some_and(|peer| peer.status != Status::Online)
+    }
+
     /// Whether `card`, introducing itself at `now_ms`, has lost sight of this node: a card introduces itself to those it does not list online, and one held here and not heard just now is no newcomer.
     pub(crate) fn has_lost_sight_of_this_node(&self, card: WirePublicKey, now_ms: u64) -> bool {
         self.peers.get(&card, now_ms).is_some_and(|peer| {
