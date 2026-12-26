@@ -14,7 +14,7 @@ missing_programs() {
 }
 
 estafette_requires_a_network_name() {
-  estafette mcp --help 2>/dev/null | grep -qF '<NETWORK>'
+  estafette help mcp 2>/dev/null | grep -qF '<NETWORK>'
 }
 
 case "$1" in
