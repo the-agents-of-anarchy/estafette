@@ -911,8 +911,16 @@ mod tests {
             }
         }
 
-        /// Answers a request as a peer that is full does, naming the others, or as one that has room.
+        /// Answers a shuffle with the full peers, and a request as a peer that is full does, naming the others, or as one that has room.
         fn peer_answers(&mut self, peer: u32, message: Message<u32>) {
+            let back = self.now + MESSAGE_TAKES * 2;
+            if let Message::Shuffle(_) = message {
+                let nodes = self.full.clone().map(|id| PeerInfo { id, data: None });
+                let nodes = nodes.collect();
+                let reply = Message::ShuffleReply(ShuffleReply { nodes });
+                self.at(back, InEvent::RecvMessage(peer, reply));
+                return;
+            }
             let Message::Neighbor(Neighbor { priority, .. }) = message else {
                 return;
             };
@@ -920,7 +928,6 @@ mod tests {
             if self.silent.contains(&peer) {
                 return;
             }
-            let back = self.now + MESSAGE_TAKES * 2;
             if priority == Priority::High || self.with_room.contains(&peer) {
                 let accepts = Message::Neighbor(Neighbor {
                     priority,
@@ -1110,21 +1117,34 @@ mod tests {
     }
 
     #[test]
-    fn a_member_short_again_after_it_gained_a_neighbor_waits_as_short_as_at_first() {
-        for seed in 0..SEEDS {
-            let mut member = ShortMember::new(seed, 1..5, 5..10);
-            member.loses(1);
-            member.runs_until(LONGEST_WAIT_AFTER_REFUSALS * 3);
-            member.with_room.insert(7);
-            member.runs_until(LONGEST_WAIT_AFTER_REFUSALS * 5);
-            assert!(member.state.active_view.contains(&7));
+    fn a_member_that_loses_a_neighbor_right_after_a_gain_waits_as_short_as_at_first() {
+        for timeout_in_ms in [500, 2000] {
+            let config = Config {
+                neighbor_request_timeout: Duration::from_millis(timeout_in_ms),
+                ..Config::default()
+            };
+            let first_wait = first_wait_after_refusals(&config);
+            for seed in 0..SEEDS {
+                let mut member = ShortMember::with_config(config.clone(), seed, 1..5, 5..10);
+                member.loses(1);
+                member.runs_until(LONGEST_WAIT_AFTER_REFUSALS * 3);
+                member.with_room.insert(7);
+                while !member.state.active_view.contains(&7) {
+                    assert!(member.now < LONGEST_WAIT_AFTER_REFUSALS * 5, "no gain");
+                    member.runs_until(member.now + MESSAGE_TAKES);
+                }
 
-            member.loses(2);
-            let lost_at = member.now;
-            member.runs_until(lost_at + first_wait() * 2);
+                let lost_at = member.now;
+                member.loses(2);
+                member.runs_until(lost_at + first_wait + MESSAGE_TAKES * 10);
 
-            let last_asked = member.asked.last().unwrap().0;
-            assert!(last_asked >= lost_at + first_wait());
+                let last_asked = member.asked.last().unwrap().0;
+                assert!(
+                    last_asked >= lost_at + first_wait,
+                    "seed {seed}: no asking after a wait of {first_wait:?}, the last {:?} after the loss",
+                    last_asked - lost_at
+                );
+            }
         }
     }
 
