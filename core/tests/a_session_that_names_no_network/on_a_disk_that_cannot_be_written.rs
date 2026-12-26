@@ -216,17 +216,9 @@ fn is_refused_a_data_directory_that_others_can_enter_with_the_command_that_ends_
         let refused = home.run(arguments);
 
         let told = first_line_told(&refused);
-        let closing = told
-            .split('`')
-            .find(|quoted| quoted.starts_with("chmod "))
-            .unwrap_or_else(|| panic!("{arguments:?}: no command in: {told}"));
         assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
         assert!(!told.contains(NO_DEBUG), "{arguments:?}: {told}");
-        let closed = Command::new("/bin/sh")
-            .args(["-c", closing])
-            .output_within(COMMAND_ENDS_WITHIN)
-            .unwrap();
-        assert!(closed.status.success(), "{closed:?}");
+        run_the_chmod_in(&told);
         let made = home.run(&["network", "create", LOCAL]);
         assert!(made.status.success(), "{arguments:?}: {made:?}");
     }
