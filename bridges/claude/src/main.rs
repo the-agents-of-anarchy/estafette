@@ -3592,6 +3592,22 @@ mod tests {
     }
 
     #[test]
+    fn after_an_update_decision_3_of_two_directories_open_to_others_the_doctor_names_the_one_the_bridge_names()
+     {
+        let session = ScratchSession::new();
+        let [data, _, config, _] = session.directories_a_bridge_checks();
+        for directory in [&data, &config] {
+            fs::create_dir(directory.parent().unwrap()).unwrap();
+            open_to_others(directory);
+        }
+
+        let told = session.doctor_on_the_missing_bridge();
+
+        assert!(told.contains(&data.display().to_string()), "{told}");
+        assert_eq!(told, session.last_words_of_a_bridge(Tracing::Debug));
+    }
+
+    #[test]
     fn after_an_update_decision_3_the_doctor_gives_the_words_of_a_bridge_that_has_no_home() {
         let mut session = ScratchSession::new();
         session.home = None;
