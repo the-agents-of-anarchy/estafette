@@ -1,7 +1,7 @@
 use std::fs::{self, File};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
@@ -15,6 +15,7 @@ use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
 use iroh::{EndpointId, SecretKey};
 use serde_json::Value;
 
+use crate::bounded_lines::first_lines_within;
 use crate::events_lines::{KIND_FIELD, PEER_FIELD, short_id_of_node};
 use crate::host_behind_a_proxy::{
     ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, CertifiedHost, DOMAIN_LEADING_NOWHERE,
@@ -27,6 +28,7 @@ use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
 use crate::member::{LOOPBACK, Member, loopback_address, terminate};
 use crate::payload_placeholders::wall_clock_ms;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine};
 
 /// The event a member records for each payload it takes from the topic (spec/observability.md decision 6).
@@ -54,6 +56,10 @@ const ANOTHER_SECRET: &str = "11111111111111111111111111111111111111111111111111
 /// The text a setup line starts with.
 const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
 const HOST_SETUP_VARIABLE: &str = "ESTAFETTE_HOST_SETUP";
+/// How many times a test starts two hosts at once: chosen, some tens, since the one that lost the race failed in each of 15 rounds measured before.
+const ROUNDS_OF_TWO_STARTS_AT_ONCE: usize = 30;
+/// How the system words a write that finds a file in its place.
+const FILE_EXISTS: &str = "File exists";
 /// What every refusal of a setup line ends with.
 const HOW_TO_MAKE_A_LINE: &str = ": make a line with `estafette network prepare-host <network> <domain>` on the machine that holds the network's owner key, and put it in ESTAFETTE_HOST_SETUP\n";
 
@@ -105,12 +111,138 @@ impl PreparedHost {
 
     /// The command that runs the prepared host from its setup line, its relay on the loopback port.
     fn command(&self, port: u16) -> Command {
-        let mut command = self.machine.command();
-        command
-            .args([RUN_PREPARED_HOST_COMMAND, &LOOPBACK.to_string()])
-            .args([BEHIND_PROXY_OPTION, &port.to_string()])
-            .env(HOST_SETUP_VARIABLE, &self.setup_line);
-        command
+        prepared_host_command(&self.machine, &self.setup_line, port)
+    }
+}
+
+/// The command that runs a host on the machine from the setup line, its relay on the loopback port.
+fn prepared_host_command(machine: &ScratchMachine, setup_line: &str, port: u16) -> Command {
+    let mut command = machine.command();
+    command
+        .args([RUN_PREPARED_HOST_COMMAND, &LOOPBACK.to_string()])
+        .args([BEHIND_PROXY_OPTION, &port.to_string()])
+        .env(HOST_SETUP_VARIABLE, setup_line);
+    command
+}
+
+/// One of two hosts started at once on one machine.
+struct StartedAtOnce {
+    process: OwnedProcess,
+    port: u16,
+    standard_error: PathBuf,
+}
+
+impl StartedAtOnce {
+    /// Starts a host from each setup line on the machine, neither waited for before the other.
+    #[track_caller]
+    fn pair(machine: &ScratchMachine, setup_lines: [&str; 2]) -> [Self; 2] {
+        let ports = [free_tcp_port(), free_tcp_port()];
+        std::array::from_fn(|index| {
+            let label = format!("{HOST_LABEL}-{index}");
+            let standard_error = machine.root.join(format!("{label}.stderr"));
+            let port = ports[index];
+            let mut command = prepared_host_command(machine, setup_lines[index], port);
+            command
+                .stdout(Stdio::piped())
+                .stderr(File::create(&standard_error).unwrap());
+            Self {
+                process: machine.spawn_owned(&mut command, &label),
+                port,
+                standard_error,
+            }
+        })
+    }
+
+    /// Whether the host printed its address line, which it does once its files stand, and did not end before.
+    #[track_caller]
+    fn printed_its_address_line(&mut self) -> bool {
+        let printed = self.process.child_mut().stdout.take().unwrap();
+        !first_lines_within(printed, 1, ADDRESS_LINE_WITHIN)
+            .unwrap()
+            .is_empty()
+    }
+
+    /// Everything the host wrote on standard error so far.
+    fn told(&self) -> String {
+        fs::read_to_string(&self.standard_error).unwrap()
+    }
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_network_file_that_names_its_host_is_left_as_its_owner_wrote_it()
+{
+    let prepared = PreparedHost::of_a_fresh_network("ok");
+    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
+    let config_file = prepared
+        .machine
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    let with_a_note = format!(
+        "# the relay of the office\n{}",
+        fs::read_to_string(&config_file).unwrap()
+    );
+    fs::write(&config_file, &with_a_note).unwrap();
+
+    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
+
+    assert!(
+        fs::read_to_string(&config_file).unwrap() == with_a_note,
+        "the file was rewritten"
+    );
+}
+
+/// Starts the host twice at once from its line and requires both to serve, neither told that a file exists.
+#[track_caller]
+fn require_two_starts_at_once_both_serve(machine: &ScratchMachine, setup_line: &str, state: &str) {
+    for mut started in StartedAtOnce::pair(machine, [setup_line, setup_line]) {
+        assert!(
+            started.printed_its_address_line(),
+            "{state}: {}",
+            started.told()
+        );
+        assert_eq!(status_line_of(started.port, HEALTH_PATH, ""), HTTP_OK);
+        require_process_ends_cleanly_on_sigterm(&mut started.process);
+        assert!(
+            !started.told().contains(FILE_EXISTS),
+            "{state}: {}",
+            started.told()
+        );
+    }
+}
+
+#[test]
+fn host_from_one_line_decision_6_two_starts_at_once_from_one_line_both_serve_on_an_empty_volume_and_on_one_that_names_no_host()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("oj");
+    let hosts_on_the_owners_machine = hosts_named_on(prepared.owner.machine());
+    for round in 0..ROUNDS_OF_TWO_STARTS_AT_ONCE {
+        let machine = ScratchMachine::fresh(
+            &format!("oj{round}"),
+            NETWORK,
+            &KeptFilesPolicy::from_environment(),
+        );
+
+        require_two_starts_at_once_both_serve(
+            &machine,
+            &prepared.setup_line,
+            &format!("round {round}, empty volume"),
+        );
+
+        assert_eq!(hosts_named_on(&machine), hosts_on_the_owners_machine);
+        let config_file = machine
+            .directories()
+            .network_config_file(&NETWORK.parse().unwrap());
+        let mut config = NetworkConfig::load(&config_file).unwrap();
+        config.hosts.clear();
+        fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
+
+        require_two_starts_at_once_both_serve(
+            &machine,
+            &prepared.setup_line,
+            &format!("round {round}, volume that names no host"),
+        );
+
+        assert_eq!(hosts_named_on(&machine), hosts_on_the_owners_machine);
     }
 }
 
@@ -206,13 +338,96 @@ fn network_on_one_machine_decision_13_the_doctor_on_the_hosts_own_machine_judges
     );
 }
 
+#[test]
+fn host_from_one_line_decision_6_of_two_hosts_started_at_once_on_an_empty_volume_one_serves_and_the_other_is_refused_by_the_key_that_stands()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("ol");
+    let first_alone = hosts_named_on(prepared.owner.machine());
+    let second_line =
+        prepared
+            .owner
+            .machine()
+            .run(&["network", "prepare-host", NETWORK, SECOND_DOMAIN]);
+    let both = hosts_named_on(prepared.owner.machine());
+    let setup_lines = [prepared.setup_line.as_str(), second_line.trim_end()];
+    let hosts_each_line_names = [first_alone, both];
+    for round in 0..ROUNDS_OF_TWO_STARTS_AT_ONCE {
+        let machine = ScratchMachine::fresh(
+            &format!("ol{round}"),
+            NETWORK,
+            &KeptFilesPolicy::from_environment(),
+        );
+        let key_file = machine
+            .directories()
+            .infrastructure_key_file(&NETWORK.parse().unwrap());
+
+        let mut started = StartedAtOnce::pair(&machine, setup_lines);
+
+        let serves = started
+            .each_mut()
+            .map(StartedAtOnce::printed_its_address_line);
+        let winner = serves.iter().position(|serves| *serves).unwrap();
+        let loser = 1 - winner;
+        assert!(!serves[loser], "round {round}: both hosts serve");
+        let refusal = started[loser].told();
+        assert_eq!(
+            refusal.lines().last(),
+            Some(another_host_stands_by_its("host key", &key_file).as_str()),
+            "round {round}"
+        );
+        assert_eq!(
+            started[loser]
+                .process
+                .exit_within(COMMAND_ENDS_WITHIN)
+                .code(),
+            Some(FAILURE_EXIT_CODE),
+            "round {round}"
+        );
+        assert_eq!(
+            status_line_of(started[winner].port, HEALTH_PATH, ""),
+            HTTP_OK
+        );
+        require_process_ends_cleanly_on_sigterm(&mut started[winner].process);
+        assert_eq!(
+            hosts_named_on(&machine),
+            hosts_each_line_names[winner],
+            "round {round}"
+        );
+    }
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_link_to_no_file_in_the_place_of_a_host_file_is_refused_as_leading_to_none()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("om");
+    let key_file = prepared
+        .machine
+        .directories()
+        .infrastructure_key_file(&NETWORK.parse().unwrap());
+    OperatingSystemFilesystem::of_this_process()
+        .unwrap()
+        .create_private_directory(key_file.parent().unwrap())
+        .unwrap();
+    symlink("nowhere", &key_file).unwrap();
+    let cause = fs::read(&key_file).unwrap_err();
+
+    require_refused_saying(
+        prepared.command(free_tcp_port()),
+        &format!("{}: {cause}", key_file.display()),
+    );
+}
+
 /// Sends the host a SIGTERM and requires it to end with status 0 within the time spec decision 9 gives it.
 #[track_caller]
 fn require_clean_end_on_sigterm(mut running: RunningHost) {
-    terminate(running.process.child().id());
-    let exit = running
-        .process
-        .exit_within(SPEC_HOST_ENDS_AFTER_SIGTERM_WITHIN);
+    require_process_ends_cleanly_on_sigterm(&mut running.process);
+}
+
+/// Sends the host's process a SIGTERM and requires it to end as `require_clean_end_on_sigterm` does.
+#[track_caller]
+fn require_process_ends_cleanly_on_sigterm(process: &mut OwnedProcess) {
+    terminate(process.child().id());
+    let exit = process.exit_within(SPEC_HOST_ENDS_AFTER_SIGTERM_WITHIN);
     assert!(exit.success(), "{exit}");
 }
 

@@ -1047,7 +1047,7 @@ pub(super) fn create_parent_directory(
 }
 
 /// Writes a new owner-only file, an existing path being a network that already exists.
-fn write_new_owner_only_file(
+pub(super) fn write_new_owner_only_file(
     filesystem: &impl NetworkFilesystem,
     network: &Handle,
     path: &Path,
