@@ -1502,7 +1502,7 @@ mod tests {
         assert_eq!(verdict, "fail");
         assert!(
             detail.starts_with(&format!(
-                "{relay} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a file that holds it: "
+                "{relay} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a PEM file that holds it: "
             )),
             "{detail}"
         );

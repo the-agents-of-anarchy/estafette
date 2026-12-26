@@ -3290,7 +3290,7 @@ mod tests {
     /// What a host says that has gone without its own relay, whose certificate nobody trusts.
     fn untrusted_certificate_line() -> String {
         format!(
-            "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a file that holds it: {UNTRUSTED_CERTIFICATE}"
+            "this host does not reach itself at {DOMAIN}, so no session meets another through it until it does: {SPEC_RELAY_URL} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a PEM file that holds it: {UNTRUSTED_CERTIFICATE}"
         )
     }
 

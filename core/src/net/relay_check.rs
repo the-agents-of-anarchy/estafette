@@ -88,7 +88,7 @@ impl fmt::Display for CertificateFault {
             Self::AnotherName => formatter.write_str("that is not valid for its name"),
             Self::AuthorityNotTrusted => write!(
                 formatter,
-                "signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once {} names a file that holds it",
+                "signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once {} names a PEM file that holds it",
                 Variable::CertificateAuthoritiesFile
             ),
             Self::OutOfItsTime(time) => {

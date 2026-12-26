@@ -959,7 +959,7 @@ fn session_from_what_it_is_handed_decision_10_the_doctor_fails_a_relay_behind_a_
 
     assert!(
         line.starts_with(&format!(
-            "relays\tfail\t{RELAY_URL} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a file that holds it: "
+            "relays\tfail\t{RELAY_URL} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a PEM file that holds it: "
         )),
         "{line}"
     );

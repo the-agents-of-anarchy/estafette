@@ -133,7 +133,7 @@ Where a container reaches the web only through a proxy, name the proxy as you wo
 
 Sessions outside a container read the same variables. An address without a scheme counts as `http://`, and a variable that names a proxy of another kind, such as `socks5://`, is passed over with a line on standard error. If the network has several hosts and `NO_PROXY` names only some of them, all are reached through the proxy.
 
-If the proxy opens TLS with a certificate authority of its own, add that authority to the container's system store, or name its file in `SSL_CERT_FILE`. Such a proxy sees who talks and when, and no word of what they say, because messages stay sealed from agent to agent. Where `SSL_CERT_FILE` is set, its file takes the place of the system store.
+If the proxy opens TLS with a certificate authority of its own, add that authority to the container's system store, or name its PEM file in `SSL_CERT_FILE`. Such a proxy sees who talks and when, and no word of what they say, because messages stay sealed from agent to agent. Where `SSL_CERT_FILE` is set, its file takes the place of the system store.
 
 The line `relays` of `estafette doctor local` goes the same way and says whether it went through the proxy.
 
@@ -245,7 +245,7 @@ Without a container, install the `infrastructure` archive and use the service of
 ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080
 ```
 
-In each form, `curl https://relay.example.com/healthz` tells whether the host answers. The host must itself reach that address too, or no session meets another through it; after 30 seconds without it, the host says so in its log. If the proxy's certificate comes from an authority of its own, name that authority's file in `SSL_CERT_FILE`, for the host as for each session.
+In each form, `curl https://relay.example.com/healthz` tells whether the host answers. The host must itself reach that address too, or no session meets another through it; after 30 seconds without it, the host says so in its log. If the proxy's certificate comes from an authority of its own, name that authority's PEM file in `SSL_CERT_FILE`, for the host as for each session.
 
 ### What a host behind a proxy costs
 

@@ -134,7 +134,7 @@ fn told_after_an_update_decision_14_doctor_says_that_an_authority_is_not_trusted
 
     assert!(
         line.starts_with(&format!(
-            "relays\tfail\t{relay} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a file that holds it: invalid peer certificate: UnknownIssuer; tried directly"
+            "relays\tfail\t{relay} presents a certificate signed by an authority that estafette does not trust; a web proxy that opens TLS signs with an authority of its own, which estafette trusts once SSL_CERT_FILE names a PEM file that holds it: invalid peer certificate: UnknownIssuer; tried directly"
         )),
         "{line}"
     );
