@@ -33,6 +33,7 @@ pub mod server_member_end;
 pub mod this_process_directory;
 
 use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use estafette_trace::Variable;
 use estafette_trace_reader::{WritingProcess, timeline_read_as};
 use owned_process::{END_FAILED_EXTENSION, EndMarks, FailedEnd, OwnedProcess};
 use recipe_run::succeeded;
@@ -367,7 +368,7 @@ impl ScratchMachine {
     pub fn directories(&self) -> Directories {
         let environment = environment(&self.root);
         Directories::establish(
-            |name: &str| variable_of(&environment, name),
+            |variable: Variable| variable_of(&environment, variable.name()),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             CardsDirectoryOverride::Offered(None),
         )
@@ -433,7 +434,7 @@ impl ScratchMachine {
             DATA_HOME_VARIABLE,
             self.member_data_home(number).into_os_string(),
         )];
-        TraceDirectory::resolve(&|name: &str| variable_of(&environment, name))
+        TraceDirectory::resolve(&|variable: Variable| variable_of(&environment, variable.name()))
             .unwrap()
             .path()
     }
@@ -469,7 +470,7 @@ impl ScratchMachine {
         self.servers_started.set(started.checked_add(1).unwrap());
         let environment = self.member_environment(started);
         Directories::establish(
-            |name: &str| variable_of(&environment, name),
+            |variable: Variable| variable_of(&environment, variable.name()),
             &OperatingSystemFilesystem::of_this_process().unwrap(),
             CardsDirectoryOverride::Offered(None),
         )
@@ -1305,10 +1306,11 @@ mod tests {
             },
         );
         let data = machine.root.join(DATA_HOME);
-        let observer_traces =
-            TraceDirectory::resolve(&|name: &str| variable_of(&environment(&machine.root), name))
-                .unwrap()
-                .path();
+        let observer_traces = TraceDirectory::resolve(&|variable: Variable| {
+            variable_of(&environment(&machine.root), variable.name())
+        })
+        .unwrap()
+        .path();
         let member_traces = machine.traces_directory_of_member(0);
         let directories = machine.directories();
         let written = [

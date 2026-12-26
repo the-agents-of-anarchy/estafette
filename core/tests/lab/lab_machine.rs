@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use data_encoding::HEXLOWER;
 use estafette::config::{Host, NetworkConfig};
 use estafette::dirs::TraceDirectory;
+use estafette_trace::Variable;
 
 use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use crate::live_network::LiveNetwork;
@@ -75,10 +76,10 @@ impl LabMachine {
     /// The trace directory an observer command run on this machine writes in, as the binary derives it from the machine's own environment.
     pub fn observer_traces_directory(&self) -> PathBuf {
         let command = self.scratch().command();
-        TraceDirectory::resolve(&|name: &str| {
+        TraceDirectory::resolve(&|wanted: Variable| {
             command
                 .get_envs()
-                .find(|(variable, _value)| *variable == name)
+                .find(|(variable, _value)| *variable == wanted.name())
                 .and_then(|(_variable, value)| value.map(OsStr::to_os_string))
         })
         .unwrap()

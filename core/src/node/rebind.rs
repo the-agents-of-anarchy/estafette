@@ -711,6 +711,7 @@ pub(super) mod tests {
     use std::sync::{Arc, PoisonError};
     use std::time::Duration;
 
+    use estafette_trace::Variable;
     use iroh::SecretKey;
     use iroh::dns::DnsResolver;
     use iroh::{EndpointAddr, EndpointId};
@@ -1992,8 +1993,8 @@ pub(super) mod tests {
         )
         .unwrap();
         let data_home = root.join("data");
-        let directory = crate::dirs::TraceDirectory::resolve(&move |name: &str| {
-            (name == DATA_HOME_VARIABLE).then(|| std::ffi::OsString::from(&data_home))
+        let directory = crate::dirs::TraceDirectory::resolve(&move |variable: Variable| {
+            (variable.name() == DATA_HOME_VARIABLE).then(|| std::ffi::OsString::from(&data_home))
         })
         .unwrap();
         (root, directory)

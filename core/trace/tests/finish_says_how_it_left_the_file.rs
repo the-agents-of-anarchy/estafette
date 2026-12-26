@@ -20,7 +20,7 @@ mod observability {
     use super::stuck_files::stuck_files;
     use estafette_trace::{
         CreateTraceFile, EstafetteRun, ListFiles, RunId, TraceBounds, TraceDirectory, TraceEffects,
-        TraceFile, TraceFileKind, TraceStop,
+        TraceFile, TraceFileKind, TraceStop, Variable,
     };
 
     const DATA_HOME_NEVER_CREATED: &str = "/estafette-trace-test-never-created";
@@ -108,8 +108,8 @@ mod observability {
             list_files: list_nothing,
             ..TraceEffects::of_the_operating_system(frozen_clocks_at(NOW_MS))
         };
-        let directory = TraceDirectory::resolve(&|name: &str| {
-            (name == DATA_HOME_VARIABLE).then(|| OsString::from(DATA_HOME_NEVER_CREATED))
+        let directory = TraceDirectory::resolve(&|variable: Variable| {
+            (variable.name() == DATA_HOME_VARIABLE).then(|| OsString::from(DATA_HOME_NEVER_CREATED))
         })
         .unwrap();
         EstafetteRun::begin(

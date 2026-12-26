@@ -41,9 +41,9 @@ use estafette_trace::{
     CONFIG_HOME_VARIABLE, DEBUG_FLAG_SUMMARY, HOME_VARIABLE, MESSAGING_SOCKET_VARIABLE,
     MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine, PRODUCT_NAME, Program, ROLLED_OVER_TRACE_SUFFIX,
     RUN_ID_BYTES, RUNTIME_DIRECTORY_VARIABLE, TEMPORARY_DIRECTORY_VARIABLE, TraceBounds,
-    TraceClocks, TraceDirectory, TraceEffects, TraceRefused, Tracing, events_trace_file_name,
-    non_empty_variable, process_variable, require_no_misplaced_secret_line, run_name_pattern,
-    xdg_base_directory,
+    TraceClocks, TraceDirectory, TraceEffects, TraceRefused, Tracing, Variable,
+    events_trace_file_name, non_empty_variable, process_variable, require_no_misplaced_secret_line,
+    run_name_pattern, xdg_base_directory,
 };
 
 use crate::debug_trace::{DebugTrace, TraceInputs};
@@ -221,7 +221,7 @@ fn read_environment() -> Environment {
 #[derive(Debug)]
 enum CommandError {
     SecretLineMisplaced(MisplacedSecretLine),
-    MissingVariable(&'static str),
+    MissingVariable(Variable),
     ConfigBaseUnresolvable(BaseDirectoryUnresolvable),
     ConfigDirectoryCreationFailed { path: PathBuf, source: io::Error },
     ProcessUserUnknown(ProcessUserUnknown),
@@ -365,7 +365,7 @@ fn core_config_directory(
     home: Option<&Path>,
 ) -> Result<PathBuf, CommandError> {
     xdg_base_directory(
-        &|name| match name {
+        &|variable| match variable {
             CONFIG_HOME_VARIABLE => xdg_config_home.map(|path| path.as_os_str().to_owned()),
             HOME_VARIABLE => home.map(|path| path.as_os_str().to_owned()),
             _ => None,
@@ -3609,8 +3609,9 @@ mod tests {
         {
             let data_home = self.data_home.clone();
             let data_home_variable = self.data_home_variable;
-            let environment =
-                move |name: &str| (name == data_home_variable).then(|| OsString::from(&data_home));
+            let environment = move |variable: Variable| {
+                (variable.name() == data_home_variable).then(|| OsString::from(&data_home))
+            };
             let drawn_run_ids = Arc::clone(&self.drawn_run_ids);
             let run_id_source_fails = self.run_id_source_fails;
             let draw_run_id = move || {
@@ -4592,8 +4593,9 @@ mod tests {
         session: ScriptedSession<S>,
     ) -> (ExitCode, String, Vec<TraceLine>) {
         let data_home = probe.data_home.clone();
-        let environment =
-            move |name: &str| (name == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home));
+        let environment = move |variable: Variable| {
+            (variable.name() == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
+        };
         let errors: Arc<Mutex<Vec<u8>>> = Arc::default();
         let wiring = wiring();
         let polls_that_see_the_binary = session.inbox_connections.len().saturating_add(1);

@@ -58,7 +58,7 @@ use estafette::trace::{
     TraceEffects, TraceRefused, TraceStop,
 };
 use estafette::wire::Nonce;
-use estafette_trace::{process_variable, require_no_misplaced_secret_line};
+use estafette_trace::{Variable, process_variable, require_no_misplaced_secret_line};
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
@@ -266,7 +266,7 @@ fn main() -> ExitCode {
 /// The command of the command line, or, where the line or a path of the environment is refused, the status the process ends with once standard error says why.
 fn command_asked(
     arguments: &[OsString],
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
 ) -> Result<Command, ExitStatus> {
     let parsed = EstafetteArguments::try_parse_from(arguments)
         .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
@@ -320,7 +320,7 @@ fn end_of_a_refused_command_line(refusal: &clap::Error, arguments: &[OsString]) 
 /// Runs the command on the process's streams, reading the environment through the given lookup and running on the given setup, and says how the process ends.
 fn run_command(
     command: Command,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     setup: ProcessSetup<'_>,
 ) -> ExitStatus {
     let filesystem = setup.filesystem;
@@ -436,7 +436,7 @@ struct ProcessRecord {
 fn run_traced<StandardError: Write + Send + 'static>(
     traced: TracedCommand,
     tracing: Tracing,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     cards_directory_override: CardsDirectoryOverride,
     stderr: StandardError,
     setup: ProcessSetup<'_>,
@@ -474,7 +474,7 @@ fn run_traced<StandardError: Write + Send + 'static>(
         }
         .into(),
     );
-    for variable in process.way_to_relays.passed_over() {
+    for &variable in process.way_to_relays.passed_over() {
         (process.record)(ProcessEvent::ProxyPassedOver { variable }.into());
     }
     let outcome = outcome_of_command(
@@ -546,7 +546,7 @@ impl TracedCommand {
 /// Starts the trace the tracing choice calls for, or, when it cannot start, says so on standard error and gives no trace to a command that does without it, or the status the process ends with to any other and wherever a directory of the trace stands and is not private.
 fn started_trace<StandardError: Write + Send + 'static>(
     tracing: Tracing,
-    environment: &impl Fn(&str) -> Option<OsString>,
+    environment: &impl Fn(Variable) -> Option<OsString>,
     filesystem: OperatingSystemFilesystem,
     effects: &TraceEffects,
     bounds: TraceBounds,
@@ -599,7 +599,7 @@ fn announce_trace<StandardError: Write + Send + 'static>(
 
 /// Establishes the directories, sends iroh's own lines to the trace, and runs the command on them.
 fn outcome_of_command(
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     cards_directory_override: CardsDirectoryOverride,
     unwritable: UnwritableBases,
     filesystem: OperatingSystemFilesystem,
@@ -663,7 +663,7 @@ fn report_unfinished_trace_stops(
 /// The debug trace of this process under `--debug`, its run id from the secure random source and its files written through the given effects within the given bounds; none under `--no-debug`.
 fn start_trace(
     tracing: Tracing,
-    environment: &impl Fn(&str) -> Option<OsString>,
+    environment: &impl Fn(Variable) -> Option<OsString>,
     filesystem: OperatingSystemFilesystem,
     trace_effects: &TraceEffects,
     trace_bounds: TraceBounds,
@@ -1058,7 +1058,7 @@ const fn exit_status_of(exit: Exit) -> ExitStatus {
 /// Runs a network command against the directories the environment names.
 fn run_network_command(
     command: &NetworkCommand,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     filesystem: OperatingSystemFilesystem,
     result: &mut impl Write,
     record: &mut impl Write,
@@ -1257,7 +1257,7 @@ fn unix_seconds_of(instant: SystemTime) -> Result<u64, CommandLineFailure> {
 #[cfg(feature = "relay")]
 fn run_infrastructure_command(
     command: InfrastructureCommand,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     result: &mut (impl Write + Send),
     stderr: impl Write + Send + 'static,
     setup: ProcessSetup<'_>,
@@ -1281,7 +1281,7 @@ fn run_infrastructure_command(
 #[cfg(feature = "relay")]
 fn run_prepared_host_command(
     command: &PreparedHostCommand,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     result: &mut (impl Write + Send),
     stderr: impl Write + Send + 'static,
     setup: ProcessSetup<'_>,
@@ -1437,13 +1437,6 @@ mod remove_scratch;
 mod this_process_directory;
 
 #[cfg(test)]
-const CONFIG_HOME_VARIABLE: &str = "XDG_CONFIG_HOME";
-#[cfg(test)]
-const DATA_HOME_VARIABLE: &str = "XDG_DATA_HOME";
-#[cfg(test)]
-const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
-
-#[cfg(test)]
 #[path = "scratch_environment.rs"]
 mod scratch_environment;
 
@@ -1504,7 +1497,7 @@ mod tests {
     }
 
     /// A scratch root for the test, removed when the guard drops, and the environment naming its three base directories.
-    fn scratch_environment(prefix: &str) -> (ScratchRoot, impl Fn(&str) -> Option<OsString>) {
+    fn scratch_environment(prefix: &str) -> (ScratchRoot, impl Fn(Variable) -> Option<OsString>) {
         let root = crate::this_process_directory::fresh_directory_of_this_process_in(
             &std::env::temp_dir(),
             prefix,
@@ -1764,7 +1757,7 @@ mod tests {
         let (written, other_thread_wrote) = std::sync::mpsc::channel();
         let first_lookup = AtomicBool::new(true);
         let wrote_in_time = AtomicBool::new(false);
-        let environment = |name: &str| {
+        let environment = |variable: Variable| {
             if first_lookup.swap(false, Ordering::SeqCst) {
                 let written = written.clone();
                 std::thread::spawn(move || {
@@ -1778,7 +1771,7 @@ mod tests {
                     Ordering::SeqCst,
                 );
             }
-            scratch_variables(name)
+            scratch_variables(variable)
         };
         let Command::Observer(observer) =
             EstafetteArguments::try_parse_from(["estafette", "show-peers", "lab"])
@@ -2453,7 +2446,7 @@ mod tests {
 
     /// The events file lines of every run the environment's trace directory holds, each parsed.
     fn events_lines_under(
-        environment: &impl Fn(&str) -> Option<OsString>,
+        environment: &impl Fn(Variable) -> Option<OsString>,
     ) -> Vec<serde_json::Value> {
         let directory = TraceDirectory::resolve(environment).unwrap().path();
         std::fs::read_dir(directory)
@@ -2836,20 +2829,18 @@ mod tests {
         );
     }
 
-    const CARDS_DIRECTORY_VARIABLE_NAME: &str = "ESTAFETTE_CARDS_DIR";
-
-    /// Runs the command line on a scratch machine and returns the environment variable names the process looked up.
-    fn variables_looked_up_by(arguments: &[&str]) -> Vec<String> {
+    /// Runs the command line on a scratch machine and returns the environment variables the process looked up.
+    fn variables_looked_up_by(arguments: &[&str]) -> Vec<Variable> {
         const SCRATCH_PREFIX: &str = "estafette-variables-looked-up";
         let (scratch, scratch_variables) = scratch_environment(SCRATCH_PREFIX);
         let looked_up = Mutex::new(Vec::new());
-        let environment = |name: &str| {
-            looked_up.lock().unwrap().push(name.to_owned());
-            match name {
-                CARDS_DIRECTORY_VARIABLE_NAME => {
+        let environment = |variable: Variable| {
+            looked_up.lock().unwrap().push(variable);
+            match variable {
+                Variable::CardsDirectory => {
                     Some(scratch.0.join("cards-that-refuse").into_os_string())
                 }
-                _ => scratch_variables(name),
+                _ => scratch_variables(variable),
             }
         };
         let command = EstafetteArguments::try_parse_from(arguments)
@@ -2878,7 +2869,7 @@ mod tests {
             let looked_up = variables_looked_up_by(&["estafette", command, "lab"]);
 
             assert!(
-                looked_up.contains(&CARDS_DIRECTORY_VARIABLE_NAME.to_owned()),
+                looked_up.contains(&Variable::CardsDirectory),
                 "{command} looked up {looked_up:?}"
             );
         }

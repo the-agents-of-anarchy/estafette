@@ -11,6 +11,7 @@ use estafette::dirs::{DirectoryFilesystem, FileTextReader, OperatingSystemFilesy
 use estafette::event::{ExitStatus, ProcessEvent, write_run_record};
 use estafette::handle::HandleError;
 use estafette::sidecar::SEED_BYTES;
+use estafette_trace::Variable;
 use iroh::SecretKey;
 
 mod common;
@@ -28,10 +29,13 @@ struct Outcome {
     stderr: String,
 }
 
-fn environment_under(root: &Path, cards_dir: Option<&Path>) -> impl Fn(&str) -> Option<OsString> {
+fn environment_under(
+    root: &Path,
+    cards_dir: Option<&Path>,
+) -> impl Fn(Variable) -> Option<OsString> {
     let root = root.to_owned();
     let cards_dir = cards_dir.map(|path| path.as_os_str().to_owned());
-    move |name| match name {
+    move |variable: Variable| match variable.name() {
         "XDG_CONFIG_HOME" => Some(root.join("config").into_os_string()),
         "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
         "XDG_RUNTIME_DIR" => Some(root.join("runtime").into_os_string()),
@@ -42,7 +46,7 @@ fn environment_under(root: &Path, cards_dir: Option<&Path>) -> impl Fn(&str) -> 
 
 fn run_reporting_failure(
     command: CardCommand,
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     filesystem: &(impl DirectoryFilesystem + CardRegistryReader),
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
     stdout: &mut Vec<u8>,
@@ -65,7 +69,7 @@ fn execute(root: &Path, command: CardCommand, seed_byte: u8) -> Outcome {
 }
 
 fn execute_with_environment(
-    environment: impl Fn(&str) -> Option<OsString>,
+    environment: impl Fn(Variable) -> Option<OsString>,
     command: CardCommand,
     seed_byte: u8,
 ) -> Outcome {

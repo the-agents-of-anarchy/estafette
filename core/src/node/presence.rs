@@ -1220,6 +1220,7 @@ pub(super) mod tests {
         recorded_events, recorded_until, secret_key, short_id_field, wall_clock_ms,
     };
     use crate::wire::{Infrastructure, SignatureBytes};
+    use estafette_trace::Variable;
 
     const NETWORK_SECRET: [u8; KEY_LEN] = [33; KEY_LEN];
     pub(in crate::node) const OWNER_SEED: u8 = 60;
@@ -1389,7 +1390,7 @@ pub(super) mod tests {
             )
             .unwrap();
             let base = root.clone();
-            let environment = move |name: &str| match name {
+            let environment = move |variable: Variable| match variable.name() {
                 "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),
                 "XDG_DATA_HOME" => Some(base.join("d").into_os_string()),
                 "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),

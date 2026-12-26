@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use estafette::cli::host_setup::{HOST_SETUP_VARIABLE, RUN_PREPARED_HOST_COMMAND};
+use estafette::cli::host_setup::RUN_PREPARED_HOST_COMMAND;
 use estafette::config::{Host, HostOrigin, NetworkConfig, UnixMillis};
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::invite::render_host_line;
@@ -49,6 +49,7 @@ const LINE_PART_SEARCHED_FOR: usize = 16;
 const ANOTHER_SECRET: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 /// The text a setup line starts with.
 const SETUP_LINE_PREFIX: &str = "estafette-host-setup-1:";
+const HOST_SETUP_VARIABLE: &str = "ESTAFETTE_HOST_SETUP";
 /// What every refusal of a setup line ends with.
 const HOW_TO_MAKE_A_LINE: &str = ": make a line with `estafette network prepare-host <network> <domain>` on the machine that holds the network's owner key, and put it in ESTAFETTE_HOST_SETUP\n";
 

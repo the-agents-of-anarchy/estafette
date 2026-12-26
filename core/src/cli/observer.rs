@@ -1234,6 +1234,7 @@ pub(crate) mod tests {
     };
     use crate::test_waits::{OrFailTheTest, WaitMissed};
     use crate::wire::{Addr, Nonce, Payload};
+    use estafette_trace::Variable;
 
     const NETWORK_NAME: &str = "lab";
     const NETWORK_SECRET: [u8; KEY_LEN] = [33; KEY_LEN];
@@ -1342,7 +1343,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             let base = root.clone();
-            let environment = move |name: &str| match name {
+            let environment = move |variable: Variable| match variable.name() {
                 "XDG_CONFIG_HOME" => Some(base.join("c").into_os_string()),
                 "XDG_DATA_HOME" => Some(base.join("d").into_os_string()),
                 "XDG_RUNTIME_DIR" => Some(base.join("r").into_os_string()),

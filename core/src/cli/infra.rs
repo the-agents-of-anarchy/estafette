@@ -1115,6 +1115,7 @@ mod tests {
         next_recorded_meeting, recorded_events, recorded_until, secret_key, short_id_field,
     };
     use crate::wire::{HostAddr, Version};
+    use estafette_trace::Variable;
 
     const NETWORK: &str = "lab";
     const DOMAIN: &str = "relay-a.estafette.invalid";
@@ -1207,7 +1208,7 @@ mod tests {
             )
             .unwrap();
             let base = root.clone();
-            let environment = move |name: &str| match name {
+            let environment = move |variable: Variable| match variable {
                 CONFIG_HOME_VARIABLE => Some(base.join("c").into_os_string()),
                 DATA_HOME_VARIABLE => Some(base.join("d").into_os_string()),
                 RUNTIME_DIRECTORY_VARIABLE => Some(base.join("r").into_os_string()),

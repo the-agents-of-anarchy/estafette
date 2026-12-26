@@ -34,7 +34,7 @@ mod observability {
     use super::this_process_directory::fresh_directory_of_this_process_in;
     use estafette_trace::{
         BridgeRun, RunId, TraceAction, TraceBounds, TraceDirectory, TraceEffects, TraceRefused,
-        TraceStop,
+        TraceStop, Variable,
     };
 
     const READ_WITHOUT_SEARCH_MODE: u32 = 0o400;
@@ -57,8 +57,8 @@ mod observability {
         )
         .unwrap();
         let data_home = root.join("data");
-        let directory = TraceDirectory::resolve(&move |name: &str| {
-            (name == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
+        let directory = TraceDirectory::resolve(&move |variable: Variable| {
+            (variable.name() == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
         })
         .unwrap();
         (root, directory)

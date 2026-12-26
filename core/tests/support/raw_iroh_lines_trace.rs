@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem, TraceDirectory};
 use estafette::trace::{RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks, TraceEffects};
+use estafette_trace::Variable;
 
 #[path = "../common/fresh_directory.rs"]
 mod fresh_directory;
@@ -27,8 +28,8 @@ pub fn scratch_trace_directory(test_name: &str) -> (PathBuf, TraceDirectory) {
     )
     .unwrap();
     let data_home = root.join(DATA_HOME);
-    let directory = TraceDirectory::resolve(&move |name: &str| {
-        (name == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
+    let directory = TraceDirectory::resolve(&move |variable: Variable| {
+        (variable.name() == DATA_HOME_VARIABLE).then(|| OsString::from(&data_home))
     })
     .unwrap();
     (root, directory)

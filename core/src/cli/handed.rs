@@ -3,6 +3,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use estafette_trace::OWNER_KEY_VARIABLE;
+use estafette_trace::Variable;
 pub(super) use estafette_trace::{INVITATION_VARIABLE, OWNER_LINE_PREFIX};
 use iroh::SecretKey;
 
@@ -18,8 +19,8 @@ use crate::keys::{parse_secret_key, render_key_bytes};
 
 /// The text the environment hands over in the variable, without the blanks at its ends, none where that leaves nothing.
 pub fn handed_text(
-    environment: impl Fn(&str) -> Option<OsString>,
-    variable: &str,
+    environment: impl Fn(Variable) -> Option<OsString>,
+    variable: Variable,
 ) -> Option<String> {
     environment(variable)
         .map(|text| text.to_string_lossy().trim().to_owned())
@@ -135,7 +136,7 @@ pub(super) fn handed_owner_key(
         }
         (Ok(stored), _) => Ok((stored, path.display().to_string())),
         (Err(Failure::NoOwnerKey { .. }), Some(handed)) => {
-            Ok((handed, OWNER_KEY_VARIABLE.to_owned()))
+            Ok((handed, OWNER_KEY_VARIABLE.to_string()))
         }
         (Err(Failure::NoOwnerKey { network }), None) => {
             Err(HandedRefused::NoOwnerKey { network }.into())

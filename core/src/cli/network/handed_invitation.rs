@@ -17,6 +17,7 @@ use crate::event::{Event, ExitStatus, HeldInMemory, ProcessEvent};
 use crate::handle::Handle;
 use crate::invite::{INVITATION_PREFIX, InviteError, parse_invitation};
 use estafette_private_entry::is_unsafe_directory;
+use estafette_trace::Variable;
 
 /// What to do about a text that is no whole invitation.
 const PUT_THE_WHOLE_LINE: &str = "put the whole line there that `estafette network show-invitation <network>` prints where the network was made";
@@ -26,7 +27,7 @@ pub struct HandedInvitation(String);
 
 impl HandedInvitation {
     /// The text the environment hands over, none where the variable is unset or holds blanks alone.
-    pub fn in_environment(environment: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+    pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Option<Self> {
         handed_text(environment, INVITATION_VARIABLE).map(Self)
     }
 
@@ -45,7 +46,7 @@ impl HandedInvitation {
         let config =
             configuration_of_invitation(&invitation).map_err(|refusal| unusable(&refusal))?;
         config
-            .validate(Path::new(INVITATION_VARIABLE))
+            .validate(Path::new(INVITATION_VARIABLE.name()))
             .map_err(|refusal| InvitationRefused::Unusable(refusal.to_string()))?;
         Ok(InvitedNetwork { network, config })
     }
@@ -440,8 +441,8 @@ mod tests {
             NetworkAsked {
                 command: ServingCommand::Mcp,
                 named: named.map(|name| name.parse().unwrap()),
-                handed: HandedInvitation::in_environment(|name| {
-                    (name == INVITATION_VARIABLE).then(|| text.into())
+                handed: HandedInvitation::in_environment(|variable| {
+                    (variable == INVITATION_VARIABLE).then(|| text.into())
                 }),
             },
             &directories(),
