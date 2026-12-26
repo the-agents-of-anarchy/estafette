@@ -109,11 +109,14 @@ pub enum LeftToDo {
 
 impl LeftToDo {
     /// What ends the line on a prepared host, from the period after its last sentence, empty where nothing is left.
-    fn as_line_end(&self) -> String {
+    fn as_line_end(&self, network: &Handle) -> String {
         match self {
             Self::Nothing => String::new(),
             Self::StepsToASecondMachine { guide } => {
-                format!(". What is left to do once it serves: {guide}#add-a-second-machine")
+                format!(
+                    ". For network {}, this is its first host, so every running session of the network must be started again to reach it. What is left to do once it serves: {guide}#add-a-second-machine",
+                    network.as_str()
+                )
             }
             Self::AddItWhereTheNetworkWasMade { adding_command } => format!(
                 ". Nothing here records this host, so {LOSS_OF_AN_UNRECORDED_LINE}. Once it serves, run `{adding_command}` where the network was made, with the line that this host prints at its start, and then print the invitation there, since the one from before does not name this host"
@@ -399,7 +402,7 @@ impl AreaEvent for ProcessEvent {
                 left_to_do,
             } => Some(format!(
                 "prepared a host of network {network} at {relay}. The line on standard output is shown once: put it in {variable} wherever `estafette {command} <bind IP>` is to run, and keep a copy where you keep passwords, since whoever reads it is that host and holds the network's secret{}",
-                left_to_do.as_line_end(),
+                left_to_do.as_line_end(network),
                 network = network.as_str()
             )),
             Self::ProxyPassedOver { variable } => Some(format!(
