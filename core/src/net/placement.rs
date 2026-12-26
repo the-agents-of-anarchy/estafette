@@ -337,7 +337,6 @@ fn has_ipv6(probed: io::Result<()>) -> io::Result<bool> {
 #[cfg(test)]
 pub mod tests {
     use std::collections::BTreeSet;
-    use std::sync::Mutex;
 
     use iroh::SecretKey;
     use iroh::endpoint::presets;
@@ -347,21 +346,30 @@ pub mod tests {
     use crate::net::direct::tests::unrecorded_register;
     use crate::net::endpoint::NodeEndpoint;
     use crate::net::loopback::PORTS_OF_A_CARD;
+    use crate::net::ports_of_a_run::given_to_this_process;
     use crate::seeded_draws::Draws;
     use crate::udp_port_for_one_test::udp_port_for_one_test;
 
     /// The lowest port the test's cards derive, above every port `udp_port_for_one_test` gives another test.
     const LOWEST_PORT_OF_A_TEST_CARD: u16 = 30_000;
 
-    /// The ports of every card given out so far, so no two tests of one run hold a port of each other's card.
-    static PORTS_GIVEN_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    /// The variable that has a run draw the cards of an earlier one, whose process id it holds.
+    const CARDS_OF_PROCESS: &str = "ESTAFETTE_TEST_CARDS_OF_PROCESS";
 
-    /// A card no other test has, drawn from this process's id and the seed, whose three ports nobody holds now and no test that chooses a port and no other card given out can hold.
+    /// A card no other test has, of this run or of one beside it, drawn from this process's id and the seed, whose three ports nobody holds now and no test that chooses a port and no other card given out can hold; a test that fails shows what draws the card again.
     pub(crate) fn card_with_ports_of_its_own(seed: u64) -> SecretKey {
-        let mut draws = Draws::seeded(u64::from(std::process::id()).rotate_left(32) ^ seed);
-        std::iter::repeat_with(|| SecretKey::from_bytes(&[(); KEY_LEN].map(|()| draws.byte())))
-            .find(|card| ports_were_given_out(&card.public()))
-            .unwrap()
+        let process = std::env::var(CARDS_OF_PROCESS)
+            .map_or_else(|_unset| std::process::id(), |id| id.parse().unwrap());
+        let mut draws = Draws::seeded(u64::from(process).rotate_left(32) ^ seed);
+        let card =
+            std::iter::repeat_with(|| SecretKey::from_bytes(&[(); KEY_LEN].map(|()| draws.byte())))
+                .find(|card| ports_were_given_out(&card.public()))
+                .unwrap();
+        eprintln!(
+            "the card of seed {seed} has the UDP ports {:?}; {CARDS_OF_PROCESS}={process} draws it again while they are free",
+            loopback_ports_of(&card.public()).map(|port| port.socket().port())
+        );
+        card
     }
 
     /// Whether the card's three ports differ, no other test can hold one of them and nobody does now, and they are now given out to the card.
@@ -369,17 +377,13 @@ pub mod tests {
         let ports: BTreeSet<u16> = loopback_ports_of(card)
             .map(|port| port.socket().port())
             .into();
-        let mut given_out = PORTS_GIVEN_OUT.lock().unwrap();
-        let are_free = ports.len() == PORTS_OF_A_CARD
+        ports.len() == PORTS_OF_A_CARD
             && ports.first() >= Some(&LOWEST_PORT_OF_A_TEST_CARD)
-            && ports.is_disjoint(&given_out)
-            && ports
-                .iter()
-                .all(|port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, *port)).is_ok());
-        if are_free {
-            given_out.extend(ports);
-        }
-        are_free
+            && given_to_this_process(&ports, || {
+                ports
+                    .iter()
+                    .all(|port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, *port)).is_ok())
+            })
     }
 
     /// An endpoint of the card bound as in a network without a host.

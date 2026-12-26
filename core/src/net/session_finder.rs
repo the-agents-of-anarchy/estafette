@@ -87,5 +87,12 @@ mod tests {
         pub(in crate::net) fn is_closed(&self) -> bool {
             self.one_for_each_port.iter().all(Endpoint::is_closed)
         }
+
+        /// The socket each endpoint dials from.
+        pub(in crate::net) fn sockets(&self) -> impl Iterator<Item = SocketAddr> {
+            self.one_for_each_port
+                .iter()
+                .flat_map(Endpoint::bound_sockets)
+        }
     }
 }

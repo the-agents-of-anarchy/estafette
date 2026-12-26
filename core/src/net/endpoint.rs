@@ -975,6 +975,7 @@ pub(crate) mod tests {
         RELAY_MAP_EDITED, bind_failure_on_a_taken_socket, cancelled_task_failure,
     };
     use crate::net::direct::tests::dropping_transport;
+    use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{AnnouncedAddress, HeldPort};
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
@@ -1006,6 +1007,12 @@ pub(crate) mod tests {
         /// The addresses the endpoint's sockets are bound to.
         pub(crate) fn bound_sockets(&self) -> Vec<std::net::SocketAddr> {
             self.iroh.bound_sockets()
+        }
+
+        /// Every socket a dial of the endpoint leaves from, those that look for a session included, which tells its dials from those of any other process that reach the same port.
+        pub(crate) fn sockets_dialed_from(&self) -> Vec<SocketAddr> {
+            let looking = self.session_finder.iter().flat_map(SessionFinder::sockets);
+            self.bound_sockets().into_iter().chain(looking).collect()
         }
 
         /// Waits for the next connection attempt a peer makes to the endpoint.
@@ -1311,8 +1318,8 @@ pub(crate) mod tests {
 
     const CLOSED_WHILE_ASKING_SEED: u8 = 131;
     const SHUT_DOWN_WHILE_ASKING_SEED: u8 = 132;
-    const NEVER_ANSWERING_CARD_SEED: u8 = 133;
-    const SECOND_NEVER_ANSWERING_CARD_SEED: u8 = 134;
+    const NEVER_ANSWERING_CARD_SEED: u64 = 141;
+    const SECOND_NEVER_ANSWERING_CARD_SEED: u64 = 142;
     /// How long each step of a session that stops while it looks for another may take, more than iroh gives a dial nobody answers to drain.
     const STOP_WHILE_ASKING_WITHIN: Duration = Duration::from_secs(10);
 
@@ -1324,7 +1331,7 @@ pub(crate) mod tests {
     }
 
     impl AskingInVain {
-        async fn started(session_seed: u8, card_seed: u8) -> Self {
+        async fn started(session_seed: u8, card_seed: u64) -> Self {
             let session = Binding {
                 placement: EndpointPlacement::OnLoopbackAlone,
                 ..bind_node(session_seed, MEMBER_SECRET)
@@ -1335,7 +1342,7 @@ pub(crate) mod tests {
             .bind(&BTreeSet::new())
             .await
             .unwrap();
-            let card = SecretKey::from_bytes(&[card_seed; KEY_LEN]).public();
+            let card = card_with_ports_of_its_own(card_seed).public();
             let first_port = crate::net::loopback::loopback_ports_of(&card)[0].socket();
             let never_answers = tokio::net::UdpSocket::bind(first_port).await.unwrap();
             let dialer = session.endpoint().clone();
@@ -1347,12 +1354,14 @@ pub(crate) mod tests {
             });
             answered_within(
                 STOP_WHILE_ASKING_WITHIN,
-                "first packet at the port that answers nothing",
-                never_answers.recv_from(&mut [0]),
+                "first packet of the session at the port that answers nothing",
+                async {
+                    let sockets = session.endpoint().sockets_dialed_from();
+                    while !sockets.contains(&never_answers.recv_from(&mut [0]).await.unwrap().1) {}
+                },
             )
             .await
-            .or_fail_the_test()
-            .unwrap();
+            .or_fail_the_test();
             Self {
                 session,
                 asking,

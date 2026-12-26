@@ -311,8 +311,8 @@ mod tests {
     use crate::peers::Status;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_waits::{
-        OrFailTheTest, RecordedEvent, TOPIC_FAILED, WaitMissed, answered_within, events_kept,
-        found_within, next_recorded, next_recorded_among, next_recorded_meeting,
+        LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, TOPIC_FAILED, WaitMissed, answered_within,
+        events_kept, found_within, next_recorded, next_recorded_among, next_recorded_meeting,
         next_recorded_within, recorded_events, recorded_until, secret_key, short_id_field,
         wall_clock_ms,
     };
@@ -374,13 +374,13 @@ mod tests {
             }
         }
 
-        /// Waits until a dial not seen before has reached every port of the card, none of them the dial that reached another port.
-        async fn dialed_anew(&mut self) {
+        /// Waits until a dial from one of the sockets not seen before has reached every port of the card, none of them the dial that reached another port.
+        async fn dialed_anew_from(&mut self, sockets: &[SocketAddr]) {
             for socket in &self.sockets {
                 let begun = answered_within(
                     DIAL_WAIT,
                     "dial of the card not seen before",
-                    first_unseen_dial(socket, &self.seen),
+                    first_unseen_dial(socket, sockets, &self.seen),
                 )
                 .await
                 .or_fail_the_test();
@@ -388,26 +388,30 @@ mod tests {
             }
         }
 
-        /// How many datagrams reached the card's ports and were not read, one at most counted for each port.
-        fn datagrams_waiting(&self) -> usize {
+        /// How many of the card's ports a datagram from one of the sockets reached that was not read.
+        fn ports_reached_from(&self, sockets: &[SocketAddr]) -> usize {
             let mut datagram = [0; LARGEST_DATAGRAM_BYTES];
             self.sockets
                 .iter()
-                .filter(|socket| socket.try_recv_from(&mut datagram).is_ok())
+                .filter(|socket| {
+                    std::iter::from_fn(|| socket.try_recv_from(&mut datagram).ok())
+                        .any(|(_bytes, from)| sockets.contains(&from))
+                })
                 .count()
         }
     }
 
-    /// The connection id of the first dial to reach the socket that is none of those seen.
+    /// The connection id of the first dial from one of the dialers to reach the socket that is none of those seen, whatever any other process sends there.
     async fn first_unseen_dial(
         socket: &tokio::net::UdpSocket,
+        dialers: &[SocketAddr],
         seen: &BTreeSet<Vec<u8>>,
     ) -> Vec<u8> {
         let mut datagram = [0; LARGEST_DATAGRAM_BYTES];
         loop {
-            let (_bytes, _from): (usize, SocketAddr) =
-                socket.recv_from(&mut datagram).await.unwrap();
-            if let Some(dial) = dial_of(&datagram)
+            let (_bytes, from) = socket.recv_from(&mut datagram).await.unwrap();
+            if dialers.contains(&from)
+                && let Some(dial) = dial_of(&datagram)
                 && !seen.contains(&dial)
             {
                 return dial;
@@ -428,6 +432,40 @@ mod tests {
         card_with_ports_of_its_own(seed).public()
     }
 
+    /// A datagram that begins a dial, as a packet with a long header, no destination id and the source's id, which counts one byte.
+    const fn first_datagram_of_dial(id: u8) -> [u8; 8] {
+        [0xc0, 0, 0, 0, 1, 0, 1, id]
+    }
+
+    #[tokio::test]
+    async fn a_silent_stranger_hears_the_dialer_the_test_names_and_no_other_process_that_dials_a_port_of_the_card()
+     {
+        let [dialer, another] = [(); 2].map(|()| UdpSocket::bind(LOOPBACK_ANY_PORT).unwrap());
+        let card = card(143);
+        let mut stranger = SilentStranger::holding_the_ports_of(card);
+        let dialers = [dialer.local_addr().unwrap()];
+        for (place, port) in (1..).zip(loopback_address_of(card).ip_addrs()) {
+            another.send_to(&first_datagram_of_dial(0), port).unwrap();
+            dialer
+                .send_to(&first_datagram_of_dial(place), port)
+                .unwrap();
+        }
+
+        stranger.dialed_anew_from(&dialers).await;
+
+        assert_eq!(stranger.seen, BTreeSet::from([vec![1], vec![2], vec![3]]));
+        for port in loopback_address_of(card).ip_addrs() {
+            another.send_to(&first_datagram_of_dial(0), port).unwrap();
+        }
+        for socket in &stranger.sockets {
+            answered_within(DIAL_WAIT, "datagram of another process", socket.readable())
+                .await
+                .or_fail_the_test()
+                .unwrap();
+        }
+        assert_eq!(stranger.ports_reached_from(&dialers), 0);
+    }
+
     #[tokio::test]
     async fn network_on_one_machine_decision_3_a_member_alone_dials_every_other_card_at_once_and_again_every_3000_ms_with_the_cards_made_meanwhile()
      {
@@ -438,24 +476,22 @@ mod tests {
         let mut in_place_of_late = SilentStranger::holding_the_ports_of(late);
         let registry = ScriptedRegistry::of(vec![secret_key(FIRST_SEED).public(), early]);
 
-        let _member = tokio::spawn(
-            idle_presence_loop(&scratch, member_beside(&registry, &clock))
-                .await
-                .run(),
-        );
+        let member = idle_presence_loop(&scratch, member_beside(&registry, &clock)).await;
+        let sockets = member.endpoint.endpoint().sockets_dialed_from();
+        let _member = tokio::spawn(member.run());
 
-        in_place_of_early.dialed_anew().await;
+        in_place_of_early.dialed_anew_from(&sockets).await;
         registry.add(late);
         clock
             .moved_by_the_span_a_waiter_waits("the second round", SPEC_REGISTRY_ROUND_INTERVAL)
             .await;
-        in_place_of_early.dialed_anew().await;
-        in_place_of_late.dialed_anew().await;
+        in_place_of_early.dialed_anew_from(&sockets).await;
+        in_place_of_late.dialed_anew_from(&sockets).await;
         clock
             .moved_by_the_span_a_waiter_waits("the third round", SPEC_REGISTRY_ROUND_INTERVAL)
             .await;
-        in_place_of_early.dialed_anew().await;
-        in_place_of_late.dialed_anew().await;
+        in_place_of_early.dialed_anew_from(&sockets).await;
+        in_place_of_late.dialed_anew_from(&sockets).await;
         assert_eq!(*registry.readings.borrow(), 3);
         drop(scratch);
     }
@@ -915,7 +951,7 @@ mod tests {
             SilentStranger::holding_the_ports_of(unreachable.public());
         let registry = ScriptedRegistry::of(Vec::new());
         let mut readings = registry.readings.subscribe();
-        let (neighbor, mut events) =
+        let (neighbor, mut events, sockets) =
             neighbor_of_a_member(&scratch, member_beside(&registry, &clock), &mut readings).await;
         told_online(&neighbor, (&online, "online"), elsewhere, &mut events).await;
         told_online(
@@ -945,9 +981,9 @@ mod tests {
             )
             .await;
 
-        in_place_of_the_unreachable.dialed_anew().await;
+        in_place_of_the_unreachable.dialed_anew_from(&sockets).await;
         assert_eq!(*readings.borrow(), 3);
-        assert_eq!(in_place_of_the_online.datagrams_waiting(), 0);
+        assert_eq!(in_place_of_the_online.ports_reached_from(&sockets), 0);
         let asked_between_the_rounds: Vec<Instant> = clock
             .asked_deadlines()
             .into_iter()
@@ -957,12 +993,12 @@ mod tests {
         drop(scratch);
     }
 
-    /// Starts the member of the plan and, once it has read the registry in its first round, a neighbor of no card of the registry, with the events the member records after the neighbor came.
+    /// Starts the member of the plan and, once it has read the registry in its first round, a neighbor of no card of the registry, with the events the member records after the neighbor came and the sockets it dials from.
     async fn neighbor_of_a_member(
         scratch: &Scratch,
         plan: MemberPlan,
         readings: &mut watch::Receiver<usize>,
-    ) -> (Witness, UnboundedReceiver<RecordedEvent>) {
+    ) -> (Witness, UnboundedReceiver<RecordedEvent>, Vec<SocketAddr>) {
         let (record, mut events) = recorded_events();
         let member = idle_presence_loop(scratch, plan.with_report(record)).await;
         let endpoint = member.endpoint.endpoint().clone();
@@ -972,7 +1008,7 @@ mod tests {
         next_recorded_within(&mut events, NEIGHBOR_UP, NEIGHBOR_WAIT)
             .await
             .or_fail_the_test();
-        (neighbor, events)
+        (neighbor, events, endpoint.sockets_dialed_from())
     }
 
     #[tokio::test]
@@ -986,14 +1022,14 @@ mod tests {
         let mut in_place_of_the_online = SilentStranger::holding_the_ports_of(online.public());
         let registry = ScriptedRegistry::of(Vec::new());
         let mut readings = registry.readings.subscribe();
-        let (neighbor, mut events) =
+        let (neighbor, mut events, sockets) =
             neighbor_of_a_member(&scratch, member_beside(&registry, &clock), &mut readings).await;
         told_online(&neighbor, (&online, "online"), elsewhere, &mut events).await;
         registry.add(online.public());
 
         closed_within_the_documented_latency(neighbor.close()).await;
 
-        in_place_of_the_online.dialed_anew().await;
+        in_place_of_the_online.dialed_anew_from(&sockets).await;
         drop(scratch);
     }
 
@@ -1477,17 +1513,18 @@ mod tests {
         let mut in_place_of_the_absent = SilentStranger::holding_the_ports_of(absent);
         let registry = ScriptedRegistry::of(vec![absent]);
         let (record, mut events) = recorded_events();
-        let (_endpoint, starting) = spawn_member(
+        let (endpoint, starting) = spawn_member(
             &scratch,
             member_beside(&registry, &clock).with_report(record),
         )
         .await;
-        in_place_of_the_absent.dialed_anew().await;
+        let sockets = endpoint.sockets_dialed_from();
+        in_place_of_the_absent.dialed_anew_from(&sockets).await;
         clock
             .moved_by_the_span_a_waiter_waits("the join timeout", SPEC_JOIN_TIMEOUT)
             .await;
         let member = starting.await.unwrap();
-        in_place_of_the_absent.dialed_anew().await;
+        in_place_of_the_absent.dialed_anew_from(&sockets).await;
 
         member.node.start_stopping();
         next_recorded_meeting(
