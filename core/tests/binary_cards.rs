@@ -1077,7 +1077,7 @@ fn binary_refuses_an_existing_runtime_directory_that_grants_access_to_group_and_
     assert_eq!(
         stderr_text(&listed),
         format!(
-            "cannot create {path}: {path} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other\n"
+            "cannot create {path}: {path} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '{path}'`\n"
         )
     );
     assert_eq!(

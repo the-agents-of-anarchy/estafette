@@ -31,7 +31,6 @@ use crate::crypto::{
 };
 use crate::dirs::{
     Directories, OperatingSystemFilesystem, network_config_file_name, owner_key_file_name,
-    shell_word,
 };
 use crate::event::{RunRecord, TransportEvent};
 use crate::handle::Handle;
@@ -55,7 +54,7 @@ use crate::wire::{
     self, Addr, HostAddr, Infrastructure, IntroduceAck, MAX_RELAY_URL_BYTES, Message, Payload,
     SignatureBytes, Version,
 };
-use estafette_private_entry::write_atomically;
+use estafette_private_entry::{shell_word, write_atomically};
 
 /// The name the command line parses the infrastructure command by and its trace writes.
 pub const RUN_INFRASTRUCTURE_COMMAND: &str = "run-infrastructure";
@@ -1858,7 +1857,7 @@ mod tests {
         assert_eq!(
             refusal,
             format!(
-                "{cache}: {cache} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other",
+                "{cache}: {cache} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '{cache}'`",
                 cache = cache.display()
             )
         );

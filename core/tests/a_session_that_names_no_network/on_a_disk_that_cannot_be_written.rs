@@ -135,6 +135,7 @@ fn assert_refused_for_an_unsafe_trace_directory(
     unsafe_directory: &str,
     change: impl Fn(&Path),
     found: &str,
+    act: impl Fn(&Path) -> String,
 ) {
     let home = Home::empty("unsafe-trace");
     home.create_network_told_by_its_card(LOCAL);
@@ -155,8 +156,9 @@ fn assert_refused_for_an_unsafe_trace_directory(
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
             format!(
-                "cannot create the trace directory {path}: {path} already exists and is {found}; it must be a directory of yours with no access for group or other; run with --no-debug to write no trace\n",
-                path = refused_directory.display()
+                "cannot create the trace directory {path}: {path} already exists and is {found}; it must be a directory of yours with no access for group or other{act}\n",
+                path = refused_directory.display(),
+                act = act(&refused_directory)
             ),
             "{command}"
         );
@@ -174,8 +176,10 @@ fn is_refused_a_trace_directory_that_is_not_private_as_the_bridge_is_decision_3(
         fs::set_permissions(directory, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
     };
     let loose = "mode 0755, which grants access to group or other";
-    assert_refused_for_an_unsafe_trace_directory("traces", loosen, loose);
-    assert_refused_for_an_unsafe_trace_directory("", loosen, loose);
+    let close_it = |directory: &Path| format!(": run `chmod 700 '{}'`", directory.display());
+    let do_without = |_: &Path| "; run with --no-debug to write no trace".to_owned();
+    assert_refused_for_an_unsafe_trace_directory("traces", loosen, loose, close_it);
+    assert_refused_for_an_unsafe_trace_directory("", loosen, loose, close_it);
     assert_refused_for_an_unsafe_trace_directory(
         "traces",
         |directory| {
@@ -184,12 +188,48 @@ fn is_refused_a_trace_directory_that_is_not_private_as_the_bridge_is_decision_3(
             std::os::unix::fs::symlink(elsewhere, directory).unwrap();
         },
         "a symbolic link",
+        do_without,
     );
     assert_refused_for_an_unsafe_trace_directory(
         "traces",
         |path| fs::write(path, "").unwrap(),
         "not a directory",
+        do_without,
     );
+}
+
+#[test]
+fn is_refused_a_data_directory_that_others_can_enter_with_the_command_that_ends_the_refusal() {
+    for arguments in [
+        &["mcp"][..],
+        &["mcp", NO_DEBUG],
+        &["doctor"],
+        &["doctor", NO_DEBUG],
+        &["show-peers"],
+        &["show-peers", NO_DEBUG],
+    ] {
+        let home = Home::empty("ana's data");
+        let data = home.data_directory();
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&data, Permissions::from_mode(LOOSE_DIRECTORY_MODE)).unwrap();
+
+        let refused = home.run(arguments);
+
+        let told = first_line_told(&refused);
+        let closing = told
+            .split('`')
+            .find(|quoted| quoted.starts_with("chmod "))
+            .unwrap_or_else(|| panic!("{arguments:?}: no command in: {told}"));
+        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+        assert!(!told.contains(NO_DEBUG), "{arguments:?}: {told}");
+        let closed = Command::new("/bin/sh")
+            .args(["-c", closing])
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+        assert!(closed.status.success(), "{closed:?}");
+        let made = home.run(&["network", "create", LOCAL]);
+        assert!(made.status.success(), "{arguments:?}: {made:?}");
+    }
 }
 
 /// Each check of the doctor's report with its verdict, in order.
@@ -582,7 +622,7 @@ fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decisi
             } else {
                 format!("cards\tfail\tno card can be made here: {cause}; give the cards another directory through ESTAFETTE_CARDS_DIR")
             };
-            let says_what_to_do = cause != why || state.mode == LOOSE_DIRECTORY_MODE;
+            let says_what_to_do = cause != why || why.contains(": run `chmod 700 '");
             let agreed = line == expected && says_what_to_do;
             (!agreed).then(|| format!("{}\n  doctor: {line}\n  create_card: {refused}", state.told()))
         })

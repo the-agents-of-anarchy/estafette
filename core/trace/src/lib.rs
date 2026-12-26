@@ -287,11 +287,11 @@ impl fmt::Display for TraceAction {
 
 impl fmt::Display for TraceRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{}; run with --no-debug to write no trace",
-            self.cause()
-        )
+        formatter.write_str(&self.cause())?;
+        if estafette_private_entry::is_directory_open_beyond_its_owner(&self.source) {
+            return Ok(());
+        }
+        formatter.write_str("; run with --no-debug to write no trace")
     }
 }
 

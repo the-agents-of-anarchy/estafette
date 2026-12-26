@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::handle::Handle;
 pub use estafette_private_entry::ProcessUserUnknown;
 use estafette_private_entry::{
-    EntryFacts, ITSELF_FROM_INSIDE, is_unsafe_directory, process_user_id, require_private_directory,
+    EntryFacts, ITSELF_FROM_INSIDE, is_unsafe_directory, process_user_id,
+    require_private_directory, shell_word,
 };
 #[cfg(test)]
 pub(crate) use estafette_trace::DATA_HOME_VARIABLE;
@@ -467,11 +468,6 @@ impl Directories {
     fn infrastructure_path(&self, file_name: &str) -> PathBuf {
         self.data.join(INFRASTRUCTURE_SUBDIRECTORY).join(file_name)
     }
-}
-
-/// The path as one word of a shell command.
-pub(crate) fn shell_word(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
 }
 
 /// The directory that holds the runtime directory, by the environment's variables in their order of precedence.
@@ -1162,7 +1158,7 @@ mod tests {
             assert_eq!(
                 failure.to_string(),
                 format!(
-                    "cannot create {path}: {path} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other",
+                    "cannot create {path}: {path} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '{path}'`",
                     path = loose.display()
                 )
             );
