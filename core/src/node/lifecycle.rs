@@ -7,13 +7,13 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::clock::{MonotonicClock, paused_for};
+use crate::clock::{MonotonicClock, MonotonicTime, paused_for};
 use crate::errors::ErrorCode;
 use crate::event::{ProcessEvent, RunRecord};
 use crate::handle::{Handle, LocalHandle};
 use crate::net::endpoint::SHUTDOWN_BOUND;
 use crate::node::presence::Node;
-use crate::sidecar::HeldSidecar;
+use crate::sidecar::{HeldSidecar, ReleasedSidecar};
 
 const STANDARD_INPUT_CHUNK_BYTES: usize = 8192;
 
@@ -181,24 +181,39 @@ impl Session {
         self.record(first);
     }
 
-    /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, waits the departure wait, ends it for the node and closes its connections, recording each step as it ends except the last two.
+    /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
     async fn stop(&self, departure_wait: Duration) {
         let Some(claimed) = self.enter_stopping() else {
             return;
         };
         claimed.node.start_stopping();
         self.record(ProcessEvent::DepartureHandedOver);
-        drop(claimed.lock);
+        let released = claimed.lock.release();
         self.record(ProcessEvent::LockReleased);
         claimed.node.rewrite_configuration_if_newer();
         claimed.node.drop_held_connections().await;
         self.record(ProcessEvent::HeldConnectionsDropped);
-        paused_for(&*self.monotonic, departure_wait).await;
+        let waited = self.wait_to_depart(departure_wait, released.ok()).await;
         claimed.node.end_departure_wait();
-        self.record(ProcessEvent::DepartureWaitOver {
-            waited: departure_wait,
-        });
+        self.record(ProcessEvent::DepartureWaitOver { waited });
         claimed.node.close_connections().await;
+    }
+
+    /// Waits the departure wait, or until another process has claimed the card, whose connections this one's would stand in the way of, and says how long that took.
+    async fn wait_to_depart(
+        &self,
+        departure_wait: Duration,
+        released: Option<ReleasedSidecar>,
+    ) -> Duration {
+        let began = self.monotonic.now();
+        tokio::select! {
+            () = paused_for(&*self.monotonic, departure_wait) => {}
+            () = claimed_again(released, &*self.monotonic) => {}
+        }
+        self.monotonic
+            .now()
+            .saturating_duration_since(began)
+            .min(departure_wait)
     }
 
     /// Takes the claim out of the session and leaves it Stopping.
@@ -215,6 +230,14 @@ impl Session {
                 None
             }
         }
+    }
+}
+
+/// Waits until another process has claimed the card of the released sidecar, for ever when none was kept to look at.
+async fn claimed_again(released: Option<ReleasedSidecar>, clock: &dyn MonotonicTime) {
+    match released {
+        Some(released) => released.claimed_again(clock).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -284,18 +307,20 @@ mod tests {
     use crate::config::{Host, HostOrigin};
     use crate::event::{Event, RunRecord};
     use crate::net::direct::tests::SPEC_DEAF_TIMEOUT;
-    use crate::net::direct::{ClientTimeouts, DirectClient};
-    use crate::net::endpoint::BoundEndpoint;
+    use crate::net::direct::{ClientTimeouts, DirectClient, GONE_PROCESS_SILENCE, HeldConnections};
+    use crate::net::endpoint::{BoundEndpoint, TransportRecord};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::net::relay_check::RelayCheck;
     use crate::node::presence::tests::{
-        ENTRY_CREATED, FIRST_SEED, HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member,
-        MemberPlan, NEIGHBOR_DOWN, PAYLOAD_BROADCAST, PAYLOAD_WAIT, PORT_AWAITED, REBOUND_MOMENT,
-        SECOND_HANDLE, SECOND_MARKER_SEED, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
+        ENTRY_CREATED, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FIRST_TO_THE_RESTARTED_SECOND,
+        HOST_RELAY, HOST_SEED, MARKER_SEED, MOVED_HOST_RELAY, Member, MemberPlan, NEIGHBOR_DOWN,
+        PAYLOAD_BROADCAST, PAYLOAD_WAIT, PORT_AWAITED, REBOUND_MOMENT, RESTARTED_SECOND_INBOX,
+        SECOND_HANDLE, SECOND_MARKER_SEED, SECOND_PUBLIC, SECOND_SEED, SPEC_OBSERVER_WAIT, Scratch,
         WITNESS_HANDLE, WITNESS_SEED, Witness, bind, card, client_asking_for_every_frame,
-        entry_held_now, host_saved_within, infrastructure_of, joined_and_asked_for_presence, keys,
-        listed_within, moved_to_the_next_try, saved_host, settable_clock, short_peer_id,
-        start_members, start_pair, start_witnessed, status_within,
+        entry_held_now, host_saved_within, inbox_frames_at, infrastructure_of,
+        joined_and_asked_for_presence, keys, listed_within, member_reaching, moved_to_the_next_try,
+        saved_host, settable_clock, short_peer_id, start_members, start_pair, start_witnessed,
+        status_within,
     };
     use crate::peers::{Peer, Status};
     use crate::sidecar;
@@ -316,7 +341,8 @@ mod tests {
     const TYPED_BEFORE_THE_END: &[u8] = b"a tool call the server is still answering";
     const END_NOTED_WITHIN: Duration = Duration::from_millis(500);
     const TEST_DEPARTURE_WAIT: Duration = Duration::from_millis(2500);
-    const LONG_DEPARTURE_WAIT: Duration = Duration::from_secs(60);
+    const LONG_DEPARTURE_WAIT_MS: u64 = 60_000;
+    const LONG_DEPARTURE_WAIT: Duration = Duration::from_millis(LONG_DEPARTURE_WAIT_MS);
     const SPEC_GONE_WITHIN: Duration = Duration::from_millis(1000);
     const STOPPING_STEP_RECORDED_WITHIN: Duration = Duration::from_millis(300);
     const EXITS_AT_ONCE_WITHIN: Duration = Duration::from_millis(1000);
@@ -339,6 +365,8 @@ mod tests {
     const CONNECTIONS_CLOSED_WITHIN: Duration = Duration::from_millis(1000);
     const NOTHING_MORE_WITHIN: Duration = Duration::from_millis(1500);
     const SOCKET_REMOVED_WITHIN: Duration = Duration::from_secs(2);
+    /// The time a stopping process has waited, in milliseconds, when its looks at the lock tell a claim that came before the first.
+    const LOOKS_THAT_TELL_A_CLAIM_MS: u64 = 200;
     const FIRST_MEMBER_PUBLIC: &[u8] = br#"{"role":"first"}"#;
     const EVERY_SHUTDOWN_SIGNAL: [ShutdownSignal; 3] = [
         ShutdownSignal::Terminate,
@@ -401,7 +429,17 @@ mod tests {
         record: RunRecord,
         monotonic: MonotonicClock,
     ) -> ClaimedSecond {
-        let (first, second) = start_pair(scratch).await;
+        let pair = start_pair(scratch).await;
+        claimed_second_of(scratch, pair, record, monotonic).await
+    }
+
+    /// The second member of the pair, its card claimed in a session recording to the run record and timing its departure wait on the monotonic clock, once the first lists it.
+    async fn claimed_second_of(
+        scratch: &Scratch,
+        (first, second): (Member, Member),
+        record: RunRecord,
+        monotonic: MonotonicClock,
+    ) -> ClaimedSecond {
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
             .or_fail_the_test();
@@ -778,6 +816,160 @@ mod tests {
                 .err()
                 .map(ErrorCode::from),
             Some(ErrorCode::Unreachable)
+        );
+        drop(scratch);
+    }
+
+    /// Closes the second member's session and starts its card again that many times, each time as soon as the lock is free, on a clock that never reaches the end of a departure wait, and requires each stopping process to have ended at the next one's claim and the first member's message to reach the last one.
+    async fn a_card_started_again_is_reached(tag: &str, times: u8) {
+        let _apart_from_child_spawns =
+            crate::test_waits::kept_apart_from_child_spawns_across_awaits().await;
+        let scratch = Scratch::new(tag).await;
+        let (record, mut recorded) = recorded_events();
+        let (second, clock) = claimed_second_recording_to(&scratch, Arc::clone(&record)).await;
+        let ClaimedSecond {
+            first,
+            mut session,
+            mut endpoint,
+            sidecar_path,
+            ..
+        } = second;
+        let mut inbox_of_the_last = None;
+        for start in 0..times {
+            let stopping = run(&session, LONG_DEPARTURE_WAIT);
+            stopping.input_ended.send(()).unwrap();
+            let lock = sidecar::claim(
+                &sidecar_path,
+                card(SECOND_SEED).as_bytes(),
+                &crate::clock::RuntimeClock,
+            )
+            .await
+            .unwrap();
+            clock.moved_through_the_looks_that_tell_a_claim().await;
+            let exit = answered_within(
+                CONNECTION_WAIT,
+                "exit of the stopping process whose card another one claimed",
+                stopping.exit,
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+            assert_eq!(exit, Exit::Stopped);
+            assert_eq!(
+                recorded_so_far(&mut recorded).pop(),
+                Some((
+                    DEPARTURE_WAIT_OVER,
+                    vec![(
+                        "wait_ms",
+                        serde_json::Value::from(LOOKS_THAT_TELL_A_CLAIM_MS)
+                    )]
+                ))
+            );
+            drop((session, endpoint));
+
+            let next = member_reaching(
+                &scratch,
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .with_hosts(&[FIRST_SEED]),
+                &first.endpoint.addr(),
+                RESTARTED_SECOND_INBOX.saturating_add(start),
+            )
+            .await;
+            listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
+                .await
+                .or_fail_the_test();
+            session = Arc::new(Session::new(Arc::clone(&record), clock.monotonic()));
+            session
+                .claim(card_named(SECOND_CARD), next.node, lock)
+                .unwrap();
+            endpoint = next.endpoint;
+            inbox_of_the_last = Some(next.inbox_path);
+        }
+
+        let sent = first
+            .node
+            .send(SECOND_HANDLE, FIRST_TO_THE_RESTARTED_SECOND)
+            .await;
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(
+            inbox_frames_at(&inbox_of_the_last.unwrap(), 1).await[0]["body"],
+            FIRST_TO_THE_RESTARTED_SECOND
+        );
+        drop((session, endpoint));
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_message_reaches_a_session_closed_and_started_again_whose_stopping_process_ended_at_the_claim()
+     {
+        a_card_started_again_is_reached("closed-and-back", 1).await;
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_message_reaches_a_session_closed_and_started_again_twice_in_a_row() {
+        a_card_started_again_is_reached("closed-twice", 2).await;
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_stopping_process_whose_card_nobody_claimed_waits_the_whole_departure_wait_though_a_peer_closes_its_connections_as_superseded()
+     {
+        let scratch = Scratch::new("superseded-alone").await;
+        let hearing = StandingClock::standing_now();
+        let (at_the_first, mut transport) = recorded_events();
+        let register = HeldConnections::new(
+            hearing.monotonic(),
+            TransportRecord::new(at_the_first, crate::net::direct::tests::test_salt()),
+        );
+        let mut pair = start_members(
+            &scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_hosts(&[SECOND_SEED])
+                    .with_register(register.clone()),
+                MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                    .with_hosts(&[FIRST_SEED]),
+            ],
+        )
+        .await;
+        let (second, first) = (pair.pop().unwrap(), pair.pop().unwrap());
+        let clock = StandingClock::standing_now();
+        let (record, mut recorded) = recorded_events();
+        let second = claimed_second_of(&scratch, (first, second), record, clock.monotonic()).await;
+        let mut stopping = run(&second.session, LONG_DEPARTURE_WAIT);
+        stopping.input_ended.send(()).unwrap();
+        second_gone_at_first_within(&second.first, SPEC_GONE_WITHIN)
+            .await
+            .or_fail_the_test();
+
+        hearing.move_forward(GONE_PROCESS_SILENCE);
+        register.close_silent_of(card(SECOND_SEED));
+        next_recorded_meeting(
+            &mut transport,
+            "transport.connection_closing",
+            |fields| {
+                crate::net::direct::tests::field(fields, "reason")
+                    == Some(&serde_json::Value::from("superseded"))
+            },
+            STOPPING_STEP_RECORDED_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        let ended_early = unexpectedly_found_within(NOTHING_MORE_WITHIN, async || {
+            stopping.exit.is_finished().then_some(())
+        })
+        .await;
+        pass_the_departure_wait(&clock, LONG_DEPARTURE_WAIT).await;
+        let exit = (&mut stopping.exit).await.unwrap();
+
+        assert_eq!(ended_early, None);
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(
+            recorded_so_far(&mut recorded).pop(),
+            Some((
+                DEPARTURE_WAIT_OVER,
+                vec![("wait_ms", serde_json::Value::from(LONG_DEPARTURE_WAIT_MS))]
+            ))
         );
         drop(scratch);
     }

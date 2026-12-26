@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, later_by};
 use crate::test_waits::{
-    BUILT_LOCK_RETRY_INTERVAL, BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest,
-    answered_within,
+    BUILT_CLAIM_LOOK_INTERVAL, BUILT_LOCK_RETRY_INTERVAL, BUILT_LOOKS_THAT_TELL_A_CLAIM,
+    BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW, OrFailTheTest, answered_within,
 };
 
 /// How far ahead of the runtime's now a clock stands so that no deadline read from it falls due on the runtime's timer while a test runs.
@@ -20,6 +20,9 @@ pub const WAKE_ASKED_WAIT: Duration = Duration::from_secs(10);
 const WOKEN_LATE_BY: Duration = Duration::from_millis(7);
 /// The waiter a test expects to ask a clock to wake it between a claim's lock tries.
 pub const CLAIM_PAUSE_WAITER: &str = "the claim's pause between lock tries";
+
+/// The waiter a test expects to ask a clock to wake it for a stopping process's next look at its card's lock.
+pub const CLAIM_LOOK_WAITER: &str = "a stopping process's next look at its card's lock";
 
 /// A monotonic clock standing at the instant the test last moved it to, keeping every deadline a waiter asked it to wake at and waking each waiter once it reads that waiter's deadline.
 #[derive(Clone)]
@@ -80,6 +83,14 @@ impl StandingClock {
     pub async fn moved_through_the_claim_pauses(&self) {
         for _ in 0..BUILT_PAUSES_IN_THE_LOCK_RETRY_WINDOW {
             self.moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
+                .await;
+        }
+    }
+
+    /// Moves the clock by one interval each time a stopping process has asked it to wake it for its next look at its card's lock, through as many looks as tell a claim.
+    pub async fn moved_through_the_looks_that_tell_a_claim(&self) {
+        for _ in 0..BUILT_LOOKS_THAT_TELL_A_CLAIM {
+            self.moved_by_the_span_a_waiter_waits(CLAIM_LOOK_WAITER, BUILT_CLAIM_LOOK_INTERVAL)
                 .await;
         }
     }
