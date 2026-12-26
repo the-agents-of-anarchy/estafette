@@ -200,10 +200,9 @@ pub async fn run(
     let registry = read_registry(filesystem, directories, network);
     report.record(
         Check::Cards,
-        &cards_verdict(
-            &require_card_can_be_made(directories, filesystem, network, &*effects.fill_seed),
-            &registry,
-        ),
+        &cards_verdict(&registry, || {
+            require_card_can_be_made(directories, filesystem, network, &*effects.fill_seed)
+        }),
     )?;
     report.record(
         Check::Sidecars,
@@ -407,11 +406,19 @@ fn validate_card_file(
     })
 }
 
-/// Fails saying why no card can be made, naming each invalid card file, and naming a registry that cannot be read where nothing else told of it.
+/// Fails naming each invalid card file, and, where no valid card stands, saying why none can be made or else why the registry cannot be read.
 fn cards_verdict(
-    makeable: &Result<(), CardFailure>,
     registry: &Result<Vec<RegistryCard>, RegistryUnreadable>,
+    require_card_can_be_made: impl FnOnce() -> Result<(), CardFailure>,
 ) -> Verdict {
+    let a_valid_card_stands = registry
+        .as_ref()
+        .is_ok_and(|cards| cards.iter().any(|card| card.validated.is_ok()));
+    let makeable = if a_valid_card_stands {
+        Ok(())
+    } else {
+        require_card_can_be_made()
+    };
     let no_card_can_be_made = makeable.as_ref().err().map(|failure| {
         format!("no card can be made here: {failure}; {CARDS_DIRECTORY_VARIABLE} gives the cards another directory")
     });
