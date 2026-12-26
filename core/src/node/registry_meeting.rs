@@ -292,7 +292,7 @@ mod tests {
     use crate::net::loopback::loopback_address_of;
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
-    use crate::node::direct_requests::{DirectContact, DirectExchange};
+    use crate::node::direct_requests::DirectContact;
     use crate::node::presence::Wake;
     use crate::node::presence::tests::{
         FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, HOST_SEED,
@@ -521,18 +521,11 @@ mod tests {
 
     /// How many Introduces the member made to the card.
     fn introduces_made_to(member: &Member, card: EndpointId) -> usize {
-        let introduce = DirectExchange::Made {
-            card: card.into(),
-            kind: DirectContact::Introduce,
-        };
-        member
+        let (made, _answered) = member
             .node
-            .state
-            .rows
-            .direct_exchanges()
-            .into_iter()
-            .filter(|exchange| *exchange == introduce)
-            .count()
+            .rows()
+            .exchanges_with(card.into(), DirectContact::Introduce);
+        made
     }
 
     /// Waits until the member made that many Introduces to the card.

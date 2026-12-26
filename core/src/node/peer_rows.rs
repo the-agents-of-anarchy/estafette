@@ -1,17 +1,25 @@
 //! The peer table changes under one lock, each change recorded once the lock is released, an admission is recorded from the locked table that made it, and a taken Presence closes the held connections of its card after the lock is released.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(test)]
+use std::time::Duration;
 
 use iroh::EndpointId;
 
 use super::direct_requests::DirectAnswer;
 #[cfg(test)]
-use super::direct_requests::DirectExchange;
+use super::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
 use super::payload_records::admission_record;
+#[cfg(test)]
+use crate::event::ShortId;
 use crate::event::{PeerTableEvent, RunRecord};
+#[cfg(test)]
+use crate::net::direct::ClientTimeouts;
 use crate::net::direct::HeldConnections;
 use crate::payload::{DescribedPayload, PayloadDropRule};
 use crate::peers::{ContactSucceeded, Effect, FailedContactKind, Operated, PeerTable, TableChange};
+#[cfg(test)]
+use crate::test_waits::found_within;
 use crate::wire::{self, Departure, Presence, Unreachable};
 
 /// The peer table of a node of any kind and the register of every connection its endpoint holds, changed together by the rows of spec 3.8 every such node applies, recording what each row decided.
@@ -98,15 +106,6 @@ impl PeerRows {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend(exchanges);
-    }
-
-    /// Every direct request made and answer applied so far, in order.
-    #[cfg(test)]
-    pub(crate) fn direct_exchanges(&self) -> Vec<DirectExchange> {
-        self.direct_exchanges
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
     }
 
     /// The peer table, locked for one operation.
@@ -240,6 +239,77 @@ impl PeerRows {
                 Vec::new()
             }
         }
+    }
+}
+
+/// The longest a direct request waits for its answer: a connection, then the acknowledgement.
+#[cfg(test)]
+pub(super) const ANY_DIRECT_ANSWER_WITHIN: Duration = ClientTimeouts::SPEC
+    .connect
+    .saturating_add(ClientTimeouts::SPEC.ack);
+/// The longest the requests to one card take to settle: one answered, then one its answer called for, no shorter than the two ten-second event waits the settle replaced.
+#[cfg(test)]
+const DIRECT_ANSWERS_SETTLED_WITHIN: Duration =
+    ANY_DIRECT_ANSWER_WITHIN.saturating_add(ANY_DIRECT_ANSWER_WITHIN);
+
+#[cfg(test)]
+impl PeerRows {
+    /// How many requests of the kind the node made to the card, and the outcome of each answer to them it applied, in order.
+    pub(crate) fn exchanges_with(
+        &self,
+        card: wire::WirePublicKey,
+        kind: DirectContact,
+    ) -> (usize, Vec<DirectOutcome>) {
+        let exchanges = self
+            .direct_exchanges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let made = exchanges
+            .iter()
+            .filter(|exchange| match **exchange {
+                DirectExchange::Made {
+                    card: to,
+                    kind: made_kind,
+                } => to == card && made_kind == kind,
+                DirectExchange::Answered { .. } => false,
+            })
+            .count();
+        let answered = exchanges
+            .iter()
+            .filter_map(|exchange| match *exchange {
+                DirectExchange::Answered {
+                    card: from,
+                    kind: answered_kind,
+                    outcome,
+                } if from == card && answered_kind == kind => Some(outcome),
+                DirectExchange::Made { .. } | DirectExchange::Answered { .. } => None,
+            })
+            .collect();
+        (made, answered)
+    }
+
+    /// How many answers to its requests of the kind to the card the node has applied, read once none of those requests awaits its answer, failing when one still does after the longest those requests take to settle.
+    pub(crate) async fn settled_direct_answers(
+        &self,
+        card: wire::WirePublicKey,
+        kind: DirectContact,
+    ) -> usize {
+        let awaited = format!(
+            "{kind:?} to the card {} answered",
+            ShortId::from(&card).text()
+        );
+        found_within(DIRECT_ANSWERS_SETTLED_WITHIN, &awaited, async || {
+            let (made, answered) = self.exchanges_with(card, kind);
+            (answered.len() == made).then_some(made)
+        })
+        .await
+        .unwrap_or_else(|missed| {
+            panic!(
+                "{missed}; made and answered: {:?}",
+                self.exchanges_with(card, kind)
+            )
+        })
     }
 }
 

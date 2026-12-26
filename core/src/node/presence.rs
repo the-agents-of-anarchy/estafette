@@ -220,6 +220,12 @@ impl Node {
             .read(|table| table.peers(now_ms).cloned().collect())
     }
 
+    /// The peer table of this node and the direct exchanges its tests read.
+    #[cfg(test)]
+    pub(crate) fn rows(&self) -> &PeerRows {
+        &self.state.rows
+    }
+
     /// How the path of the connection the next send to the card would use reaches it, none when no open one with a selected path is held.
     #[must_use]
     pub(crate) fn held_path_kind(&self, card: &wire::WirePublicKey) -> Option<LocationKind> {
@@ -1213,8 +1219,9 @@ pub(super) mod tests {
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::EndpointPlacement;
     use crate::net::way_to_relays::WayOut;
-    use crate::node::direct_requests::{DirectContact, DirectExchange, DirectOutcome};
+    use crate::node::direct_requests::{DirectContact, DirectOutcome};
     use crate::node::known_hosts::tests::opened_record;
+    use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
@@ -5789,63 +5796,17 @@ pub(super) mod tests {
             .find(|peer| peer.card == card(seed))
     }
 
-    /// The longest a direct request waits for its answer: a connection, then the acknowledgement.
-    const ANY_DIRECT_ANSWER_WITHIN: Duration = ClientTimeouts::SPEC
-        .connect
-        .saturating_add(ClientTimeouts::SPEC.ack);
-    /// The longest the requests to one card take to settle: one answered, then one its answer called for, no shorter than the two ten-second event waits the settle replaced.
-    const DIRECT_ANSWERS_SETTLED_WITHIN: Duration =
-        ANY_DIRECT_ANSWER_WITHIN.saturating_add(ANY_DIRECT_ANSWER_WITHIN);
-
-    /// How many requests of the kind the member made to the seed's card, and the outcome of each answer to them it applied, in order.
-    fn exchanges_with(
-        member: &Member,
-        seed: u8,
-        kind: DirectContact,
-    ) -> (usize, Vec<DirectOutcome>) {
-        let exchanges = member.node.state.rows.direct_exchanges();
-        let made = exchanges
-            .iter()
-            .filter(|exchange| match **exchange {
-                DirectExchange::Made {
-                    card: to,
-                    kind: made_kind,
-                } => to == card(seed) && made_kind == kind,
-                DirectExchange::Answered { .. } => false,
-            })
-            .count();
-        let answered = exchanges
-            .iter()
-            .filter_map(|exchange| match *exchange {
-                DirectExchange::Answered {
-                    card: from,
-                    kind: answered_kind,
-                    outcome,
-                } if from == card(seed) && answered_kind == kind => Some(outcome),
-                DirectExchange::Made { .. } | DirectExchange::Answered { .. } => None,
-            })
-            .collect();
-        (made, answered)
-    }
-
-    /// How many answers to its requests of the kind to the seed's card the member has applied, read once none of those requests awaits its answer, failing when one still does after the longest those requests take to settle.
+    /// As `PeerRows::settled_direct_answers`, of the member's requests to the seed's card.
     pub(in crate::node) async fn settled_direct_answers(
         member: &Member,
         seed: u8,
         kind: DirectContact,
     ) -> usize {
-        let awaited = format!("{kind:?} to the card of seed {seed} answered");
-        found_within(DIRECT_ANSWERS_SETTLED_WITHIN, &awaited, async || {
-            let (made, answered) = exchanges_with(member, seed, kind);
-            (answered.len() == made).then_some(made)
-        })
-        .await
-        .unwrap_or_else(|missed| {
-            panic!(
-                "{missed}; made and answered: {:?}",
-                exchanges_with(member, seed, kind)
-            )
-        })
+        member
+            .node
+            .rows()
+            .settled_direct_answers(card(seed), kind)
+            .await
     }
 
     /// Waits until the member applies an answer of the outcome to a request of the kind to the seed's card after its settled answers, failing with every answer it applied when none comes within the wait.
@@ -5860,8 +5821,9 @@ pub(super) mod tests {
         let awaited = format!(
             "{outcome:?} answer to a {kind:?} to the card of seed {seed} after its {settled} settled answers"
         );
+        let rows = member.node.rows();
         found_within(within, &awaited, async || {
-            exchanges_with(member, seed, kind)
+            rows.exchanges_with(card(seed), kind)
                 .1
                 .iter()
                 .skip(settled)
@@ -5872,7 +5834,7 @@ pub(super) mod tests {
         .unwrap_or_else(|missed| {
             panic!(
                 "{missed}; it applied {:?}",
-                exchanges_with(member, seed, kind).1
+                rows.exchanges_with(card(seed), kind).1
             )
         });
     }

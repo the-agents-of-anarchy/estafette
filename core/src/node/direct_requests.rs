@@ -59,7 +59,7 @@ pub enum DirectRequest {
 #[cfg(test)]
 impl DirectRequest {
     /// The request made as a test reads it, or none for a request that sends nothing.
-    pub(super) fn made(&self) -> Option<DirectExchange> {
+    pub(crate) fn made(&self) -> Option<DirectExchange> {
         match self {
             Self::DropHeldConnection(_) => None,
             Self::SendIntroduce(card) => Some(DirectExchange::Made {
@@ -90,7 +90,7 @@ pub enum DirectAnswer {
 impl DirectAnswer {
     /// The answer to a request as a test reads it once applied: the card, the kind of request and whether it was acknowledged.
     #[cfg(test)]
-    pub(super) fn answered(&self) -> DirectExchange {
+    pub(crate) fn answered(&self) -> DirectExchange {
         match self {
             Self::Introduce { card, answer, .. } => DirectExchange::Answered {
                 card: *card,
