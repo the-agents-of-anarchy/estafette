@@ -245,7 +245,7 @@ Without a container, install the `infrastructure` archive and use the service of
 ExecStart=/usr/local/bin/estafette run-prepared-host 127.0.0.1 --behind-proxy 8080
 ```
 
-In each form, `curl https://relay.example.com/healthz` tells whether the host answers. The host must itself reach that address too, or no session meets another through it, and nothing says so. If the proxy's certificate comes from an authority of its own, name that authority's file in `SSL_CERT_FILE`, for the host as for each session.
+In each form, `curl https://relay.example.com/healthz` tells whether the host answers. The host must itself reach that address too, or no session meets another through it; after 30 seconds without it, the host says so in its log. If the proxy's certificate comes from an authority of its own, name that authority's file in `SSL_CERT_FILE`, for the host as for each session.
 
 ### What a host behind a proxy costs
 
