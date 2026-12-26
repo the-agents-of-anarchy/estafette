@@ -24,8 +24,8 @@ use crate::cli::observer::{self, Interruption, ObservationStart, ObserverEffects
 use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::config::ConfigError;
 use crate::dirs::{
-    CARDS_DIRECTORY_VARIABLE, Directories, DirectoryFilesystem, FileTextReader,
-    OperatingSystemFilesystem, TrialFilesystem, tells_of_a_closed_directory,
+    Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem, TrialFilesystem,
+    have_cards_elsewhere, tells_of_a_closed_directory,
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::{AnnouncedHandle, Handle};
@@ -408,7 +408,10 @@ fn cards_verdict(
         require_card_can_be_made()
     };
     let no_card_can_be_made = makeable.as_ref().err().map(|failure| {
-        format!("no card can be made here: {failure}; {CARDS_DIRECTORY_VARIABLE} gives the cards another directory")
+        format!(
+            "no card can be made here: {failure}; {}",
+            have_cards_elsewhere()
+        )
     });
     let (valid, problems) = match registry {
         Ok(cards) => (cards.len(), problems_of(cards)),

@@ -102,6 +102,11 @@ pub(crate) fn is_out_of_reach(path: &Path, filesystem: &(impl FileTextReader + ?
         .is_err_and(|failure| tells_of_a_closed_directory(&failure))
 }
 
+/// What a person does to have cards where their own directory takes none.
+pub(crate) fn have_cards_elsewhere() -> String {
+    format!("give the cards another directory through {CARDS_DIRECTORY_VARIABLE}")
+}
+
 /// The first directory above the path, from the root down, that the user may not enter, none where nothing above it is closed.
 pub(crate) fn closed_directory_above(
     path: &Path,

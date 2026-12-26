@@ -55,10 +55,10 @@ fn told_of_unreadable(cards: &Path) -> String {
 /// What a person does about cards kept away, by the directory above them that is closed, where one is.
 fn act_for(closed_above: Option<&Path>) -> String {
     closed_above.map_or_else(
-        || "make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR".to_owned(),
+        || "make that directory if it is missing, and open it to the user of this session alone; or give the cards another directory through ESTAFETTE_CARDS_DIR".to_owned(),
         |closed| {
             format!(
-                "open {} to the user of this session, or give the cards another directory through ESTAFETTE_CARDS_DIR",
+                "open {} to the user of this session; or give the cards another directory through ESTAFETTE_CARDS_DIR",
                 closed.display()
             )
         },
@@ -215,7 +215,7 @@ fn assert_judged_to_the_end_without_cards(diagnosed: &Output, data: &Path) {
     );
     assert!(
         report.contains(&format!(
-            "\ncards\tfail\tno card can be made here: cannot create {}: Permission denied (os error 13); ESTAFETTE_CARDS_DIR gives the cards another directory\n",
+            "\ncards\tfail\tno card can be made here: cannot create {}: Permission denied (os error 13); give the cards another directory through ESTAFETTE_CARDS_DIR\n",
             data.display()
         )),
         "{report}"
@@ -580,7 +580,7 @@ fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decisi
             let expected = if state.leaves_its_card_to_be_taken() {
                 "cards\tpass\tcards valid: 1".to_owned()
             } else {
-                format!("cards\tfail\tno card can be made here: {cause}; ESTAFETTE_CARDS_DIR gives the cards another directory")
+                format!("cards\tfail\tno card can be made here: {cause}; give the cards another directory through ESTAFETTE_CARDS_DIR")
             };
             let says_what_to_do = cause != why || state.mode == LOOSE_DIRECTORY_MODE;
             let agreed = line == expected && says_what_to_do;
@@ -804,7 +804,7 @@ fn answers_as_ever_and_touches_nothing_where_the_way_to_the_cards_holds_a_parent
         let home = &homes[index];
         let expected = if variable == DATA_HOME {
             format!(
-                "cards\tfail\tno card can be made here: cannot create {}: Permission denied (os error 13); ESTAFETTE_CARDS_DIR gives the cards another directory",
+                "cards\tfail\tno card can be made here: cannot create {}: Permission denied (os error 13); give the cards another directory through ESTAFETTE_CARDS_DIR",
                 home.root.join(way).join("estafette").display()
             )
         } else {
