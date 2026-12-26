@@ -27,7 +27,7 @@ use crate::dirs::{
     Directories, DirectoryFilesystem, FileTextReader, OperatingSystemFilesystem,
     network_config_file_name, owner_key_file_name,
 };
-use crate::event::{Event, ExitStatus, ProcessEvent, write_run_record};
+use crate::event::{Event, ExitStatus, ProcessEvent, told_of_the_first_host, write_run_record};
 use crate::handle::{Handle, HandleError, LOCAL_NETWORK};
 use crate::invite::{
     HOST_LINE_PREFIX, INVITATION_PREFIX, InviteError, parse_host_line, parse_invitation,
@@ -1302,8 +1302,8 @@ fn add_host(
 fn write_first_host_line(record: &mut impl Write, network: &Handle) -> Result<(), Failure> {
     writeln!(
         record,
-        "network {}: this is its first host, so every running session of the network must be started again to reach it",
-        network.as_str()
+        "{}",
+        told_of_the_first_host(&format!("network {}:", network.as_str()))
     )
     .map_err(Failure::Output)
 }

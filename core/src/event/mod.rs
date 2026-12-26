@@ -52,11 +52,11 @@ pub use direct::DirectEvent;
 pub use gossip::GossipEvent;
 pub use inbox::{InboxEvent, ListCardsFailure};
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
-pub(crate) use process::LOSS_OF_AN_UNRECORDED_LINE;
 pub use process::{
     CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, HeldInMemory,
     LeftToDo, PanicLocation, ProcessEvent,
 };
+pub(crate) use process::{LOSS_OF_AN_UNRECORDED_LINE, told_of_the_first_host};
 pub(crate) use short_id::ShortId;
 pub use state::StateEvent;
 pub use transport::TransportEvent;

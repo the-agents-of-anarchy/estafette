@@ -97,6 +97,13 @@ pub enum HeldInMemory {
     AddedHosts,
 }
 
+/// What the running sessions of a network must do to reach its first host, after the words that name the network.
+pub fn told_of_the_first_host(network_named: &str) -> String {
+    format!(
+        "{network_named} this is its first host, so every running session of the network must be started again to reach it"
+    )
+}
+
 /// What is left to do once a prepared host serves, by where the network's file names it.
 pub enum LeftToDo {
     /// The file here names it alone, and the guide has the steps to a second machine.
@@ -114,8 +121,8 @@ impl LeftToDo {
             Self::Nothing => String::new(),
             Self::StepsToASecondMachine { guide } => {
                 format!(
-                    ". For network {}, this is its first host, so every running session of the network must be started again to reach it. What is left to do once it serves: {guide}#add-a-second-machine",
-                    network.as_str()
+                    ". {}. What is left to do once it serves: {guide}#add-a-second-machine",
+                    told_of_the_first_host(&format!("For network {},", network.as_str()))
                 )
             }
             Self::AddItWhereTheNetworkWasMade { adding_command } => format!(
