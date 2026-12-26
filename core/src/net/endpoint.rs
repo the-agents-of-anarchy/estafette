@@ -30,6 +30,7 @@ use super::placement::{
     bind_on_loopback,
 };
 use super::way_to_relays::{WayOut, WayToRelays, WebProxy};
+use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::crypto::GateKey;
 use crate::event::{RunRecord, ShortId, TransportEvent};
 use crate::trace::LocationSalt;
@@ -268,9 +269,10 @@ impl BoundEndpoint {
         &self.iroh.metrics().socket
     }
 
-    /// Closes the endpoint and with it every connection it has, which its peers learn at once, giving it up when the close outlasts the shutdown bound.
-    pub(crate) async fn close_within_bound(&self) {
-        within_the_bound(self.iroh.close()).await;
+    /// Closes the endpoint and with it every connection it has, which its peers learn at once, giving it up once the clock reads the bound past its reading now.
+    pub(crate) async fn close_within(&self, bound: Duration, clock: &dyn MonotonicTime) {
+        let deadline = later_by(clock.now(), bound);
+        before_deadline(clock, Some(deadline), self.iroh.close()).await;
     }
 
     /// Spawns a gossip instance that runs on this endpoint.
@@ -867,7 +869,7 @@ pub(crate) mod tests {
     use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
     use super::*;
-    use crate::clock::later_by;
+    use crate::clock::RuntimeClock;
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::drawn_units::{CATCH_ALL_CASES, DrawnUnit, bytes_beside};
     use crate::each_arm::assert_each_arm;
@@ -1912,7 +1914,9 @@ pub(crate) mod tests {
         let member = std::thread::spawn(move || {
             on_a_single_blocking_thread(async {
                 let old = bind_node_with(DropHeldUp(Mutex::new(drop_held_up))).await;
-                old.endpoint.close_within_bound().await;
+                old.endpoint
+                    .close_within(SHUTDOWN_BOUND, &RuntimeClock)
+                    .await;
                 let released = Cell::new(false);
                 tokio::join!(
                     biased;
