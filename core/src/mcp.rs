@@ -503,11 +503,8 @@ impl Server {
         .await;
         match listing {
             Ok(Ok(cards)) => Ok(ToolResult::Cards { cards }),
-            Ok(Err(unreadable)) if unreadable.is_out_of_reach() => {
-                (self.effects.node.report)(
-                    ListCardsFailure::RegistryUnreadable(self.cards_doctor_command(), unreadable)
-                        .into(),
-                );
+            Ok(Err(closed)) if closed.is_out_of_reach() => {
+                (self.effects.node.report)(InboxEvent::CardsOutOfReach(closed).into());
                 Ok(ToolResult::Cards { cards: Vec::new() })
             }
             Ok(Err(unreadable)) => Err(self.recorded(ListCardsFailure::RegistryUnreadable(
