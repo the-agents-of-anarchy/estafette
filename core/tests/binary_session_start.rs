@@ -459,9 +459,29 @@ mod a_session_that_names_no_network {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. The Claude Code plugin gives no name: for it, make a network `local` with `estafette network create local`, or connect by hand as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand shows\n"
+            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. The Claude Code plugin gives no name: for it, make a network `local` with `estafette network create local`\n"
         );
         assert_eq!(home.network_file_names(), files_before);
+    }
+    #[test]
+    fn on_a_machine_with_several_networks_and_no_local_hands_the_plugin_the_first_that_has_an_invitation()
+     {
+        let home = Home::empty("several-hosted");
+        for network in ["damaged", "garden", "society", "work"] {
+            home.create_network_told_by_its_card(network);
+        }
+        for network in ["society", "work"] {
+            home.add_host_nobody_runs(network);
+        }
+        fs::write(home.network_file("damaged"), "hosts =").unwrap();
+
+        let refused = home.run(&["mcp", NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. To serve society in Claude Code with the estafette plugin, start it as `ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\" claude`\n"
+        );
     }
     /// The exit code of a doctor that found a failed check.
     const FAILED_CHECK_CODE: i32 = 3;
