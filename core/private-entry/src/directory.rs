@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::entry::{EntryFacts, EntryKind, UntrustedEntry, same_entry};
 use crate::modes::{GROUP_AND_OTHER_PERMISSION_BITS, OWNER_ONLY_DIRECTORY_MODE};
+use crate::shell_word::shell_word;
 
 /// The name by which a directory reaches itself, which the system looks up only for a user who may enter it.
 pub const ITSELF_FROM_INSIDE: &str = ".";
@@ -88,7 +89,17 @@ impl fmt::Display for ExistingDirectoryRefused {
             "{} already exists and is {}; it must be a directory of yours with no access for group or other",
             self.path.display(),
             self.found
-        )
+        )?;
+        match self.found {
+            DirectoryFinding::GrantsAccessBeyondOwner { .. } => write!(
+                formatter,
+                ": run `chmod {OWNER_ONLY_DIRECTORY_MODE:o} {}`",
+                shell_word(&self.path)
+            ),
+            DirectoryFinding::Untrusted(_)
+            | DirectoryFinding::ClosedByItsOwner { .. }
+            | DirectoryFinding::NotADirectory => Ok(()),
+        }
     }
 }
 
@@ -103,15 +114,31 @@ impl From<ExistingDirectoryRefused> for io::Error {
 /// Whether the failure refuses a directory that stands and is not private to the user who could enter it, where every other failure is the disk's.
 #[must_use]
 pub fn is_unsafe_directory(failure: &io::Error) -> bool {
+    finding_that_refused(failure).is_some_and(|found| match found {
+        DirectoryFinding::ClosedByItsOwner { .. } => false,
+        DirectoryFinding::Untrusted(_)
+        | DirectoryFinding::NotADirectory
+        | DirectoryFinding::GrantsAccessBeyondOwner { .. } => true,
+    })
+}
+
+/// Whether the failure refuses a directory of the user for its mode alone, whose text then names the command that closes it.
+#[must_use]
+pub fn is_directory_open_beyond_its_owner(failure: &io::Error) -> bool {
+    finding_that_refused(failure).is_some_and(|found| match found {
+        DirectoryFinding::GrantsAccessBeyondOwner { .. } => true,
+        DirectoryFinding::Untrusted(_)
+        | DirectoryFinding::ClosedByItsOwner { .. }
+        | DirectoryFinding::NotADirectory => false,
+    })
+}
+
+/// What was found at the directory the failure refuses, none where it refuses none.
+fn finding_that_refused(failure: &io::Error) -> Option<DirectoryFinding> {
     failure
         .get_ref()
         .and_then(|refusal| refusal.downcast_ref::<ExistingDirectoryRefused>())
-        .is_some_and(|refused| match refused.found {
-            DirectoryFinding::ClosedByItsOwner { .. } => false,
-            DirectoryFinding::Untrusted(_)
-            | DirectoryFinding::NotADirectory
-            | DirectoryFinding::GrantsAccessBeyondOwner { .. } => true,
-        })
+        .map(|refused| refused.found)
 }
 
 /// Refuses the entry the facts describe unless it is a private directory of the user, naming the path.
@@ -350,6 +377,25 @@ mod tests {
             .to_string(),
             "owned by user 0, not by user 1000"
         );
+    }
+
+    #[test]
+    fn a_directory_open_beyond_its_owner_is_refused_with_the_command_that_closes_it_and_no_other_directory_is()
+     {
+        const CLOSES_IT: &str = r"run `chmod 700 '/ana'\''s data'`";
+        for facts in every_entry_around_the_user() {
+            let Err(refused) = require_private_directory(THE_USER, Path::new("/ana's data"), facts)
+            else {
+                continue;
+            };
+            let its_mode_alone_refuses_it =
+                facts.kind == EntryKind::Directory && facts.owner_user_id == THE_USER;
+            assert_eq!(
+                refused.to_string().ends_with(CLOSES_IT),
+                its_mode_alone_refuses_it,
+                "{facts:?}: {refused}"
+            );
+        }
     }
 
     #[test]

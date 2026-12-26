@@ -779,8 +779,8 @@ fn spec_3_3_the_bridge_refuses_an_existing_runtime_directory_that_grants_access_
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "{} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other\n",
-            runtime.display()
+            "{runtime} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '{runtime}'`\n",
+            runtime = runtime.display()
         )
     );
     assert_eq!(
@@ -1111,7 +1111,7 @@ fn spec_3_3_the_bridge_refuses_an_existing_config_directory_that_grants_access_t
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "cannot create {path}: {path} already exists and is {LOOSE_DIRECTORY_REFUSAL}; {REFUSAL_CONSEQUENCE}\n",
+            "cannot create {path}: {path} already exists and is {LOOSE_DIRECTORY_REFUSAL}; {REFUSAL_CONSEQUENCE}: run `chmod 700 '{path}'`\n",
             path = config.display()
         )
     );
@@ -1165,7 +1165,7 @@ fn observability_decision_4_the_bridge_refuses_an_existing_trace_directory_that_
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "cannot create the trace directory {path}: {path} already exists and is {LOOSE_DIRECTORY_REFUSAL}; {REFUSAL_CONSEQUENCE}; run with --no-debug to write no trace\n",
+            "cannot create the trace directory {path}: {path} already exists and is {LOOSE_DIRECTORY_REFUSAL}; {REFUSAL_CONSEQUENCE}: run `chmod 700 '{path}'`\n",
             path = traces.display()
         )
     );

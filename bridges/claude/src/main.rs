@@ -2238,7 +2238,7 @@ mod tests {
         }
     }
 
-    const REFUSED_RUNTIME_DIRECTORY_MESSAGE: &str = "/run/user/1000/estafette-1000 already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other";
+    const REFUSED_RUNTIME_DIRECTORY_MESSAGE: &str = "/run/user/1000/estafette-1000 already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '/run/user/1000/estafette-1000'`";
 
     #[test]
     fn spec_3_3_the_bridge_refuses_at_its_start_a_runtime_directory_granting_access_to_group_and_other_runtime_directory_is_private_or_refused()

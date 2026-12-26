@@ -1237,8 +1237,8 @@ mod tests {
         assert_eq!(
             verdict,
             Verdict::Failed(format!(
-                "{} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other",
-                directory.display()
+                "{directory} already exists and is mode 0755, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '{directory}'`",
+                directory = directory.display()
             ))
         );
     }
@@ -1254,8 +1254,8 @@ mod tests {
             assert_eq!(
                 verdict,
                 Verdict::Failed(format!(
-                    "{} already exists and is mode {rendered_mode}, which grants access to group or other; it must be a directory of yours with no access for group or other",
-                    directory.display()
+                    "{directory} already exists and is mode {rendered_mode}, which grants access to group or other; it must be a directory of yours with no access for group or other: run `chmod 700 '{directory}'`",
+                    directory = directory.display()
                 ))
             );
         }

@@ -8,11 +8,10 @@ use std::time::Duration;
 use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
 use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
-use crate::dirs::shell_word;
 use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_public_key, render_secret_key};
 use estafette_private_entry::{
-    OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, remove_file_if_present, same_entry,
+    OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, remove_file_if_present, same_entry, shell_word,
     with_cleanup_outcome, write_new_file_atomically,
 };
 use iroh::{PublicKey, SecretKey};
