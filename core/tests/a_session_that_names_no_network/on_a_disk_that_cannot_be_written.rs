@@ -289,8 +289,9 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
         json!({
             "code": "card_not_created",
             "message": format!(
-                "cannot create {}: Permission denied (os error 13)",
-                data.display()
+                "cannot create {}: Permission denied (os error 13); {}",
+                data.display(),
+                act_for(None)
             )
         }),
         "{refused}"
@@ -569,12 +570,20 @@ fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decisi
             session.shake_hands();
             let refused = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
             let why = refused["error"]["message"].as_str().unwrap();
+            let data = home.data_directory();
+            let named = [data, state.cards_directory_of(home)]
+                .into_iter()
+                .find(|directory| why.contains(&format!(" {}: ", directory.display())))
+                .unwrap();
+            let act = format!("; {}", act_for(state.closed_above(&named, home).as_deref()));
+            let cause = why.strip_suffix(&act).unwrap_or(why);
             let expected = if state.leaves_its_card_to_be_taken() {
                 "cards\tpass\tcards valid: 1".to_owned()
             } else {
-                format!("cards\tfail\tno card can be made here: {why}; ESTAFETTE_CARDS_DIR gives the cards another directory")
+                format!("cards\tfail\tno card can be made here: {cause}; ESTAFETTE_CARDS_DIR gives the cards another directory")
             };
-            let agreed = line == expected;
+            let says_what_to_do = cause != why || state.mode == LOOSE_DIRECTORY_MODE;
+            let agreed = line == expected && says_what_to_do;
             (!agreed).then(|| format!("{}\n  doctor: {line}\n  create_card: {refused}", state.told()))
         })
         .collect();
@@ -622,7 +631,7 @@ fn has_init_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
                     json!({"code": "card_not_found", "message": NO_CARD_OF_THAT_NAME})
                 }
                 UNWRITABLE_DIRECTORY_MODE => {
-                    not_found_for(unmade["error"]["message"].as_str().unwrap(), None)
+                    json!({"code": "card_not_found", "message": unmade["error"]["message"]})
                 }
                 _ => {
                     let cards = state.cards_directory_of(&home);

@@ -24,7 +24,7 @@ use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{Card, UsableCard};
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
-    CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
+    CardFailure, CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
 };
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
@@ -293,7 +293,8 @@ impl Server {
             reason: if refusal.is_of_an_existing_card() {
                 format!("{refusal}: to use that card, call `init` with its name, else make one under another name")
             } else {
-                refusal.to_string()
+                self.kept_away_by(&refusal)
+                    .map_or_else(|| refusal.to_string(), |kept_away| kept_away.to_string())
             },
         })?;
         Ok(ToolResult::CreatedCard {
@@ -433,6 +434,12 @@ impl Server {
         })
     }
 
+    /// The cards kept away by the failure to make one, none where no directory's disk or modes are at fault.
+    fn kept_away_by(&self, failure: &CardFailure) -> Option<CardsKeptAway> {
+        let directory = failure.directory_that_takes_no_card()?;
+        Some(self.cards_kept_away(failure.to_string(), directory))
+    }
+
     /// The cards kept away for the reason, which names the directory, with the closed one above it, where one is.
     fn cards_kept_away(&self, reason: String, directory: &Path) -> CardsKeptAway {
         CardsKeptAway {
@@ -450,12 +457,8 @@ impl Server {
             |seed| (self.effects.fill_card_seed)(seed),
         )?
         .err()
-        .and_then(|failure| {
-            let directory = failure.directory_that_takes_no_card()?;
-            Some(ErrorCode::CardsOutOfReach(
-                self.cards_kept_away(failure.to_string(), directory),
-            ))
-        })
+        .and_then(|failure| self.kept_away_by(&failure))
+        .map(ErrorCode::CardsOutOfReach)
     }
 
     /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
