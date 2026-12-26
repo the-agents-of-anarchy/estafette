@@ -30,7 +30,6 @@ const MISSED_FIELD: &str = "missed";
 const CONNECTED_FIELD: &str = "connected";
 const ANSWERED_FIELD: &str = "answered";
 const PORT_FIELD: &str = "port";
-const DOMAIN_FIELD: &str = "domain";
 const LOCATION_FIELD: &str = "location";
 const BOUND_FIELD: &str = "bound_ms";
 const MEMBER_NEIGHBORS_FIELD: &str = "member_neighbors";
@@ -104,10 +103,11 @@ pub enum TransportEvent {
     /// This host has gone without its own relay for too long, with what answered there when it then asked, none when nothing answered in time.
     OwnRelayUnreached {
         relay: RelayUrl,
+        location: Location,
         answer: Option<RelayAnswer>,
     },
     /// This host reached its own relay after it had told that it did not.
-    OwnRelayReached { relay: RelayUrl },
+    OwnRelayReached { relay: RelayUrl, location: Location },
     /// A rebind asked a known host's relay, which answered as a relay within the bound of a look or did not.
     RelayProbed { location: Location, answered: bool },
     /// The relay map this node dials through gained or lost a relay, naming the known host it belongs to when one has it, and where it is.
@@ -178,10 +178,10 @@ impl AreaEvent for TransportEvent {
             | Self::RelayMapEdited { .. }
             | Self::KnownHostSkipped(_) => return None,
             Self::Rebinding(_) => "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor <network>` tells whether the host answers".to_owned(),
-            Self::OwnRelayUnreached { relay, answer } => {
+            Self::OwnRelayUnreached { relay, answer, .. } => {
                 own_relay_unreached_line(relay, answer.as_ref())
             }
-            Self::OwnRelayReached { relay } => format!(
+            Self::OwnRelayReached { relay, .. } => format!(
                 "this host now reaches itself at {}, and sessions meet through it",
                 domain_of(relay)
             ),
@@ -292,10 +292,10 @@ impl AreaEvent for TransportEvent {
                 vec![(ANSWERED_FIELD, Value::from(*answered))],
             ]
             .concat(),
-            Self::OwnRelayUnreached { relay, answer } => {
-                own_relay_unreached_fields(relay, answer.as_ref())
-            }
-            Self::OwnRelayReached { relay } => vec![domain_field(relay)],
+            Self::OwnRelayUnreached {
+                location, answer, ..
+            } => own_relay_unreached_fields(*location, answer.as_ref()),
+            Self::OwnRelayReached { location, .. } => location_fields(*location),
             Self::KnownHostSkipped(skipped) => skipped_host_fields(*skipped),
             Self::RelayMapEdited {
                 edit,
@@ -318,11 +318,6 @@ fn domain_of(relay: &RelayUrl) -> &str {
     relay.domain().unwrap_or_else(|| relay.as_str())
 }
 
-/// The domain of a host's own relay as a field.
-fn domain_field(relay: &RelayUrl) -> (&'static str, Value) {
-    (DOMAIN_FIELD, Value::from(domain_of(relay)))
-}
-
 /// What a host says that has gone without its own relay for too long, with the reason when what answered gives one.
 fn own_relay_unreached_line(relay: &RelayUrl, answer: Option<&RelayAnswer>) -> String {
     let reason =
@@ -333,9 +328,9 @@ fn own_relay_unreached_line(relay: &RelayUrl, answer: Option<&RelayAnswer>) -> S
     )
 }
 
-/// A host's own relay gone without for too long as fields: its domain, and the reason when what answered gives one.
-fn own_relay_unreached_fields(relay: &RelayUrl, answer: Option<&RelayAnswer>) -> EventFields {
-    let mut fields = vec![domain_field(relay)];
+/// A host's own relay gone without for too long as fields: its location, and the reason when what answered gives one.
+fn own_relay_unreached_fields(location: Location, answer: Option<&RelayAnswer>) -> EventFields {
+    let mut fields = location_fields(location);
     fields.extend(unreached_reason_text(answer).map(|reason| (REASON_FIELD, Value::from(reason))));
     fields
 }
@@ -699,8 +694,26 @@ mod tests {
         );
     }
 
+    /// The relay of a host as an event carries it.
+    fn located_relay() -> Location {
+        Location {
+            kind: LocationKind::Relay,
+            port: Some(RELAY_PORT),
+            hash: LocationHash::of(&test_salt(), "https://relay.example/"),
+        }
+    }
+
+    /// What the events file holds of the relay of a host.
+    fn located_relay_fields() -> EventFields {
+        vec![
+            ("kind", Value::from("relay")),
+            ("port", Value::from(RELAY_PORT)),
+            ("location", Value::from(located_relay().hash.hex())),
+        ]
+    }
+
     #[test]
-    fn told_after_an_update_decision_10_an_unreached_own_relay_names_its_domain_and_its_reason_in_words_on_standard_error_and_as_a_word_with_no_address_on_disk()
+    fn told_after_an_update_decision_10_an_unreached_own_relay_names_its_domain_and_its_reason_in_words_on_standard_error_and_its_salted_location_and_a_word_on_disk()
      {
         let relay: RelayUrl = "https://relay.example/".parse().unwrap();
         let cause = || PLANTED_ADDRESS.to_owned();
@@ -752,11 +765,12 @@ mod tests {
         for (answer, (reason, told)) in cases {
             let event: crate::event::Event = TransportEvent::OwnRelayUnreached {
                 relay: relay.clone(),
+                location: located_relay(),
                 answer,
             }
             .into();
 
-            let mut fields = vec![("domain", Value::from("relay.example"))];
+            let mut fields = located_relay_fields();
             fields.extend(reason.map(|reason| ("reason", Value::from(reason))));
             assert_eq!(event.fields(), fields);
             assert_eq!(
@@ -769,14 +783,16 @@ mod tests {
     }
 
     #[test]
-    fn told_after_an_update_decision_11_an_own_relay_reached_at_last_writes_its_domain_alone() {
+    fn told_after_an_update_decision_11_an_own_relay_reached_at_last_writes_its_domain_on_standard_error_and_its_salted_location_alone_on_disk()
+     {
         let event: crate::event::Event = TransportEvent::OwnRelayReached {
             relay: "https://relay.example/".parse().unwrap(),
+            location: located_relay(),
         }
         .into();
 
         assert_eq!(event.name(), "transport.own_relay_reached");
-        assert_eq!(event.fields(), [("domain", Value::from("relay.example"))]);
+        assert_eq!(event.fields(), located_relay_fields());
         assert_eq!(
             run_record_of(&event),
             "this host now reaches itself at relay.example, and sessions meet through it\n"

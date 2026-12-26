@@ -1141,14 +1141,15 @@ mod tests {
     use crate::keys::{render_public_key, render_secret_key};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, was_taken_at,
+        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, test_salt,
+        was_taken_at,
     };
     use crate::net::direct::{ClientTimeouts, DirectClient};
     use crate::net::endpoint::tests::{
         ROUTER_SHUTDOWN_FAILED_EVENT, assert_ended_at_the_shutdown_bound,
         router_shutdown_left_at_its_bound_line, router_whose_shutdown_never_ends,
     };
-    use crate::net::endpoint::{NodeEndpoint, SHUTDOWN_BOUND};
+    use crate::net::endpoint::{LocationHash, NodeEndpoint, SHUTDOWN_BOUND};
     use crate::net::gossip::tests::{SPEC_JOIN_TIMEOUT, flood_received_by, presence_flood_below};
     use crate::net::relay_check::RelayAnswer;
     use crate::net::way_to_relays::WayOut;
@@ -3234,7 +3235,14 @@ mod tests {
             (
                 OWN_RELAY_UNREACHED,
                 vec![
-                    ("domain", serde_json::Value::from(DOMAIN)),
+                    ("kind", serde_json::Value::from("relay")),
+                    ("port", serde_json::Value::from(HTTPS_PORT)),
+                    (
+                        "location",
+                        serde_json::Value::from(
+                            LocationHash::of(&test_salt(), SPEC_RELAY_URL).hex(),
+                        ),
+                    ),
                     ("reason", serde_json::Value::from("certificate_refused")),
                 ],
                 Some(untrusted_certificate_line()),
@@ -3473,6 +3481,32 @@ mod tests {
                 unreached,
             ]
         );
+    }
+
+    #[cfg(feature = "relay")]
+    #[tokio::test]
+    async fn observability_decision_6_no_event_of_a_host_that_loses_and_regains_its_own_relay_writes_its_domain()
+     {
+        told_by_a_host_at_its_relay("relay-in-clear", async |host| {
+            host.relay.go_away();
+            host.unreached_for_30_s().await;
+            host.told_times(1).await;
+            host.relay.answer();
+            host.told_times(2).await;
+
+            for (name, fields, _line) in host
+                .kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+            {
+                assert!(
+                    !format!("{fields:?}").to_lowercase().contains(DOMAIN),
+                    "{name} writes the host's domain in clear: {fields:?}"
+                );
+            }
+        })
+        .await;
     }
 
     #[cfg(feature = "relay")]
