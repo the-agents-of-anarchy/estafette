@@ -1400,7 +1400,7 @@ const BRIDGE_ARGUMENTS_DEADLINE: Duration = Duration::from_secs(30);
 /// Answers as the released `estafette` 0.1.0 does, whose help shows the network's name as required and whose server refuses to start without it.
 const ESTAFETTE_0_1_0: &str = r#"#!/bin/sh
 case "$*" in
-"mcp --help") printf 'Usage: estafette mcp [OPTIONS] <NETWORK>\n\nArguments:\n  <NETWORK>\n' ;;
+"mcp --help" | "help mcp") printf 'Usage: estafette mcp [OPTIONS] <NETWORK>\n\nArguments:\n  <NETWORK>\n' ;;
 *) printf 'error: the following required arguments were not provided:\n  <NETWORK>\n' >&2; exit 2 ;;
 esac
 "#;
@@ -1527,6 +1527,32 @@ fn claude_code_plugin_5_the_program_built_beside_this_plugin_starts_the_bridge_w
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
         arguments_of_a_bridge_for_this_process()
+    );
+}
+
+const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
+/// Writes the arguments of each start as a line of a file in the home directory.
+const ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >>"$HOME/estafette-arguments"
+"#;
+
+#[test]
+fn claude_code_plugin_5_no_hook_starts_a_process_the_bridge_would_take_for_a_server() {
+    let fixture = Fixture::new().unwrap();
+    install_program(
+        &fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
+    )
+    .unwrap();
+    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+
+    assert_eq!(told_by_the_plugin_at_session_start(&fixture).unwrap(), "");
+
+    let home = fixture.root.join(common::HOME_DIRECTORY);
+    assert_eq!(
+        fs::read_to_string(home.join(ESTAFETTE_ARGUMENTS_FILE)).unwrap(),
+        "help mcp\n"
     );
 }
 
