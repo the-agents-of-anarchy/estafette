@@ -188,7 +188,7 @@ impl ErrorCode {
             )),
             Self::CardNotCreated { reason } => Cow::Owned(reason.clone()),
             Self::CardsOutOfReach { reason } => Cow::Owned(format!(
-                "{reason}; open that directory to the user of this session, or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
+                "{reason}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through {CARDS_DIRECTORY_VARIABLE}"
             )),
             Self::SidecarInvalid { doctor } => Cow::Owned(format!(
                 "This card's key file is missing or cannot be used. {doctor} in a shell names the file and the fault."
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(out_of_reach.code(), ErrorCode::CardNotFound.code());
         assert_eq!(
             out_of_reach.to_string(),
-            "the reason; open that directory to the user of this session, or give the cards another one through ESTAFETTE_CARDS_DIR"
+            "the reason; make that directory if it is missing, and open it to the user of this session alone; or give the cards another one through ESTAFETTE_CARDS_DIR"
         );
     }
 
