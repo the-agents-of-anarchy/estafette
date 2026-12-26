@@ -1356,7 +1356,7 @@ fn serve_infrastructure(
             command,
             directories,
             &filesystem,
-            infrastructure_effects(stopped, process),
+            infrastructure_effects(stopped, process)?,
             result,
         ))
         .map_err(CommandLineFailure::Infrastructure)
@@ -1367,10 +1367,11 @@ fn serve_infrastructure(
 fn infrastructure_effects(
     stopped: StopRequested,
     process: &ProcessRecord,
-) -> InfrastructureEffects {
+) -> Result<InfrastructureEffects, CommandLineFailure> {
     let record = Arc::clone(&process.record);
+    let check_relay = relay_check_of(process)?;
     let process = process.clone();
-    InfrastructureEffects {
+    Ok(InfrastructureEffects {
         fill_from_secure_source: Box::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
             fill_with_secure_random_bytes(seed);
         }),
@@ -1386,10 +1387,11 @@ fn infrastructure_effects(
             )
         }),
         monotonic: Arc::new(RuntimeClock),
+        check_relay,
         start_relay: Box::new(|site| Box::pin(infra::start_embedded_relay(site))),
         stopped,
         report: record,
-    }
+    })
 }
 
 /// The interrupt a command waits for: SIGINT heard from now on, or never, leaving SIGINT its default.

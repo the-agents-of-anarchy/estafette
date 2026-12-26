@@ -93,7 +93,6 @@ pub use served::{RelayBehindAPort, RelayWithAGuestBook, https_relay};
 #[cfg(feature = "relay")]
 mod served {
     use std::net::Ipv4Addr;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use iroh::EndpointId;
@@ -137,11 +136,29 @@ mod served {
         (server, certificate)
     }
 
-    /// A relay on this machine behind a port that takes every connection and answers none of them until the test has it answer.
+    /// What becomes of a connection to the port before a relay.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum AtThePort {
+        LeftWaiting,
+        PassedOn,
+        Closed,
+    }
+
+    /// The way out of a node that is bound with the relay and trusts its certificate.
+    fn way_out_to(relay: &RelayUrl, certificate: &CertificateDer<'static>) -> WayOut {
+        let mut authorities = CertificateResult::default();
+        authorities.certs.push(certificate.clone());
+        WayOut {
+            relays: vec![relay.clone()],
+            way_to_relays: Arc::new(WayToRelays::named_by(|_variable| None, authorities).unwrap()),
+        }
+    }
+
+    /// A relay on this machine behind a port that takes every connection and does with it what the test says: leaves it waiting at first.
     pub struct RelayBehindAPort {
         url: RelayUrl,
         certificate: CertificateDer<'static>,
-        answers: Arc<AtomicBool>,
+        at_the_port: Arc<watch::Sender<AtThePort>>,
         connections_taken: Arc<watch::Sender<usize>>,
         _server: Server,
     }
@@ -152,18 +169,18 @@ mod served {
             let (server, certificate) = https_relay(AllowAll).await;
             let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let url = https_url_at(port.local_addr().unwrap());
-            let answers = Arc::new(AtomicBool::new(false));
+            let at_the_port = Arc::new(watch::Sender::new(AtThePort::LeftWaiting));
             let connections_taken = Arc::new(watch::Sender::new(0));
             tokio::spawn(take_connections(
                 port,
                 server.https_addr().unwrap(),
-                Arc::clone(&answers),
+                Arc::clone(&at_the_port),
                 Arc::clone(&connections_taken),
             ));
             Self {
                 url,
                 certificate,
-                answers,
+                at_the_port,
                 connections_taken,
                 _server: server,
             }
@@ -181,7 +198,17 @@ mod served {
 
         /// Has the relay answer every connection that comes from now on, those it left waiting waiting still.
         pub fn answer(&self) {
-            self.answers.store(true, Ordering::SeqCst);
+            self.at_the_port.send_replace(AtThePort::PassedOn);
+        }
+
+        /// Cuts every connection the relay has and closes each that comes from now on.
+        pub fn go_away(&self) {
+            self.at_the_port.send_replace(AtThePort::Closed);
+        }
+
+        /// The way out of a node that is bound with the relay and trusts its certificate.
+        pub fn way_out(&self) -> WayOut {
+            way_out_to(&self.url, &self.certificate)
         }
 
         /// How many connections the port has taken.
@@ -203,18 +230,25 @@ mod served {
         }
     }
 
-    /// Takes every connection to the port, passing it to the relay when the relay answers and leaving it waiting when it does not.
+    /// Takes every connection to the port and does with it what the test says at the time.
     async fn take_connections(
         port: TcpListener,
         relay: SocketAddr,
-        answers: Arc<AtomicBool>,
+        at_the_port: Arc<watch::Sender<AtThePort>>,
         taken: Arc<watch::Sender<usize>>,
     ) {
         while let Ok((client, _from)) = port.accept().await {
-            if answers.load(Ordering::SeqCst) {
-                tokio::spawn(pass_on(client, relay));
-            } else {
-                tokio::spawn(leave_waiting(client));
+            let becomes = *at_the_port.borrow();
+            match becomes {
+                AtThePort::LeftWaiting => drop(tokio::spawn(leave_waiting(client))),
+                AtThePort::PassedOn => {
+                    drop(tokio::spawn(pass_on(
+                        client,
+                        relay,
+                        at_the_port.subscribe(),
+                    )));
+                }
+                AtThePort::Closed => drop(client),
             }
             taken.send_modify(|taken| *taken = taken.saturating_add(1));
         }
@@ -225,10 +259,17 @@ mod served {
         drop(tokio::io::copy(&mut client, &mut tokio::io::sink()).await);
     }
 
-    /// Carries the connection to the relay and back until either end closes it.
-    async fn pass_on(mut client: TcpStream, relay: SocketAddr) {
+    /// Carries the connection to the relay and back until either end closes it or the relay goes away.
+    async fn pass_on(
+        mut client: TcpStream,
+        relay: SocketAddr,
+        mut at_the_port: watch::Receiver<AtThePort>,
+    ) {
         let mut served = TcpStream::connect(relay).await.unwrap();
-        drop(tokio::io::copy_bidirectional(&mut client, &mut served).await);
+        tokio::select! {
+            _ended = tokio::io::copy_bidirectional(&mut client, &mut served) => {}
+            _gone = at_the_port.wait_for(|becomes| *becomes == AtThePort::Closed) => {}
+        }
     }
 
     /// One connection a client made to a relay, known by the id the relay gave it.
@@ -307,14 +348,7 @@ mod served {
 
         /// The way out of a member that is bound with the relay and trusts its certificate.
         pub fn way_out(&self) -> WayOut {
-            let mut authorities = CertificateResult::default();
-            authorities.certs.push(self.certificate());
-            WayOut {
-                relays: vec![self.url.clone()],
-                way_to_relays: Arc::new(
-                    WayToRelays::named_by(|_variable| None, authorities).unwrap(),
-                ),
-            }
+            way_out_to(&self.url, &self.certificate)
         }
 
         /// Every connection the client made, in order, once it has made one.
