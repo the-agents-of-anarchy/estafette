@@ -208,7 +208,7 @@ pub async fn run(
     let (sidecars, cards_held) =
         sidecars_verdict(directories, network, &*effects.monotonic, &registry).await;
     report.record(Check::Sidecars, &sidecars)?;
-    let relays = known_relays_verdict(
+    let (relays, a_host_answers) = known_relays_verdict(
         served,
         directories,
         filesystem,
@@ -218,9 +218,7 @@ pub async fn run(
     )
     .await;
     report.record(Check::KnownRelays, &relays)?;
-    let a_host_serves = matches!(relays, Verdict::Passed(_))
-        && known_relays(served, directories, filesystem).is_ok_and(|relays| !relays.is_empty());
-    let nobody_seen = if a_host_serves && !cards_held.is_empty() {
+    let nobody_seen = if a_host_answers && !cards_held.is_empty() {
         nobody_seen_beside_held_cards(&cards_held)
     } else {
         NOBODY_ELSE_SEEN.to_owned()
@@ -230,7 +228,7 @@ pub async fn run(
     finish_with_visible_peer_check(report, started, nobody_seen).await
 }
 
-/// What the peers check says when its observer saw no member through a host that serves, though these cards are held here.
+/// What the peers check says when its observer saw no member though a host answers and these cards are held here.
 fn nobody_seen_beside_held_cards(cards_held: &[Handle]) -> String {
     format!(
         "nobody else was seen in the network, though running sessions here hold its cards: {}. One that was started before the network had its first host keeps to this machine until it is started again; any other joins by itself once it reaches a host, so run this again in half a minute",
@@ -496,7 +494,7 @@ async fn sidecars_verdict(
     (verdict, held)
 }
 
-/// Passes a network that names no host, saying whom its sessions meet, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes.
+/// Passes a network that names no host, saying whom its sessions meet, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes. Returns with it whether at least one answered as a relay.
 async fn known_relays_verdict(
     served: &NetworkToServe,
     directories: &Directories,
@@ -504,13 +502,13 @@ async fn known_relays_verdict(
     way_to_relays: &WayToRelays,
     check_relay: &RelayCheck,
     clock: &dyn MonotonicTime,
-) -> Verdict {
+) -> (Verdict, bool) {
     let relays = match known_relays(served, directories, filesystem) {
         Ok(relays) => relays,
-        Err(refusal) => return Verdict::Failed(refusal.to_string()),
+        Err(refusal) => return (Verdict::Failed(refusal.to_string()), false),
     };
     if relays.is_empty() {
-        return Verdict::Passed(sessions_meet_only_here());
+        return (Verdict::Passed(sessions_meet_only_here()), false);
     }
     let web_proxy = way_to_relays.web_proxy_to(&relays);
     let deadline = later_by(clock.now(), RELAY_ANSWER_DEADLINE);
@@ -523,6 +521,7 @@ async fn known_relays_verdict(
         .zip(answers)
         .filter_map(|(relay, answer)| relay_failure(relay, answer))
         .collect();
+    let any_answered = failures.len() < relays.len();
     let way_taken = web_proxy.map_or_else(
         || String::from("directly"),
         |web_proxy| format!("through {web_proxy}"),
@@ -536,10 +535,11 @@ async fn known_relays_verdict(
                 .map(|cause| format!("certificate authorities not read: {cause}")),
         );
     }
-    Verdict::of_failures(
+    let verdict = Verdict::of_failures(
         format!("relays answering: {}, reached {way_taken}", relays.len()),
         &failures,
-    )
+    );
+    (verdict, any_answered)
 }
 
 /// What the relays check says of a network that names no host, which works between the sessions here.
