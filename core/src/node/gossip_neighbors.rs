@@ -67,3 +67,45 @@ impl GossipNeighbors {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::GossipNeighbors;
+    use crate::node::presence::tests::PROPERTY_CASES;
+    use crate::seeded_draws::Draws;
+    use crate::test_waits::secret_key;
+
+    const NODE_SEEDS: [u8; 3] = [1, 2, 3];
+    const STEPS_PER_CASE: usize = 40;
+
+    #[test]
+    fn spec_d18_a_member_is_cut_off_by_the_end_of_its_last_noted_neighbor_and_by_that_of_no_other()
+    {
+        for case in 0..PROPERTY_CASES {
+            let mut draws = Draws::seeded(case);
+            let mut neighbors = GossipNeighbors::default();
+            let mut noted = BTreeSet::new();
+
+            for step in 0..STEPS_PER_CASE {
+                let seed = draws.pick(&NODE_SEEDS);
+                let node = secret_key(seed).public();
+                let ends_the_last = if draws.pick(&[true, false]) {
+                    neighbors.up(node);
+                    noted.insert(seed);
+                    false
+                } else {
+                    neighbors.down(node);
+                    noted.remove(&seed) && noted.is_empty()
+                };
+
+                assert_eq!(
+                    neighbors.take_cut_off(),
+                    ends_the_last,
+                    "case {case}, step {step}, seed {seed}, noted {noted:?}"
+                );
+            }
+        }
+    }
+}
