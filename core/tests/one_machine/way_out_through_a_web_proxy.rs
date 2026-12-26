@@ -40,6 +40,8 @@ const THIS_MACHINE: &str = "localhost";
 const THIS_MACHINES_ADDRESS: &str = "127.0.0.1";
 /// The address of a web proxy that nothing answers at: port 9 of this machine, which no test listens on.
 const DEAD_WEB_PROXY: &str = "http://127.0.0.1:9";
+/// The relay of a host that nobody runs, at the same port.
+const DEAD_RELAY: &str = "https://127.0.0.1:9/";
 /// A list of exempt hosts that does not name the relay.
 const ANOTHER_HOST: &str = "other.example";
 /// The two variables that name the hosts reached without the web proxy.
@@ -1073,6 +1075,33 @@ fn told_at_a_refusal_decision_9_the_doctor_says_the_same_of_a_session_that_joine
     let diagnosed = network.diagnosed();
 
     assert!(line_of_check(&diagnosed, "relays").starts_with("relays\tpass\t"));
+    assert_eq!(
+        line_of_check(&diagnosed, "peers"),
+        NOBODY_SEEN_BESIDE_A_HELD_CARD
+    );
+}
+
+#[test]
+fn told_at_a_refusal_decision_9_the_doctor_names_the_held_card_where_one_host_answers_and_another_does_not()
+ {
+    let network = NetworkBehindAWebProxy::start_reached_directly("wp35");
+    let amy_card = network.network.create_card(AMY_CARD, AMY_HANDLE);
+    let _amy = network.member_claiming(&amy_card);
+    let host_nobody_runs = network
+        .network
+        .stand_in_host_at_relay(SecretKey::generate(), network.relay.url_beside_it());
+    network
+        .network
+        .add_stand_in_host_reached_at(&host_nobody_runs, DEAD_RELAY);
+    drop(host_nobody_runs);
+
+    let diagnosed = network.diagnosed();
+
+    let relays = line_of_check(&diagnosed, "relays");
+    assert!(
+        relays.starts_with(&format!("relays\tfail\t{DEAD_RELAY} does not answer")),
+        "{relays}"
+    );
     assert_eq!(
         line_of_check(&diagnosed, "peers"),
         NOBODY_SEEN_BESIDE_A_HELD_CARD
