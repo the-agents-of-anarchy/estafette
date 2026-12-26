@@ -199,6 +199,9 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use iroh::{EndpointId, SecretKey, TransportAddr};
     use serde_json::{Value, json};
 
+    use crate::connection_lives::{
+        CONNECTION_CLOSED_EVENT, CONNECTION_FIELD, CONNECTION_OPENED_EVENT, connection_lives,
+    };
     use crate::events_lines::{
         ACKNOWLEDGED_OUTCOME, HANDLE_FIELD, INTRODUCE_KIND, KIND_FIELD, MESSAGE_KIND,
         OUTCOME_FIELD, PAYLOAD_ACCEPTED_EVENT, PEER_FIELD, PRESENCE_PAYLOAD_KIND,
@@ -228,12 +231,6 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::timed_step::timed;
     use estafette_trace_reader::{TraceLine, WallMs};
 
-    /// The event of a connection the member let through (spec/observability.md decision 9).
-    const CONNECTION_OPENED_EVENT: &str = "transport.connection_opened";
-    /// The event of a connection that ended (spec/observability.md decision 9).
-    const CONNECTION_CLOSED_EVENT: &str = "transport.connection_closed";
-    /// The field of an events line naming a connection.
-    const CONNECTION_FIELD: &str = "connection";
     /// The field of an events line naming who closed a connection.
     const SIDE_FIELD: &str = "side";
     /// The side of a connection that neither end closed, so it timed out.
@@ -839,23 +836,79 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         lines: &[TraceLine],
         peer: &str,
     ) -> Option<Vec<Value>> {
-        lines
-            .iter()
-            .filter(|line| {
+        let life_of_each_line = connection_lives(lines, TraceLine::value);
+        let lines_with_lives = || lines.iter().zip(&life_of_each_line);
+        lines_with_lives()
+            .filter(|(line, _)| {
                 line.event == CONNECTION_OPENED_EVENT
                     && line.value(PEER_FIELD) == Some(&json!(peer))
             })
-            .map(|opened| {
-                lines
-                    .iter()
-                    .find(|line| {
-                        line.event == CONNECTION_CLOSED_EVENT
-                            && line.value(CONNECTION_FIELD) == opened.value(CONNECTION_FIELD)
-                    })?
+            .map(|(_, opened)| {
+                lines_with_lives()
+                    .find(|(line, life)| line.event == CONNECTION_CLOSED_EVENT && *life == opened)?
+                    .0
                     .value(SIDE_FIELD)
                     .cloned()
             })
             .collect()
+    }
+
+    /// The id two connections of the built lines had in turn.
+    const ID_HAD_TWICE: u64 = 7;
+    /// The peer the built lines' connections are to.
+    const BUILT_PEER: &str = "8f43abc249";
+
+    /// The trace lines of the events given, numbered in their order.
+    fn lines_of(events: &[(&str, Value)]) -> Vec<TraceLine> {
+        (0..)
+            .zip(events)
+            .map(|(n, (event, fields))| super::built_trace_line(super::BUILT_RUN, n, event, fields))
+            .collect()
+    }
+
+    /// The event of a connection to the built peer let through under the id had twice.
+    fn opened_to_the_peer() -> (&'static str, Value) {
+        (
+            CONNECTION_OPENED_EVENT,
+            json!({CONNECTION_FIELD: ID_HAD_TWICE, PEER_FIELD: BUILT_PEER}),
+        )
+    }
+
+    /// The event of the connection under the id had twice closed by the side.
+    fn closed_by(side: &str) -> (&'static str, Value) {
+        (
+            CONNECTION_CLOSED_EVENT,
+            json!({CONNECTION_FIELD: ID_HAD_TWICE, SIDE_FIELD: side}),
+        )
+    }
+
+    #[test]
+    fn spec_3_8_a_connection_still_open_under_the_id_of_a_closed_one_is_not_taken_for_closed() {
+        let lines = lines_of(&[
+            opened_to_the_peer(),
+            closed_by("peer"),
+            opened_to_the_peer(),
+        ]);
+
+        assert_eq!(
+            sides_that_closed_every_connection_of(&lines, BUILT_PEER),
+            None
+        );
+    }
+
+    #[test]
+    fn spec_3_8_each_of_two_connections_that_had_one_id_in_turn_is_closed_by_its_own_close() {
+        let lines = lines_of(&[
+            opened_to_the_peer(),
+            closed_by("peer"),
+            opened_to_the_peer(),
+            closed_by("this_side"),
+        ]);
+
+        assert_eq!(
+            sides_that_closed_every_connection_of(&lines, BUILT_PEER),
+            Some(vec![json!("peer"), json!("this_side")])
+        );
     }
 
     #[test]

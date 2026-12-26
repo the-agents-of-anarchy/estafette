@@ -17,7 +17,7 @@ const LOST_COUNT_FIELD: &str = "count";
 /// The field of an events line naming its event.
 const EVENT_FIELD: &str = "event";
 /// The field of an events line naming a connection.
-const CONNECTION_FIELD: &str = "connection";
+pub const CONNECTION_FIELD: &str = "connection";
 
 /// One connection of an events file: the id its lines name, and how many connections had that id before it.
 pub type ConnectionLife = (u64, usize);
