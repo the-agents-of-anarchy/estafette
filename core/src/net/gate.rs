@@ -2,17 +2,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::EndpointId;
 use iroh::endpoint::{
-    AfterHandshakeOutcome, ClosedStream, Connection, ConnectionError, EndpointHooks,
-    ReadExactError, VarInt, WriteError,
+    AfterHandshakeOutcome, BeforeConnectOutcome, ClosedStream, Connection, ConnectionError,
+    EndpointHooks, ReadExactError, VarInt, WriteError,
 };
+use iroh::{EndpointAddr, EndpointId};
 use iroh_gossip::ALPN as GOSSIP_ALPN;
 
 use crate::crypto::GateKey;
 use crate::event::ShortId;
 use crate::net::direct::HeldConnections;
 use crate::net::endpoint::{Close, ConnectionId, Direction};
+use crate::wire::WirePublicKey;
 
 const GATE_NONCE_BYTES: usize = 32;
 const PROOF_BYTES: usize = blake3::OUT_LEN;
@@ -29,7 +30,7 @@ pub type ReportGateClosing = Arc<dyn Fn(GateFailure) + Send + Sync>;
 /// The 32-byte proof of the network secret a side answers the other's nonce with (spec 3.6).
 type Proof = [u8; PROOF_BYTES];
 
-/// The after-handshake hook that closes every gossip connection whose peer does not prove the network secret and holds every connection it lets through in the register.
+/// The endpoint's hooks: each dial first leaves the path of a gone process of its card, and each handshake closes a gossip connection whose peer does not prove the network secret and holds every connection it lets through in the register.
 pub struct NetworkSecretGate {
     gate_key: GateKey,
     own_id: EndpointId,
@@ -120,6 +121,17 @@ impl fmt::Debug for NetworkSecretGate {
 }
 
 impl EndpointHooks for NetworkSecretGate {
+    async fn before_connect<'a>(
+        &'a self,
+        remote: &'a EndpointAddr,
+        _alpn: &'a [u8],
+    ) -> BeforeConnectOutcome {
+        self.connections
+            .leave_gone_path_of(WirePublicKey::from(remote.id))
+            .await;
+        BeforeConnectOutcome::Accept
+    }
+
     async fn after_handshake<'a>(&'a self, connection: &'a Connection) -> AfterHandshakeOutcome {
         if connection.alpn() != GOSSIP_ALPN {
             return self.let_through(connection);

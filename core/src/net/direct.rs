@@ -88,7 +88,7 @@ pub struct HeldConnections {
     transport: TransportRecord,
 }
 
-/// The connections held for one card, and whether its spared connection still leaves iroh on a gone process's path.
+/// The connections held for one card, and whether the ones kept when a gone process's were closed leave iroh on that process's path.
 #[derive(Default)]
 struct CardConnections {
     connections: Vec<HeldConnection>,
@@ -134,46 +134,39 @@ impl HeldConnections {
         before_deadline(&*self.monotonic, Some(deadline), work).await
     }
 
-    /// Closes every connection to or from the card, of any protocol, whose process no longer runs, and every other while iroh stays on that process's path, so the endpoint forgets the path it held to that process (spec 3.8, address lookup).
+    /// Closes every connection to or from the card, of any protocol, whose process no longer runs, and keeps each one that is heard (spec 3.8, address lookup).
     pub(crate) fn close_silent_of(&self, card: wire::WirePublicKey) {
         self.close_silent_of_sparing(card, None);
     }
 
-    /// Closes every connection to or from the card whose process no longer runs, and every other while iroh stays on that process's path, but the one an Introduce arrived on (spec 3.8, address lookup).
+    /// Closes every connection to or from the card whose process no longer runs, but the one an Introduce arrived on (spec 3.8, address lookup).
     fn close_silent_others_of(&self, card: wire::WirePublicKey, arrived_on: &Connection) {
         self.close_silent_of_sparing(card, Some(ConnectionId::of(arrived_on)));
     }
 
-    /// Closes the card's connections that keep iroh on a gone process's path once its peer has acknowledged every Introduce answer to the card, so a dial to the card that follows reaches its live process (spec 3.8, address lookup).
-    async fn close_gone_path_of(&self, card: wire::WirePublicKey) {
+    /// Closes the card's connections that keep iroh on a gone process's path, if any do, so a dial to the card that follows reaches its live process (spec 3.8, address lookup).
+    pub(super) async fn leave_gone_path_of(&self, card: wire::WirePublicKey) {
         let left_on_a_gone_path = self
             .held()
             .get(&card)
             .is_some_and(|of_card| of_card.left_on_a_gone_path);
-        if !left_on_a_gone_path {
-            return;
+        if left_on_a_gone_path {
+            self.give_up_unanswered_path_of(card).await;
         }
-        self.introduce_answers_in_flight.settled(card).await;
-        self.close_silent_of(card);
     }
 
-    /// Closes the card's connections once a dial was left unanswered on a path none of them reports as the one iroh selected, since iroh keeps that path until the card's last connection closes.
+    /// Closes the card's connections, once its peer has acknowledged every Introduce answer to the card, when none of them reports the path iroh selected, since iroh keeps that path until the card's last connection closes.
     async fn give_up_unanswered_path_of(&self, card: wire::WirePublicKey) {
         self.introduce_answers_in_flight.settled(card).await;
         let off_the_path = self
             .held()
             .get_mut(&card)
-            .filter(|of_card| !of_card.report_a_selected_path())
-            .map(std::mem::take)
-            .unwrap_or_default()
-            .connections
-            .into_iter()
-            .filter_map(|held_connection| held_connection.connection.upgrade())
-            .collect();
+            .map(take_off_the_selected_path)
+            .unwrap_or_default();
         self.close_superseded(off_the_path);
     }
 
-    /// Closes every connection to or from the card that has heard nothing from its peer for as long as a gone process is silent, but the spared one, and then, when this pass or an earlier one found a gone process and none left reports a path iroh selected, every other but the spared one too.
+    /// Closes every connection to or from the card that has heard nothing from its peer for as long as a gone process is silent, but the spared one.
     fn close_silent_of_sparing(&self, card: wire::WirePublicKey, spared: Option<ConnectionId>) {
         let now = self.monotonic.now();
         let superseded = self
@@ -492,31 +485,35 @@ impl Drop for IntroduceAnswerInFlight {
     }
 }
 
-/// Takes out the card's connections from a gone process but the spared one, and with them every other but the spared one when this pass found a gone process, or an earlier one left the card on its path, and none left reports a path iroh selected, since iroh keeps the gone process's path selected until the card's last connection closes, and marks whether the spared one is left on that path.
+/// Takes out the card's connections from a gone process but the spared one, and marks whether those left stay on that process's path, which iroh keeps selected until the card's last connection closes.
 fn take_superseded(
     of_card: &mut CardConnections,
     spared: Option<ConnectionId>,
     now: Instant,
 ) -> Vec<Connection> {
-    let mut superseded: Vec<Connection> = of_card
+    let superseded: Vec<Connection> = of_card
         .connections
         .extract_if(.., |held_connection| {
             Some(held_connection.id) != spared && held_connection.is_from_a_gone_process(now)
         })
         .filter_map(|held_connection| held_connection.connection.upgrade())
         .collect();
-    let on_a_gone_path = (!superseded.is_empty() || of_card.left_on_a_gone_path)
+    of_card.left_on_a_gone_path = (!superseded.is_empty() || of_card.left_on_a_gone_path)
+        && !of_card.connections.is_empty()
         && !of_card.report_a_selected_path();
-    if on_a_gone_path {
-        superseded.extend(
-            of_card
-                .connections
-                .extract_if(.., |held_connection| Some(held_connection.id) != spared)
-                .filter_map(|held_connection| held_connection.connection.upgrade()),
-        );
-    }
-    of_card.left_on_a_gone_path = on_a_gone_path && !of_card.connections.is_empty();
     superseded
+}
+
+/// Takes out every connection of the card when none reports the path iroh selected, and leaves the card marked as on no gone process's path.
+fn take_off_the_selected_path(of_card: &mut CardConnections) -> Vec<Connection> {
+    of_card.left_on_a_gone_path = false;
+    if of_card.report_a_selected_path() {
+        return Vec::new();
+    }
+    std::mem::take(&mut of_card.connections)
+        .into_iter()
+        .filter_map(|held_connection| held_connection.connection.upgrade())
+        .collect()
 }
 
 /// The kind of a direct request and, for a Message, its id.
@@ -1285,7 +1282,7 @@ impl DirectClient {
         .ok_or(DirectError::Unreachable)?
     }
 
-    /// The connection held for the peer, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, once the card's connections that keep iroh on a gone process's path are closed, under the slot's lock and held, so concurrent callers share one dial.
+    /// The connection held for the peer, one the client knows closed counting as none and leaving the slot, or else a new one dialed by card id, under the slot's lock and held, so concurrent callers share one dial.
     async fn held_or_dialed_connection(
         &self,
         to: EndpointId,
@@ -1296,9 +1293,6 @@ impl DirectClient {
         if let Some(connection) = held.as_ref() {
             return Ok((connection.clone(), ConnectionSource::Held));
         }
-        self.register
-            .close_gone_path_of(wire::WirePublicKey::from(to))
-            .await;
         let dialed = self.dialed(to).await?;
         Ok((held.insert(dialed).clone(), ConnectionSource::Dialed))
     }
@@ -3596,26 +3590,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Each path of each live connection to or from the card the register holds, with whether iroh selected it, in the order held.
-    fn paths_of_each_held_of(
-        register: &HeldConnections,
-        card: wire::WirePublicKey,
-    ) -> Vec<Vec<String>> {
-        register
-            .held()
-            .get(&card)
-            .into_iter()
-            .flat_map(|of_card| &of_card.connections)
-            .filter_map(|held_connection| held_connection.connection.upgrade())
-            .map(|live| {
-                live.paths()
-                    .iter()
-                    .map(|path| format!("{:?} selected {}", path.remote_addr(), path.is_selected()))
-                    .collect()
-            })
-            .collect()
-    }
-
     /// Moves the clock the test sets on by as long as a gone process is silent.
     fn move_past_the_silence_of_a_gone_process(clock: &StandingClock) {
         clock.move_forward(SILENCE_OF_A_GONE_PROCESS);
@@ -3648,7 +3622,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_closing_a_restarted_cards_gone_connections_closes_its_new_one_exactly_when_that_reports_no_selected_path_so_the_next_dial_reaches_the_new_process()
+    async fn spec_3_8_closing_a_restarted_cards_gone_connections_keeps_its_new_one_and_the_next_dial_reaches_the_new_process()
      {
         let clock = StandingClock::standing_now();
         let Rig { link, .. } = rig_over(
@@ -3674,9 +3648,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let register = link.server_node.held_connections();
-        let reported_before =
-            selected_path_reported_by_each_held_of(&register, card_of(CLIENT_SEED));
-        let paths_before = paths_of_each_held_of(&register, card_of(CLIENT_SEED));
+        let held_before = connections_held_from(&link.server_node, card_of(CLIENT_SEED));
 
         register.close_silent_of(card_of(CLIENT_SEED));
         let restarted_stream_end = answered_within(
@@ -3688,24 +3660,16 @@ pub(crate) mod tests {
         .or_fail_the_test();
         let restarted_closed = restarted.close_reason();
 
-        let restarted_reported_a_selected_path = reported_before.get(1) == Some(&true);
-        let restarted_closed_as_superseded = matches!(
-            &restarted_closed,
-            Some(ConnectionError::ApplicationClosed(close))
-                if close.error_code == VarInt::from_u32(SUPERSEDED_CONNECTION_CLOSE_CODE)
-        );
-        let restarted_open_at_the_read_timeout = restarted_closed.is_none()
-            && restarted_stream_end.as_ref().and_then(reset_code_of)
-                == Some(VarInt::from_u32(READ_TIMEOUT_RESET_CODE_ON_THE_WIRE));
-
-        assert_eq!(reported_before.len(), 2, "{paths_before:?}");
+        assert_eq!(held_before, 2);
         assert_eq!(
-            restarted_closed_as_superseded, !restarted_reported_a_selected_path,
-            "the restarted connection, among {paths_before:?}, ended {restarted_closed:?}; a stream left unfinished on it ended {restarted_stream_end:?}"
+            connections_held_from(&link.server_node, card_of(CLIENT_SEED)),
+            1
         );
-        assert!(
-            restarted_closed_as_superseded || restarted_open_at_the_read_timeout,
-            "the restarted connection, among {paths_before:?}, was neither closed as superseded nor open when the server's read timeout reset a stream left unfinished on it: {restarted_closed:?}, {restarted_stream_end:?}"
+        assert_eq!(restarted_closed, None);
+        assert_eq!(
+            restarted_stream_end.as_ref().and_then(reset_code_of),
+            Some(VarInt::from_u32(READ_TIMEOUT_RESET_CODE_ON_THE_WIRE)),
+            "a stream left unfinished on the restarted connection ended {restarted_stream_end:?}"
         );
         assert_the_server_dials_back_to_the_restarted_process(&link).await;
     }
@@ -3930,7 +3894,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_live_card_whose_other_connection_reports_no_selected_path_loses_it_with_its_stalled_one_and_each_side_dials_afresh_and_is_answered()
+    async fn spec_3_8_a_live_card_whose_other_connection_reports_no_selected_path_keeps_it_until_this_side_dials_and_each_side_is_answered()
      {
         let live_card = live_card_whose_accepted_connection_is_off_the_selected_path().await;
         let this_node = live_card.this_node.endpoint().id();
@@ -3943,7 +3907,6 @@ pub(crate) mod tests {
         );
         live_card.register.close_silent_of(card_of(CLIENT_SEED));
         let held_after_the_pass = connections_held_from(&live_card.this_node, card_of(CLIENT_SEED));
-        let closed_at_the_card = timeout(DIRECT_ANSWER_WAIT, live_card.accepted.1.closed()).await;
         let _routers = (
             serving_the_direct_protocol(&live_card.this_node, SERVER_SEED),
             serving_the_direct_protocol(&live_card.peer_node, CLIENT_SEED),
@@ -3956,6 +3919,7 @@ pub(crate) mod tests {
         )
         .probe(peer, PROBE_NONCE)
         .await;
+        let closed_at_the_card = timeout(DIRECT_ANSWER_WAIT, live_card.accepted.1.closed()).await;
         let answered_by_this_node = DirectClient::new(
             live_card.peer_node.endpoint().clone(),
             keys(),
@@ -3966,8 +3930,8 @@ pub(crate) mod tests {
         .await;
 
         assert_eq!(
-            held_after_the_pass, 0,
-            "the live card's connection off the selected path stayed open after its stalled one closed"
+            held_after_the_pass, 1,
+            "the live card's heard connection was closed with its stalled one"
         );
         assert!(
             matches!(
@@ -4021,7 +3985,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_8_a_presence_after_an_introduce_holds_the_introduces_connection_exactly_when_it_reported_a_selected_path_and_the_next_dial_reaches_the_new_process()
+    async fn spec_3_8_a_presence_after_an_introduce_keeps_the_introduces_connection_and_the_next_dial_reaches_the_new_process()
      {
         let clock = StandingClock::standing_now();
         let Rig { link, .. } = rig_over(
@@ -4038,24 +4002,13 @@ pub(crate) mod tests {
             .introduce(server, introduction_from_client())
             .await
             .unwrap();
-        let reported_after_the_introduce =
-            selected_path_reported_by_each_held_of(&register, card_of(CLIENT_SEED));
-        let paths_after_the_introduce = paths_of_each_held_of(&register, card_of(CLIENT_SEED));
+        let introduces_connection =
+            connections_held_open_from(&link.server_node, card_of(CLIENT_SEED));
 
         register.close_silent_of(card_of(CLIENT_SEED));
-        let held_after_the_presence =
-            connections_held_from(&link.server_node, card_of(CLIENT_SEED));
 
-        assert_eq!(
-            reported_after_the_introduce.len(),
-            1,
-            "{paths_after_the_introduce:?}"
-        );
-        assert_eq!(
-            held_after_the_presence,
-            usize::from(reported_after_the_introduce[0]),
-            "the introduce's connection, on {paths_after_the_introduce:?}, was held {held_after_the_presence} time(s) after the presence"
-        );
+        assert_eq!(introduces_connection.len(), 1);
+        assert_eq!(introduces_connection[0].close_reason(), None);
         assert_the_server_dials_back_to_the_restarted_process(&link).await;
     }
 
