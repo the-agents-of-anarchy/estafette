@@ -8,7 +8,7 @@ use crate::entry::{EntryFacts, EntryKind, UntrustedEntry, same_entry};
 use crate::modes::{GROUP_AND_OTHER_PERMISSION_BITS, OWNER_ONLY_DIRECTORY_MODE};
 
 /// The name by which a directory reaches itself, which the system looks up only for a user who may enter it.
-const ITSELF_FROM_INSIDE: &str = ".";
+pub const ITSELF_FROM_INSIDE: &str = ".";
 
 /// What stops an existing entry from being used as a private directory of the user.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

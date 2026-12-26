@@ -28,7 +28,7 @@ use crate::cli::cards::{
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{Directories, DirectoryFilesystem, is_out_of_reach};
+use crate::dirs::{Directories, DirectoryFilesystem};
 use crate::errors::{DoctorCommand, Envelope, ErrorCode, You};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
@@ -116,33 +116,25 @@ pub struct ServerEffects {
     pub fill_card_seed: SeedSource,
 }
 
-/// Why the card registry of the network could not be read.
+/// Why the cards directory of the network could not be read.
 #[derive(Debug)]
 pub struct RegistryFailure {
     path: PathBuf,
     source: io::Error,
-    is_out_of_reach: bool,
 }
 
 impl RegistryFailure {
-    /// The failed read of the network's cards directory or of a file in it.
-    fn of(
-        directories: &Directories,
-        network: &Handle,
-        registry: &(dyn CardRegistryReader + Send + Sync),
-        source: io::Error,
-    ) -> Self {
-        let path = directories.cards_directory(network);
+    /// The failed read of the network's cards directory.
+    fn of(directories: &Directories, network: &Handle, source: io::Error) -> Self {
         Self {
-            is_out_of_reach: is_out_of_reach(&path, registry),
-            path,
+            path: directories.cards_directory(network),
             source,
         }
     }
 
-    /// Whether the user may not enter a directory on the way to the cards, where a session has none.
-    pub(crate) const fn is_out_of_reach(&self) -> bool {
-        self.is_out_of_reach
+    /// Whether the cards directory or one on the way to it is closed to the user, where a session has no card.
+    pub(crate) fn is_out_of_reach(&self) -> bool {
+        self.source.kind() == io::ErrorKind::PermissionDenied
     }
 }
 
@@ -390,24 +382,7 @@ impl Server {
             .effects
             .registry
             .read_text(&card_path)
-            .map_err(|source| {
-                if source.kind() == io::ErrorKind::NotFound {
-                    return ErrorCode::CardNotFound;
-                }
-                let failure = RegistryFailure::of(
-                    &self.served.directories,
-                    &self.served.network,
-                    self.effects.registry.as_ref(),
-                    source,
-                );
-                if failure.is_out_of_reach() {
-                    ErrorCode::CardsOutOfReach {
-                        reason: failure.to_string(),
-                    }
-                } else {
-                    self.card_invalid()
-                }
-            })?;
+            .map_err(|unread| self.refusal_of_an_unread_card(&unread))?;
         text.parse().map_err(|_invalid| self.card_invalid())
     }
 
@@ -421,6 +396,21 @@ impl Server {
     /// The command that checks the cards of the served network.
     fn cards_doctor_command(&self) -> DoctorCommand {
         DoctorCommand::of_cards(&self.served.network, &self.served.directories)
+    }
+
+    /// Why the registry gives no text of a card, the directory's failure before the card file's own.
+    fn refusal_of_an_unread_card(&self, unread: &io::Error) -> ErrorCode {
+        match card_files_in(
+            &self.served.directories,
+            &self.served.network,
+            self.effects.registry.as_ref(),
+        ) {
+            Err(closed) if closed.is_out_of_reach() => ErrorCode::CardsOutOfReach {
+                reason: closed.to_string(),
+            },
+            Ok(_) | Err(_) if unread.kind() == io::ErrorKind::NotFound => ErrorCode::CardNotFound,
+            Ok(_) | Err(_) => self.card_invalid(),
+        }
     }
 
     /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
@@ -653,12 +643,20 @@ fn registry_cards(
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<(Handle, UsableCard)>, RegistryFailure> {
-    let card_files = card_files_of(registry, directories, network)
-        .map_err(|source| RegistryFailure::of(directories, network, registry, source))?;
-    Ok(card_files
+    Ok(card_files_in(directories, network, registry)?
         .iter()
         .filter_map(|path| registry_card_at(registry, path, network.as_str()))
         .collect())
+}
+
+/// The card files of the network's registry, none when its directory does not exist, a failure when it cannot be read.
+fn card_files_in(
+    directories: &Directories,
+    network: &Handle,
+    registry: &(dyn CardRegistryReader + Send + Sync),
+) -> Result<Vec<PathBuf>, RegistryFailure> {
+    card_files_of(registry, directories, network)
+        .map_err(|source| RegistryFailure::of(directories, network, source))
 }
 
 /// The key of every card of the network's registry whose name and text are valid, none where the user may not enter a directory on the way to them.
