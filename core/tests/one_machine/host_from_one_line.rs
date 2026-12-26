@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -10,17 +11,20 @@ use estafette::dirs::{DirectoryFilesystem, OperatingSystemFilesystem};
 use estafette::invite::render_host_line;
 use estafette::keys::render_public_key;
 use estafette::wire::{HostAddr, Version, WireRelayUrl};
+use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK};
 use iroh::{EndpointId, SecretKey};
 use serde_json::Value;
 
 use crate::events_lines::{KIND_FIELD, PEER_FIELD, short_id_of_node};
 use crate::host_behind_a_proxy::{
     ADDRESS_LINE_WITHIN, BEHIND_PROXY_OPTION, CertifiedHost, DOMAIN_LEADING_NOWHERE,
-    FAILURE_EXIT_CODE, HEALTH_PATH, HOST_LABEL, HTTP_OK, RunningHost, USAGE_ERROR_EXIT_CODE,
-    free_tcp_port, status_line_of,
+    FAILURE_EXIT_CODE, HEALTH_PATH, HOST_LABEL, HTTP_OK, NEIGHBOR_GAINED_WITHIN, NEIGHBOR_UP_EVENT,
+    RunningHost, USAGE_ERROR_EXIT_CODE, free_tcp_port, status_line_of,
+    web_proxy_every_run_goes_through,
 };
 use crate::local_network::{AMY_CARD, AMY_HANDLE, LocalNetwork, NETWORK};
-use crate::member::{LOOPBACK, loopback_address, terminate};
+use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
+use crate::member::{LOOPBACK, Member, loopback_address, terminate};
 use crate::payload_placeholders::wall_clock_ms;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine};
@@ -147,6 +151,59 @@ fn host_from_one_line_decision_5_a_fresh_machine_given_the_line_serves_a_relay_a
             .then_some(())
     });
     require_clean_end_on_sigterm(running);
+}
+
+#[test]
+fn network_on_one_machine_decision_13_an_agent_on_the_hosts_own_machine_reaches_its_network_through_that_host()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("og");
+    let port = free_tcp_port();
+    let _proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
+    let _running = prepared.started(port);
+    let amy_card = prepared.machine.create_card(AMY_CARD, AMY_HANDLE);
+    let (server, events) = prepared.machine.spawn_recorded_mcp_server(&[]);
+    let mut amy = Member::start(server, events);
+
+    let claim = amy
+        .server_mut()
+        .call(INIT_TOOL, &init_arguments(&amy_card.name));
+
+    assert!(call_succeeded(&claim), "{claim}");
+    let neighbor = amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
+    assert_eq!(
+        neighbor.value(PEER_FIELD),
+        Some(&Value::from(short_id_of_node(prepared.host_id())))
+    );
+}
+
+#[test]
+fn network_on_one_machine_decision_13_the_doctor_on_the_hosts_own_machine_judges_that_hosts_relay()
+{
+    let prepared = PreparedHost::of_a_fresh_network("oi");
+    let port = free_tcp_port();
+    let proxy = web_proxy_every_run_goes_through(&prepared.machine, port);
+    let _running = prepared.started(port);
+    assert_eq!(status_line_of(port, HEALTH_PATH, ""), HTTP_OK);
+
+    let diagnosed = prepared
+        .machine
+        .command()
+        .args(["doctor", NETWORK])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    let report = String::from_utf8(diagnosed.stdout).unwrap();
+    assert_eq!(
+        report.lines().find(|line| line.starts_with("relays\t")),
+        Some(
+            format!(
+                "relays\tpass\trelays answering: 1, reached through the web proxy {} that ALL_PROXY names",
+                proxy.url()
+            )
+            .as_str()
+        ),
+        "{report}"
+    );
 }
 
 /// Sends the host a SIGTERM and requires it to end with status 0 within the time spec decision 9 gives it.
@@ -572,6 +629,7 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
         "a lost line cannot be made again, and the host then needs another domain",
         HOST_SETUP_VARIABLE,
         BEHIND_PROXY_OPTION,
+        "a standing network configuration file names this host at the line's domain from then on",
         "writing nothing",
         "Refuses:",
     ] {
@@ -580,10 +638,9 @@ fn host_from_one_line_decision_3_the_help_of_run_prepared_host_says_what_the_lin
 }
 
 #[test]
-fn host_from_one_line_decision_5_a_second_hosts_machine_starts_with_the_other_hosts_of_the_network()
-{
+fn host_from_one_line_decision_5_a_second_hosts_machine_starts_with_every_host_of_the_network_itself_among_them()
+ {
     let prepared = PreparedHost::of_a_fresh_network("oc");
-    let first_host = prepared.host_id();
     let second_line =
         prepared
             .owner
@@ -599,20 +656,91 @@ fn host_from_one_line_decision_5_a_second_hosts_machine_starts_with_the_other_ho
             .start_printing_lines(&mut command, HOST_LABEL, ADDRESS_LINE_WITHIN);
     require_clean_end_on_sigterm(RunningHost { process, printed });
 
+    let hosts_on_the_owners_machine = hosts_named_on(prepared.owner.machine());
+    assert_eq!(hosts_on_the_owners_machine.len(), 2);
+    assert_eq!(
+        hosts_named_on(&prepared.machine),
+        hosts_on_the_owners_machine
+    );
+}
+
+/// The hosts the network's file on the machine names.
+#[track_caller]
+fn hosts_named_on(machine: &ScratchMachine) -> Vec<Host> {
+    let config_file = machine
+        .directories()
+        .network_config_file(&NETWORK.parse().unwrap());
+    NetworkConfig::load(&config_file).unwrap().hosts
+}
+
+#[test]
+fn host_from_one_line_decision_6_a_volume_that_names_its_host_nowhere_or_wrongly_names_it_after_the_next_start_and_loses_no_other_host()
+ {
+    let prepared = PreparedHost::of_a_fresh_network("oh");
+    require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
     let config_file = prepared
         .machine
         .directories()
         .network_config_file(&NETWORK.parse().unwrap());
-    let hosts = NetworkConfig::load(&config_file).unwrap().hosts;
-    assert_eq!(
-        hosts,
-        [Host {
-            id: first_host.into(),
-            relay: format!("https://{DOMAIN_LEADING_NOWHERE}/"),
+    let host_id = prepared.host_id();
+    let host_at = |relay: &str, ts, origin| Host {
+        id: host_id.into(),
+        relay: relay.to_owned(),
+        ts,
+        origin,
+    };
+    let own_relay = format!("https://{DOMAIN_LEADING_NOWHERE}/");
+    let learned_long_ago = HostOrigin::Learned {
+        heard: UnixMillis(1),
+    };
+    let other_hosts = [
+        Host {
+            id: SecretKey::generate().public().into(),
+            relay: LEARNED_RELAY.to_owned(),
+            ts: Some(1),
+            origin: learned_long_ago,
+        },
+        Host {
+            id: SecretKey::generate().public().into(),
+            relay: format!("https://{SECOND_DOMAIN}/"),
             ts: None,
             origin: HostOrigin::Configured,
-        }]
-    );
+        },
+    ];
+
+    for itself_before in [
+        None,
+        Some(host_at(&own_relay, Some(1), learned_long_ago)),
+        Some(host_at(LEARNED_RELAY, Some(1), HostOrigin::Configured)),
+    ] {
+        let mut config = NetworkConfig::load(&config_file).unwrap();
+        config.hosts = other_hosts.iter().chain(&itself_before).cloned().collect();
+        fs::write(&config_file, config.validated_text(&config_file).unwrap()).unwrap();
+
+        require_clean_end_on_sigterm(prepared.started(free_tcp_port()));
+
+        let (itself, others): (Vec<Host>, Vec<Host>) = hosts_named_on(&prepared.machine)
+            .into_iter()
+            .partition(|host| host.id == host_id.into());
+        let itself: Vec<(&str, HostOrigin)> = itself
+            .iter()
+            .map(|host| (host.relay.as_str(), host.origin))
+            .collect();
+        assert_eq!(
+            itself,
+            [(own_relay.as_str(), HostOrigin::Configured)],
+            "{itself_before:?}"
+        );
+        assert_eq!(others.len(), other_hosts.len(), "{itself_before:?}");
+        for other in &other_hosts {
+            assert!(others.contains(other), "{itself_before:?}: {others:?}");
+        }
+        assert_eq!(
+            fs::metadata(&config_file).unwrap().permissions().mode() & PERMISSION_BITS_MASK,
+            OWNER_ONLY_FILE_MODE,
+            "{itself_before:?}"
+        );
+    }
 }
 
 /// Sets the host up, changes its standing configuration as told, and requires the next start to be refused naming that file and to leave it as it was.
