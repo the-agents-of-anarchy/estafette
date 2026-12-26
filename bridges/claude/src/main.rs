@@ -15,8 +15,9 @@ use estafette_bridge_claude::discover::{
     RuntimeDirectoryInputs, SystemProcessTable, follow_binary_sockets, runtime_directory,
 };
 use estafette_bridge_claude::doctor::{
-    BRIDGE_EXECUTABLE_NAME, DoctorInputs, MessagingSocket, RUN_SUBCOMMAND, SettingsFile,
-    dropped_frames_path, other_bridges_of, permission_class_path, run_doctor,
+    BRIDGE_EXECUTABLE_NAME, DoctorInputs, MessagingSocket, NO_DEBUG_FLAG, RUN_SUBCOMMAND,
+    SettingsFile, dropped_frames_path, other_bridges_of, permission_class_path, run_doctor,
+    tracing_common_to_hooked_bridges,
 };
 use estafette_bridge_claude::dropped_frames::DroppedFrames;
 use estafette_bridge_claude::inbox_client::{
@@ -73,7 +74,6 @@ mod this_process_directory;
 const DOCTOR_SUBCOMMAND: &str = "doctor";
 const RUN_FORM: &str = "run <session-pid> [--debug | --no-debug]";
 const DEBUG_FLAG: &str = "--debug";
-const NO_DEBUG_FLAG: &str = "--no-debug";
 const HELP_FLAG: &str = "--help";
 const VERSION_FLAG: &str = "--version";
 const SECURE_RANDOM_DEVICE: &str = "/dev/urandom";
@@ -1121,11 +1121,12 @@ fn messaging_socket_state(
 
 /// Makes the checks of its directories that a bridge makes before it serves, in its order and with its functions, creating and changing nothing.
 fn judge_directories_of_a_bridge(
+    tracing: Tracing,
     environment: &Environment,
     read_variable: &impl Fn(Variable) -> Option<OsString>,
     files: &impl Files,
 ) -> Result<(), CommandError> {
-    judge_trace_directories(read_variable, &|directory| {
+    judge_trace_directories(tracing, read_variable, &|directory| {
         files.refuse_unsafe_directory(directory)
     })?;
     environment.required_claude_config_directory()?;
@@ -1158,6 +1159,7 @@ fn run_doctor_command(
         |directory| files.list_directory(directory),
         Path::new(MANAGED_SETTINGS_DIRECTORY),
     );
+    let tracing = tracing_common_to_hooked_bridges(own.files.iter().chain(&managed.files));
     let inputs = DoctorInputs {
         own_pid: environment.own_pid,
         messaging_socket: messaging_socket_state(
@@ -1170,7 +1172,7 @@ fn run_doctor_command(
         claude_config_directory: environment.claude_config_directory(),
         project_directory: working_dir.to_path_buf(),
         runtime_inputs: environment.runtime_inputs(files.user_id()),
-        bridge_refusal: judge_directories_of_a_bridge(environment, read_variable, files)
+        bridge_refusal: judge_directories_of_a_bridge(tracing, environment, read_variable, files)
             .err()
             .map(|refusal| refusal.to_string()),
     };
@@ -3461,12 +3463,38 @@ mod tests {
             ]
         }
 
+        /// Writes the user's settings with one session start hook for each command and the plugins named enabled.
+        fn wire(&self, commands: &[&str], enabled_plugins: &[&str]) {
+            let hooks: Vec<_> = commands
+                .iter()
+                .map(|command| serde_json::json!({"type": "command", "command": command}))
+                .collect();
+            let enabled: BTreeMap<_, _> = enabled_plugins
+                .iter()
+                .map(|plugin| (*plugin, true))
+                .collect();
+            self.write(
+                "home/.claude/settings.json",
+                &serde_json::json!({
+                    "hooks": {"SessionStart": [{"hooks": hooks}]},
+                    "enabledPlugins": enabled,
+                })
+                .to_string(),
+            );
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            let path = self.root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
         /// The last line a bridge started for this session writes on standard error.
-        fn last_words_of_a_bridge(&self) -> String {
+        fn last_words_of_a_bridge(&self, tracing: Tracing) -> String {
             let errors: Arc<Mutex<Vec<u8>>> = Arc::default();
             run_command(
                 HARNESS_PID,
-                Tracing::Debug,
+                tracing,
                 &TraceInputs {
                     environment: &|variable| self.variable(variable),
                     draw_run_id: &|| Ok(RUN_BYTES),
@@ -3482,8 +3510,7 @@ mod tests {
             written.lines().last().unwrap().to_owned()
         }
 
-        /// What the doctor says after telling that no bridge runs for this session.
-        fn doctor_on_the_missing_bridge(&self) -> String {
+        fn doctor_report(&self) -> String {
             let mut report = Vec::new();
             run_doctor_command(
                 &self.environment(),
@@ -3495,8 +3522,12 @@ mod tests {
                 &mut report,
             )
             .unwrap();
-            String::from_utf8(report)
-                .unwrap()
+            String::from_utf8(report).unwrap()
+        }
+
+        /// What the doctor says after telling that no bridge runs for this session.
+        fn doctor_on_the_missing_bridge(&self) -> String {
+            self.doctor_report()
                 .lines()
                 .find_map(|line| line.strip_prefix(NO_BRIDGE_RUNS))
                 .unwrap()
@@ -3550,7 +3581,7 @@ mod tests {
                 let told = session.doctor_on_the_missing_bridge();
 
                 assert_eq!(session.entries_on_the_disk(), before);
-                let words = session.last_words_of_a_bridge();
+                let words = session.last_words_of_a_bridge(Tracing::Debug);
                 assert!(
                     words.contains(&format!("{} already exists and is", directory.display())),
                     "{words}"
@@ -3568,7 +3599,7 @@ mod tests {
         let told = session.doctor_on_the_missing_bridge();
 
         assert_eq!(told, "HOME is not set");
-        assert_eq!(told, session.last_words_of_a_bridge());
+        assert_eq!(told, session.last_words_of_a_bridge(Tracing::Debug));
     }
 
     const OPEN_A_NEW_SESSION: &str = "a bridge starts only with a session, so open a new one";
@@ -3603,6 +3634,128 @@ mod tests {
 
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(told, OPEN_A_NEW_SESSION);
+    }
+
+    const HOOK_WITHOUT_A_TRACE: &str =
+        r#"nohup estafette-bridge-claude run "$PPID" --no-debug >/dev/null 2>&1 </dev/null &"#;
+    const HOOK_WITH_A_TRACE: &str =
+        r#"nohup estafette-bridge-claude run "$PPID" >/dev/null 2>&1 </dev/null &"#;
+
+    /// A session whose data directory is a symbolic link, which refuses a bridge that writes a trace and no other.
+    fn session_refusing_a_trace() -> ScratchSession {
+        let session = ScratchSession::new();
+        let [data, ..] = session.directories_a_bridge_checks();
+        fs::create_dir(data.parent().unwrap()).unwrap();
+        a_symbolic_link(&data);
+        session
+    }
+
+    #[test]
+    fn after_an_update_decision_3_a_person_who_added_the_flag_the_bridge_advised_is_told_to_open_a_new_session()
+     {
+        let session = session_refusing_a_trace();
+        let advice = session.last_words_of_a_bridge(Tracing::Debug);
+        assert!(
+            advice.ends_with("run with --no-debug to write no trace"),
+            "{advice}"
+        );
+
+        session.wire(&[HOOK_WITHOUT_A_TRACE], &[]);
+
+        assert_eq!(session.doctor_on_the_missing_bridge(), OPEN_A_NEW_SESSION);
+    }
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_names_the_directory_that_refuses_a_bridge_without_a_trace()
+     {
+        let session = ScratchSession::new();
+        session.wire(&[HOOK_WITHOUT_A_TRACE], &[]);
+        let [data, _, config, _] = session.directories_a_bridge_checks();
+        for directory in [&data, &config] {
+            fs::create_dir(directory.parent().unwrap()).unwrap();
+            open_to_others(directory);
+        }
+
+        let told = session.doctor_on_the_missing_bridge();
+
+        assert!(told.contains(&config.display().to_string()), "{told}");
+        assert_eq!(told, session.last_words_of_a_bridge(Tracing::NoDebug));
+    }
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_leaves_the_trace_out_where_one_hook_starts_a_bridge_without_it()
+     {
+        let session = session_refusing_a_trace();
+        for commands in [
+            &["estafette-bridge-claude run $PPID --no-debug"][..],
+            &["estafette-bridge-claude run $PPID '--no-debug'>/dev/null 2>&1"],
+            &["estafette-bridge-claude run $PPID 2>&1 >/dev/null --no-debug&"],
+            &[HOOK_WITH_A_TRACE, HOOK_WITHOUT_A_TRACE],
+            &[HOOK_WITHOUT_A_TRACE, HOOK_WITH_A_TRACE],
+        ] {
+            session.wire(commands, &[]);
+
+            assert_eq!(
+                session.doctor_on_the_missing_bridge(),
+                OPEN_A_NEW_SESSION,
+                "{commands:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_names_the_trace_directory_where_no_hook_starts_a_bridge_without_a_trace()
+     {
+        let session = session_refusing_a_trace();
+        let words = session.last_words_of_a_bridge(Tracing::Debug);
+        for commands in [
+            &[][..],
+            &[HOOK_WITH_A_TRACE],
+            &["estafette-bridge-claude run $PPID --debug"],
+            &["estafette-bridge-claude run $PPID & echo --no-debug"],
+            &["estafette-bridge-claude run $PPID; echo --no-debug"],
+            &[HOOK_WITH_A_TRACE, "estafette mcp --no-debug"],
+        ] {
+            session.wire(commands, &[]);
+
+            assert_eq!(
+                session.doctor_on_the_missing_bridge(),
+                words,
+                "{commands:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn after_an_update_decision_3_the_doctor_names_the_trace_directory_for_a_plugins_hook_until_another_leaves_the_trace_out()
+     {
+        let session = session_refusing_a_trace();
+        let plugin = "estafette@estafette";
+        session.write(
+            "plugin/hooks/hooks.json",
+            include_str!("../plugin/hooks/hooks.json"),
+        );
+        session.write(
+            "home/.claude/plugins/installed_plugins.json",
+            &serde_json::json!({
+                "plugins": {plugin: [{"installPath": session.root.join("plugin")}]}
+            })
+            .to_string(),
+        );
+
+        session.wire(&[], &[plugin]);
+        let report = session.doctor_report();
+        assert!(
+            report.starts_with("ok    hook installed: by plugin estafette@estafette"),
+            "{report}"
+        );
+        assert_eq!(
+            session.doctor_on_the_missing_bridge(),
+            session.last_words_of_a_bridge(Tracing::Debug)
+        );
+
+        session.wire(&[HOOK_WITHOUT_A_TRACE], &[plugin]);
+        assert_eq!(session.doctor_on_the_missing_bridge(), OPEN_A_NEW_SESSION);
     }
 
     #[test]
