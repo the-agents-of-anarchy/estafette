@@ -37,7 +37,7 @@ use crate::wire::{
 
 const SERVER_READ_TIMEOUT: Duration = Duration::from_millis(10_000);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(5000);
-/// How long the first flight of a dial may go unanswered before the path it went to is doubted, less than the 999 ms after which QUIC repeats the flight.
+/// How long the first flight of a dial, or of the next path of a connection that lost its last one, may go unanswered before the path it went to is doubted, less than the 999 ms after which QUIC repeats the flight.
 const FIRST_FLIGHT_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
 const ACK_TIMEOUT: Duration = Duration::from_millis(10_000);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
@@ -1509,7 +1509,7 @@ impl DirectClient {
         }
     }
 
-    /// Writes the sealed request on a new stream and reads the response, all before the register's clock reads the ack's due instant.
+    /// Writes the sealed request on a new stream and reads the response, all before the register's clock reads the ack's due instant and gives the request up when its connection is left without a path, as lost before it had left whole or before it was answered.
     async fn round_trip(
         &self,
         connection: &Connection,
@@ -1517,16 +1517,57 @@ impl DirectClient {
         sealed_request: &[u8],
         ack_due: Option<Instant>,
     ) -> Result<Response, DirectError> {
-        let response_bytes = before_deadline(&*self.register.monotonic, ack_due, async {
-            let (mut send, mut recv) = connection.open_bi().await?;
+        let sending = async {
+            let (mut send, recv) = connection.open_bi().await?;
             leaving.apply_to(&send)?;
             send.write_all(sealed_request).await?;
             send.finish()?;
-            Ok::<_, DirectError>(recv.read_to_end(WIRE_LIMIT_BYTES).await?)
+            Ok(recv)
+        };
+        let response_bytes = before_deadline(&*self.register.monotonic, ack_due, async {
+            let mut recv = self
+                .unless_left_without_a_path(connection, DirectError::Unreachable, sending)
+                .await?;
+            let answering = async { Ok(recv.read_to_end(WIRE_LIMIT_BYTES).await?) };
+            self.unless_left_without_a_path(connection, DirectError::AnswerLost, answering)
+                .await
         })
         .await
         .ok_or(DirectError::Timeout)??;
         open_response(&self.keys, &response_bytes).map_err(DirectError::InvalidAck)
+    }
+
+    /// What the work on the connection ends with, or the loss once the connection is left without a path.
+    async fn unless_left_without_a_path<Done>(
+        &self,
+        connection: &Connection,
+        loss: DirectError,
+        work: impl Future<Output = Result<Done, DirectError>>,
+    ) -> Result<Done, DirectError> {
+        tokio::select! {
+            biased;
+            done = work => done,
+            () = Box::pin(self.left_without_a_path(connection)) => Err(loss),
+        }
+    }
+
+    /// Ends once the connection has had no open path for as long as the first flight of its next one may go unanswered, as when its peer has forgotten it, and never for one that finds its next path, as a living peer's does in a round trip.
+    async fn left_without_a_path(&self, connection: &Connection) {
+        let mut changes = connection.paths_stream();
+        let mut open_paths = changes.next().await;
+        while let Some(open) = open_paths {
+            open_paths = if open.is_empty() {
+                let next_path = self
+                    .register
+                    .ended_within(FIRST_FLIGHT_ANSWERED_WITHIN, changes.next())
+                    .await;
+                let Some(open) = next_path else { return };
+                open
+            } else {
+                changes.next().await
+            };
+        }
+        std::future::pending::<()>().await;
     }
 
     /// What the connecting puts in hand, unreachable when it has put nothing there before the register's clock reads the connection's due instant or the client winds down.

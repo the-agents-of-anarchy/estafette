@@ -7781,6 +7781,7 @@ pub(super) mod tests {
     /// A started first member and a process of the second's card that reach each other by one way alone, the first holding the connection its next send to the second goes over, with what the first records.
     struct JoinedByOneWay {
         first: Member,
+        firsts_register: HeldConnections,
         second: SpeakingDirectlyAsTheSecond,
         seconds_register: HeldConnections,
         way: OnlyWay,
@@ -7835,6 +7836,7 @@ pub(super) mod tests {
                 .await
                 .unwrap();
             drop(dialed_once);
+            let firsts_register = firsts_endpoint.held_connections();
             let inbox_path = scratch.directories.inbox_socket_file(u32::from(FIRST_SEED));
             let first = start_member(
                 plan,
@@ -7859,11 +7861,29 @@ pub(super) mod tests {
             .or_fail_the_test();
             Self {
                 first,
+                firsts_register,
                 second,
                 seconds_register: seconds_endpoint.held_connections(),
                 way,
                 events,
             }
+        }
+
+        /// Cuts the way until the connection the first holds to the second has no path left, and returns that connection.
+        async fn cut_until_the_held_connection_has_no_path(&self) -> Connection {
+            let held = connections_open_with(&self.firsts_register, card(SECOND_SEED))
+                .into_iter()
+                .find(|connection| connection.side().is_client())
+                .unwrap();
+            self.way.cut();
+            found_within(
+                PATH_GIVEN_UP_WITHIN,
+                "held connection without an open path",
+                async || held.paths().is_empty().then_some(()),
+            )
+            .await
+            .or_fail_the_test();
+            held
         }
 
         /// Has the second forget each connection the first dialed to it, of which the first learns nothing, as when the first slept past the connection's idle timeout.
@@ -7913,6 +7933,124 @@ pub(super) mod tests {
         )
         .await
         .or_fail_the_test();
+        drop(scratch);
+    }
+
+    /// How long the first member hears nothing on a path before it gives the path up, so that a test need not wait as long as iroh does.
+    const PATH_GIVEN_UP_AFTER: Duration = Duration::from_secs(1);
+    /// The longest the first member takes to give a path up that it hears nothing on, above its idle timeout and below the 10 s after which the connection itself would end.
+    const PATH_GIVEN_UP_WITHIN: Duration = Duration::from_secs(8);
+    /// The longest a Message may take over a connection that has no path left, far less than the 10 s its acknowledgement is waited for.
+    const SENT_PAST_A_LOST_PATH_WITHIN: Duration = Duration::from_secs(3);
+    /// A relay that nothing answers at, so that a path by it is asked for and never opens.
+    const RELAY_NOBODY_RUNS: &str = "https://nobody.invalid/";
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_sent_over_a_held_connection_that_lost_its_only_path_and_did_not_close_arrives_once_in_far_less_than_the_ack_timeout()
+     {
+        let scratch = Scratch::new("pathless").await;
+        let joined = JoinedByOneWay::started(
+            &scratch,
+            Arc::new(RuntimeClock),
+            PATH_GIVEN_UP_AFTER,
+            &[RELAY_NOBODY_RUNS.parse().unwrap()],
+        )
+        .await;
+        let held = joined.cut_until_the_held_connection_has_no_path().await;
+        joined.second_forgets_what_the_first_dialed().await;
+
+        let sent = answered_within(
+            SENT_PAST_A_LOST_PATH_WITHIN,
+            "answer to a Message sent over a connection without a path",
+            joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(joined.second.bodies(), [MESSAGE_BODY]);
+        assert_eq!(held.close_reason(), None);
+        drop(scratch);
+    }
+
+    /// How long a connection may go without a path before what is under way on it is sent over a fresh dial, as built.
+    const BUILT_NEXT_PATH_FOUND_WITHIN: Duration = Duration::from_millis(900);
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_whose_held_connection_finds_its_next_path_in_time_is_answered_over_it_and_not_sent_again()
+     {
+        let scratch = Scratch::new("next-path").await;
+        let clock = StandingClock::standing_now();
+        let mut joined = JoinedByOneWay::started(
+            &scratch,
+            clock.monotonic(),
+            PATH_GIVEN_UP_AFTER,
+            &[RELAY_NOBODY_RUNS.parse().unwrap()],
+        )
+        .await;
+        let held = joined.cut_until_the_held_connection_has_no_path().await;
+        clock.move_forward(Duration::from_millis(1));
+
+        let (sent, ()) = tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
+            clock
+                .asked_to_wake(
+                    "the next path of the held connection",
+                    later_by(clock.now(), BUILT_NEXT_PATH_FOUND_WITHIN),
+                )
+                .await;
+            joined.way.mend();
+        });
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(joined.second.bodies(), [MESSAGE_BODY]);
+        let carried_by = next_recorded_described(
+            &mut joined.events,
+            "direct.request_sent",
+            "that carried the Message",
+            |fields| crate::net::direct::tests::field(fields, KIND) == Some(&"message".into()),
+            ANY_DIRECT_ANSWER_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        assert_eq!(
+            crate::net::direct::tests::field(&carried_by, "connection"),
+            Some(&held.stable_id().into())
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_message_left_without_a_path_whose_second_dial_reaches_nobody_is_told_as_one_the_member_may_have()
+     {
+        let scratch = Scratch::new("no-second-path").await;
+        let clock = StandingClock::standing_now();
+        let joined = JoinedByOneWay::started(
+            &scratch,
+            clock.monotonic(),
+            PATH_GIVEN_UP_AFTER,
+            &[RELAY_NOBODY_RUNS.parse().unwrap()],
+        )
+        .await;
+        let _held = joined.cut_until_the_held_connection_has_no_path().await;
+        clock.move_forward(Duration::from_millis(1));
+
+        let (sent, ()) = tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
+            for (waiter, span) in [
+                (
+                    "the next path of the held connection",
+                    BUILT_NEXT_PATH_FOUND_WITHIN,
+                ),
+                ("the second dial", ClientTimeouts::SPEC.connect),
+            ] {
+                clock.moved_by_the_span_a_waiter_waits(waiter, span).await;
+            }
+        });
+
+        assert_eq!(
+            sent.map_err(crate::errors::ErrorCode::from),
+            Err(crate::errors::ErrorCode::AnswerLost)
+        );
+        assert_eq!(joined.second.bodies(), Vec::<String>::new());
         drop(scratch);
     }
 }
