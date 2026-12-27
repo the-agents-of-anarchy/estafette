@@ -52,6 +52,7 @@ export class ServerWatch {
     return reach;
   }
 
+  /** Follows the inbox of a server, from the last number seen of it, unless it is followed already. */
   async #connect(pid: number, socket: string): Promise<void> {
     const before = this.#followed.get(pid);
     if (before !== undefined && before.brokenBy === undefined) return;

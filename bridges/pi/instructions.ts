@@ -32,6 +32,7 @@ export class Instructions {
     return instructions === undefined ? undefined : `${instructions}\n\n${HOW_PI_SHOWS_MESSAGES}`;
   }
 
+  /** Gives what the server says of itself, or nothing while pi has no tool of it. */
   #ofServer(): string | undefined {
     return this.#pi.getAllTools().find(({ namespace }) => namespace?.name === this.#namespace)?.namespace?.instructions;
   }

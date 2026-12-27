@@ -49,6 +49,7 @@ export class KeptName {
     if (saysJoined(content)) this.#append(input["name"] as string, session);
   }
 
+  /** Writes the name into pi's file of the session. */
   #append(name: string, session: SessionRecord): void {
     this.#pi.appendEntry(NAME_TYPE, { name, session: session.getSessionId() } satisfies NameEntry["data"]);
   }
@@ -69,6 +70,7 @@ function saysJoined([answer]: ToolResultEvent["content"]): boolean {
   }
 }
 
+/** Tells whether an entry of the session is a kept name. */
 function isName(entry: SessionEntry): entry is NameEntry {
   return entry.type === "custom" && entry.customType === NAME_TYPE;
 }

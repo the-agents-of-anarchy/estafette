@@ -62,6 +62,7 @@ export class Session {
     this.#closing.abort();
   }
 
+  /** Takes a frame of a server, to be shown if the limits admit it. */
   #take(frame: Frame): void {
     if (this.#limits.admit(frame.from, frame.body, this.#machine.now())) this.delivery.arrive(peerMessage(frame));
     else this.#leaveOut("byLimits", leftOutByLimits(frame.from));

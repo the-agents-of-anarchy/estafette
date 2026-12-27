@@ -85,10 +85,12 @@ export class Delivery {
   }
 }
 
+/** Tells whether an entry of the session is an answer of the model. */
 function isAnswer(entry: SessionEntry): entry is Answer {
   return entry.type === "message" && entry.message.role === "assistant";
 }
 
+/** Tells whether an entry of the session is a message of another agent. */
 function isPeerMessage(entry: SessionEntry): boolean {
   return entry.type === "custom_message" && entry.customType === MESSAGE_TYPE;
 }
