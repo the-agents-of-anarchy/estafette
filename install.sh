@@ -93,7 +93,7 @@ main() {
             [ -z "$others" ] || printf 'Your shell finds %s first, which hides what was just installed; add this line to %s: export PATH="%s:$PATH"\n' "$others" "$profile" "$directory" ;;
         *) printf '%s is not on your PATH%s; add this line to %s: export PATH="%s:$PATH"\n' "$directory" "${others:+, so your shell runs $others instead of what was just installed}" "$profile" "$directory" ;;
     esac
-    printf 'Next: connect Claude Code and open two sessions, as %s#start shows.\n' "$repository"
+    printf 'Next: connect Claude Code or pi and open two sessions, as %s#start shows.\n' "$repository"
 }
 
 main

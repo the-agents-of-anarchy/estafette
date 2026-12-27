@@ -25,6 +25,9 @@ main() {
     hidden="Your shell finds $older/estafette first, which hides what was just installed"
     expect "$hidden; add this line to ~/.zshrc: $path_line" SHELL=/bin/zsh "PATH=$older:$directory:$system_path"
 
+    either_harness='Next: connect Claude Code or pi and open two sessions'
+    expect "$either_harness, as https://github.com/the-agents-of-anarchy/estafette#start shows." PATH=$system_path
+
     [ "$failures" -eq 0 ] || exit 1
     printf 'install.sh names the file for the PATH line\n'
 }
