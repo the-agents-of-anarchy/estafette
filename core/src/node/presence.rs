@@ -1116,7 +1116,7 @@ impl PresenceLoop {
     }
 
     /// Leaves it open whether the peer of a failed request is there, until a probe tells once no rebind is due.
-    pub(super) fn leave_unjudged(&mut self, failed: &DirectAnswer) {
+    fn leave_unjudged(&mut self, failed: &DirectAnswer) {
         self.unjudged.extend(endpoint_id(failed.card()));
         #[cfg(test)]
         self.state.rows.note_direct_exchanges([failed.answered()]);
