@@ -2695,6 +2695,39 @@ mod tests {
         }
     }
 
+    /// The names of the arguments the tool's input struct takes, as its refusal of a key it does not know lists them after that key.
+    fn names_the_input_struct_takes(tool: ToolName) -> BTreeSet<String> {
+        let unknown = json!({ "urgent": null });
+        let refusal = match tool {
+            ToolName::Join => JoinInput::deserialize(&unknown).err(),
+            ToolName::Peers => PeersInput::deserialize(&unknown).err(),
+            ToolName::Send => SendInput::deserialize(&unknown).err(),
+            ToolName::Broadcast => BroadcastInput::deserialize(&unknown).err(),
+            ToolName::Inbox => InboxInput::deserialize(&unknown).err(),
+        };
+        let refusal = refusal.unwrap().to_string();
+        let (_the_unknown_key, expected) = refusal.split_once("expected").unwrap();
+        expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn five_tools_decision_16_a_tool_tells_of_exactly_the_arguments_its_input_struct_takes() {
+        for tool in ToolName::ALL {
+            let told: BTreeSet<String> = tool
+                .inputs()
+                .iter()
+                .map(|input| input.name.to_owned())
+                .collect();
+
+            assert_eq!(names_the_input_struct_takes(tool), told, "{tool:?}");
+        }
+    }
+
     #[tokio::test]
     async fn five_tools_decision_16_a_tool_that_is_not_there_is_refused_by_its_name_with_those_that_are()
      {
