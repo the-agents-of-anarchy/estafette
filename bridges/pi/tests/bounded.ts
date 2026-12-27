@@ -50,8 +50,8 @@ export async function writeIntoPipe(milliseconds: number, description: string, p
   const written = writeFile(pipe, text);
   await within(milliseconds, description, written).catch(async (failure: unknown) => {
     const reader = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
-    await written;
     await reader.close();
+    await written.catch(() => undefined);
     throw failure;
   });
 }
