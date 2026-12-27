@@ -805,7 +805,12 @@ fn input_of<Input: DeserializeOwned>(
 ) -> Result<Input, ErrorCode> {
     let given = Value::Object(arguments);
     Input::deserialize(&given).map_err(|_mismatch| ErrorCode::BadRequest {
-        fault: fault_told_by(tool, &fault_of(tool, &given)),
+        fault: fault_told_by(
+            tool,
+            &fault_of(tool, &given).unwrap_or_else(|| {
+                format!("the input does not match the schema of `{}`", tool.name())
+            }),
+        ),
     })
 }
 
@@ -828,8 +833,8 @@ fn fault_told_by(tool: ToolName, fault: &str) -> String {
     }
 }
 
-/// The first fault of arguments that do not match the tool's inputs: one that is missing, one the tool does not take, or one of another kind.
-fn fault_of(tool: ToolName, given: &Value) -> String {
+/// The first fault of arguments that do not match the tool's inputs: one that is missing, one the tool does not take, or one of another kind; none where they match.
+fn fault_of(tool: ToolName, given: &Value) -> Option<String> {
     let inputs = tool.inputs();
     let missing = inputs
         .iter()
@@ -850,16 +855,11 @@ fn fault_of(tool: ToolName, given: &Value) -> String {
             })
     };
     let of_another_kind = || {
-        inputs.iter().find_map(|input| {
-            input
-                .kind
-                .fault_of(&format!("`{}`", input.name), given.get(input.name)?)
-        })
+        inputs
+            .iter()
+            .find_map(|input| input.fault_of(given.get(input.name)?))
     };
-    missing
-        .or_else(not_taken)
-        .or_else(of_another_kind)
-        .unwrap_or_else(|| format!("the input does not match the schema of `{}`", tool.name()))
+    missing.or_else(not_taken).or_else(of_another_kind)
 }
 
 /// The names, each in code marks, as a sentence lists them.
@@ -931,33 +931,20 @@ struct BroadcastInput {
     body: String,
 }
 
-/// A `to` handle no longer than any local name of spec 3.1.
+/// The name of a member as a tool takes it, no longer than any local name of spec 3.1.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
 struct Recipient(String);
 
 impl TryFrom<String> for Recipient {
-    type Error = RecipientTooLong;
+    type Error = &'static str;
 
-    fn try_from(handle: String) -> Result<Self, RecipientTooLong> {
-        if handle.chars().count() > MAX_LOCAL_LENGTH {
-            Err(RecipientTooLong)
+    fn try_from(name: String) -> Result<Self, &'static str> {
+        if name.chars().count() > MAX_LOCAL_LENGTH {
+            Err("a name longer than any member's")
         } else {
-            Ok(Self(handle))
+            Ok(Self(name))
         }
-    }
-}
-
-/// The refusal of a `to` longer than any local name, read as `bad_request`.
-#[derive(Debug)]
-struct RecipientTooLong;
-
-impl fmt::Display for RecipientTooLong {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "a handle is at most {MAX_LOCAL_LENGTH} characters"
-        )
     }
 }
 
@@ -1395,6 +1382,17 @@ impl ToolInput {
             is_required: false,
         }
     }
+
+    /// What is wrong with the value given for this input, none where it belongs there or is a null that leaves the input out, as it does for every optional one but a switch.
+    fn fault_of(&self, value: &Value) -> Option<String> {
+        let is_left_out =
+            value.is_null() && !self.is_required && !matches!(self.kind, InputKind::Switch);
+        if is_left_out {
+            None
+        } else {
+            self.kind.fault_of(&format!("`{}`", self.name), value)
+        }
+    }
 }
 
 /// What an input of a tool may be, shown as what belongs where it stands.
@@ -1449,7 +1447,7 @@ impl InputKind {
     fn fault_of(self, place: &str, value: &Value) -> Option<String> {
         let is_of_the_kind = match (self, value) {
             (Self::Text, Value::String(_)) | (Self::Switch, Value::Bool(_)) => true,
-            (Self::MemberName, Value::String(name)) => name.chars().count() <= MAX_LOCAL_LENGTH,
+            (Self::MemberName, Value::String(name)) => Recipient::try_from(name.clone()).is_ok(),
             (Self::CountFromOne, Value::Number(count)) => {
                 count.as_u64().is_some_and(|count| count > 0)
             }
@@ -1518,6 +1516,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
     use std::fs;
+    use std::num::NonZeroUsize;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2627,6 +2626,85 @@ mod tests {
             assert_eq!(
                 client.answer(tool, arguments).await,
                 json!({ "code": "bad_request", "message": told })
+            );
+        }
+    }
+
+    /// A drawn argument of any JSON kind, its texts and numbers at and past each limit.
+    fn drawn_argument(draws: &mut Draws) -> Value {
+        const LONGEST_LIST: usize = 2;
+        let one = |draws: &mut Draws| {
+            let characters = draws.pick(&[
+                0,
+                1,
+                SPEC_LOCAL_HANDLE_MAX_CHARACTERS,
+                SPEC_LOCAL_HANDLE_MAX_CHARACTERS + 1,
+            ]);
+            let text = json!("\u{e9}".repeat(characters));
+            let ones = [
+                Value::Null,
+                json!(true),
+                json!({}),
+                text.clone(),
+                text,
+                json!(-1),
+                json!(0),
+                json!(1),
+                json!(1.5),
+                json!(u64::MAX),
+                json!(1e30),
+            ];
+            ones[draws.usize_below(NonZeroUsize::new(ones.len()).unwrap())].clone()
+        };
+        if draws.pick(&[true, false, false]) {
+            (0..draws.usize_through(LONGEST_LIST))
+                .map(|_| one(draws))
+                .collect()
+        } else {
+            one(draws)
+        }
+    }
+
+    fn takes(tool: ToolName, arguments: JsonObject) -> bool {
+        match tool {
+            ToolName::Join => input_of::<JoinInput>(tool, arguments).is_ok(),
+            ToolName::Peers => input_of::<PeersInput>(tool, arguments).is_ok(),
+            ToolName::Send => input_of::<SendInput>(tool, arguments).is_ok(),
+            ToolName::Broadcast => input_of::<BroadcastInput>(tool, arguments).is_ok(),
+            ToolName::Inbox => input_of::<InboxInput>(tool, arguments).is_ok(),
+        }
+    }
+
+    #[test]
+    fn five_tools_decision_16_a_tool_refuses_exactly_the_arguments_it_names_a_fault_of() {
+        const DRAWN_CALLS_OF_A_TOOL: u64 = 4000;
+        const NO_INPUT_OF_ANY_TOOL: &str = "urgent";
+        for tool in ToolName::ALL {
+            let mut taken: u64 = 0;
+            for seed in 0..DRAWN_CALLS_OF_A_TOOL {
+                let mut draws = Draws::seeded(seed);
+                let mut arguments = JsonObject::new();
+                for input in tool.inputs() {
+                    if draws.pick(&[true, true, true, false]) {
+                        arguments.insert(input.name.to_owned(), drawn_argument(&mut draws));
+                    }
+                }
+                if draws.byte() == 0 {
+                    arguments.insert(NO_INPUT_OF_ANY_TOOL.to_owned(), Value::Null);
+                }
+
+                let fault = fault_of(tool, &Value::Object(arguments.clone()));
+
+                assert_eq!(
+                    takes(tool, arguments.clone()),
+                    fault.is_none(),
+                    "{tool:?} {arguments:?}: {fault:?}"
+                );
+                taken += u64::from(fault.is_none());
+            }
+            assert!(
+                0 < taken && taken < DRAWN_CALLS_OF_A_TOOL,
+                "{tool:?}: {taken}"
             );
         }
     }
