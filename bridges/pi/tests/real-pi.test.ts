@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { test } from "node:test";
 
+import { within, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
-import type { Member } from "./real-pi.ts";
+import { EVENT_WITHIN_MS, type Member } from "./real-pi.ts";
 import { HANDLES_THE_END } from "./slow-extension.ts";
 import { HELD_ANSWER } from "./stand-in-model.ts";
 
@@ -58,7 +59,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await anna.send("ben", "two");
     await pi.askDoctor();
     assert.equal((await pi.messagesOfPeers()).length, 1);
-    await writeFile(`${home}/tool`, "tool over");
+    await writeIntoPipe(EVENT_WITHIN_MS, "the tool reads its pipe", `${home}/tool`, "tool over");
     await after("agent_settled");
 
     assert.equal(model.requests.length, asked + 1);
@@ -111,7 +112,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("a message during an answer that ends in an error starts no turn, and the next one brings it to the model", async () => {
     const held = model.holdNext();
     const after = await prompt("answer me");
-    await held.asked;
+    await within(EVENT_WITHIN_MS, "the model is asked for the answer that is to fail", held.asked);
     const asked = model.requests.length;
     await anna.send("ben", "during the error");
     await pi.askDoctor();
@@ -133,7 +134,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     const ending = await prompt("end a run");
     await ending("extension_ui_request", ({ message }) => message === HANDLES_THE_END);
     return async () => {
-      await writeFile(`${home}/run-ended`, "");
+      await writeIntoPipe(EVENT_WITHIN_MS, "the other extension reads its pipe", `${home}/run-ended`, "");
       await unlink(`${home}/run-ended`);
     };
   };
@@ -161,7 +162,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   const duringACompaction = async (body: string) => {
     const held = model.holdNext();
     const compacted = pi.command("compact");
-    await held.asked;
+    await within(EVENT_WITHIN_MS, "the model is asked for the compaction's summary", held.asked);
     await carol.send("ben", body);
     await pi.askDoctor();
     await shownNever(body);
@@ -179,7 +180,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await sendShown(carol, "second behind it");
     const held = model.holdNext();
     const compacted = pi.command("compact");
-    await held.asked;
+    await within(EVENT_WITHIN_MS, "the model is asked for the summary of the compaction behind the run's end", held.asked);
     await finish();
     held.answer();
     await compacted;
@@ -196,7 +197,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("a message while pi summarises for a move in the tree stands on the branch the session goes on with and wakes it", async () => {
     const held = model.holdNext();
     void pi.command("prompt", { message: "/go-back" }).catch(() => undefined);
-    await held.asked;
+    await within(EVENT_WITHIN_MS, "the model is asked for the summary of the move in the tree", held.asked);
     const asked = model.requests.length;
     await carol.send("ben", "during the move");
     await pi.askDoctor();

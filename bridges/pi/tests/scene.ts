@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
@@ -11,11 +11,11 @@ import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 import { estafetteInPi } from "../extension.ts";
 import type { Machine } from "../machine.ts";
-import { endByClosingInput, failuresOfEvery } from "./bounded.ts";
+import { endByClosingInput, failuresOfEvery, readFromPipe, within } from "./bounded.ts";
 import { StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
-const EVENT_WITHIN_MS = 10_000;
+export const EVENT_WITHIN_MS = 10_000;
 const MOST_LOOKS = 100;
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 
@@ -199,7 +199,8 @@ export class Scene {
       this.#endings.push(() => client.destroy());
     });
     this.#endings.push(() => stranger.close());
-    const client = once(stranger, "connection").then(([socket]) => socket as Socket);
+    const connected = once(stranger, "connection").then(([socket]) => socket as Socket);
+    const client = within(EVENT_WITHIN_MS, "the extension connects to the stranger's socket", connected);
     stranger.listen(path);
     await once(stranger, "listening");
     return { client };
@@ -223,7 +224,7 @@ export class Scene {
       await endOfAnswer?.close();
       await rm(directory, { recursive: true });
     });
-    return async () => Number(await readFile(start, "utf8"));
+    return async () => Number(await readFromPipe(EVENT_WITHIN_MS, "the extension runs `ps`", start));
   }
 
   /** Shows a process as Linux's `/proc` does, in a tree of the test's own. */

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { Scene, type StandInServer } from "./scene.ts";
+import { within } from "./bounded.ts";
+import { EVENT_WITHIN_MS, Scene, type StandInServer } from "./scene.ts";
 import { textOf } from "./stand-in-pi.ts";
 
 const MANY_LOOKS = 5;
@@ -50,7 +51,12 @@ function slowly(scene: Scene, event: string): { reached: Promise<void>; finish: 
     reach();
     return finished;
   });
-  return { reached, finish: () => finish() };
+  return {
+    get reached() {
+      return within(EVENT_WITHIN_MS, `an extension is asked for ${event}`, reached);
+    },
+    finish: () => finish(),
+  };
 }
 
 const requested = ({ scene }: Meeting, count: number) => scene.pi.until(`request ${count}`, () => scene.pi.requests.length === count);

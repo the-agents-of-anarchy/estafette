@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 
 import { endByClosingInput } from "./bounded.ts";
 
-const EVENT_WITHIN_MS = 30_000;
+export const EVENT_WITHIN_MS = 30_000;
 const PI = `${import.meta.dirname}/../node_modules/.bin/pi`;
 
 type Environment = Record<string, string>;
@@ -55,7 +55,8 @@ export class RealPi {
 
   /** Installs a package with pi's own command. */
   static async install(source: string, environment: Environment, directory: string): Promise<void> {
-    await promisify(execFile)(PI, ["install", source], { env: environment, cwd: directory });
+    const bound = { timeout: EVENT_WITHIN_MS, killSignal: "SIGKILL" } as const;
+    await promisify(execFile)(PI, ["install", source], { env: environment, cwd: directory, ...bound });
   }
 
   get pid(): number | undefined {

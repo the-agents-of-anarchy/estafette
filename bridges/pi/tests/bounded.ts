@@ -1,5 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { constants } from "node:fs";
+import { open, readFile, writeFile } from "node:fs/promises";
 
 /** Runs every ending in turn, whichever of them fails, and gives what each failed with. */
 export async function failuresOfEvery(endings: readonly (() => unknown)[]): Promise<string[]> {
@@ -21,6 +23,27 @@ export function within<Value>(milliseconds: number, description: string, awaited
     patience.addEventListener("abort", () => giveUp(new Error(`not within ${milliseconds} ms: ${description}`)));
   });
   return Promise.race([awaited, givenUp]);
+}
+
+/** Reads all that a named pipe gives, and fails naming the wait where nothing writes into it in time. */
+export function readFromPipe(milliseconds: number, description: string, pipe: string): Promise<string> {
+  const read = readFile(pipe, "utf8");
+  return within(milliseconds, description, read).catch(async (failure: unknown) => {
+    const writer = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+    await writer.close();
+    throw failure;
+  });
+}
+
+/** Writes into a named pipe, and fails naming the wait where nothing reads it in time. */
+export async function writeIntoPipe(milliseconds: number, description: string, pipe: string, text: string): Promise<void> {
+  const written = writeFile(pipe, text);
+  await within(milliseconds, description, written).catch(async (failure: unknown) => {
+    const reader = await open(pipe, constants.O_RDONLY | constants.O_NONBLOCK);
+    await written;
+    await reader.close();
+    throw failure;
+  });
 }
 
 /** Ends a process by closing its input, and kills it and fails naming its command line where it does not exit in time. */

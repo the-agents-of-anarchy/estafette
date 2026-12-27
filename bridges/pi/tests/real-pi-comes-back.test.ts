@@ -30,14 +30,15 @@ function serverOf(pi: RealPi): Promise<number> {
 function endOf(pid: number): Promise<true> {
   const look = () =>
     new Promise<true | undefined>((resolve) => {
-      execFile("/bin/ps", ["-p", String(pid)], (failure) => resolve(failure === null ? undefined : true));
+      const bound = { timeout: HAPPENS_WITHIN_MS };
+      execFile("/bin/ps", ["-p", String(pid)], bound, (failure) => resolve(failure === null || failure.killed ? undefined : true));
     });
   return until(`process ${pid} has ended`, look);
 }
 
 /** The command line of a process. */
 function commandOf(pid: number): string {
-  return execFileSync("/bin/ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).trim();
+  return execFileSync("/bin/ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: HAPPENS_WITHIN_MS }).trim();
 }
 
 test("ben is known to the others under his name however pi starts his session again, with no act of his agent", async (t) => {
