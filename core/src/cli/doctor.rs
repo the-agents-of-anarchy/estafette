@@ -839,7 +839,7 @@ mod tests {
                 Identity {
                     card_key: secret_key(MEMBER_SEED),
                     requested_handle: MEMBER_HANDLE.parse::<AnnouncedHandle>().unwrap(),
-                    public: MEMBER_PUBLIC.to_vec(),
+                    public: crate::card::PublicMapping::of(MEMBER_PUBLIC),
                 },
                 Network::new(
                     NetworkConfig {

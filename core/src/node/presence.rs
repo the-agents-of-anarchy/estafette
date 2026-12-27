@@ -31,7 +31,7 @@ use super::payload_records::{
 use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
 use super::taken_messages::TakenMessages;
-use crate::card::{DescriptionOverCap, public_json_with_description};
+use crate::card::{DescriptionOverCap, PublicMapping};
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
@@ -80,11 +80,11 @@ pub use crate::trace::Clock;
 pub type ProbeNonceSource = Arc<dyn Fn(&mut Nonce) + Send + Sync>;
 type Changes<T> = Pin<Box<dyn Stream<Item = T> + Send + Sync>>;
 
-/// The card this node holds: its key, the handle it requests, and the public mapping it announces as JSON bytes.
+/// The card this node holds: its key, the handle it requests, and the public mapping it announces.
 pub struct Identity {
     pub card_key: SecretKey,
     pub requested_handle: AnnouncedHandle,
-    pub public: Vec<u8>,
+    pub public: PublicMapping,
 }
 
 /// The network this node joins: its configuration and the file that keeps it, if any, with the keys and owner key derived from it.
@@ -387,7 +387,7 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 /// What the direct server and the presence loop share: the public half of the identity, the peer table, this node's address and the inbox.
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
-    public: Mutex<Vec<u8>>,
+    public: Mutex<PublicMapping>,
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
     inbox: Arc<InboxSocket>,
@@ -566,18 +566,18 @@ impl DirectHost for Arc<NodeState> {
 }
 
 impl NodeState {
-    /// The public mapping this node announces now.
+    /// The public mapping this node announces now, as the bytes Presence carries.
     fn public(&self) -> Vec<u8> {
         self.public
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .json()
     }
 
     /// Announces the description from now on, to every member at once, or tells the size that keeps it out.
     fn show_description(&self, description: &str) -> Result<(), DescriptionOverCap> {
         let mut public = self.public.lock().unwrap_or_else(PoisonError::into_inner);
-        *public = public_json_with_description(&public, description)?;
+        *public = public.clone().with_description(description)?;
         drop(public);
         self.hand_to_loop(LoopEvent::Effects {
             effects: vec![Effect::AnnounceSelf],
@@ -1900,7 +1900,7 @@ pub(super) mod tests {
             Identity {
                 card_key: plan.card,
                 requested_handle: plan.handle.parse::<AnnouncedHandle>().unwrap(),
-                public: plan.public.to_vec(),
+                public: PublicMapping::of(plan.public),
             },
             Network::new(
                 config_with_hosts(
@@ -2323,7 +2323,7 @@ pub(super) mod tests {
         let identity = Identity {
             card_key: plan.card,
             requested_handle: plan.handle.parse::<AnnouncedHandle>().unwrap(),
-            public: plan.public.to_vec(),
+            public: PublicMapping::of(plan.public),
         };
         let effects = NodeEffects {
             clock: plan.clock,
@@ -5408,7 +5408,8 @@ pub(super) mod tests {
         )
         .parse::<crate::card::Card>()
         .unwrap()
-        .public_json();
+        .into_public()
+        .json();
 
         let one_deeper = introducing
             .introduce(
@@ -6397,6 +6398,10 @@ pub(super) mod tests {
         member.node.show_description("retired").unwrap();
 
         next_presence().await;
+        assert_eq!(
+            String::from_utf8(member.node.state.public()).unwrap(),
+            r#"{"description":"retired","role":"first"}"#
+        );
         drop(scratch);
     }
 

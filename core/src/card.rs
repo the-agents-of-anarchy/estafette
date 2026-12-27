@@ -138,13 +138,38 @@ impl fmt::Display for CardInvalid {
 
 impl std::error::Error for CardInvalid {}
 
-/// A parsed card: the keys the binary reads, with `public` held as a JSON mapping under the cap, and the `handle` the file holds, which names nobody.
+/// A parsed card: the keys the binary reads, and the `handle` the file holds, which names nobody.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Card {
     handle: Option<String>,
     public_key: String,
     network: Option<String>,
-    public: Map<String, Value>,
+    public: PublicMapping,
+}
+
+/// What a card shows the others of its member: the JSON mapping under `public`, within the cap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublicMapping(Map<String, Value>);
+
+impl PublicMapping {
+    /// The mapping as compact JSON bytes, exactly what travels in presence.
+    #[must_use]
+    pub fn json(&self) -> Vec<u8> {
+        compact_json(&self.0)
+    }
+
+    /// The mapping with the description under `description`, every other field as it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns the byte size the mapping would reach when it passes the cap.
+    pub fn with_description(mut self, description: &str) -> Result<Self, DescriptionOverCap> {
+        self.0
+            .insert(DESCRIPTION_FIELD.to_owned(), Value::from(description));
+        refuse_over_cap(self.0)
+            .map(Self)
+            .map_err(|bytes| DescriptionOverCap { bytes })
+    }
 }
 
 impl FromStr for Card {
@@ -158,7 +183,7 @@ impl FromStr for Card {
             handle: first_scalar_text(entries, HANDLE_FIELD),
             public_key: required_scalar_text(entries, PUBLIC_KEY_FIELD)?,
             network: optional_scalar_text(entries, NETWORK_FIELD)?,
-            public: public_mapping(entries)?,
+            public: PublicMapping(public_mapping(entries)?),
         })
     }
 }
@@ -176,10 +201,10 @@ impl Card {
         self.public_key.as_str()
     }
 
-    /// The `public` mapping as compact JSON bytes, exactly what travels in presence.
+    /// What the card shows the others of its member.
     #[must_use]
-    pub fn public_json(&self) -> Vec<u8> {
-        compact_json(&self.public)
+    pub fn into_public(self) -> PublicMapping {
+        self.public
     }
 
     /// The card's public key, once the card is usable on the network.
@@ -196,41 +221,6 @@ impl Card {
             Some(_) | None => Ok(public_key),
         }
     }
-
-    /// Puts the description under `public.description`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the byte size `public` would reach when it passes the cap.
-    pub fn with_description(mut self, description: &str) -> Result<Self, DescriptionOverCap> {
-        self.public = described(self.public, description)?;
-        Ok(self)
-    }
-
-    /// Refuses a description that would not fit in a `public` which holds nothing else.
-    ///
-    /// # Errors
-    ///
-    /// Returns the byte size `public` would reach when it passes the cap.
-    pub fn check_description(description: &str) -> Result<(), DescriptionOverCap> {
-        described(Map::new(), description).map(|_public| ())
-    }
-}
-
-/// The public mapping a session announces, given and returned as the bytes Presence carries, with the description under `public.description`.
-///
-/// # Errors
-///
-/// Returns the byte size `public` would reach when it passes the cap.
-pub fn public_json_with_description(
-    public: &[u8],
-    description: &str,
-) -> Result<Vec<u8>, DescriptionOverCap> {
-    described(
-        serde_json::from_slice(public).unwrap_or_default(),
-        description,
-    )
-    .map(|public| compact_json(&public))
 }
 
 /// The lines of a card file that show the description under `public.description`, as a quoted text that YAML reads as JSON does.
@@ -240,18 +230,6 @@ pub fn description_lines(description: &str) -> String {
         "{PUBLIC_FIELD}:\n  {DESCRIPTION_FIELD}: {}\n",
         Value::from(description)
     )
-}
-
-/// The public mapping with the description in it, refused over the cap.
-fn described(
-    mut public: Map<String, Value>,
-    description: &str,
-) -> Result<Map<String, Value>, DescriptionOverCap> {
-    public.insert(
-        DESCRIPTION_FIELD.to_owned(),
-        Value::String(description.to_owned()),
-    );
-    refuse_over_cap(public).map_err(|bytes| DescriptionOverCap { bytes })
 }
 
 /// Why a card cannot be used on a network, mapped to `card_invalid` by the MCP server.
@@ -1040,7 +1018,7 @@ pub mod tests {
         assert_eq!(card.handle(), Some("ada"));
         assert_eq!(card.public_key(), "abc");
         assert_eq!(card.network.as_deref(), Some("lab"));
-        assert_eq!(card.public_json(), br#"{"role":"builder","tags":["a",2]}"#);
+        assert_eq!(card.public.json(), br#"{"role":"builder","tags":["a",2]}"#);
     }
 
     fn card_with_public(public: &str) -> Result<Card, CardInvalid> {
@@ -1128,7 +1106,7 @@ pub mod tests {
         let card =
             card_with_public("  a: \"2026-10-24\"\n  b: 2026-10-24x\n  c: 12-10-24\n").unwrap();
         assert_eq!(
-            card.public_json(),
+            card.public.json(),
             br#"{"a":"2026-10-24","b":"2026-10-24x","c":"12-10-24"}"#
         );
     }
@@ -1142,7 +1120,7 @@ pub mod tests {
         let filler_bytes_at_cap = SPEC_PUBLIC_CAP_BYTES - json_overhead;
 
         let card = at_cap("x", filler_bytes_at_cap).unwrap();
-        assert_eq!(card.public_json().len(), SPEC_PUBLIC_CAP_BYTES);
+        assert_eq!(card.public.json().len(), SPEC_PUBLIC_CAP_BYTES);
         assert_eq!(
             at_cap("x", filler_bytes_at_cap + 1),
             Err(CardInvalid::PublicOverCap { bytes: 3073 })
@@ -1150,7 +1128,7 @@ pub mod tests {
 
         let two_byte_chars = filler_bytes_at_cap / 2;
         assert_eq!(
-            at_cap("é", two_byte_chars).unwrap().public_json().len(),
+            at_cap("é", two_byte_chars).unwrap().public.json().len(),
             SPEC_PUBLIC_CAP_BYTES
         );
         assert_eq!(
@@ -1160,7 +1138,7 @@ pub mod tests {
 
         let escaped_quotes = filler_bytes_at_cap / 2;
         assert_eq!(
-            at_cap("\"", escaped_quotes).unwrap().public_json().len(),
+            at_cap("\"", escaped_quotes).unwrap().public.json().len(),
             SPEC_PUBLIC_CAP_BYTES
         );
         assert_eq!(
@@ -1192,7 +1170,7 @@ pub mod tests {
             Err(CardInvalid::MergeKey)
         );
         let card = card_with_public("  \"<<\": 1\n").unwrap();
-        assert_eq!(card.public_json(), br#"{"<<":1}"#);
+        assert_eq!(card.public.json(), br#"{"<<":1}"#);
     }
 
     #[test]
@@ -1205,26 +1183,22 @@ pub mod tests {
             );
         }
         let card = card_with_public("  \"1\": a\n  'true': b\n").unwrap();
-        assert_eq!(card.public_json(), br#"{"1":"a","true":"b"}"#);
+        assert_eq!(card.public.json(), br#"{"1":"a","true":"b"}"#);
     }
 
     #[test]
     fn with_description_inserts_under_public_description_and_replaces_an_existing_one_spec_3_10_init()
      {
-        let bare = parse_card("handle: ada\npublic_key: abc\n").unwrap();
+        let bare = PublicMapping::default();
         let described = bare.with_description("builds things").unwrap();
-        assert_eq!(
-            described.public_json(),
-            br#"{"description":"builds things"}"#
-        );
+        assert_eq!(described.json(), br#"{"description":"builds things"}"#);
 
         let existing = card_with_public("  description: old\n  role: builder\n").unwrap();
-        let replaced = existing.with_description("new").unwrap();
+        let replaced = existing.into_public().with_description("new").unwrap();
         assert_eq!(
-            replaced.public_json(),
+            replaced.json(),
             br#"{"description":"new","role":"builder"}"#
         );
-        assert_eq!(replaced.public_key(), "abc");
     }
 
     #[test]
@@ -1242,7 +1216,7 @@ pub mod tests {
             .unwrap();
 
             assert_eq!(
-                serde_json::from_slice::<Value>(&card.public_json()).unwrap(),
+                serde_json::from_slice::<Value>(&card.public.json()).unwrap(),
                 serde_json::json!({ "description": description }),
                 "from {:?}",
                 characters.first()
@@ -1254,20 +1228,19 @@ pub mod tests {
     fn with_description_caps_public_after_insertion_at_3072_bytes_spec_3_10_init() {
         let json_overhead = br#"{"description":""}"#.len();
         let filler_bytes_at_cap = SPEC_PUBLIC_CAP_BYTES - json_overhead;
-        let bare = || parse_card("handle: ada\npublic_key: abc\n").unwrap();
 
-        let at_cap = bare()
+        let at_cap = PublicMapping::default()
             .with_description(&"x".repeat(filler_bytes_at_cap))
             .unwrap();
-        assert_eq!(at_cap.public_json().len(), SPEC_PUBLIC_CAP_BYTES);
+        assert_eq!(at_cap.json().len(), SPEC_PUBLIC_CAP_BYTES);
         assert_eq!(
-            bare().with_description(&"x".repeat(filler_bytes_at_cap + 1)),
+            PublicMapping::default().with_description(&"x".repeat(filler_bytes_at_cap + 1)),
             Err(DescriptionOverCap { bytes: 3073 })
         );
 
         let near_cap = card_with_public(&format!("  k: '{}'\n", "y".repeat(3000))).unwrap();
         assert_eq!(
-            near_cap.with_description(&"x".repeat(100)),
+            near_cap.into_public().with_description(&"x".repeat(100)),
             Err(DescriptionOverCap {
                 bytes: 3000 + br#"{"k":"","description":""}"#.len() + 100
             })
@@ -1281,7 +1254,7 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!(
-            card.public_json(),
+            card.public.json(),
             br#"{"again":{"k":"v"},"base":[1,"x"],"copy":[1,"x"],"map":{"k":"v"},"out":5}"#
         );
 
@@ -1356,7 +1329,7 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!(
-            card.public_json(),
+            card.public.json(),
             br#"{"float":1500.0,"max":18446744073709551615,"min":-9223372036854775808,"plus":18446744073709551615}"#
         );
         for wide in [
@@ -1378,7 +1351,7 @@ pub mod tests {
             card_with_public("  hex: 0xFFFFFFFFFFFFFFFFFF\n  octal: 0o7777777777777777777777\n")
                 .unwrap();
         assert_eq!(
-            card.public_json(),
+            card.public.json(),
             br#"{"hex":"0xFFFFFFFFFFFFFFFFFF","octal":"0o7777777777777777777777"}"#
         );
     }
@@ -1393,7 +1366,7 @@ pub mod tests {
             );
         }
         let card = card_with_public("  i: -7\n  f: 1.5\n  h: 0x10\n").unwrap();
-        assert_eq!(card.public_json(), br#"{"f":1.5,"h":16,"i":-7}"#);
+        assert_eq!(card.public.json(), br#"{"f":1.5,"h":16,"i":-7}"#);
     }
 
     #[test]
@@ -1440,7 +1413,7 @@ pub mod tests {
     fn parse_ignores_every_key_beyond_the_four_even_when_odd_spec_3_5() {
         let text = "handle: ada\npublic_key: abc\nextra: !custom 2026-10-24\n<<: x\n? [a]\n: b\nextra: 1\n";
         let card = parse_card(text).unwrap();
-        assert_eq!(card.public_json(), b"{}");
+        assert_eq!(card.public.json(), b"{}");
         assert_eq!(card.network, None);
     }
 
@@ -1532,7 +1505,7 @@ pub mod tests {
     fn a_card_keeps_an_ignored_key_nested_beyond_the_nesting_bound_valid_spec_3_5() {
         for depth in [CARD_DEEPEST_NESTING, 300, 2000, FAR_BEYOND_BOUND_LEVELS] {
             let card = card_with_ignored_key_nested(depth).unwrap();
-            assert_eq!(card.public_json(), b"{}");
+            assert_eq!(card.public.json(), b"{}");
         }
     }
 
@@ -1575,13 +1548,13 @@ pub mod tests {
     #[test]
     fn an_alias_to_a_scalar_anchored_beyond_the_nesting_bound_resolves_to_its_value_spec_3_5() {
         let card = card_aliasing_into_public_an_anchor_beyond_the_bound("&anchor 7").unwrap();
-        assert_eq!(card.public_json(), br#"{"seen":7}"#);
+        assert_eq!(card.public.json(), br#"{"seen":7}"#);
     }
 
     #[test]
     fn an_alias_to_a_container_anchored_beyond_the_nesting_bound_resolves_to_its_value_spec_3_5() {
         let card = card_aliasing_into_public_an_anchor_beyond_the_bound("&anchor [7]").unwrap();
-        assert_eq!(card.public_json(), br#"{"seen":[7]}"#);
+        assert_eq!(card.public.json(), br#"{"seen":[7]}"#);
     }
 
     #[test]
@@ -1601,7 +1574,7 @@ pub mod tests {
             "handle: ada\npublic_key: abc\nignored:\n{beyond_bound}{deep_container}\nalso: *anchor\n"
         ))
         .unwrap();
-        assert_eq!(card.public_json(), b"{}");
+        assert_eq!(card.public.json(), b"{}");
     }
 
     #[test]
@@ -1672,7 +1645,7 @@ pub mod tests {
         let at_bound = card_nested(PUBLIC_DEEPEST_NESTING).unwrap();
         let one_deeper = card_nested(PUBLIC_DEEPEST_NESTING + 1);
 
-        assert!(is_card_public(&at_bound.public_json()));
+        assert!(is_card_public(&at_bound.public.json()));
         assert_eq!(
             one_deeper,
             Err(CardInvalid::PublicTooDeep {
@@ -1758,7 +1731,7 @@ pub mod tests {
             )) else {
                 continue;
             };
-            let public = card.public_json();
+            let public = card.public.json();
             assert!(
                 is_card_public(&public),
                 "case {case}: {}",
@@ -1767,5 +1740,39 @@ pub mod tests {
             checked = checked.checked_add(1).unwrap();
         }
         assert!(checked > PROPERTY_CASES / 2, "only {checked} cards parsed");
+    }
+
+    #[test]
+    fn five_tools_decision_8_a_description_leaves_every_other_field_a_member_shows_as_it_was() {
+        let mut checked: u64 = 0;
+        for case in 0..PROPERTY_CASES {
+            let mapping = Draws::seeded(case).yaml_mapping(0);
+            let Ok(card) = parse_card(&format!("public_key: abc\npublic: {mapping}\n")) else {
+                continue;
+            };
+            let public = card.into_public();
+            let Value::Object(mut expected) = serde_json::from_slice(&public.json()).unwrap()
+            else {
+                panic!("case {case}: no mapping");
+            };
+            expected.insert(DESCRIPTION_FIELD.to_owned(), Value::from("retired"));
+
+            let described = public.with_description("retired").unwrap();
+
+            assert_eq!(
+                serde_json::from_slice::<Value>(&described.json()).unwrap(),
+                Value::Object(expected),
+                "case {case}: {mapping}"
+            );
+            checked = checked.checked_add(1).unwrap();
+        }
+        assert!(checked > PROPERTY_CASES / 2, "only {checked} cards parsed");
+    }
+
+    impl PublicMapping {
+        /// The mapping those JSON bytes hold.
+        pub(crate) fn of(json: &[u8]) -> Self {
+            Self(serde_json::from_slice(json).unwrap())
+        }
     }
 }

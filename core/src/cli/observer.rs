@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinError;
 use tokio::time::Instant;
 
-use crate::card::CardUnusable;
+use crate::card::{CardUnusable, PublicMapping};
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, NewCard, SeedSource,
     create_card_in_registry, judge_card_text, key_file_refusal,
@@ -467,7 +467,7 @@ pub(crate) async fn count_peers_seen(
 struct OperatorCard {
     name: Handle,
     held: HeldSidecar,
-    public: Vec<u8>,
+    public: PublicMapping,
 }
 
 /// Joins the network as the operator card, sends the body once and releases the card.
@@ -581,7 +581,7 @@ async fn claim_operator_card(
     Ok(OperatorCard {
         name,
         held,
-        public: card.public_json(),
+        public: card.into_public(),
     })
 }
 
@@ -1614,7 +1614,7 @@ pub(crate) mod tests {
             Identity {
                 card_key: secret_key(plan.seed),
                 requested_handle: plan.handle.parse::<AnnouncedHandle>().unwrap(),
-                public: plan.public.to_vec(),
+                public: PublicMapping::of(plan.public),
             },
             Network::new(
                 NetworkConfig {

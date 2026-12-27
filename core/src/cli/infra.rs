@@ -2751,7 +2751,7 @@ mod tests {
             Identity {
                 card_key: secret_key(MEMBER_SEED),
                 requested_handle: MEMBER_HANDLE.parse().unwrap(),
-                public: MEMBER_PUBLIC.to_vec(),
+                public: crate::card::PublicMapping::of(MEMBER_PUBLIC),
             },
             Network::new(config, scratch.root.join(MEMBER_CONFIG_FILE)).unwrap(),
             NodeEffects {

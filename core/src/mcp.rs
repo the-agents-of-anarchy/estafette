@@ -22,7 +22,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::argument_shown::shown_in_a_refusal;
-use crate::card::{Card, DESCRIPTION_FIELD};
+use crate::card::{Card, DESCRIPTION_FIELD, PublicMapping};
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
     CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
@@ -453,14 +453,14 @@ impl Server {
     ) -> Result<(Node, HeldSidecar), JoinRefusal> {
         let description = input.description.as_deref();
         if input.new {
-            refuse_a_description_over_the_cap(description)?;
+            described(PublicMapping::default(), description)?;
             self.make_card(name, description)?;
         }
         let card = self.registry_card(name)?;
         let public_key = card
             .check_usable_on(self.served.network.as_str())
             .map_err(|_unusable| self.card_invalid())?;
-        let public = public_with_description(card, description)?;
+        let public = described(card.into_public(), description)?;
         let lock = self.lock_sidecar(name, public_key).await?;
         let node = self.start_node(&lock, name.clone().into(), public).await?;
         Ok((node, lock))
@@ -625,7 +625,7 @@ impl Server {
         &self,
         lock: &HeldSidecar,
         requested_handle: AnnouncedHandle,
-        public: Vec<u8>,
+        public: PublicMapping,
     ) -> Result<Node, JoinRefusal> {
         let network = Network::new(self.served.config.clone(), self.served.config_path.clone())
             .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
@@ -878,22 +878,14 @@ fn name_argument(value: &str) -> Result<Handle, ErrorCode> {
     })
 }
 
-/// The card's public mapping as the bytes Presence carries, with the description under `public.description`, refused as too long past the cap.
-fn public_with_description(card: Card, description: Option<&str>) -> Result<Vec<u8>, ErrorCode> {
+/// The public mapping with the description, where one is given, refused as too long past the cap.
+fn described(public: PublicMapping, description: Option<&str>) -> Result<PublicMapping, ErrorCode> {
     match description {
-        None => Ok(card.public_json()),
-        Some(description) => card
+        None => Ok(public),
+        Some(description) => public
             .with_description(description)
-            .map(|described| described.public_json())
             .map_err(|_over_cap| ErrorCode::DescriptionTooLong),
     }
-}
-
-/// Refuses a description that a new card, which shows nothing else, could not carry.
-fn refuse_a_description_over_the_cap(description: Option<&str>) -> Result<(), ErrorCode> {
-    description
-        .map_or(Ok(()), Card::check_description)
-        .map_err(|_over_cap| ErrorCode::DescriptionTooLong)
 }
 
 /// The error code of a sidecar that could not be claimed: `name_in_use` for a lock still taken, `sidecar_invalid` for anything else.
@@ -3133,7 +3125,7 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(
-            serde_json::from_slice::<Value>(&card.public_json()).unwrap(),
+            serde_json::from_slice::<Value>(&card.into_public().json()).unwrap(),
             json!({ "description": description })
         );
     }
