@@ -276,6 +276,12 @@ impl PresenceLoop {
             && !self.known_hosts.is_empty()
     }
 
+    /// Whether a rebind is due and not held back, so that the endpoint to go on with is still to come.
+    pub(super) fn is_rebind_due(&self) -> bool {
+        let (due, _cause) = self.rebinding.next_rebind();
+        self.may_rebind() && !self.rebinding.is_holding_back() && due <= self.monotonic.world_now()
+    }
+
     /// When this member next rebinds or looks at whether it may, and why: while another member is a gossip neighbor a rebind held back waits for its next look, and a look under way for its end; none for a member that may not rebind.
     pub(super) fn next_rebind(&self) -> Option<(WorldInstant, RebindCause)> {
         if !self.may_rebind() {
@@ -356,18 +362,10 @@ impl PresenceLoop {
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.world_now());
-        self.lose_every_neighbor();
+        self.unjudged
+            .extend(std::mem::take(&mut self.neighbors).left_by_the_topic());
         self.client.begin_rebind();
         self.close_endpoint().await;
-    }
-
-    /// Forgets the neighbors of the topic that ends, and has the loop act on the loss of each once the fresh endpoint is bound, since that topic tells of none any more.
-    fn lose_every_neighbor(&mut self) {
-        let now_ms = self.state.now_ms();
-        for node in std::mem::take(&mut self.neighbors).left_by_the_topic() {
-            let effects = self.state.rows.take_neighbor_down(node, now_ms);
-            self.state.hand_to_loop(LoopEvent::Effects { effects });
-        }
     }
 
     /// Strips the relays that did not answer the probe from the other members' addresses and joins the topic again on a fresh endpoint, stopping the loop when no endpoint or topic comes of it.
@@ -812,7 +810,7 @@ pub(super) mod tests {
         relay_url, short_peer_id, spawn_member, start_members, start_members_reaching,
         status_within, unreachable_about,
     };
-    use crate::node::presence::{LoopEvent, Node, RunningLoop, presence_request};
+    use crate::node::presence::{LoopEvent, Node, NodeState, RunningLoop, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::{Effect, Status};
     use crate::seeded_draws::Draws;
@@ -5205,6 +5203,7 @@ pub(super) mod tests {
             panic!("the rebind stopped the loop");
         };
         listing.presence_loop = rebound;
+        listing.presence_loop.probe_the_unjudged().await;
 
         assert_eq!(
             listing.answer_applied(DirectContact::Probe).await,
@@ -5276,6 +5275,118 @@ pub(super) mod tests {
         assert_eq!(outcomes, [DirectOutcome::Acknowledged]);
         assert_eq!(listing.unreachable_told(), 0);
         drop(answers_nothing);
+        drop(scratch);
+    }
+
+    /// A running member with a rebind due, its look at the one relay under way until the test tells what the relay answers, that has probed its one neighbor, a stranger having turned the probe away.
+    struct ProbedWhenDue {
+        old_endpoint: BoundEndpoint,
+        state: Arc<NodeState>,
+        relay_answers: watch::Sender<Option<bool>>,
+        kept: Arc<std::sync::Mutex<Vec<KeptEvent>>>,
+        running: JoinHandle<()>,
+    }
+
+    impl ProbedWhenDue {
+        /// Starts the member, and returns once the probe has failed.
+        async fn started(scratch: &Scratch) -> Self {
+            let (relay_answers, told) = watch::channel(None);
+            let stranger = bind(THIRD_SEED).await;
+            let LoopListingAPeer {
+                mut presence_loop,
+                clock,
+                kept,
+            } = LoopListingAPeer::at(scratch, stranger.endpoint().wire_addr()).await;
+            answering_every_dial(stranger);
+            presence_loop.rebinding.probe_relay = answered_by(move |_relay| {
+                let mut told = told.clone();
+                async move {
+                    told.wait_for(Option::is_some)
+                        .await
+                        .is_ok_and(|told| *told == Some(true))
+                }
+            });
+            presence_loop.known_hosts = Arc::new(KnownHosts::new(
+                config_with_hosts(vec![configured_host_of(card(LIVE_HOST_SEED), LIVE_RELAY)]),
+                std::path::PathBuf::new(),
+            ));
+            presence_loop.neighbors.up(secret_key(PEER_SEED).public());
+            clock.move_forward(SPEC_DEAF_TIMEOUT);
+            presence_loop.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![Effect::SendProbe(card(PEER_SEED))],
+            });
+            let probed = Self {
+                old_endpoint: presence_loop.endpoint.endpoint().clone(),
+                state: Arc::clone(&presence_loop.state),
+                relay_answers,
+                kept,
+                running: tokio::spawn(presence_loop.run()),
+            };
+            probed.probes_ended(1).await;
+            probed
+        }
+
+        /// What the probes of the peer ended with, once as many have.
+        async fn probes_ended(&self, count: usize) -> Vec<DirectOutcome> {
+            found_within(
+                REBINDS_JOIN_ONCE_DEAF_WITHIN,
+                "end of a probe",
+                async || {
+                    let (_made, outcomes) = self
+                        .state
+                        .rows
+                        .exchanges_with(card(PEER_SEED), DirectContact::Probe);
+                    (outcomes.len() == count).then_some(outcomes)
+                },
+            )
+            .await
+            .or_fail_the_test()
+        }
+
+        /// The status the member lists the peer with, and how often it told the others that a member is unreachable.
+        fn said_of_the_peer(&self) -> (Status, usize) {
+            (
+                status_listed(&self.state.rows),
+                unreachable_told(&self.kept),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn d20_a_probe_that_fails_while_a_rebind_is_due_is_judged_from_the_fresh_endpoint_and_the_peer_told_of_to_nobody()
+     {
+        let scratch = Scratch::new("probe-when-due").await;
+        let probed = ProbedWhenDue::started(&scratch).await;
+        assert_eq!(probed.said_of_the_peer(), (Status::Online, 0));
+
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        let _connected = peer.introduce_to(&probed.old_endpoint).await;
+        probed.relay_answers.send_replace(Some(true));
+        let outcomes = probed.probes_ended(2).await;
+
+        assert_eq!(
+            outcomes,
+            [DirectOutcome::Failed, DirectOutcome::Acknowledged]
+        );
+        assert_eq!(probed.said_of_the_peer(), (Status::Online, 0));
+        probed.running.abort();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d20_a_probe_that_fails_while_a_rebind_is_due_is_judged_as_ever_once_that_rebind_is_held_back()
+     {
+        let scratch = Scratch::new("probe-when-held").await;
+        let probed = ProbedWhenDue::started(&scratch).await;
+
+        probed.relay_answers.send_replace(Some(false));
+        let outcomes = probed.probes_ended(2).await;
+
+        assert_eq!(outcomes, [DirectOutcome::Failed, DirectOutcome::Failed]);
+        let (status, told) = probed.said_of_the_peer();
+        assert_eq!(status, Status::Unreachable);
+        assert!(told > 0, "the others were told of nobody");
+        probed.running.abort();
         drop(scratch);
     }
 

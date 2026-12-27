@@ -107,6 +107,12 @@ impl DirectAnswer {
         }
     }
 
+    /// The card the request was asked of.
+    pub(super) const fn card(&self) -> &wire::WirePublicKey {
+        let (Self::Introduce { card, .. } | Self::Probe { card, .. }) = self;
+        card
+    }
+
     /// Why the request got no valid acknowledgement, none when it got one.
     pub(super) fn failure(&self) -> Option<&DirectError> {
         match self {
@@ -117,9 +123,8 @@ impl DirectAnswer {
 
     /// The event of a request that got no valid acknowledgement, naming the node it went to and why.
     pub(super) fn failure_record(&self) -> Option<Event> {
-        let (Self::Introduce { card, .. } | Self::Probe { card, .. }) = self;
         let reason = self.failure()?.clone();
-        endpoint_id(card).map(|peer| DirectEvent::ContactFailed { peer, reason }.into())
+        endpoint_id(self.card()).map(|peer| DirectEvent::ContactFailed { peer, reason }.into())
     }
 }
 

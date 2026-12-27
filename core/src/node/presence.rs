@@ -1,5 +1,6 @@
 //! The member's runtime of spec 3.8: one loop task owns the topic and performs every effect, sharing the node's state with the direct server, which never awaits it.
 
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RelayStatus};
-use iroh::{EndpointAddr, SecretKey, Watcher};
+use iroh::{EndpointAddr, EndpointId, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::sync::{SetOnce, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -710,6 +711,7 @@ struct PresenceLoop {
     known_hosts: Arc<KnownHosts>,
     host_heard: HostHeard,
     neighbors: GossipNeighbors,
+    unjudged: BTreeSet<EndpointId>,
     rebinding: Rebinding,
     registry_meeting: Option<MemberMeeting>,
     departure_hold: DepartureHold,
@@ -780,6 +782,7 @@ impl PresenceLoop {
             known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
             host_heard: HostHeard::default(),
             neighbors: GossipNeighbors::default(),
+            unjudged: BTreeSet::new(),
             rebinding: Rebinding::new(silent_since, effects.probe_relay),
             registry_meeting,
             departure_hold: DepartureHold::Released,
@@ -802,6 +805,7 @@ impl PresenceLoop {
             self.state
                 .may_hold_a_neighbor
                 .store(self.neighbors.may_hold_one(), Ordering::SeqCst);
+            self.probe_the_unjudged().await;
             let wake = self.next_wake().await;
             match self.take(wake).await {
                 ControlFlow::Continue(presence_loop) => self = presence_loop,
@@ -1087,6 +1091,12 @@ impl PresenceLoop {
             LoopEvent::Answered { answer } => {
                 #[cfg(test)]
                 let answered = answer.answered();
+                if answer.failure().is_some() && self.is_rebind_due() {
+                    self.unjudged.extend(endpoint_id(answer.card()));
+                    #[cfg(test)]
+                    self.state.rows.note_direct_exchanges([answered]);
+                    return;
+                }
                 if let Some(record) = answer.failure_record() {
                     (self.report)(record);
                 }
@@ -1104,6 +1114,18 @@ impl PresenceLoop {
                 #[cfg(test)]
                 self.state.rows.note_direct_exchanges([answered]);
             }
+        }
+    }
+
+    /// Probes each node whose failed request or lost neighborhood a rebind kept this member from judging, once no rebind is due.
+    async fn probe_the_unjudged(&mut self) {
+        if self.is_rebind_due() {
+            return;
+        }
+        let now_ms = self.state.now_ms();
+        for node in std::mem::take(&mut self.unjudged) {
+            let effects = self.state.rows.take_neighbor_down(node, now_ms);
+            self.perform(effects).await;
         }
     }
 
