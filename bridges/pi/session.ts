@@ -8,6 +8,7 @@ import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
 import { peerMessage } from "./message.ts";
 import { faultOfReach } from "./reach.ts";
+import { isSendToolOfAnotherServer, SEND_TOOL } from "./tools.ts";
 import { ServerWatch } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;
@@ -27,17 +28,15 @@ export class Session {
   readonly #pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools">;
   readonly #context: ExtensionContext;
   readonly #machine: Machine;
-  readonly #sendTool: string;
   readonly #limits = new Limits();
   readonly #leftOut = { byLimits: 0, unreadable: 0 };
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
 
-  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools" | "getAllTools">, context: ExtensionContext, machine: Machine, sendTool: string) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools" | "getAllTools">, context: ExtensionContext, machine: Machine) {
     this.#pi = pi;
     this.#context = context;
     this.#machine = machine;
-    this.#sendTool = sendTool;
     this.delivery = new Delivery(pi, context);
     this.#watch = new ServerWatch(
       machine,
@@ -75,15 +74,13 @@ export class Session {
 
   /** Gives the name of the tool that answers a message, or nothing where the message may have come from a server under another name. */
   #answeringTool(): string | undefined {
-    const isKnown = this.#watch.followsOneServer && this.#isOnlySendTool();
-    return isKnown ? this.#sendTool : undefined;
+    const isKnown = this.#watch.followsOneServer && this.#isDeclaredAsTheOnlySendTool();
+    return isKnown ? SEND_TOOL : undefined;
   }
 
   /** Tells whether pi declares the extension's send tool to the model and has no send tool of another MCP server. */
-  #isOnlySendTool(): boolean {
-    const underAnyServer = this.#sendTool.slice(this.#sendTool.lastIndexOf("__"));
-    const isAnother = ({ name }: { name: string }) => name !== this.#sendTool && name.startsWith("mcp__") && name.endsWith(underAnyServer);
-    return this.#pi.getActiveTools().includes(this.#sendTool) && !this.#pi.getAllTools().some(isAnother);
+  #isDeclaredAsTheOnlySendTool(): boolean {
+    return this.#pi.getActiveTools().includes(SEND_TOOL) && !this.#pi.getAllTools().some(({ name }) => isSendToolOfAnotherServer(name));
   }
 
   /** Counts a message that is not shown, telling the first of its kind. */

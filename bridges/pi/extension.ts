@@ -7,10 +7,8 @@ import { MESSAGE_TYPE } from "./message.ts";
 import { findProgram, NOT_INSTALLED } from "./program.ts";
 import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
+import { JOIN_TOOL, SERVER_NAME } from "./tools.ts";
 
-const SERVER_NAME = "estafette";
-const JOIN_TOOL = `mcp__${SERVER_NAME}__join`;
-const SEND_TOOL = `mcp__${SERVER_NAME}__send`;
 const SECTION_NAME = "estafette";
 const RUN_ENDS_WITHIN_MS = 5_000;
 const ASK_EVERY_MS = 50;
@@ -48,14 +46,14 @@ function tellFault(pi: ExtensionAPI, fault: string): void {
 /** Serves each session of this pi with the program that was found. */
 function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   let session: Session | undefined;
-  const instructions = new Instructions(pi, SERVER_NAME, machine);
+  const instructions = new Instructions(pi, machine);
   const keptMember = new KeptMember(pi, machine.leftMembers);
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   pi.on("session_start", (_, context) => {
     const args = ["mcp", ...optionsOf(keptMember.take(context.sessionManager))];
     pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
     session?.close();
-    session = new Session(pi, context, machine, SEND_TOOL);
+    session = new Session(pi, context, machine);
   });
   pi.on("tool_result", (result, { sessionManager }) => {
     if (result.toolName === JOIN_TOOL) keptMember.keep(result, sessionManager);
