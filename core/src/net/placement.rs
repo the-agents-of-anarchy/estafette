@@ -143,10 +143,11 @@ impl fmt::Display for HeldPort {
     }
 }
 
-/// Why an endpoint was not bound: its chosen port is held, whether this machine has IPv6 could not be learned, or iroh refused the bind for another reason.
+/// Why an endpoint was not bound: its chosen port is held, by another process or still by an endpoint of this server's own earlier join, whether this machine has IPv6 could not be learned, or iroh refused the bind for another reason.
 #[derive(Debug)]
 pub enum EndpointNotBound {
     PortHeld(HeldPort),
+    PortNotLetGo(NonZeroU16),
     Ipv6Unknown(io::Error),
     AddressRefused(InvalidSocketAddr),
     Refused(BindError),
@@ -156,6 +157,10 @@ impl fmt::Display for EndpointNotBound {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PortHeld(held) => held.fmt(formatter),
+            Self::PortNotLetGo(port) => write!(
+                formatter,
+                "this server has not yet let UDP port {port} go from its earlier join; call `join` again, without `new`, in some seconds"
+            ),
             Self::Ipv6Unknown(source) => {
                 write!(
                     formatter,

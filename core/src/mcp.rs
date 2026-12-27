@@ -6,6 +6,8 @@ use std::io;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use iroh::{PublicKey, RelayUrl, SecretKey};
 use jiff::tz::TimeZone;
@@ -26,7 +28,7 @@ use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{Card, DESCRIPTION_FIELD, PublicMapping};
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{CardRegistryReader, SeedSource, card_files_of, create_card_in_registry};
-use crate::clock::{MonotonicClock, later_by};
+use crate::clock::{MonotonicClock, before_deadline, later_by};
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
@@ -38,7 +40,10 @@ use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, JoinAtStart};
 use crate::local_time::local_time_text;
-use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
+use crate::net::endpoint::{
+    BoundEndpoint, CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment,
+};
+use crate::net::placement::{EndpointNotBound, HeldPort};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
@@ -264,6 +269,7 @@ struct Server {
     session: Arc<Session>,
     join_gate: tokio::sync::Mutex<()>,
     join_at_start: JoinAtStart,
+    is_letting_an_endpoint_go: Arc<AtomicBool>,
     served: Arc<ServedNetwork>,
     reading_place: ReadingPlace,
     effects: ServerEffects,
@@ -281,6 +287,7 @@ impl Server {
             session,
             join_gate: tokio::sync::Mutex::const_new(()),
             join_at_start,
+            is_letting_an_endpoint_go: Arc::default(),
             served: Arc::new(served),
             reading_place: ReadingPlace::default(),
             effects,
@@ -724,6 +731,7 @@ impl Server {
     ) -> Result<Node, JoinRefusal> {
         let network = Network::new(self.served.config.clone(), self.served.config_path.clone())
             .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
+        let is_own_port_held = self.is_letting_an_endpoint_go.load(Ordering::SeqCst);
         let endpoint = (self.effects.bind_endpoint)(
             lock.secret_key().clone(),
             *network.keys().gate_key(),
@@ -731,6 +739,12 @@ impl Server {
             Arc::clone(&self.effects.node.monotonic),
         )
         .await
+        .map_err(|unbound| match unbound {
+            EndpointNotBound::PortHeld(HeldPort(port)) if is_own_port_held => {
+                EndpointNotBound::PortNotLetGo(port)
+            }
+            unbound => unbound,
+        })
         .map_err(|unbound| ClaimFailure::EndpointUnbound(self.doctor_command(), unbound))?;
         let identity = Identity {
             card_key: lock.secret_key().clone(),
@@ -749,11 +763,21 @@ impl Server {
             }
         };
         if started.is_err() {
-            bound
-                .let_go_within(close_wait, &*self.effects.node.monotonic)
-                .await;
+            self.let_go_awaited_for(close_wait, bound).await;
         }
         started
+    }
+
+    /// Lets the endpoint go on a task of its own, which goes on past the wait where the close outlasts it.
+    async fn let_go_awaited_for(&self, wait: Duration, endpoint: BoundEndpoint) {
+        let is_letting_go = Arc::clone(&self.is_letting_an_endpoint_go);
+        is_letting_go.store(true, Ordering::SeqCst);
+        let letting_go = tokio::spawn(async move {
+            endpoint.let_go().await;
+            is_letting_go.store(false, Ordering::SeqCst);
+        });
+        let clock = &*self.effects.node.monotonic;
+        before_deadline(clock, Some(later_by(clock.now(), wait)), letting_go).await;
     }
 
     /// Writes the refusal to the run record and returns the error code the join answers with.
@@ -2026,8 +2050,13 @@ mod tests {
 
     /// The placement on every address at a port its user chose.
     fn on_a_port_chosen_for_one_test() -> EndpointPlacement {
+        on_every_address_at(udp_port_for_one_test())
+    }
+
+    /// The placement on every address at the port.
+    fn on_every_address_at(port: std::num::NonZeroU16) -> EndpointPlacement {
         EndpointPlacement::OnEveryAddress(ChosenPlacement {
-            udp_port: Some(udp_port_for_one_test()),
+            udp_port: Some(port),
             ..ChosenPlacement::default()
         })
     }
@@ -4139,6 +4168,101 @@ mod tests {
         );
         assert_eq!(lines.so_far(), Vec::<String>::new());
         drop(machine.hold_card("amy", AMY_SEED).await);
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_chosen_port_this_server_has_not_let_go_is_told_as_its_own_and_one_another_holds_as_before()
+     {
+        const CLOSE_WAIT_WITH_A_CHOSEN_PORT: Duration = Duration::from_secs(5);
+        const APART_FROM_THE_FIRST_JOINS_DEADLINES: Duration = Duration::from_secs(1);
+        let _slot = node_slot().await;
+        let machine = Machine::new("name-port-unended");
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("bob", BOB_SEED);
+        let clock = StandingClockTellingAsks::standing_now();
+        let lines = LinesTold::default();
+        let port = udp_port_for_one_test();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                config: network_config(vec![host_with_relay(FIRST_HOST_SEED, UNREACHABLE_RELAY)]),
+                monotonic: clock.monotonic(),
+                report: lines.recorded_before(record_dropping_every_event()),
+                bind_endpoint: bind_alone_placed(on_every_address_at(port)),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        clock
+            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+        clock
+            .standing
+            .move_forward(APART_FROM_THE_FIRST_JOINS_DEADLINES);
+        let join_bob = json!({ "name": "bob" });
+
+        let (beside_its_own, ()) = tokio::join!(
+            client.answer("join", join_bob.clone()),
+            clock.standing.moved_by_the_span_a_waiter_waits(
+                "the close of the endpoint given up",
+                CLOSE_WAIT_WITH_A_CHOSEN_PORT
+            ),
+        );
+        assert_eq!(
+            beside_its_own,
+            json!({
+                "code": "unreachable",
+                "message": format!("This session did not join the network acme: this server has not yet let UDP port {port} go from its earlier join; call `join` again, without `new`, in some seconds.")
+            })
+        );
+        let held_by_another = found_within(
+            RESPONSE_WAIT,
+            "end of the close that outlasted its wait",
+            async || std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port.get())).ok(),
+        )
+        .await
+        .or_fail_the_test();
+        let beside_another = answered_within(
+            RESPONSE_WAIT,
+            "refusal of the port that another holds",
+            async {
+                loop {
+                    let refused = client.answer("join", join_bob.clone()).await;
+                    if refused != beside_its_own {
+                        break refused;
+                    }
+                }
+            },
+        )
+        .await
+        .or_fail_the_test();
+        let lines = lines.so_far();
+        drop(held_by_another);
+        let (joined, ()) = tokio::join!(
+            client.answer("join", join_bob),
+            moved_through_the_join_timeout(&clock)
+        );
+
+        assert_eq!(
+            beside_another,
+            json!({
+                "code": "unreachable",
+                "message": format!("This session did not join the network acme: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.")
+            })
+        );
+        assert_eq!(joined["joined"], json!("bob"), "{joined}");
+        assert_eq!(
+            [lines.first(), lines.last()],
+            [
+                Some(&format!(
+                    "join answered unreachable: the endpoint was not bound: this server has not yet let UDP port {port} go from its earlier join; call `join` again, without `new`, in some seconds"
+                )),
+                Some(&format!(
+                    "join answered unreachable: the endpoint was not bound: another process holds UDP port {port}"
+                )),
+            ]
+        );
     }
 
     #[tokio::test]

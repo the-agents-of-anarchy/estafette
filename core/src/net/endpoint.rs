@@ -48,7 +48,7 @@ pub const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_millis(
 const LOCATION_HASH_BYTES: usize = 8;
 /// The longest a router's shutdown or an endpoint's close is awaited, which is also the departure wait: the longest wait at exit the limits table names.
 pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
-/// The longest the close of an endpoint being let go is awaited, time for the peers that still answer; a router that shut down has closed it already.
+/// The longest the close of an endpoint being let go is awaited where the next one takes any port, time for the peers that still answer; a router that shut down has closed it already.
 const LAST_CLOSE_WAIT: Duration = Duration::from_millis(500);
 
 /// How long the first dial that another key answered is followed by none, each later one twice as long as the one before.
@@ -365,9 +365,9 @@ impl BoundEndpoint {
         .await;
     }
 
-    /// Closes the endpoint, giving the close up once the clock reads the bound past its reading now, and lets its sockets go, so its ports are free for the next one once the close has ended and nobody else holds it.
-    pub(crate) async fn let_go_within(self, bound: Duration, clock: &dyn MonotonicTime) {
-        self.close_within(bound, clock).await;
+    /// Closes the endpoint, however long that takes, and lets its sockets go, so its ports are free for the next one once nobody else holds it.
+    pub(crate) async fn let_go(self) {
+        ending_the_look(self.session_finder.as_ref(), self.iroh.close()).await;
         dropped_off_the_runtime(self.iroh).await;
     }
 

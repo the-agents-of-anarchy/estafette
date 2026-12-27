@@ -136,6 +136,10 @@ pub enum ErrorCode {
         network: Handle,
         held: HeldPort,
     },
+    /// The chosen port is still held by an endpoint of this server's own earlier join, as the refusal says.
+    OwnPortNotLetGo {
+        refusal: String,
+    },
     Timeout,
     Refused,
     /// This session is stopping, so it does nothing more and claims no card.
@@ -245,7 +249,8 @@ impl ErrorCode {
             | Self::Unreachable
             | Self::AnswerLost
             | Self::NetworkUnopened { .. }
-            | Self::OwnPortHeld { .. } => "unreachable",
+            | Self::OwnPortHeld { .. }
+            | Self::OwnPortNotLetGo { .. } => "unreachable",
             Self::Timeout => "timeout",
             Self::Refused
             | Self::SessionEnding
@@ -352,7 +357,9 @@ impl ErrorCode {
             Self::TooLarge => Cow::Owned(format!(
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
             )),
-            Self::BadRequest { fault } => Cow::Owned(fault.clone()),
+            Self::BadRequest { fault: told } | Self::OwnPortNotLetGo { refusal: told } => {
+                Cow::Owned(told.clone())
+            }
             Self::AlreadyJoined { name } => Cow::Owned(format!(
                 "This server has joined as {} and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
                 name.as_str()

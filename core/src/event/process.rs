@@ -276,6 +276,14 @@ impl ClaimFailure {
                     held: *held,
                 }
             }
+            Self::EndpointUnbound(doctor, unbound @ EndpointNotBound::PortNotLetGo(_)) => {
+                ErrorCode::OwnPortNotLetGo {
+                    refusal: format!(
+                        "This session did not join the network {}: {unbound}.",
+                        doctor.network().as_str()
+                    ),
+                }
+            }
             Self::NetworkRefused(doctor, _)
             | Self::EndpointUnbound(
                 doctor,
