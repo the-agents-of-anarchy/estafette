@@ -18,9 +18,9 @@ use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::local_time::local_time_text;
 
 /// The field of the public mapping that holds what follows the first line of a card.
-const CARD_FIELD: &str = "card";
+pub(crate) const CARD_FIELD: &str = "card";
 /// The field of the public mapping that holds when a card was last changed.
-const WRITTEN_FIELD: &str = "written";
+pub(crate) const WRITTEN_FIELD: &str = "written";
 /// How the name of a card's file ends.
 const CARD_FILE_NAME_ENDING: &str = "card.md";
 /// The longest a join, a start or the call of a tool waits for the end of a look at a card's file.
