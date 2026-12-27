@@ -16,7 +16,7 @@
         ]
       },
       {
-        "matcher": "clear|resume|fork",
+        "matcher": "startup|clear|resume|fork",
         "hooks": [
           {
             "type": "command",

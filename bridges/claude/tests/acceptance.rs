@@ -2809,7 +2809,7 @@ impl Told {
 }
 
 /// The list of what a session is told, a case for each moment and situation.
-const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 40] = {
+const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 41] = {
     use Beside::{
         AServerWithoutAName, AnothersServer, AnothersServerWithoutASocket, ItsOwnServer, NoSocket,
     };
@@ -2821,6 +2821,7 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 40] = {
     };
     [
         (StartsNew, NeverJoined, AServerWithoutAName, Nothing),
+        (StartsNew, NeverJoined, AnothersServer, ToReconnect),
         (StartsNew, NeverJoined, NoSocket, WhyNoneAppears),
         (Resumed, HasJoined, ItsOwnServer, Nothing),
         (Resumed, HasJoined, AServerWithoutAName, ToJoin),
@@ -3263,6 +3264,7 @@ fn claude_code_plugin_5_every_hook_that_asks_the_program_at_a_session_start_is_g
     assert_eq!(
         limits_of_the_asking_hooks,
         [
+            (NEW_SESSION, limit),
             (NEW_SESSION, limit),
             ("resume", limit),
             ("resume", limit),
