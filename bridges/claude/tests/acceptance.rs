@@ -424,19 +424,22 @@ const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
     "no_proxy",
 ];
 
+/// Whether the text holds a part of the secret, in either case.
+fn holds_a_part_of_the_secret(text: &[u8]) -> bool {
+    text.to_ascii_lowercase()
+        .windows(SECRET_PART_LENGTH)
+        .any(|told| {
+            SECRET_DIGITS
+                .as_bytes()
+                .windows(SECRET_PART_LENGTH)
+                .any(|part| part == told)
+        })
+}
+
 /// Requires that the output holds no part of the secret, in either case.
 fn assert_no_part_of_the_secret_is_told(output: &Output, context: &str) {
     for stream in [&output.stdout, &output.stderr] {
-        let tells_a_part = stream
-            .to_ascii_lowercase()
-            .windows(SECRET_PART_LENGTH)
-            .any(|told| {
-                SECRET_DIGITS
-                    .as_bytes()
-                    .windows(SECRET_PART_LENGTH)
-                    .any(|part| part == told)
-            });
-        assert!(!tells_a_part, "{context}");
+        assert!(!holds_a_part_of_the_secret(stream), "{context}");
     }
 }
 
@@ -484,6 +487,98 @@ fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_to
                 );
             }
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+const OWNER_EXECUTABLE_MODE: u32 = 0o700;
+/// What the stand-in for `ps` notes where it was given no member key.
+#[cfg(target_os = "macos")]
+const NO_KEY_GIVEN: &str = "no key";
+/// A program that runs until its standard input closes, standing for the harness.
+#[cfg(target_os = "macos")]
+const STAND_IN_HARNESS: &str = "cat";
+
+/// Writes a stand-in for `ps` that notes beside itself the member key it was given, and gives its directory and that note.
+#[cfg(target_os = "macos")]
+fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, PathBuf)> {
+    let directory = fixture.root.join("stand-ins");
+    fs::create_dir(&directory)?;
+    let program = directory.join("ps");
+    let note = program.with_extension("given");
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"${{{}-{NO_KEY_GIVEN}}}\" >>\"$0.given\"\nexec /bin/ps \"$@\"\n",
+            Variable::MemberKey.name()
+        ),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(OWNER_EXECUTABLE_MODE))?;
+    fs::write(&note, "")?;
+    Ok((directory, note))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_bridge_tells_none()
+{
+    let fixture = Fixture::new().unwrap();
+    let (stand_ins, note) = ps_that_notes_the_key_it_is_given(&fixture).unwrap();
+    let bridge_handed_the_key = |words: &[&str]| {
+        let mut bridge = fixture.bridge();
+        bridge
+            .env("PATH", &stand_ins)
+            .env(Variable::MemberKey.name(), SECRET_DIGITS)
+            .args(words);
+        bridge
+    };
+    let mut harness = Command::new(STAND_IN_HARNESS)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut watch = GrowthWatch::of_path(&note).unwrap();
+    let bridge = bridge_handed_the_key(&["run", &harness.id().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let noted = first_found_as_files_grow(
+        &mut watch,
+        BRIDGE_START_DEADLINE,
+        Instant::now,
+        || {},
+        |_watch| (!fs::read(&note).unwrap().is_empty()).then_some(()),
+    );
+    assert!(
+        noted.is_ok(),
+        "the bridge ran no ps within {BRIDGE_START_DEADLINE:?}"
+    );
+    drop(harness.stdin.take());
+    wait_with_output_within(harness, COMMAND_ENDS_WITHIN).unwrap();
+    let served = wait_with_output_within(bridge, COMMAND_ENDS_WITHIN).unwrap();
+    let doctor = bridge_handed_the_key(&["doctor"])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    let keys_given = fs::read_to_string(&note).unwrap();
+    assert!(
+        keys_given.lines().all(|given| given == NO_KEY_GIVEN),
+        "{keys_given}"
+    );
+    assert_eq!(served.status.code(), Some(0));
+    assert_no_part_of_the_secret_is_told(&served, "run");
+    assert_no_part_of_the_secret_is_told(&doctor, "doctor");
+    let traces = fixture.traces_directory().unwrap();
+    assert!(!bridge_events_lines(&traces).unwrap().is_empty());
+    for trace in fs::read_dir(&traces).unwrap() {
+        let trace = trace.unwrap().path();
+        assert!(
+            !holds_a_part_of_the_secret(&fs::read(&trace).unwrap()),
+            "{}",
+            trace.display()
+        );
     }
 }
 

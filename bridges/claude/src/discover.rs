@@ -7,14 +7,15 @@ use std::fmt;
 use std::io::ErrorKind;
 use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
-use std::process::Command;
 use std::process::ExitStatus;
 use std::str::FromStr;
 use std::time::Duration;
 
 #[cfg(any(target_os = "linux", test))]
 use estafette_private_entry::same_entry;
+
+#[cfg(target_os = "macos")]
+use crate::child_command::command_without_the_member_key;
 
 /// The pause `follow_binary_sockets` waits between two polls of the process table.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(2000);
@@ -178,7 +179,7 @@ impl ProcessTable for SystemProcessTable {
 /// Runs `ps` over every process with the given output columns and gives its standard output as text.
 #[cfg(target_os = "macos")]
 fn run_ps(columns: &str) -> Result<String, ProcessTableError> {
-    let listing = Command::new(PS_PROGRAM)
+    let listing = command_without_the_member_key(PS_PROGRAM)
         .args([PS_ALL_PROCESSES_FLAG, PS_OUTPUT_FORMAT_FLAG, columns])
         .output()
         .map_err(ProcessTableError::ListingFailed)?;
