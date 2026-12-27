@@ -396,7 +396,7 @@ fn deliver_through_bridge(body: &str, stored_body: &str) -> Outcome<Scenario> {
     let network = joined_network_name(&fixture.root)?;
     fixture.run_estafette_successfully(&["create-card", &network, &card, &card])?;
     let member = fixture.spawn_claimed_member(&network, &card)?;
-    if member.claimed["joined"] != card.as_str() {
+    if member.claimed.get("joined") != Some(&Value::from(card.as_str())) {
         return Err(format!("the member did not claim {card}: {}", member.claimed).into());
     }
     let mut bridge = fixture.spawn_bridge()?;
