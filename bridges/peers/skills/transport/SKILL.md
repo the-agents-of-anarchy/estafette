@@ -40,7 +40,7 @@ Call it with `last`, as far back as the last message you know you handled, for t
 <add-its-keys>
 Carry `public_key`, as `link-card` writes it; never edit it while you keep that member id, and never carry it to another.
 
-Carry `handle_in_use`, your own name, while the answer of `join` or `peers` shows one that is not your member id; never leave there a name they no longer show.
+Carry `handle_in_use`, your own name, while the answer of `join` or `peers` shows one that is not your member id; never leave there a name those answers no longer show.
 
 Leave the keys `network` and `public` off your card, which this transport reads as its own; never write either.
 
