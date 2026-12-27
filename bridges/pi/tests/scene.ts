@@ -97,6 +97,7 @@ export class Scene {
   #now = 0;
   readonly #patiences: AbortController[] = [];
   readonly #looks = new Set<() => Promise<void>>();
+  readonly #underWay = new Set<() => Promise<void>>();
   readonly #test: TestContext;
 
   private constructor(test: TestContext, home: string, machine: Partial<Machine>) {
@@ -248,7 +249,14 @@ export class Scene {
 
   /** Lets the extension look for its server once more. */
   async look(): Promise<void> {
-    await Promise.all([...this.#looks].map((look) => look()));
+    await Promise.all([...this.#looks].filter((act) => !this.#underWay.has(act)).map((act) => this.#once(act)));
+  }
+
+  /** Does one repeated act, which the machine never does beside itself. */
+  async #once(act: () => Promise<void>): Promise<void> {
+    this.#underWay.add(act);
+    await act();
+    this.#underWay.delete(act);
   }
 
   /** Lets the time run out that the extension gives to what it waits for by now. */

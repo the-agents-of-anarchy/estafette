@@ -74,6 +74,39 @@ test("a server that does not connect holds up the first prompt for five seconds 
   assert.equal(scene.time, 5_000);
 });
 
+test("a new server, whose numbers begin again, loses and doubles nothing", async (t) => {
+  const scene = await Scene.of(t);
+  const first = await scene.connected();
+  await scene.pi.prompt("build it");
+  first.deliver("anna", "one");
+  first.deliver("anna", "two");
+  assert.equal(await scene.taken(first), 2);
+
+  await first.end();
+  const second = await scene.startServer();
+  second.deliver("anna", "three");
+  await scene.look();
+  assert.equal(await second.tells("clientSince"), 0);
+  assert.equal(await scene.taken(second), 1);
+  await scene.pi.finishTools();
+
+  assert.deepEqual(scene.bodies(), ["one", "two", "three"]);
+});
+
+test("a new server that starts before the old one ended is followed from its own first message", async (t) => {
+  const scene = await Scene.of(t);
+  const first = await scene.connected();
+  await scene.pi.prompt("build it");
+  first.deliver("anna", "one");
+  assert.equal(await scene.taken(first), 1);
+
+  const second = await scene.startServer();
+  second.deliver("anna", "two");
+  await scene.look();
+
+  assert.equal(await second.tells("clientSince"), 0);
+});
+
 test("a message is drawn in a form of its own that names its sender and holds no control character", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
@@ -117,8 +150,8 @@ test("a connection ends with its own server, whoever else listens on the socket 
 /** Has a look of the extension fail with one message shown, and wants the next message shown behind it and neither twice. */
 async function wantNothingShownTwice(scene: Scene, server: StandInServer, blind: () => Promise<void>, heal: () => Promise<void>): Promise<void> {
   server.deliver("anna", "one");
-  await scene.pi.until("the first message", () => scene.pi.shown.length === 1);
-  await scene.pi.settle(false);
+  await scene.pi.until("a request to the model", () => scene.pi.requests.length === 1);
+  await scene.pi.finishAnswer();
   scene.pass(LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS);
 
   await blind();
@@ -128,6 +161,7 @@ async function wantNothingShownTwice(scene: Scene, server: StandInServer, blind:
   server.deliver("anna", "two");
   assert.equal(await scene.taken(server), 2);
 
+  await scene.pi.finishAnswer();
   assert.deepEqual(scene.bodies(), ["one", "two"]);
 }
 

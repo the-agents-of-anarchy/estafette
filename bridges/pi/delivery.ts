@@ -1,6 +1,6 @@
-import type { ContextEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import type { PeerMessage } from "./message.ts";
+import { MESSAGE_TYPE, type PeerMessage } from "./message.ts";
 
 /** What pi begins a turn with, since it begins none for messages shown before: the person does not see it, and the model reads whose word it is. */
 const WAKE = {
@@ -10,64 +10,60 @@ const WAKE = {
   display: false,
 };
 
-/** Shows each message in one session once, without a turn, and wakes the session for those the model was not asked with yet. */
+/** Holds the messages pi was not handed yet, and asks pi for all else: whether it is idle, and whether the model answered. */
 export class Delivery {
   readonly #pi: Pick<ExtensionAPI, "sendMessage">;
-  readonly #session: Pick<ExtensionContext, "isIdle">;
-  /** By message, the last run whose interruption tells that a person wants no turn for it. */
-  readonly #unasked = new Map<string, number>();
-  #runs = 0;
-  #isWakeSent = false;
+  readonly #session: Pick<ExtensionContext, "isIdle" | "sessionManager">;
+  readonly #waiting: PeerMessage[] = [];
 
-  constructor(pi: Pick<ExtensionAPI, "sendMessage">, session: Pick<ExtensionContext, "isIdle">) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage">, session: Pick<ExtensionContext, "isIdle" | "sessionManager">) {
     this.#pi = pi;
     this.#session = session;
   }
 
-  /** Whether the model was not asked yet with a message that is shown. */
-  get wantsTurn(): boolean {
-    return this.#unasked.size > 0;
+  /** Whether the model gave no answer since the last message on the branch, a failed or stopped one included. */
+  get isUnanswered(): boolean {
+    const last = this.#session.sessionManager
+      .getBranch()
+      .findLast((entry) =>
+        entry.type === "message" ? entry.message.role === "assistant" : entry.type === "custom_message" && entry.customType === MESSAGE_TYPE,
+      );
+    return last?.type === "custom_message";
   }
 
-  /** Shows a message, which pi writes into the session at once or, during a turn, as the turn ends, and wakes an idle session. */
+  /** Takes a message, to be shown at once in an idle session. */
   arrive(message: PeerMessage): void {
-    this.#unasked.set(message.details.id, this.#session.isIdle() ? this.#runs + 1 : this.#runs);
-    this.#pi.sendMessage(message, { triggerTurn: false });
-    this.wakeAnew();
+    this.#waiting.push(message);
+    this.deliver();
   }
 
-  /** Wakes an idle session that wants a turn, once: a second wake beside one pi put off costs a request, and one beside a prompt in preparation makes pi refuse the prompt. */
+  /** Shows what waits in an idle session and wakes it; in any other, pi may be changing the branch. */
+  deliver(): void {
+    if (this.#waiting.length === 0 || !this.#session.isIdle()) return;
+    this.show();
+    this.wake();
+  }
+
+  /** Puts what waits into the session without a turn. */
+  show(): void {
+    for (const message of this.#waiting.splice(0)) this.#pi.sendMessage(message, { triggerTurn: false });
+  }
+
+  /** Starts a turn for an unanswered message, unless it was answered by the time pi takes up a wake it put off. */
   wake(): void {
-    if (this.#isWakeSent || !this.wantsTurn || !this.#session.isIdle()) return;
-    this.#isWakeSent = true;
-    const wantsTurn = () => this.wantsTurn;
+    if (!this.isUnanswered) return;
+    const isWanted = () => this.isUnanswered;
     this.#pi.sendMessage(WAKE, {
       get triggerTurn() {
-        return wantsTurn();
+        return isWanted();
       },
     });
   }
 
-  /** Wakes the session though a wake was sent before, which came to nothing or was for other messages. */
-  wakeAnew(): void {
-    this.#isWakeSent = false;
-    this.wake();
-  }
-
-  /** Learns that a run starts. */
-  runStarts(): void {
-    this.#runs += 1;
-  }
-
-  /** Learns with which messages the model is asked. */
-  modelIsAsked(messages: ContextEvent["messages"]): void {
-    for (const message of messages) {
-      if (message.role === "custom") this.#unasked.delete((message.details as Partial<PeerMessage["details"]> | undefined)?.id ?? "");
-    }
-  }
-
-  /** Learns that a person stopped the last run, and wants no turn for what was shown until then. */
-  runIsInterrupted(): void {
-    for (const [id, run] of this.#unasked) if (run <= this.#runs) this.#unasked.delete(id);
+  /** Shows what waits as a run is about to end, and tells whether the run is to go on for an answer. */
+  joinRunsEnd(): boolean {
+    const isShowing = this.#waiting.length > 0;
+    this.show();
+    return isShowing || this.isUnanswered;
   }
 }

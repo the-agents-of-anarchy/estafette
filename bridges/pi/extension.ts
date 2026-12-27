@@ -47,20 +47,22 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   });
   pi.on("session_shutdown", async ({ reason }, context) => {
     session?.close();
+    session?.delivery.show();
     if (reason === "quit") await endRun(context, machine);
   });
   pi.on("before_agent_start", async (run) => {
-    session?.delivery.runStarts();
     const section = await instructions.section();
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
+    session?.delivery.show();
   });
-  pi.on("context", ({ messages }) => session?.delivery.modelIsAsked(messages));
-  pi.on("turn_end", ({ outcome }) => (outcome === "completed" && session?.delivery.wantsTurn ? { continue: true } : undefined));
+  pi.on("turn_end", ({ outcome }) => {
+    if (outcome !== "error") session?.delivery.show();
+  });
+  pi.on("agent_before_settle", ({ outcome }) => (outcome === "completed" && session?.delivery.joinRunsEnd() ? { continue: true } : undefined));
   pi.on("agent_settled", ({ aborted }) => {
-    if (aborted) session?.delivery.runIsInterrupted();
+    session?.delivery.show();
+    if (!aborted) session?.delivery.wake();
   });
-  pi.on("session_compact", () => session?.delivery.wakeAnew());
-  pi.on("session_compact_failed", () => session?.delivery.wakeAnew());
   pi.registerCommand(DOCTOR.name, {
     description: DOCTOR.description,
     handler: async () => {

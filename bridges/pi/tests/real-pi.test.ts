@@ -116,6 +116,8 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.equal(model.requests.length, asked);
   });
 
+  const shownNever = async (body: string) =>
+    assert.ok((await pi.messagesOfPeers()).every((text) => text.split("\n")[1] !== body), body);
   const shownOnce = async (body: string) =>
     assert.equal((await pi.messagesOfPeers()).filter((text) => text.split("\n")[1] === body).length, 1, body);
   /** Has a member send a message and waits until pi shows it. */
@@ -178,7 +180,9 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     const held = model.holdNext();
     const compacted = pi.command("compact");
     await held.asked;
-    await sendShown(carol, body);
+    await carol.send("ben", body);
+    await pi.askDoctor();
+    await shownNever(body);
     return { held, compacted: compacted.catch(() => undefined) };
   };
 
@@ -186,7 +190,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   const timesKept = async (file: string, body: string) =>
     (await readFile(file, "utf8")).split("\n").filter((line) => line.includes(`\\n${body}\\n`)).length;
 
-  await t.test("messages are shown once, in their order, and wake the session, though pi drops the wake behind a prompt it refuses", async () => {
+  await t.test("messages whose wake pi drops behind a prompt it refuses are shown once, in their order, and the next prompt brings them", async () => {
     const file = await sessionFile();
     const finish = await endARunSlowly();
     void pi.command("prompt", { message: "refused by pi" }).catch(() => undefined);
@@ -199,12 +203,29 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     held.answer();
     await compacted;
     const asked = model.requests.length;
-    const woken = pi.mark();
-    await woken("agent_settled");
+    await (await prompt("go on"))("agent_settled");
 
     assert.deepEqual([...(await readFile(file, "utf8")).matchAll(/n(first|second) behind it/g)].map(([, order]) => order), ["first", "second"]);
     assert.equal(model.requests.length, asked + 1);
+    assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nsecond behind it\n/);
     assert.ok(model.requests.every(({ messages }) => messages.every(({ text }) => text !== "refused by pi")));
+  });
+
+  await t.test("a message while pi summarises for a move in the tree stands on the branch the session goes on with and wakes it", async () => {
+    const held = model.holdNext();
+    void pi.command("prompt", { message: "/go-back" }).catch(() => undefined);
+    await held.asked;
+    const asked = model.requests.length;
+    await carol.send("ben", "during the move");
+    await pi.askDoctor();
+    await shownNever("during the move");
+    const woken = pi.mark();
+    held.answer();
+    await woken("agent_settled");
+
+    await shownOnce("during the move");
+    assert.equal(model.requests.length, asked + 1);
+    assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nduring the move\n/);
   });
 
   await t.test("a message during a compaction as the session reloads is kept", async () => {
@@ -219,8 +240,10 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("a message during a compaction as a new session starts is kept in the one left behind", async () => {
     const file = await sessionFile();
     const { compacted } = await duringACompaction("before the new session");
+    const asked = model.requests.length;
     await pi.command("new_session");
     await compacted;
+    assert.equal(model.requests.length, asked);
     assert.equal(await timesKept(file, "before the new session"), 1);
     await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
   });

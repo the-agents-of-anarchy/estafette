@@ -10,7 +10,7 @@ const LAST_TIME_OF_A_DATE = 8_640_000_000_000_000;
 test("the eleventh message of a minute and a repeated body are left out, counted by /estafette and told once", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
-  scene.pi.startTurn("build it");
+  await scene.pi.prompt("build it");
 
   for (let number = 1; number <= 11; number += 1) server.deliver("anna", `anna ${number}`);
   server.deliver("ben", "ben 1");
@@ -167,18 +167,19 @@ function runs(pid: number): boolean {
   }
 }
 
-test("a look that gives no answer holds up no message", async (t) => {
+test("a look that hangs holds up no message that waits for the end of a compaction", async (t) => {
   const scene = await Scene.of(t, { processTree: undefined });
   const server = await scene.connected();
-  scene.pi.compact(true);
+  const compacted = await scene.pi.compact();
   server.deliver("anna", "one");
-  await scene.pi.until("the message", () => scene.bodies().length === 1);
-  scene.pi.compact(false);
+  await scene.taken(server);
   const started = await scene.psHangs();
-
   const looking = scene.look();
-  await scene.pi.until("a request to the model", () => scene.pi.requests.length === 1);
   await started();
+  await compacted();
+
+  await scene.look();
+  assert.deepEqual(scene.bodies(), ["one"]);
   scene.runOutOfPatience();
   await looking;
 });
@@ -271,7 +272,7 @@ test("a program that no longer runs is named by /estafette, with the line that i
 test("ten messages of a sender in any sixty seconds are shown, and an eleventh only once they are over", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
-  scene.pi.startTurn("build it");
+  await scene.pi.prompt("build it");
   const deliver = async (body: string) => {
     server.deliver("anna", body);
     await scene.taken(server);
@@ -293,7 +294,7 @@ test("ten messages of a sender in any sixty seconds are shown, and an eleventh o
 test("a body is shown again only thirty seconds after it last came, shown or not", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
-  scene.pi.startTurn("build it");
+  await scene.pi.prompt("build it");
   const shownAfter: number[] = [];
   for (const pause of [0, 29_999, 29_999, 30_000]) {
     scene.pass(pause);

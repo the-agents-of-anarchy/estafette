@@ -31,13 +31,13 @@ export class Session {
       this.#closing.signal,
     );
     const alarm = new Alarm((fault) => this.#ui.notify(fault, "warning"));
-    const stopWaking = machine.every(LOOK_EVERY_MS, async () => this.delivery.wake());
+    const stopDelivering = machine.every(LOOK_EVERY_MS, async () => this.delivery.deliver());
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
       await this.#watch.look();
       if (this.#closing.signal.aborted) return;
       alarm.hear(faultOfReach(this.#watch.reach()), machine.now());
     });
-    this.#closing.signal.addEventListener("abort", stopWaking);
+    this.#closing.signal.addEventListener("abort", stopDelivering);
     this.#closing.signal.addEventListener("abort", stopLooking);
   }
 
@@ -47,7 +47,7 @@ export class Session {
     this.#ui.notify(text, allIsWell ? "info" : "warning");
   }
 
-  /** Lets go of every server, stops looking and wakes no more. */
+  /** Lets go of every server and stops looking. */
   close(): void {
     this.#closing.abort();
   }
