@@ -2136,8 +2136,8 @@ mod tests {
     }
 
     const SENT_IN_A_REBIND: &str = "a send that waits for its own session's rebind";
-    /// How long a send that waits may take to be answered once its session stops, less than the connect timeout of 5000 ms after which it is answered without a stop.
-    const ANSWERED_AT_THE_STOP_WITHIN: Duration = Duration::from_millis(1000);
+    /// How long what a stop ends may take once it begins, less than the connect timeout of 5000 ms after which a dial ends without a stop.
+    const DONE_AT_THE_STOP_WITHIN: Duration = Duration::from_millis(1000);
 
     #[tokio::test]
     async fn spec_3_8_a_stop_answers_a_send_that_waits_for_a_rebind_and_is_held_up_by_none() {
@@ -2176,7 +2176,7 @@ mod tests {
         let stopping = run(&session, DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
         let answered = answered_within(
-            ANSWERED_AT_THE_STOP_WITHIN,
+            DONE_AT_THE_STOP_WITHIN,
             "answer of the send that waits at the stop",
             sending,
         )
@@ -2229,7 +2229,7 @@ mod tests {
         let stopping = run(&session, DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
         let answers = answered_within(
-            ANSWERED_AT_THE_STOP_WITHIN,
+            DONE_AT_THE_STOP_WITHIN,
             "answers of the sends to a silent member at the stop",
             join_all([dialing, behind_it]),
         )
@@ -2309,7 +2309,7 @@ mod tests {
         /// The error the send ends with, which has to come at the stop.
         async fn failure_at_the_stop(self) -> ErrorCode {
             answered_within(
-                ANSWERED_AT_THE_STOP_WITHIN,
+                DONE_AT_THE_STOP_WITHIN,
                 "answer of the send past a stranger at the stop",
                 self.sending,
             )
@@ -2450,7 +2450,7 @@ mod tests {
                 fields.contains(&(KIND_FIELD, serde_json::Value::from(request_kind)))
                     && fields.contains(&(PEER_FIELD, short_peer_id(MARKER_SEED)))
             },
-            ANSWERED_AT_THE_STOP_WITHIN,
+            DONE_AT_THE_STOP_WITHIN,
         )
         .await
         .or_fail_the_test();
@@ -2459,7 +2459,7 @@ mod tests {
             .await
             .or_fail_the_test();
         answered_within(
-            ANSWERED_AT_THE_STOP_WITHIN,
+            DONE_AT_THE_STOP_WITHIN,
             "departure wait of a session that dialed at its stop",
             pass_the_departure_wait(&session_clock, DEPARTURE_WAIT),
         )
