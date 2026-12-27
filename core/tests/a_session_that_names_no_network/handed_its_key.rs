@@ -452,6 +452,10 @@ fn has_the_doctor_say_of_relays_and_peers_what_it_says_with_card_files_where_the
         ["config", "key", "relays", "peers"],
         "{report}"
     );
+    assert_eq!(
+        line_on(&report, "key"),
+        Some(format!("key\tfail\t{}", NO_KEY_REFUSAL.trim_end()).as_str())
+    );
     for check in ["relays", "peers"] {
         assert_eq!(line_on(&report, check), line_on(&unset, check));
     }
