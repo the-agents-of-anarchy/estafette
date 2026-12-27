@@ -2103,7 +2103,7 @@ fn one_plugin_a_harness_18_a_resumed_session_has_its_server_started_under_the_na
 
     let told = machine.joined_as(SESSION, "anna").unwrap();
 
-    assert_eq!(told, "");
+    assert_eq!(told, told_beside_an_answered_join());
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp --name anna\n"
@@ -2310,6 +2310,45 @@ fn claude_code_plugin_5_a_cleared_session_with_an_older_program_is_told_no_tool_
     assert_eq!(told, "");
 }
 
+/// What a `join` that was answered gives the agent beside its answer.
+fn told_beside_an_answered_join() -> String {
+    format!(
+        "{}\n",
+        json!({"hookSpecificOutput": {"additionalContext": TOLD_HOW_TO_ANSWER.trim_end(), "hookEventName": TOOL_SUCCEEDED}})
+    )
+}
+
+#[test]
+fn one_plugin_a_harness_18_each_answered_join_tells_the_agent_how_to_answer_a_message() {
+    let machine = PluginMachine::new().unwrap();
+    let known_as_another = json!({"joined": "anna-2", "note": "another anna is here, so the others know you as anna-2; join again as anna"});
+
+    let told = [
+        machine.joined_as(SESSION, "anna"),
+        machine.joined_as(SESSION, "anna"),
+        machine.joined(SESSION, r#"{"name":"anna"}"#, &known_as_another.to_string()),
+    ]
+    .map(Result::unwrap);
+
+    assert_eq!(
+        told,
+        std::array::from_fn(|_| told_beside_an_answered_join())
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_refused_join_tells_the_agent_nothing_of_answering() {
+    let machine = PluginMachine::new().unwrap();
+
+    let told = [
+        r#"{"code":"name_in_use","message":"eva is in use by another session here."}"#,
+        r#"{"code":"name_unknown","message":"No card here has the name eva. If you were given eva and it is new, call `join` again with `new: true`, which makes its card."}"#,
+    ]
+    .map(|refusal| machine.joined(SESSION, r#"{"name":"eva"}"#, refusal).unwrap());
+
+    assert_eq!(told, ["", ""]);
+}
+
 #[test]
 fn one_plugin_a_harness_18_sessions_that_were_never_named_get_no_name_from_another() {
     let machine = PluginMachine::new().unwrap();
@@ -2460,7 +2499,7 @@ fn claude_code_plugin_5_a_compacted_session_with_an_older_program_is_told_of_no_
 }
 
 #[test]
-fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on_unnamed_with_nothing_told()
+fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on_unnamed_with_no_fault_told()
  {
     let machine = PluginMachine::new().unwrap();
     fs::write(machine.plugin_data(), "").unwrap();
@@ -2472,7 +2511,7 @@ fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on
     ]
     .map(Result::unwrap);
 
-    assert_eq!(told, ["", "", ""]);
+    assert_eq!(told, [&told_beside_an_answered_join(), "", ""]);
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp\n"
@@ -2501,7 +2540,8 @@ fn one_plugin_a_harness_18_without_a_data_directory_the_plugin_reaches_for_no_fi
         }
         install_program(&machine.fixture, BRIDGE_PROGRAM, "#!/bin/sh\n").unwrap();
 
-        let mut said = vec![machine.joined_as(SESSION, "anna").unwrap()];
+        let joined = machine.joined_as(SESSION, "anna").unwrap();
+        let mut said = Vec::new();
         for reason in ["clear", "resume"] {
             said.push(machine.told_at_the_end_of(SESSION, reason).unwrap());
         }
@@ -2519,6 +2559,7 @@ fn one_plugin_a_harness_18_without_a_data_directory_the_plugin_reaches_for_no_fi
         )
         .unwrap_or_default();
         assert_eq!(asked_for, "", "{told:?}");
+        assert_eq!(joined, told_beside_an_answered_join(), "{told:?}");
         assert_eq!(said.concat(), "", "{told:?}");
         assert_eq!(arguments, "mcp\n", "{told:?}");
     }
@@ -2597,7 +2638,7 @@ fn one_plugin_a_harness_18_a_name_that_cannot_be_written_whole_leaves_the_one_ke
 
     let told = machine.joined_as(SESSION, "ben").unwrap();
 
-    assert_eq!(told, "");
+    assert_eq!(told, told_beside_an_answered_join());
     assert_eq!(machine.kept().unwrap(), kept);
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
@@ -2693,7 +2734,7 @@ fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere(
     ]
     .map(Result::unwrap);
 
-    assert_eq!(told, ["", ""]);
+    assert_eq!(told, [&told_beside_an_answered_join(), ""]);
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp --name anna\n"

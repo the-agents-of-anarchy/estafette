@@ -126,6 +126,10 @@ tell_a_session_under_whose_name_it_speaks() {
     "Before you send or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it gives this session its own server."
 }
 
+tell_beside_an_answered_join_how_a_message_is_answered() {
+  [ -z "$1" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$how_a_message_is_answered"
+}
+
 tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
@@ -138,6 +142,10 @@ if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   case "$1" in
   server) start_the_server ;;
   bridge | tell-of-an-older-estafette) ;;
+  keep-the-name-of-a-join)
+    tell_beside_an_answered_join_how_a_message_is_answered "$(card_name_of_a_successful_join "$(cat)")"
+    exit 0
+    ;;
   *) exit 0 ;;
   esac
 fi
@@ -152,6 +160,7 @@ server)
 keep-the-name-of-a-join)
   input=$(cat)
   name=$(card_name_of_a_successful_join "$input")
+  tell_beside_an_answered_join_how_a_message_is_answered "$name"
   if [ -n "$name" ] && [ "$name" != "$(name_of_the_server_of_claude_code "$2")" ]; then
     keep_name_of_this_session "$name"
     keep_name_of_the_server_of_claude_code "$2" "$name"
