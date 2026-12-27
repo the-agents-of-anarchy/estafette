@@ -25,6 +25,15 @@
         ]
       },
       {
+        "matcher": "resume|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-a-server-of-another-session \"$PPID\""
+          }
+        ]
+      },
+      {
         "matcher": "compact",
         "hooks": [
           {
@@ -36,7 +45,7 @@
     ],
     "SessionEnd": [
       {
-        "matcher": "clear",
+        "matcher": "clear|resume",
         "hooks": [
           {
             "type": "command",

@@ -2366,6 +2366,95 @@ fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere(
     );
 }
 
+impl PluginMachine {
+    /// What the plugin tells as the person goes on in the running Claude Code with another session, resumed or branched off.
+    fn told_as_the_person_switches(
+        &self,
+        left: &str,
+        (entered, source): (&str, &str),
+    ) -> io::Result<String> {
+        self.switched((left, "resume"), (entered, source))
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_session_resumed_inside_a_running_claude_code_is_told_how_to_get_its_name_back()
+ {
+    let machine = PluginMachine::new().unwrap();
+    for (session, name) in [(SESSION, "anna"), (OTHER_SESSION, "ben")] {
+        machine
+            .joined(
+                session,
+                &json!({"name": name}).to_string(),
+                &json!({"joined": name}).to_string(),
+            )
+            .unwrap();
+    }
+    let ben_may_be_unreached = "The estafette server here was started for another session, so nobody may reach this one as `ben`. Call the estafette tool `join` with the name `ben`; if that is refused, ask the user to type `/mcp reconnect plugin:estafette:estafette`, which brings the name back.\n";
+
+    for left in [SESSION, CLEARED_SESSION] {
+        assert_eq!(
+            machine
+                .told_as_the_person_switches(left, (OTHER_SESSION, "resume"))
+                .unwrap(),
+            ben_may_be_unreached,
+            "{left}"
+        );
+    }
+    assert_eq!(
+        machine
+            .told_at_the_start_of(OTHER_SESSION, "resume")
+            .unwrap(),
+        "",
+        "a session resumed at the start of Claude Code, whose server has the name"
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_session_branched_off_a_named_one_is_told_that_its_server_has_that_name()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+
+    assert_eq!(
+        machine
+            .told_as_the_person_switches(SESSION, (CLEARED_SESSION, "fork"))
+            .unwrap(),
+        "The estafette server here still speaks as `anna`, the name of the session this one was branched off. Before you send anything, ask the user to type `/mcp reconnect plugin:estafette:estafette`; then join under a name of your own.\n"
+    );
+    assert_eq!(
+        machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap(),
+        "mcp\n"
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_switch_that_leaves_the_server_right_or_unnamed_is_told_of_nowhere() {
+    let machine = PluginMachine::new().unwrap();
+    let never_named = "f54d6ac0-7c1d-4ec5-88b3-8176b4ba33b3";
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+    machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    for (left, entered) in [
+        (CLEARED_SESSION, (SESSION, "resume")),
+        (SESSION, (never_named, "resume")),
+        (OTHER_SESSION, (never_named, "resume")),
+        (OTHER_SESSION, (never_named, "fork")),
+    ] {
+        assert_eq!(
+            machine.told_as_the_person_switches(left, entered).unwrap(),
+            "",
+            "{left} {entered:?}"
+        );
+    }
+}
+
 /// Answers nothing for as long as the standard input it was given stays open.
 const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
 const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;

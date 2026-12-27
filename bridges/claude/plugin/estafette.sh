@@ -82,6 +82,18 @@ card_name_of_a_successful_join() {
   esac
 }
 
+tell_a_named_session_that_the_server_is_of_another() {
+  printf '%s %s\n' \
+    "The estafette server here was started for another session, so nobody may reach this one as \`$1\`." \
+    "Call the estafette tool \`join\` with the name \`$1\`; if that is refused, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`, which brings the name back."
+}
+
+tell_a_branched_session_that_the_server_speaks_as() {
+  printf '%s %s\n' \
+    "The estafette server here still speaks as \`$1\`, the name of the session this one was branched off." \
+    'Before you send anything, ask the user to type `/mcp reconnect plugin:estafette:estafette`; then join under a name of your own.'
+}
+
 case "$1" in
 server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
@@ -99,6 +111,20 @@ keep-the-name-after-a-clear)
   left=$(take_the_session_left_by_claude_code "$2")
   keep_name_of_this_session "$(kept_name_of "$left")"
   forget_sessions_claude_code_has_deleted "$(cat)" "$left"
+  ;;
+tell-of-a-server-of-another-session)
+  left=$(take_the_session_left_by_claude_code "$2")
+  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  name_left=$(kept_name_of "$left")
+  if [ -z "$left" ] || [ "$name" = "$name_left" ]; then
+    exit 0
+  elif [ -n "$name" ]; then
+    tell_a_named_session_that_the_server_is_of_another "$name"
+  else
+    case "$(cat)" in
+    *'"source":"fork"'*) tell_a_branched_session_that_the_server_speaks_as "$name_left" ;;
+    esac
+  fi
   ;;
 tell-of-messages-before-a-compaction)
   if [ -n "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ]; then
