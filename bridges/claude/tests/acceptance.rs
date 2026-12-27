@@ -2475,7 +2475,7 @@ fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how
     assert_eq!(
         machine.told_at_the_start_of(SESSION, "compact").unwrap(),
         format!(
-            "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty since this session's server started; an empty answer may mean a restart since, not that none came. {TOLD_HOW_TO_ANSWER}"
+            "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came. {TOLD_HOW_TO_ANSWER}"
         )
     );
     assert_eq!(

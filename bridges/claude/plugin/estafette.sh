@@ -206,7 +206,7 @@ tell-of-messages-before-a-compaction)
   elif [ -n "$name" ] && ! estafette_is_older_than_this_plugin; then
     printf '%s %s %s\n' \
       'Messages from other agents may have come that you no longer remember after this compaction.' \
-      "The estafette tool \`inbox\` with \`last: 20\` gives up to twenty since this session's server started; an empty answer may mean a restart since, not that none came." \
+      "The estafette tool \`inbox\` with \`last: 20\` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came." \
       "$how_a_message_is_answered"
   fi
   ;;
