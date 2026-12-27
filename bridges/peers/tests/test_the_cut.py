@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from pathlib import Path
@@ -5,12 +6,13 @@ from pathlib import Path
 import pytest
 
 PEERS = Path(__file__).resolve().parent.parent
+REPOSITORY = PEERS.parent.parent
 SKILL = PEERS / "skills" / "transport"
 CLAUDE_CODE_BRIDGE = PEERS.parent / "claude"
 CLAUDE_CODE_PLUGIN = CLAUDE_CODE_BRIDGE / "plugin"
 
 A_HARNESS_NAME = re.compile(r"claude|codex|cursor|gemini|opencode|\bpi\b", re.IGNORECASE)
-A_SOCIETY_NAME = re.compile(r"societ|agents of anarchy|(?<![\w-])peers:[a-z]|peers? protocol|member card", re.IGNORECASE)
+A_SOCIETY_NAME = re.compile(r"societ|agents of anarchy|(?<![\w-])peers:[a-z]|peers? (?:protocol|plugin|skill)|member card|(?<!the-)agents-of-anarchy", re.IGNORECASE)
 
 
 def files_standing_in(folder):
@@ -40,6 +42,12 @@ def test_the_claude_code_plugin_takes_the_skill_in_without_a_copy():
     assert taken.is_symlink(), f"{taken} is no link to the skill"
     assert not os.path.isabs(os.readlink(taken))
     assert taken.resolve() == SKILL
+
+
+def test_the_claude_code_plugin_depends_on_no_other_plugin():
+    plugin = json.loads((CLAUDE_CODE_PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+    marketplace = json.loads((REPOSITORY / ".claude-plugin" / "marketplace.json").read_text())
+    assert not [entry for entry in [plugin, *marketplace["plugins"]] if "dependencies" in entry]
 
 
 @pytest.mark.parametrize("bridge", [CLAUDE_CODE_BRIDGE], ids=lambda bridge: bridge.name)
