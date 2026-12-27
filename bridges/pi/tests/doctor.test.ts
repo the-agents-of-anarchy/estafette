@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { Scene } from "./scene.ts";
 
 const LONGER_THAN_A_START_MS = 10_001;
+const LAST_TIME_OF_A_DATE = 8_640_000_000_000_000;
 
 test("the eleventh message of a minute and a repeated body are left out, counted by /estafette and told once", async (t) => {
   const scene = await Scene.of(t);
@@ -99,7 +100,9 @@ test("a line that cannot be read as a message is told and counted, and what foll
   const scene = await Scene.of(t);
   const server = await scene.connected();
 
+  const lastReadable = { seq: 1, id: "last", from: "ben", body: "from the last day", sent_at: LAST_TIME_OF_A_DATE };
   server.writeRaw('{"seq": 1, "from": "anna"}\nnot json\n');
+  server.writeRaw(`${JSON.stringify({ ...lastReadable, id: "past", sent_at: LAST_TIME_OF_A_DATE + 1 })}\n`);
   server.deliver("anna", "one");
   await scene.pi.until("the message after the lines", () => scene.bodies().length > 0);
   await scene.pi.type("estafette");
@@ -107,7 +110,7 @@ test("a line that cannot be read as a message is told and counted, and what foll
   assert.deepEqual(scene.bodies(), ["one"]);
   assert.equal(scene.warnings().length, 1);
   assert.match(scene.warnings()[0]!, /cannot be read by this version of the extension.*pi update --extensions/);
-  assert.match(scene.pi.notices.at(-1)!.text, /^left out: 2 that this version cannot read; 0 by the limits /m);
+  assert.match(scene.pi.notices.at(-1)!.text, /^left out: 3 that this version cannot read; 0 by the limits /m);
 });
 
 test("without the program a person is told how to install it, at the start and by /estafette, and no server is registered", async (t) => {

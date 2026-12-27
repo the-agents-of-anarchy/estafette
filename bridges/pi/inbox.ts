@@ -53,8 +53,8 @@ function frameOf(line: string): Frame | undefined {
   try {
     const frame = JSON.parse(line) as Frame;
     const texts = [frame.id, frame.from, frame.body].every((field) => typeof field === "string");
-    const numbers = [frame.seq, frame.sent_at].every(Number.isSafeInteger);
-    return texts && numbers ? frame : undefined;
+    const isDate = Number.isInteger(frame.sent_at) && !Number.isNaN(new Date(frame.sent_at).getTime());
+    return texts && Number.isSafeInteger(frame.seq) && isDate ? frame : undefined;
   } catch {
     return undefined;
   }
