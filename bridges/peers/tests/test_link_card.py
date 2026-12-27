@@ -562,6 +562,7 @@ def test_the_card_is_linked_where_the_running_server_puts_its_cards(machine, net
 
 
 INVITATION_SECRET = "5ec5e7" * 8
+TRACE_MARK = "+ "
 INVITATION_MARK = "estafette-invite"
 AN_INVITATION = f"{INVITATION_MARK}-1:{INVITATION_SECRET}"
 INVITATION_PIECES = (INVITATION_MARK, INVITATION_SECRET[:6])
@@ -580,7 +581,8 @@ def test_a_session_with_an_invitation_names_which_of_several_networks_gets_the_c
     assert "'estafette doctor' names it in its line 'config'" in said
     assert INVITATION_SECRET not in said
     traced = machine.trace(card, ESTAFETTE_INVITATION=AN_INVITATION)
-    assert "choose_configured_network" in traced
+    assert any(line.startswith(TRACE_MARK) for line in traced.splitlines())
+    assert "this session may serve the network of its invitation" in traced
     assert not [piece for piece in INVITATION_PIECES if piece in traced]
     assert machine.snapshot() == before
     named = machine.link("--network", "field", card, ESTAFETTE_INVITATION=AN_INVITATION)
