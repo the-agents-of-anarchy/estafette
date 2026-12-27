@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -57,6 +56,7 @@ use crate::payload::{
 use crate::peers::{
     ContactSucceeded, Effect, FailedContactKind, Operated, Peer, SeqHeld, announced_sender_handle,
 };
+use crate::session_start::NetworkKeeping;
 use crate::stream_items::{Stream, StreamExt};
 use crate::wire::{
     self, Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
@@ -88,22 +88,22 @@ pub struct Identity {
     pub public: PublicMapping,
 }
 
-/// The network this node joins: its configuration and the file that keeps it, if any, with the keys and owner key derived from it.
+/// The network this node joins: its configuration and where that is kept, with the keys and owner key derived from it.
 pub struct Network {
     keys: NetworkKeys,
     owner: iroh::PublicKey,
     config: NetworkConfig,
-    config_path: Option<PathBuf>,
+    keeping: NetworkKeeping,
 }
 
 impl Network {
-    /// Takes the network configuration and its file, none where this process alone holds the configuration, deriving the network keys from its secret and reading its owner key.
+    /// Takes the network configuration and where it is kept, deriving the network keys from its secret and reading its owner key.
     ///
     /// # Errors
     /// `NodeError::NetworkKeyInvalid` when the secret or the owner key does not parse.
     pub fn new(
         config: NetworkConfig,
-        config_path: impl Into<Option<PathBuf>>,
+        keeping: impl Into<NetworkKeeping>,
     ) -> Result<Self, NodeError> {
         let secret = parse_network_secret(&config.secret).map_err(|source| {
             NodeError::NetworkKeyInvalid {
@@ -120,7 +120,7 @@ impl Network {
             keys: NetworkKeys::derive(&secret),
             owner,
             config,
-            config_path: config_path.into(),
+            keeping: keeping.into(),
         })
     }
 
@@ -135,9 +135,9 @@ impl Network {
         self.owner
     }
 
-    /// The known hosts of the configuration, kept in its file where it has one.
+    /// The known hosts of the configuration, kept where it is.
     pub(crate) fn into_known_hosts(self) -> KnownHosts {
-        KnownHosts::new(self.config, self.config_path)
+        KnownHosts::new(self.config, self.keeping)
     }
 }
 
@@ -779,7 +779,7 @@ impl PresenceLoop {
             heard_requests: HeardPresenceRequests::default(),
             request_seqs: RequestSeqs::default(),
             relay_loss: RelayLossWatch::default(),
-            known_hosts: Arc::new(KnownHosts::new(network.config, network.config_path)),
+            known_hosts: Arc::new(KnownHosts::new(network.config, network.keeping)),
             host_heard: HostHeard::default(),
             neighbors: GossipNeighbors::default(),
             unjudged: BTreeSet::new(),

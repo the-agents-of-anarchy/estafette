@@ -2,10 +2,10 @@ use serde_json::Value;
 
 use super::short_id::ShortId;
 use super::{AreaEvent, EventFields, HANDLE_FIELD, KIND_FIELD};
+use crate::card_files::RegistryFailure;
 use crate::config::ConfigError;
 use crate::crypto::SignedPayloadKind;
 use crate::handle::LocalHandle;
-use crate::mcp::RegistryFailure;
 use crate::net::gossip::GossipError;
 use crate::payload::{PayloadDropRule, PayloadFacts, PayloadStamp};
 

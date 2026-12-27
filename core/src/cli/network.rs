@@ -38,6 +38,7 @@ use crate::keys::{
     KeyError, generate_network_secret, generate_secret_key, parse_network_secret, parse_public_key,
     parse_secret_key, render_network_secret, render_public_key, render_secret_key,
 };
+use crate::session_start::{NetworkKeeping, SessionNetwork};
 use crate::wire::{self, HostAddr, Invitation, Version};
 use estafette_private_entry::{
     LeftBehind, OWNER_ONLY_FILE_MODE, write_atomically, write_new_file_atomically,
@@ -634,9 +635,26 @@ impl NetworkToServe {
     }
 
     /// The file that keeps the network's configuration, none where this process alone holds it.
-    #[must_use]
-    pub fn config_file(&self, directories: &Directories) -> Option<PathBuf> {
+    fn config_file(&self, directories: &Directories) -> Option<PathBuf> {
         (!self.is_held_in_memory()).then(|| directories.network_config_file(&self.network))
+    }
+
+    /// The network as a session starts from it, whether a file keeps it or this process alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `ConfigError` when the file cannot be read or is not a valid network configuration.
+    pub fn session_network(
+        &self,
+        directories: &Directories,
+        filesystem: &impl FileTextReader,
+    ) -> Result<SessionNetwork, ConfigError> {
+        Ok(SessionNetwork {
+            config: self.configuration(directories, filesystem)?,
+            keeping: self
+                .config_file(directories)
+                .map_or(NetworkKeeping::InThisProcessAlone, NetworkKeeping::InFile),
+        })
     }
 
     /// The network's configuration, read from its file unless this process alone holds it.
@@ -644,7 +662,7 @@ impl NetworkToServe {
     /// # Errors
     ///
     /// Returns a `ConfigError` when the file cannot be read or is not a valid network configuration.
-    pub fn configuration(
+    pub(crate) fn configuration(
         &self,
         directories: &Directories,
         filesystem: &impl FileTextReader,

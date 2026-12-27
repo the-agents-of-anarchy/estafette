@@ -651,7 +651,7 @@ fn describe_card_file(
 /// # Errors
 ///
 /// Fails when the file stem is not a handle.
-fn card_name_of(card_file: &Path) -> Result<Handle, HandleError> {
+pub(crate) fn card_name_of(card_file: &Path) -> Result<Handle, HandleError> {
     card_file
         .file_stem()
         .and_then(|stem| stem.to_str())

@@ -1,6 +1,5 @@
-//! The known hosts of spec 3.8: the hosts the configuration names and the Infrastructure records that add or move them, kept in the network file.
+//! The known hosts of spec 3.8: the hosts the configuration names and the Infrastructure records that add or move them, kept with the network.
 
-use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
 use crate::keys::render_key_bytes;
 use crate::net::endpoint::NodeEndpoint;
 use crate::payload::{DescribedPayload, PayloadDropRule, ValidInfrastructure};
+use crate::session_start::NetworkKeeping;
 use crate::wire;
 
 /// How far ahead of this node's clock a host record's ts may be and still be held (spec:779, spec:1013).
@@ -115,24 +115,24 @@ pub enum RelayOfRecord {
     LeaveOutOfRelayMap,
 }
 
-/// The known hosts of spec 3.8, with the newest record `ts` held for each and the file that keeps them, if any, shared by the presence loop and the stopping session.
+/// The known hosts of spec 3.8, with the newest record `ts` held for each and where they are kept, shared by the presence loop and the stopping session.
 pub struct KnownHosts {
     held: Mutex<HeldHosts>,
 }
 
 struct HeldHosts {
     config: NetworkConfig,
-    path: Option<PathBuf>,
+    keeping: NetworkKeeping,
     newer_than_file: bool,
 }
 
 impl KnownHosts {
-    /// The known hosts as the configuration names them, kept in the file at the path where there is one.
-    pub(super) fn new(config: NetworkConfig, path: impl Into<Option<PathBuf>>) -> Self {
+    /// The known hosts as the configuration names them, kept where it is.
+    pub(super) fn new(config: NetworkConfig, keeping: impl Into<NetworkKeeping>) -> Self {
         Self {
             held: Mutex::new(HeldHosts {
                 config,
-                path: path.into(),
+                keeping: keeping.into(),
                 newer_than_file: false,
             }),
         }
@@ -219,19 +219,19 @@ impl KnownHosts {
         true
     }
 
-    /// Rewrites the network configuration with the known hosts (spec 3.3).
-    fn save(&self, now_ms: u64) -> Result<(), ConfigError> {
+    /// Keeps the known hosts with the network (spec 3.3).
+    fn save(&self, now_ms: u64) -> Result<ConfigurationRewrite, ConfigError> {
         self.held().save(now_ms)
     }
 
-    /// Rewrites the network configuration only when a held record is newer than the file's (spec 3.3), returning `Saved` when it did and `NotNeeded` when it did not, as when no file keeps the hosts.
+    /// Keeps the known hosts with the network only when a held record is newer than the kept one (spec 3.3), returning `Saved` when a file was written and `NotNeeded` when none was.
     pub(crate) fn save_if_newer_than_file(
         &self,
         now_ms: u64,
     ) -> Result<ConfigurationRewrite, ConfigError> {
         let mut held = self.held();
-        if held.newer_than_file && held.path.is_some() {
-            held.save(now_ms).map(|()| ConfigurationRewrite::Saved)
+        if held.newer_than_file {
+            held.save(now_ms)
         } else {
             Ok(ConfigurationRewrite::NotNeeded)
         }
@@ -265,13 +265,11 @@ impl HeldHosts {
         Ok(verdict)
     }
 
-    /// Rewrites the network configuration with the known hosts (spec 3.3), where a file keeps it.
-    fn save(&mut self, now_ms: u64) -> Result<(), ConfigError> {
-        if let Some(path) = &self.path {
-            self.config.rewrite(path, seconds_of(now_ms))?;
-        }
+    /// Keeps the known hosts with the network (spec 3.3).
+    fn save(&mut self, now_ms: u64) -> Result<ConfigurationRewrite, ConfigError> {
+        let rewrite = self.keeping.keep(&self.config, seconds_of(now_ms))?;
         self.newer_than_file = false;
-        Ok(())
+        Ok(rewrite)
     }
 }
 
@@ -330,6 +328,7 @@ pub(super) mod tests {
     use crate::seeded_draws::Draws;
     use crate::test_waits::secret_key;
     use std::num::NonZeroU64;
+    use std::path::PathBuf;
 
     const UNHELD_RELAY: &str = "https://relay-unheld.estafette.invalid/";
     const NOT_A_NODE_ID_BYTE: u8 = 2;
@@ -599,7 +598,10 @@ pub(super) mod tests {
     async fn session_from_what_it_is_handed_decision_3_a_host_learned_by_a_network_in_memory_is_held_and_never_saved()
      {
         let endpoint = bind(FIRST_SEED).await;
-        let known_hosts = KnownHosts::new(config_with_hosts(Vec::new()), None);
+        let known_hosts = KnownHosts::new(
+            config_with_hosts(Vec::new()),
+            NetworkKeeping::InThisProcessAlone,
+        );
         let told = Mutex::new(Vec::new());
         let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
 

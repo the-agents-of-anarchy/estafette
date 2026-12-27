@@ -15,6 +15,7 @@ use tokio::task::JoinError;
 use tokio::time::Instant;
 
 use crate::card::PublicMapping;
+use crate::card_files::RegistryFailure;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, SeedSource, create_card_in_registry,
     judge_card_text, key_file_refusal,
@@ -34,7 +35,6 @@ use crate::errors::{DoctorCommand, ErrorCode};
 use crate::event::{Event, ExitStatus, RunRecord, TransportEvent};
 use crate::handle::{Handle, LocalHandle};
 use crate::inbox::socket::{InboxSocket, InboxSocketError};
-use crate::mcp::RegistryFailure;
 use crate::net::direct::{ClientTimeouts, DirectClient, DirectHost};
 use crate::net::endpoint::{
     BoundEndpoint, EndpointBinding, NodeEndpoint, RouterShutdownFailure, SnapshotMoment,
@@ -53,6 +53,7 @@ use crate::node::{
 };
 use crate::payload::{DescribedPayload, OpenedPayload, ZERO_MAC};
 use crate::peers::{Effect, Peer, SeqHeld};
+use crate::session_start::SessionNetwork;
 use crate::sidecar::{HeldSidecar, SEED_BYTES, claim};
 use crate::wire::{self, Introduce, IntroduceAck, Message, Version, message_id_text};
 
@@ -639,14 +640,14 @@ fn served_network_setup(
     served: &NetworkToServe,
     filesystem: &impl FileTextReader,
 ) -> Result<NetworkSetup, Failure> {
-    let config = served
-        .configuration(directories, filesystem)
+    let SessionNetwork { config, keeping } = served
+        .session_network(directories, filesystem)
         .map_err(Failure::Config)?;
     let hosts = known_host_addresses(&config).map_err(Failure::Node)?;
     let placement = placement_of(&config, ChosenPlacement::default());
     Ok(NetworkSetup {
         name: served.network().clone(),
-        network: Network::new(config, served.config_file(directories)).map_err(Failure::Node)?,
+        network: Network::new(config, keeping).map_err(Failure::Node)?,
         hosts,
         placement,
     })

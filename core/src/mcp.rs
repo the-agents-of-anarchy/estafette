@@ -3,14 +3,12 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{Future, pending};
-use std::io;
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use iroh::{PublicKey, RelayUrl, SecretKey};
+use iroh::{RelayUrl, SecretKey};
 use jiff::tz::TimeZone;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -26,15 +24,13 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::argument_shown::shown_in_a_refusal;
-use crate::card::{Card, DESCRIPTION_FIELD, PublicMapping};
-use crate::cli::card_trial::trial_of_a_card;
-use crate::cli::cards::{CardRegistryReader, SeedSource, card_files_of, create_card_in_registry};
+use crate::card::{DESCRIPTION_FIELD, PublicMapping};
+use crate::card_files::MemberCard;
 use crate::clock::{MonotonicClock, before_deadline, later_by};
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
-use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
 use crate::errors::{
-    ASK_BEFORE_SENDING_AGAIN, CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers, PortNotLetGo,
+    ASK_BEFORE_SENDING_AGAIN, DoctorCommand, ErrorCode, NoHostAnswers, PortNotLetGo,
 };
 use crate::event::{ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
@@ -50,7 +46,8 @@ use crate::node::{
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::{Peer, Status};
-use crate::sidecar::{self, CardContents, HeldSidecar, SidecarError};
+use crate::session_start::{SessionNetwork, SessionStart};
+use crate::sidecar::HeldSidecar;
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -112,78 +109,22 @@ const NOTES_SEPARATOR: &str = "; ";
 pub type BindEndpoint =
     Arc<dyn Fn(SecretKey, GateKey, Vec<RelayUrl>, MonotonicClock) -> EndpointBinding + Send + Sync>;
 
-/// The network this process serves: where its cards live, and its configuration with the file that keeps it, none where this process alone holds it.
-pub struct ServedNetwork {
-    pub directories: Directories,
-    pub network: Handle,
-    pub config: NetworkConfig,
-    pub config_path: Option<PathBuf>,
-}
-
-impl ServedNetwork {
-    /// The command that checks the network.
-    #[must_use]
-    pub fn doctor_command(&self) -> DoctorCommand {
-        DoctorCommand::of(&self.network, &self.directories)
-    }
-}
-
 /// The side effects the server runs on, initialized by the composition root.
 pub struct ServerEffects {
     /// The node's own side effects, handed to the node at the join and used by the server to write its own events through `node.report`.
     pub node: NodeEffects,
     /// Binds the node's endpoint at the join.
     pub bind_endpoint: BindEndpoint,
-    /// Reads the card registry.
-    pub registry: Arc<dyn CardRegistryReader + Send + Sync>,
-    /// Makes the directory a new card is written in, and takes away what the trial of a card made.
-    pub card_directories: Arc<dyn TrialFilesystem + Send + Sync>,
-    /// Fills the seed of a new card's key from a secure random source.
-    pub fill_card_seed: SeedSource,
     /// The zone this machine tells its time in now.
     pub time_zone: Arc<dyn Fn() -> TimeZone + Send + Sync>,
 }
 
-/// Why the cards directory of the network could not be read.
-#[derive(Debug)]
-pub struct RegistryFailure {
-    path: PathBuf,
-    source: io::Error,
-}
-
-impl RegistryFailure {
-    /// The failed read of the network's cards directory.
-    fn of(directories: &Directories, network: &Handle, source: io::Error) -> Self {
-        Self {
-            path: directories.cards_directory(network),
-            source,
-        }
-    }
-
-    /// Whether the user may not list or enter the cards directory or one on the way to it, where a session has no card to take.
-    fn is_of_a_closed_directory(&self) -> bool {
-        tells_of_a_closed_directory(&self.source)
-    }
-}
-
-impl fmt::Display for RegistryFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "the card registry at {} could not be read: {}",
-            self.path.display(),
-            self.source
-        )
-    }
-}
-
-/// Serves the five tools over the standard streams until the end of standard input or a signal, joining under the name at once where one is given, then says how the session ended.
+/// Serves the five tools over the standard streams until the end of standard input or a signal, joining at once under the name it starts with where there is one, then says how the session ended.
 pub async fn serve(
     standard_input: impl AsyncRead + Unpin + Send + 'static,
     standard_output: impl AsyncWrite + Unpin + Send + 'static,
     signals: mpsc::UnboundedReceiver<ShutdownSignal>,
-    served: ServedNetwork,
-    name: Option<Handle>,
+    start: SessionStart,
     effects: ServerEffects,
 ) -> Exit {
     let session = Arc::new(Session::new(
@@ -205,12 +146,8 @@ pub async fn serve(
         Arc::clone(&effects.node.report),
     ));
     let report = Arc::clone(&effects.node.report);
-    let tools = Arc::new(Server::new(
-        Arc::clone(&session),
-        served,
-        JoinAtStart::under(name.clone()),
-        effects,
-    ));
+    let name = start.name.clone();
+    let tools = Arc::new(Server::new(Arc::clone(&session), start, effects));
     let joining = name.map(|name| tokio::spawn(Arc::clone(&tools).join_at_start(name)));
     let answering = tokio::spawn(answer_until_closed(
         tools,
@@ -271,25 +208,20 @@ struct Server {
     join_gate: tokio::sync::Mutex<()>,
     join_at_start: JoinAtStart,
     is_letting_an_endpoint_go: Arc<AtomicBool>,
-    served: Arc<ServedNetwork>,
+    start: SessionStart,
     reading_place: ReadingPlace,
     effects: ServerEffects,
 }
 
 impl Server {
     /// A server whose session has not joined yet, with the join it makes at its start.
-    fn new(
-        session: Arc<Session>,
-        served: ServedNetwork,
-        join_at_start: JoinAtStart,
-        effects: ServerEffects,
-    ) -> Self {
+    fn new(session: Arc<Session>, start: SessionStart, effects: ServerEffects) -> Self {
         Self {
             session,
             join_gate: tokio::sync::Mutex::const_new(()),
-            join_at_start,
+            join_at_start: JoinAtStart::under(start.name.clone()),
             is_letting_an_endpoint_go: Arc::default(),
-            served: Arc::new(served),
+            start,
             reading_place: ReadingPlace::default(),
             effects,
         }
@@ -387,11 +319,10 @@ impl Server {
 
     /// What is told of a network that names a host while none answers and this session has met no member since its start, none in every other state.
     fn no_host_answers(&self, node: &Node) -> Option<NoHostAnswers> {
-        (!self.served.config.hosts.is_empty() && node.has_met_nobody_and_no_host_answers()).then(
-            || NoHostAnswers {
+        (!self.start.network.config.hosts.is_empty() && node.has_met_nobody_and_no_host_answers())
+            .then(|| NoHostAnswers {
                 doctor: self.doctor_command(),
-            },
-        )
+            })
     }
 
     /// Sends the message once to each member the input names, and tells whom it reached, whom it did not by cause, and whom nobody can know of.
@@ -472,7 +403,11 @@ impl Server {
             }
             Err(ErrorCode::NotJoined) => {
                 let card = self.card_to_join_with(&name, asked, description)?;
-                let lock = self.lock_sidecar(&card).await?;
+                let lock = self
+                    .start
+                    .keys
+                    .hold_key(&card, &*self.effects.node.monotonic)
+                    .await?;
                 self.join_at_start.make_way().await;
                 self.refuse_a_second_name(&name)?;
                 let Ok(node) = self
@@ -506,8 +441,13 @@ impl Server {
     ) -> Result<Result<Arc<Node>, Overruled>, JoinRefusal> {
         loop {
             let card = self.card_to_join_with(name, CardAsked::Standing, None)?;
-            match self.lock_sidecar(&card).await {
-                Err(JoinRefusal::Refused(ErrorCode::NameInUse))
+            match self
+                .start
+                .keys
+                .hold_key(&card, &*self.effects.node.monotonic)
+                .await
+            {
+                Err(ErrorCode::NameInUse)
                     if self.effects.node.monotonic.now() < asks_until
                         && !self.join_at_start.is_overruled() =>
                 {
@@ -525,11 +465,11 @@ impl Server {
     /// The node of a join by the card whose lock is held, started for the life of this session, or why the join was given up first.
     async fn joined_with<GivenUp>(
         &self,
-        card: CardToJoinWith,
+        card: MemberCard,
         lock: HeldSidecar,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Arc<Node>, GivenUp>, JoinRefusal> {
-        let CardToJoinWith { name, public, .. } = card;
+        let MemberCard { name, public, .. } = card;
         match self
             .start_node(&lock, name.clone().into(), public, given_up)
             .await?
@@ -571,44 +511,18 @@ impl Server {
         name: &Handle,
         asked: CardAsked,
         description: Option<&str>,
-    ) -> Result<CardToJoinWith, ErrorCode> {
+    ) -> Result<MemberCard, ErrorCode> {
         match asked {
             CardAsked::New => {
                 described(PublicMapping::default(), description)?;
-                self.make_card(name, description)?;
+                self.start.keys.make_card(name, description)?;
             }
             CardAsked::Standing => {}
         }
-        let card = self.registry_card(name)?;
-        let public_key = card
-            .check_usable_on(self.served.network.as_str())
-            .map_err(|_unusable| self.card_invalid())?;
-        Ok(CardToJoinWith {
-            name: name.clone(),
-            public_key,
-            public: described(card.into_public(), description)?,
-        })
-    }
-
-    /// Makes the name's card in the served network's registry, with the description as its own and a fresh key unless its key file already stands.
-    fn make_card(&self, name: &Handle, description: Option<&str>) -> Result<(), ErrorCode> {
-        create_card_in_registry(
-            &self.served.directories,
-            self.effects.card_directories.as_ref(),
-            &self.served.network,
-            CardContents { name, description },
-            |seed| (self.effects.fill_card_seed)(seed),
-        )
-        .map(|_public_key| ())
-        .map_err(|refusal| ErrorCode::CardNotCreated {
-            reason: if refusal.is_of_an_existing_card() {
-                format!(
-                    "{} has a card here already. If that is not you, choose another name; if it is, call join without new.",
-                    name.as_str()
-                )
-            } else {
-                refusal.with_its_act(&self.served.directories, self.effects.registry.as_ref())
-            },
+        let card = self.start.keys.kept_card(name)?;
+        Ok(MemberCard {
+            public: described(card.public, description)?,
+            ..card
         })
     }
 
@@ -635,113 +549,9 @@ impl Server {
             .flatten()
     }
 
-    /// The registry's card of that name, `name_unknown` when it has none or none can be reached and `card_invalid` when its file is unreadable or no card.
-    fn registry_card(&self, name: &Handle) -> Result<Card, ErrorCode> {
-        let card_path = self
-            .served
-            .directories
-            .card_file(&self.served.network, name);
-        let text = self
-            .effects
-            .registry
-            .read_text(&card_path)
-            .map_err(|unread| {
-                if unread.kind() == io::ErrorKind::NotFound {
-                    self.why_no_card_is_found(name)
-                } else {
-                    self.why_the_cards_are_out_of_reach()
-                        .unwrap_or_else(|| self.card_invalid())
-                }
-            })?;
-        text.parse().map_err(|_invalid| self.card_invalid())
-    }
-
-    /// `card_invalid` for a card of the served network.
-    fn card_invalid(&self) -> ErrorCode {
-        ErrorCode::CardInvalid {
-            doctor: self.doctor_command(),
-        }
-    }
-
     /// The command that checks the served network.
     fn doctor_command(&self) -> DoctorCommand {
-        self.served.doctor_command()
-    }
-
-    /// What `join` answers for a name without a card: which directory keeps cards from being read or made, or, where none does, that no card here has that name and which have one near it.
-    fn why_no_card_is_found(&self, name: &Handle) -> ErrorCode {
-        self.why_the_cards_are_out_of_reach()
-            .or_else(|| self.why_the_disk_takes_no_card())
-            .unwrap_or_else(|| ErrorCode::CardNameUnknown {
-                name: name.clone(),
-                near: self.card_names_near(name),
-            })
-    }
-
-    /// The names of the cards here that are one slip away from the name, in their order.
-    fn card_names_near(&self, name: &Handle) -> Vec<Handle> {
-        let mut near: Vec<Handle> = card_files_in(
-            &self.served.directories,
-            &self.served.network,
-            self.effects.registry.as_ref(),
-        )
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|path| card_name_of(path))
-        .filter(|card| card.is_one_slip_from(name))
-        .collect();
-        near.sort_by(|first, second| first.as_str().cmp(second.as_str()));
-        near
-    }
-
-    /// The closed directory that keeps the cards from being read, none where they can be read or fail to for another cause.
-    fn why_the_cards_are_out_of_reach(&self) -> Option<ErrorCode> {
-        card_files_in(
-            &self.served.directories,
-            &self.served.network,
-            self.effects.registry.as_ref(),
-        )
-        .err()
-        .filter(RegistryFailure::is_of_a_closed_directory)
-        .map(|closed| {
-            ErrorCode::CardsOutOfReach(CardsKeptAway::of(
-                closed.to_string(),
-                &closed.path,
-                &closed.source,
-                &self.served.directories,
-                self.effects.registry.as_ref(),
-            ))
-        })
-    }
-
-    /// The directory that keeps a card from being made, none where one can be made or none is tried, or where the directory is refused as one not private to the user.
-    fn why_the_disk_takes_no_card(&self) -> Option<ErrorCode> {
-        trial_of_a_card(
-            &self.served.directories,
-            self.effects.card_directories.as_ref(),
-            &self.served.network,
-            |seed| (self.effects.fill_card_seed)(seed),
-        )?
-        .err()
-        .and_then(|failure| {
-            failure.kept_away(&self.served.directories, self.effects.registry.as_ref())
-        })
-        .map(ErrorCode::CardsOutOfReach)
-    }
-
-    /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
-    async fn lock_sidecar(&self, card: &CardToJoinWith) -> Result<HeldSidecar, JoinRefusal> {
-        let sidecar_path = self
-            .served
-            .directories
-            .card_sidecar_file(&self.served.network, &card.name);
-        sidecar::claim(
-            &sidecar_path,
-            card.public_key.as_bytes(),
-            &*self.effects.node.monotonic,
-        )
-        .await
-        .map_err(|refusal| JoinRefusal::Refused(claim_refusal(self.doctor_command(), &refusal)))
+        self.effects.node.doctor.clone()
     }
 
     /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned, or, where the node does not start or the join is given up first, once the endpoint is let go for the next join.
@@ -752,13 +562,14 @@ impl Server {
         public: PublicMapping,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Node, GivenUp>, JoinRefusal> {
-        let network = Network::new(self.served.config.clone(), self.served.config_path.clone())
+        let SessionNetwork { config, keeping } = &self.start.network;
+        let network = Network::new(config.clone(), keeping.clone())
             .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
         let is_own_port_held = self.is_letting_an_endpoint_go.load(Ordering::SeqCst);
         let endpoint = (self.effects.bind_endpoint)(
             lock.secret_key().clone(),
             *network.keys().gate_key(),
-            known_host_relays(&self.served.config),
+            known_host_relays(config),
             Arc::clone(&self.effects.node.monotonic),
         )
         .await
@@ -811,7 +622,7 @@ impl Server {
 
     /// Whom the session can meet, told where its network names no host or none answers yet, and none where nothing keeps it from the others.
     fn reach_of(&self, node: &Node) -> Option<String> {
-        if self.served.config.hosts.is_empty() {
+        if self.start.network.config.hosts.is_empty() {
             return Some(REACH_WITHOUT_A_HOST.to_owned());
         }
         self.no_host_answers(node)
@@ -901,51 +712,6 @@ fn with_note(answer: &ToolResult, note: &str) -> Result<Value, serde_json::Error
 /// The answer as the one block of text a tool result holds.
 fn json_text(answer: &impl Serialize) -> Result<Vec<ContentBlock>, serde_json::Error> {
     Ok(vec![ContentBlock::text(serde_json::to_string(answer)?)])
-}
-
-/// The card files of the network's registry, none when its directory does not exist, a failure when it cannot be read.
-fn card_files_in(
-    directories: &Directories,
-    network: &Handle,
-    registry: &(dyn CardRegistryReader + Send + Sync),
-) -> Result<Vec<PathBuf>, RegistryFailure> {
-    card_files_of(registry, directories, network)
-        .map_err(|source| RegistryFailure::of(directories, network, source))
-}
-
-/// The key of every card of the network's registry whose name and text are valid, none where the user may not enter a directory on the way to them.
-///
-/// # Errors
-/// `RegistryFailure` when the registry's directory exists and cannot be read.
-pub fn registry_keys(
-    directories: &Directories,
-    network: &Handle,
-    registry: &(dyn CardRegistryReader + Send + Sync),
-) -> Result<Vec<PublicKey>, RegistryFailure> {
-    let card_files = match card_files_in(directories, network, registry) {
-        Err(_) if is_out_of_reach(&directories.cards_directory(network), registry) => Vec::new(),
-        read => read?,
-    };
-    Ok(card_files
-        .iter()
-        .filter_map(|path| registry_key_at(registry, path, network.as_str()))
-        .collect())
-}
-
-/// The public key of the card in the file, when the file's stem is a card name and its text is a card usable on the network.
-fn registry_key_at(
-    registry: &(dyn CardRegistryReader + Send + Sync),
-    path: &Path,
-    network: &str,
-) -> Option<PublicKey> {
-    card_name_of(path)?;
-    let card: Card = registry.read_text(path).ok()?.parse().ok()?;
-    card.check_usable_on(network).ok()
-}
-
-/// The card name the file's own name gives, none where it is no name.
-fn card_name_of(path: &Path) -> Option<Handle> {
-    path.file_stem()?.to_str()?.parse().ok()
 }
 
 /// The relays of the configuration's hosts, which the endpoint's relay map starts from (spec 3.8).
@@ -1049,26 +815,11 @@ fn described(public: PublicMapping, description: Option<&str>) -> Result<PublicM
     }
 }
 
-/// The error code of a sidecar that could not be claimed: `name_in_use` for a lock still taken, `sidecar_invalid` for anything else.
-fn claim_refusal(doctor: DoctorCommand, refusal: &SidecarError) -> ErrorCode {
-    match refusal {
-        SidecarError::CardHeld => ErrorCode::NameInUse,
-        SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid { doctor },
-    }
-}
-
 /// Which card a join asks for: one that stands, or a new one to be made.
 #[derive(Clone, Copy)]
 enum CardAsked {
     Standing,
     New,
-}
-
-/// A card that a session can join with: its name, its key, and what the others are shown of the member.
-struct CardToJoinWith {
-    name: Handle,
-    public_key: PublicKey,
-    public: PublicMapping,
 }
 
 /// The arguments of `join`, claiming a card that stands when `new` is absent.
@@ -1700,6 +1451,7 @@ mod tests {
     use std::fs;
     use std::num::NonZeroUsize;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -1712,12 +1464,16 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::card::Card;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
+    use crate::card_files::{CardFiles, registry_keys};
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
-    use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, OperatingSystemFilesystem};
+    use crate::dirs::{
+        CardsDirectoryOverride, Directories, DirectoryFilesystem, OperatingSystemFilesystem,
+    };
     use crate::event::Event;
     use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
@@ -2263,15 +2019,22 @@ mod tests {
             .unwrap(),
         );
         let random_draws = Mutex::new(Draws::seeded(u64::from(plan.process_id)));
-        let served = ServedNetwork {
-            config_path: Some(
-                machine
-                    .root
-                    .join(format!("{}-network.toml", plan.process_id)),
+        let start = SessionStart {
+            keys: CardFiles::new(
+                directories,
+                NETWORK.parse().unwrap(),
+                OperatingSystemFilesystem::of_this_process().unwrap(),
+                Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
             ),
-            directories,
-            network: NETWORK.parse().unwrap(),
-            config: plan.config,
+            network: SessionNetwork {
+                config: plan.config,
+                keeping: machine
+                    .root
+                    .join(format!("{}-network.toml", plan.process_id))
+                    .into(),
+            },
+            name: plan.name.map(|name| name.parse().unwrap()),
+            card: None,
         };
         let effects = ServerEffects {
             node: NodeEffects {
@@ -2290,9 +2053,6 @@ mod tests {
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
             },
             bind_endpoint: plan.bind_endpoint,
-            registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
-            card_directories: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
-            fill_card_seed: Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
             time_zone: Arc::new(|| {
                 TimeZone::fixed(jiff::tz::Offset::from_seconds(TEST_ZONE_OFFSET_SECONDS).unwrap())
             }),
@@ -2304,8 +2064,7 @@ mod tests {
             server_input,
             server_output,
             signals_received,
-            served,
-            plan.name.map(|name| name.parse().unwrap()),
+            start,
             effects,
         ));
         Client {

@@ -1,5 +1,6 @@
 pub mod argument_shown;
 mod card;
+pub mod card_files;
 pub mod cli;
 pub mod clock;
 pub mod config;
@@ -34,6 +35,7 @@ mod scratch_removal;
 mod secret_leak_forms;
 #[cfg(test)]
 mod seeded_draws;
+pub mod session_start;
 pub mod sidecar;
 pub mod stream_items;
 #[cfg(test)]

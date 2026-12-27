@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use estafette::argument_shown::{ARGUMENT_NOT_SHOWN, may_hold_a_secret};
+use estafette::card_files::{CardFiles, registry_keys};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
 use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
@@ -43,13 +44,14 @@ use estafette::event::{
 };
 use estafette::handle::Handle;
 use estafette::inbox::socket::{InboxSocket, InboxSocketError, OperatingSystemProcessTable};
-use estafette::mcp::{self, ServedNetwork, ServerEffects};
+use estafette::mcp::{self, ServerEffects};
 use estafette::net::direct::HeldConnections;
 use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
-use estafette::node::{Exit, Network, NodeEffects, NodeError, ReadRegistryKeys, ShutdownSignal};
+use estafette::node::{Exit, Network, NodeEffects, NodeError, ShutdownSignal};
+use estafette::session_start::{SessionNetwork, SessionStart};
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
     LOCATION_SALT_BYTES, LocationSalt, RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks,
@@ -867,15 +869,9 @@ fn serve_mcp(
             .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     }
     let served = network_made_where_new(settled, &directories, filesystem, process)?;
-    let network = served.network().clone();
-    let config_path = served.config_file(&directories);
-    let config = served
-        .configuration(&directories, &filesystem)
-        .map_err(CommandLineFailure::NetworkConfig)?;
-    Network::new(config.clone(), config_path.clone())
-        .map_err(CommandLineFailure::NetworkRefused)?;
+    let start = session_start(&served, name, &directories, filesystem)?;
     let placement = placement
-        .placement_in(&network, &config)
+        .placement_in(served.network(), &start.network.config)
         .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     ensure_clock_after_unix_epoch()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -894,40 +890,45 @@ fn serve_mcp(
         )
         .map_err(CommandLineFailure::InboxSocket)?;
         let signals = forward_shutdown_signals()?;
-        let read_registry_keys = {
-            let directories = directories.clone();
-            let network = network.clone();
-            registry_reader_at(
-                &placement,
-                Arc::new(move || mcp::registry_keys(&directories, &network, &filesystem)),
-            )
-        };
-        let served = ServedNetwork {
-            directories,
-            network,
-            config,
-            config_path,
-        };
-        let effects = server_effects(
-            Arc::new(inbox),
-            process,
-            placement,
-            filesystem,
-            read_registry_keys,
-            &served,
-        )?;
+        let effects = server_effects(Arc::new(inbox), process, placement, &start.keys)?;
         Ok(mcp::serve(
             tokio::io::stdin(),
             tokio::io::stdout(),
             signals,
-            served,
-            name,
+            start,
             effects,
         )
         .await)
     })?;
     runtime.shutdown_background();
     Ok(exit_status_of(exit))
+}
+
+/// What a session of the network starts from, refusing a network whose keys no node takes: the cards and keys of this machine's files, the network from its file or the invitation, the name given, and no card.
+fn session_start(
+    served: &NetworkToServe,
+    name: Option<Handle>,
+    directories: &Directories,
+    filesystem: OperatingSystemFilesystem,
+) -> Result<SessionStart, CommandLineFailure> {
+    let network = served
+        .session_network(directories, &filesystem)
+        .map_err(CommandLineFailure::NetworkConfig)?;
+    let SessionNetwork { config, keeping } = &network;
+    Network::new(config.clone(), keeping.clone()).map_err(CommandLineFailure::NetworkRefused)?;
+    Ok(SessionStart {
+        keys: CardFiles::new(
+            directories.clone(),
+            served.network().clone(),
+            filesystem,
+            Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
+                fill_with_secure_random_bytes(seed);
+            }),
+        ),
+        network,
+        name,
+        card: None,
+    })
 }
 
 /// Forwards SIGTERM, SIGINT and SIGHUP, as they arrive, to the session.
@@ -963,14 +964,12 @@ fn relay_check_of(process: &ProcessRecord) -> Result<RelayCheck, CommandLineFail
     .map_err(CommandLineFailure::RelayTrust)
 }
 
-/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the endpoint binding where the placement says and recording its transport to the process, the run record, and the filesystem.
+/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the endpoint binding where the placement says and recording its transport to the process, the run record, and the reading of every member's key where the placement calls for it.
 fn server_effects(
     inbox: Arc<InboxSocket>,
     process: ProcessRecord,
     placement: EndpointPlacement,
-    filesystem: OperatingSystemFilesystem,
-    read_registry_keys: Option<ReadRegistryKeys>,
-    served: &ServedNetwork,
+    keys: &CardFiles,
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {
@@ -980,8 +979,11 @@ fn server_effects(
             report: Arc::clone(&process.record),
             inbox,
             probe_relay: relay_check_of(&process)?,
-            read_registry_keys,
-            doctor: served.doctor_command(),
+            read_registry_keys: {
+                let keys = keys.clone();
+                registry_reader_at(&placement, Arc::new(move || keys.keys_of_every_member()))
+            },
+            doctor: keys.doctor_command(),
         },
         bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
             recorded_endpoint(
@@ -992,11 +994,6 @@ fn server_effects(
                 placement.clone(),
                 &process,
             )
-        }),
-        registry: Arc::new(filesystem),
-        card_directories: Arc::new(filesystem),
-        fill_card_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
-            fill_with_secure_random_bytes(seed);
         }),
         time_zone: Arc::new(jiff::tz::TimeZone::system),
     })
@@ -1217,7 +1214,7 @@ fn observer_effects(
         }),
         read_registry_keys: {
             let directories = Arc::clone(&directories);
-            Arc::new(move |network| mcp::registry_keys(&directories, network, &filesystem))
+            Arc::new(move |network| registry_keys(&directories, network, &filesystem))
         },
         report: record,
         interrupted,

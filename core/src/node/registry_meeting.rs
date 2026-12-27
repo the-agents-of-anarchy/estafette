@@ -12,10 +12,10 @@ use tokio::time::Instant;
 
 use super::PresenceLoop;
 use super::gossip_neighbors::GossipNeighbors;
+use crate::card_files::RegistryFailure;
 use crate::clock::{MonotonicClock, later_by};
 use crate::crypto::NetworkKeys;
 use crate::event::{Event, GossipEvent};
-use crate::mcp::RegistryFailure;
 use crate::net::endpoint::BoundEndpoint;
 use crate::net::gossip::NetworkTopic;
 use crate::peers::Status;
@@ -280,10 +280,10 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{PresenceLoop, ReadRegistryKeys, RegistryMeeting};
+    use crate::card_files::registry_keys;
     use crate::clock::{MonotonicTime, RuntimeClock, later_by};
     use crate::dirs::OperatingSystemFilesystem;
     use crate::handle::Handle;
-    use crate::mcp::registry_keys;
     use crate::net::contested_ports::{ContestedPorts, HeldPorts, dial_of};
     use crate::net::direct::tests::{
         PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
