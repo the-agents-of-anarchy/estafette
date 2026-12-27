@@ -128,7 +128,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await shownOnce("during the error");
   });
 
-  /** Has another extension handle a run's end until the returned function is called. */
+  /** Has another extension handle a run's end until the returned function is called, which waits until pi has settled that run. */
   const endARunSlowly = async () => {
     execFileSync("mkfifo", [`${home}/run-end`]);
     const ending = await prompt("end a run");
@@ -136,6 +136,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     return async () => {
       await writeIntoPipe(EVENT_WITHIN_MS, "the other extension reads its pipe", `${home}/run-ended`, "");
       await unlink(`${home}/run-ended`);
+      await ending("agent_settled");
     };
   };
 
