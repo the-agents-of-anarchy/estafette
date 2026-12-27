@@ -217,6 +217,31 @@ impl Card {
     }
 }
 
+/// The public mapping a session announces, given and returned as the bytes Presence carries, with the description under `public.description`.
+///
+/// # Errors
+///
+/// Returns the byte size `public` would reach when it passes the cap.
+pub fn public_json_with_description(
+    public: &[u8],
+    description: &str,
+) -> Result<Vec<u8>, DescriptionOverCap> {
+    described(
+        serde_json::from_slice(public).unwrap_or_default(),
+        description,
+    )
+    .map(|public| compact_json(&public))
+}
+
+/// The lines of a card file that show the description under `public.description`, as a quoted text that YAML reads as JSON does.
+#[must_use]
+pub fn description_lines(description: &str) -> String {
+    format!(
+        "{PUBLIC_FIELD}:\n  {DESCRIPTION_FIELD}: {}\n",
+        Value::from(description)
+    )
+}
+
 /// The public mapping with the description in it, refused over the cap.
 fn described(
     mut public: Map<String, Value>,
@@ -1200,6 +1225,29 @@ pub mod tests {
             br#"{"description":"new","role":"builder"}"#
         );
         assert_eq!(replaced.public_key(), "abc");
+    }
+
+    #[test]
+    fn five_tools_decision_8_a_description_of_any_characters_reads_back_from_its_lines_as_it_was_given()
+     {
+        const CHARACTERS_OF_ONE_DESCRIPTION: usize = 500;
+        let every_character: Vec<char> = (char::MIN..=char::MAX).collect();
+        for characters in every_character.chunks(CHARACTERS_OF_ONE_DESCRIPTION) {
+            let description: String = characters.iter().collect();
+
+            let card = parse_card(&format!(
+                "handle: ada\npublic_key: abc\n{}",
+                description_lines(&description)
+            ))
+            .unwrap();
+
+            assert_eq!(
+                serde_json::from_slice::<Value>(&card.public_json()).unwrap(),
+                serde_json::json!({ "description": description }),
+                "from {:?}",
+                characters.first()
+            );
+        }
     }
 
     #[test]

@@ -44,7 +44,7 @@ use crate::node::{
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::{Peer, Status};
-use crate::sidecar::{self, HeldSidecar, SidecarError};
+use crate::sidecar::{self, CardContents, HeldSidecar, SidecarError};
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -402,13 +402,13 @@ impl Server {
 
     /// The answer of a join under the input's name, whose card it claims unless this session has joined under that name already.
     async fn joined(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
-        let name = name_argument(&input.name)?;
+        let name = self.name_to_join_under(&input.name)?;
         let node = match self.session.node() {
             Ok(node) => {
                 self.refuse_a_second_name(&name)?;
-                if input.description.is_some() {
-                    let card = self.registry_card(&name)?;
-                    node.show_public(public_with_description(card, input.description.as_deref())?);
+                if let Some(description) = &input.description {
+                    node.show_description(description)
+                        .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
                 }
                 node
             }
@@ -422,6 +422,14 @@ impl Server {
             note: self.note_of_a_join(&name, &node),
             joined: node.own_handle().as_str().to_owned(),
         })
+    }
+
+    /// The name of the card a join asks for, which is this session's own where it is asked for by the name the others know it by.
+    fn name_to_join_under(&self, name: &str) -> Result<Handle, ErrorCode> {
+        match self.session.claimed_card() {
+            Some(claimed) if claimed.handle.as_str() == name => Ok(claimed.card),
+            _ => name_argument(name),
+        }
     }
 
     /// Refuses a name other than the one this session has joined under.
@@ -443,7 +451,7 @@ impl Server {
         let description = input.description.as_deref();
         if input.new {
             refuse_a_description_over_the_cap(description)?;
-            self.make_card(name)?;
+            self.make_card(name, description)?;
         }
         let card = self.registry_card(name)?;
         let public_key = card
@@ -455,15 +463,18 @@ impl Server {
         Ok((node, lock))
     }
 
-    /// Makes the name's card in the served network's registry, with a fresh key unless its key file already stands.
-    fn make_card(&self, name: &Handle) -> Result<(), ErrorCode> {
+    /// Makes the name's card in the served network's registry, with the description as its own and a fresh key unless its key file already stands.
+    fn make_card(&self, name: &Handle, description: Option<&str>) -> Result<(), ErrorCode> {
         create_card_in_registry(
             &self.served.directories,
             self.effects.card_directories.as_ref(),
             &self.served.network,
             NewCard {
                 file_name: name,
-                handle: name,
+                contents: CardContents {
+                    handle: name,
+                    description,
+                },
             },
             |seed| (self.effects.fill_card_seed)(seed),
         )
@@ -485,8 +496,8 @@ impl Server {
         let own = node.own_handle().as_str();
         let renamed = (own != name.as_str()).then(|| {
             format!(
-                "another {} is here, so the others know you as {own}",
-                name.as_str()
+                "another {name} is here, so the others know you as {own}; join again as {name}",
+                name = name.as_str()
             )
         });
         let notes: Vec<String> = renamed.into_iter().chain(self.reach_of(node)).collect();
@@ -3069,6 +3080,59 @@ mod tests {
             peer["public"] == json!({ "description": "retired" })
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_a_description_is_taken_at_a_second_join_though_the_cards_file_is_gone()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-gone");
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+        fs::rename(
+            machine.card_path("bob"),
+            machine.root.join("card-set-aside"),
+        )
+        .unwrap();
+
+        let again = bob
+            .answer("join", json!({ "name": "bob", "description": "retired" }))
+            .await;
+
+        assert_eq!(again, json!({ "joined": "bob" }));
+        amy.peer_meeting("bob", PEER_LISTED_WITHIN, |peer| {
+            peer["public"] == json!({ "description": "retired" })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_a_description_given_with_new_is_the_cards_own_and_one_given_later_is_not()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-described");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        let description = "reviews: \"the parser\" # and\n\u{1f980} é \u{2028}";
+
+        let made = client
+            .answer(
+                "join",
+                json!({ "name": "amy", "new": true, "description": description }),
+            )
+            .await;
+        client
+            .answer("join", json!({ "name": "amy", "description": "retired" }))
+            .await;
+
+        assert_eq!(made["joined"], json!("amy"), "{made}");
+        let card: Card = fs::read_to_string(machine.card_path("amy"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&card.public_json()).unwrap(),
+            json!({ "description": description })
+        );
     }
 
     #[tokio::test]

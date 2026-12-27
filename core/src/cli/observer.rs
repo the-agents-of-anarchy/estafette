@@ -562,7 +562,7 @@ async fn claim_operator_card(
             network,
             NewCard {
                 file_name: &name,
-                handle: &name,
+                contents: (&name).into(),
             },
             |seed| {
                 fill_seed(seed);

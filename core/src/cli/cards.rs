@@ -27,8 +27,8 @@ use crate::errors::CardsKeptAway;
 use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{
-    CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
-    SidecarError, create_card,
+    CARD_FILE_MODE, CardContents, CreationError, InvalidSidecar, SEED_BYTES,
+    SIDECAR_READ_LIMIT_BYTES, SidecarError, create_card,
 };
 
 const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
@@ -306,7 +306,7 @@ fn execute(
                 &registry.network,
                 NewCard {
                     file_name: &card,
-                    handle: &handle,
+                    contents: (&handle).into(),
                 },
                 fill_seed,
             )?;
@@ -340,11 +340,11 @@ fn establish_directories(
 /// Fills the seed of a new key from a secure random source.
 pub type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 
-/// The name a new card is stored under, which is the name of its member, and the handle its file holds.
+/// The name a new card is stored under, which is the name of its member, and what its file holds.
 #[derive(Clone, Copy)]
 pub(crate) struct NewCard<'a> {
     pub(crate) file_name: &'a Handle,
-    pub(crate) handle: &'a Handle,
+    pub(crate) contents: CardContents<'a>,
 }
 
 /// What is wrong with the card's key file, which the caller names before it, with the act that ends it where this program knows one.
@@ -399,7 +399,7 @@ pub(crate) fn create_card_in_registry(
     );
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
-    write_new_card(&place, filesystem, new_card.handle, seed)
+    write_new_card(&place, filesystem, new_card.contents, seed)
 }
 
 /// A directory a card needs, by the path a failure names, and where it is made, which is elsewhere in a trial alone.
@@ -465,21 +465,23 @@ impl CardPlace {
 pub(crate) fn write_new_card(
     place: &CardPlace,
     filesystem: &(impl DirectoryFilesystem + ?Sized),
-    handle: &Handle,
+    contents: CardContents<'_>,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CardFailure> {
     for directory in place.data.iter().chain([&place.cards]) {
         directory.make(filesystem)?;
     }
-    create_card(&place.card_file, &place.key_file, handle, seed).map_err(|failure| match failure {
-        CreationError::Io(source) => CardFailure::CardUnwritable {
-            directory: place.cards.named.clone(),
-            source,
+    create_card(&place.card_file, &place.key_file, contents, seed).map_err(
+        |failure| match failure {
+            CreationError::Io(source) => CardFailure::CardUnwritable {
+                directory: place.cards.named.clone(),
+                source,
+            },
+            CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {
+                CardFailure::Sidecar(failure)
+            }
         },
-        CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {
-            CardFailure::Sidecar(failure)
-        }
-    })
+    )
 }
 
 /// Returns one line per card of the network, in card name order.

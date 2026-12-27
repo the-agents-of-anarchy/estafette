@@ -31,6 +31,7 @@ use super::payload_records::{
 use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
 use super::taken_messages::TakenMessages;
+use crate::card::{DescriptionOverCap, public_json_with_description};
 use crate::clock::{MonotonicClock, MonotonicTime, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
@@ -266,9 +267,13 @@ impl Node {
         endpoint_id(card).and_then(|id| self.client.held_path_kind(id))
     }
 
-    /// Shows the others the public mapping in place of the one this node announced so far.
-    pub(crate) fn show_public(&self, public: Vec<u8>) {
-        self.state.show_public(public);
+    /// Shows the others the description from now on, beside what else this node says of itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns the byte size the public mapping would reach when it passes the cap.
+    pub(crate) fn show_description(&self, description: &str) -> Result<(), DescriptionOverCap> {
+        self.state.show_description(description)
     }
 
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
@@ -569,12 +574,15 @@ impl NodeState {
             .clone()
     }
 
-    /// Announces the public mapping from now on, to every member at once.
-    fn show_public(&self, public: Vec<u8>) {
-        *self.public.lock().unwrap_or_else(PoisonError::into_inner) = public;
+    /// Announces the description from now on, to every member at once, or tells the size that keeps it out.
+    fn show_description(&self, description: &str) -> Result<(), DescriptionOverCap> {
+        let mut public = self.public.lock().unwrap_or_else(PoisonError::into_inner);
+        *public = public_json_with_description(&public, description)?;
+        drop(public);
         self.hand_to_loop(LoopEvent::Effects {
             effects: vec![Effect::AnnounceSelf],
         });
+        Ok(())
     }
 
     /// This node's introduction: the effective handle once assigned, the public mapping, the attached flag and the address.

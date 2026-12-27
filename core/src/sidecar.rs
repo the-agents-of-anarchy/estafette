@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD};
+use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD, description_lines};
 use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
 use crate::handle::Handle;
@@ -244,14 +244,30 @@ pub fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
     }
 }
 
-/// Writes a card of the handle for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
+/// What a new card holds beside its public key: its handle, and what it says of its member where that is given.
+#[derive(Clone, Copy)]
+pub struct CardContents<'a> {
+    pub handle: &'a Handle,
+    pub description: Option<&'a str>,
+}
+
+impl<'a> From<&'a Handle> for CardContents<'a> {
+    fn from(handle: &'a Handle) -> Self {
+        Self {
+            handle,
+            description: None,
+        }
+    }
+}
+
+/// Writes a card of the contents for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
 ///
 /// # Errors
 /// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, may hold a key among other bytes or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
-pub fn create_card(
+pub fn create_card<'a>(
     card_path: &Path,
     sidecar_path: &Path,
-    handle: &Handle,
+    contents: impl Into<CardContents<'a>>,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CreationError> {
     create_card_removing_files_with(
@@ -260,7 +276,7 @@ pub fn create_card(
         sync_to_disk,
         card_path,
         sidecar_path,
-        handle.as_str(),
+        contents.into(),
         seed,
     )
 }
@@ -272,7 +288,7 @@ fn create_card_removing_files_with(
     sync: impl Fn(&File) -> io::Result<()>,
     card_path: &Path,
     sidecar_path: &Path,
-    handle: &str,
+    contents: CardContents<'_>,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CreationError> {
     require_directory_of(card_path)?;
@@ -289,7 +305,7 @@ fn create_card_removing_files_with(
     };
     let public_key = secret_key.public();
     sync_key(sidecar_path, sidecar_directory, sync)
-        .and_then(|()| write_card(card_path, handle, &public_key, remove_temporary))
+        .and_then(|()| write_card(card_path, contents, &public_key, remove_temporary))
         .map_err(|failure| match origin {
             KeyOrigin::StoodAlone => creation_failure(failure, card_path),
             KeyOrigin::Minted => failed_creation(failure, card_path, sidecar_path, remove_sidecar),
@@ -405,18 +421,22 @@ fn sync_to_disk(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Writes the card of the handle and public key atomically, never over an existing file.
+/// Writes the card of the contents and public key atomically, never over an existing file.
 fn write_card(
     card_path: &Path,
-    handle: &str,
+    contents: CardContents<'_>,
     public_key: &PublicKey,
     remove_temporary: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let contents = format!(
-        "{HANDLE_FIELD}: {handle}{LINE_TERMINATOR}{PUBLIC_KEY_FIELD}: {}{LINE_TERMINATOR}",
-        render_public_key(public_key)
+    let text = format!(
+        "{HANDLE_FIELD}: {}{LINE_TERMINATOR}{PUBLIC_KEY_FIELD}: {}{LINE_TERMINATOR}{}",
+        contents.handle.as_str(),
+        render_public_key(public_key),
+        contents
+            .description
+            .map_or_else(String::new, description_lines)
     );
-    write_new_file_atomically(card_path, &contents, CARD_FILE_MODE, remove_temporary)
+    write_new_file_atomically(card_path, &text, CARD_FILE_MODE, remove_temporary)
 }
 
 /// Reads an entry already at the path as `AlreadyExists` and any other failure as input-output.
@@ -1236,7 +1256,7 @@ mod tests {
             record_sync,
             &card,
             &sidecar,
-            "scout",
+            (&scout_handle()).into(),
             seed_of(19),
         )
         .unwrap();
@@ -1277,7 +1297,7 @@ mod tests {
             sync_that_fails,
             &directory.join("a.yaml"),
             &directory.join("a.key"),
-            "scout",
+            (&scout_handle()).into(),
             seed_of(22),
         );
 
@@ -1326,7 +1346,7 @@ mod tests {
             record_sync,
             &card,
             &sidecar,
-            "scout",
+            (&scout_handle()).into(),
             seed_of(28),
         )
         .unwrap();
@@ -1354,7 +1374,7 @@ mod tests {
             other_creation_comes_once_the_key_stands,
             &card,
             &sidecar,
-            "first",
+            (&"first".parse::<Handle>().unwrap()).into(),
             seed_of(23),
         );
 
@@ -1425,20 +1445,20 @@ mod tests {
     const SIZE_LIMITED_CHILD_MARKER: &str = "ESTAFETTE_SIDECAR_TEST_FILE_SIZE_LIMITED";
     const CARD_WRITE_FAILURE_TEST_PATH: &str = "sidecar::tests::a_card_write_that_fails_part_way_leaves_nothing_at_its_final_name_for_any_oversized_text_spec_3_5";
     const SIZE_LIMITED_CHILD_SCRIPT: &str = "ulimit -f 1; trap '' XFSZ; exec \"$0\" --exact \"$1\"";
-    const SMALLEST_OVERSIZED_HANDLE_BYTES: u64 = 4096;
-    const OVERSIZED_HANDLE_BYTES_SPREAD: NonZeroU64 = NonZeroU64::new(1_000_000).unwrap();
-    const OVERSIZED_HANDLE_CASES: u64 = 8;
+    const SMALLEST_OVERSIZED_DESCRIPTION_BYTES: u64 = 4096;
+    const OVERSIZED_DESCRIPTION_BYTES_SPREAD: NonZeroU64 = NonZeroU64::new(1_000_000).unwrap();
+    const OVERSIZED_DESCRIPTION_CASES: u64 = 8;
     const CHILD_RAN_FILE: &str = "child-ran";
 
     fn assert_a_failed_card_write_leaves_nothing_behind(child_ran_path: &Path) {
         std::fs::write(child_ran_path, b"ran").unwrap();
-        for case in 0..OVERSIZED_HANDLE_CASES {
+        for case in 0..OVERSIZED_DESCRIPTION_CASES {
             let directory = fresh_directory(&format!("create_card_fails_part_way_{case}"));
             let card = directory.join("r.yaml");
             let sidecar = directory.join("r.key");
-            let oversized_bytes = SMALLEST_OVERSIZED_HANDLE_BYTES
-                .saturating_add(Draws::seeded(case).below(OVERSIZED_HANDLE_BYTES_SPREAD));
-            let handle = "h".repeat(usize::try_from(oversized_bytes).unwrap());
+            let oversized_bytes = SMALLEST_OVERSIZED_DESCRIPTION_BYTES
+                .saturating_add(Draws::seeded(case).below(OVERSIZED_DESCRIPTION_BYTES_SPREAD));
+            let description = "d".repeat(usize::try_from(oversized_bytes).unwrap());
 
             let outcome = create_card_removing_files_with(
                 remove_file_if_present,
@@ -1446,7 +1466,10 @@ mod tests {
                 sync_to_disk,
                 &card,
                 &sidecar,
-                &handle,
+                CardContents {
+                    handle: &scout_handle(),
+                    description: Some(&description),
+                },
                 seed_of(u8::try_from(case).unwrap()),
             );
 
@@ -1534,7 +1557,7 @@ mod tests {
                 sync_to_disk,
                 &card,
                 &sidecar,
-                handle.as_str(),
+                (&handle).into(),
                 seed,
             );
 
@@ -1587,7 +1610,7 @@ mod tests {
                 sync_to_disk,
                 &card,
                 &sidecar,
-                handle.as_str(),
+                (&handle).into(),
                 seed_of(u8::try_from(case).unwrap()),
             );
 
@@ -1647,7 +1670,7 @@ mod tests {
             writes_the_card_once_the_sidecar_is_durable,
             &card,
             &sidecar,
-            "scout",
+            (&scout_handle()).into(),
             seed_of(14),
         );
 

@@ -1479,7 +1479,7 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
 
     use crate::SPEC_OBSERVER_WAIT;
     use crate::local_network::{AMY, BOB, LocalNetwork, MetPair};
-    use crate::mcp_server::{PRESENCE_WAIT, gone, here};
+    use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, gone, here, join_arguments};
     use crate::member::{Member, loopback_address};
     use crate::new_presence_window::new_presence_accepted;
     use crate::payload_placeholders::wall_clock_reading;
@@ -1556,6 +1556,8 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         timed("ann lists the restarted amy online as <h>", || {
             ann.server_mut().peer_within(TAKEN, PRESENCE_WAIT, here)
         });
+        let [asked_for_by_its_other_name, asked_for_again] = [&*second_effective, TAKEN]
+            .map(|name| ann.server_mut().call(JOIN_TOOL, &join_arguments(name)));
         let own_after_restart = timed("ann's peers tool answers", || {
             ann.server_mut().call("peers", &json!({}))
         });
@@ -1579,10 +1581,12 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         let note = ann_claim["note"].as_str().unwrap();
         assert!(
             note.starts_with(&format!(
-                "another {TAKEN} is here, so the others know you as {second_effective}; "
+                "another {TAKEN} is here, so the others know you as {second_effective}; join again as {TAKEN}"
             )),
             "{note}"
         );
+        assert_eq!(asked_for_by_its_other_name, asked_for_again);
+        assert_eq!(asked_for_again["joined"], json!(second_effective));
         assert_eq!(restarted_claim["joined"], json!(TAKEN));
         assert_eq!(own_after_restart["you"], json!(second_effective));
     }
