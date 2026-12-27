@@ -1090,15 +1090,20 @@ impl MemberInBrief {
 struct KnownMember {
     name: String,
     status: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<&'static str>,
+    #[serde(flatten)]
+    while_here: Option<WhileHere>,
     last_heard: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    attached: Option<bool>,
     #[serde(flatten)]
     said_of_itself: JsonObject,
     #[serde(skip_serializing_if = "JsonObject::is_empty")]
     public: JsonObject,
+}
+
+/// What is told of a member only while it is here: the way a message takes to it, and whether something at its end picks messages up.
+#[derive(Serialize)]
+struct WhileHere {
+    path: &'static str,
+    attached: bool,
 }
 
 impl KnownMember {
@@ -1118,12 +1123,14 @@ impl KnownMember {
         Self {
             name: peer.effective_handle.as_str().to_owned(),
             status: word_of(peer.status),
-            path: matches!(peer.status, Status::Online).then_some(match path_kind {
-                Some(kind @ (LocationKind::Direct | LocationKind::Relay)) => kind.word(),
-                Some(LocationKind::Other) | None => NO_PATH_YET,
+            while_here: matches!(peer.status, Status::Online).then_some(WhileHere {
+                path: match path_kind {
+                    Some(kind @ (LocationKind::Direct | LocationKind::Relay)) => kind.word(),
+                    Some(LocationKind::Other) | None => NO_PATH_YET,
+                },
+                attached: peer.attached,
             }),
             last_heard: local_time_text(peer.last_seen, zone),
-            attached: Some(peer.attached),
             said_of_itself,
             public,
         }
@@ -1134,9 +1141,8 @@ impl KnownMember {
         Self {
             name: met.name.as_str().to_owned(),
             status: word_of(met.status),
-            path: None,
+            while_here: None,
             last_heard: local_time_text(met.last_heard, zone),
-            attached: None,
             said_of_itself: said_by(met.card),
             public: JsonObject::new(),
         }
@@ -5103,6 +5109,7 @@ mod tests {
 
         assert_eq!(told["name"], json!("bob"));
         assert_eq!(told["description"], json!(BOB_DESCRIPTION));
+        assert_eq!(told.get("attached"), None, "{told}");
         assert_eq!(listed, json!({ "you": "amy", "here": [] }));
     }
 
@@ -5486,6 +5493,7 @@ mod tests {
         assert_eq!(everyone, json!({ "you": "amy", "here": [] }));
         assert_eq!(one["status"], json!("unreachable"), "{one}");
         assert_eq!(one.get("path"), None, "{one}");
+        assert_eq!(one.get("attached"), None, "{one}");
     }
 
     #[tokio::test]
