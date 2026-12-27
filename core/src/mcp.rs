@@ -478,13 +478,12 @@ impl Server {
     async fn join_at_start(self: Arc<Self>, name: Handle) {
         let asks_until = later_by(self.effects.node.monotonic.now(), ASKS_FOR_A_NAME_FOR);
         match self.joined_once_free(&name, asks_until).await {
-            Err(refusal) if !self.join_at_start.is_overruled() => {
-                let code = refusal.answered_code();
-                self.join_at_start.refused(name.clone(), code);
-                (self.effects.node.report)(refusal.of_a_join_at_start(name));
-            }
             Ok(_joined) => self.join_at_start.joined(),
-            Err(_overruled) => self.join_at_start.settle(),
+            Err(refusal) => {
+                if let Some(name) = self.join_at_start.refused(refusal.answered_code()) {
+                    (self.effects.node.report)(refusal.of_a_join_at_start(name));
+                }
+            }
         }
     }
 

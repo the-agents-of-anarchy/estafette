@@ -91,13 +91,26 @@ impl JoinAtStart {
         self.standing.send_replace(Standing::Settled);
     }
 
-    /// Keeps the refusal of the join under the name until the agent is told.
-    pub fn refused(&self, name: Handle, refusal: ErrorCode) {
-        self.standing.send_replace(Standing::Refused {
-            name,
-            refusal,
-            is_told: false,
+    /// Keeps the refusal of the join under way until the agent is told, and returns the name it was under; none, and nothing kept, where the agent called for another name meanwhile.
+    pub fn refused(&self, refusal: ErrorCode) -> Option<Handle> {
+        let mut refused_under = None;
+        self.standing.send_modify(|standing| {
+            *standing = match standing {
+                Standing::UnderWay { name, .. } => {
+                    refused_under = Some(name.clone());
+                    Standing::Refused {
+                        name: name.clone(),
+                        refusal,
+                        is_told: false,
+                    }
+                }
+                Standing::Refused { .. }
+                | Standing::Joined
+                | Standing::Overruled
+                | Standing::Settled => Standing::Settled,
+            };
         });
+        refused_under
     }
 
     /// Waits for the end of the join as long as a call may, and tells a refusal that the agent does not know yet, once.
