@@ -269,9 +269,9 @@ impl ErrorCode {
             Self::SidecarInvalid { doctor } => Cow::Owned(format!(
                 "This card's key file is missing or cannot be used. {doctor} in a shell names the file and the fault."
             )),
-            Self::UnknownHandle => Cow::Borrowed(
-                "No member here has that name, so nothing was sent. `peers` tells who is here.",
-            ),
+            Self::UnknownHandle => {
+                Cow::Borrowed("No member here has that name. `peers` tells who is here.")
+            }
             Self::MemberUnknown => Cow::Borrowed(
                 "This session knows no member of that name. `peers` without a name tells who is here.",
             ),
@@ -519,7 +519,7 @@ pub mod tests {
             (
                 ErrorCode::UnknownHandle,
                 "name_unknown",
-                "No member here has that name, so nothing was sent. `peers` tells who is here.",
+                "No member here has that name. `peers` tells who is here.",
             ),
             (
                 ErrorCode::AmbiguousHandle,

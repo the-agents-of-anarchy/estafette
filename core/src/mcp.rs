@@ -3821,7 +3821,7 @@ mod tests {
     fn told_of_a_name_nobody_has() -> Value {
         json!({
             "code": "name_unknown",
-            "message": "No member here has that name, so nothing was sent. `peers` tells who is here."
+            "message": "No member here has that name. `peers` tells who is here."
         })
     }
 
@@ -4395,7 +4395,7 @@ mod tests {
                     json!({ "not_delivered": [{
                         "to": ["bob"],
                         "code": "name_unknown",
-                        "message": "No member here has that name, so nothing was sent. `peers` tells who is here."
+                        "message": "No member here has that name. `peers` tells who is here."
                     }] })
                 ),
                 ("inbox", json!({ "messages": [] })),
