@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 use std::num::NonZeroU64;
 use std::panic::Location;
@@ -12,7 +13,7 @@ use tokio::task::JoinError;
 use super::{AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD, answered};
 use crate::config::HostAtTwoRelays;
 use crate::dirs::TraceFileKind;
-use crate::errors::{DoctorCommand, ErrorCode};
+use crate::errors::{DoctorCommand, ErrorCode, PortNotLetGo};
 use crate::handle::Handle;
 use crate::net::placement::EndpointNotBound;
 use crate::node::{ClaimedCard, NodeError, ShutdownSignal};
@@ -259,6 +260,8 @@ pub enum ClaimFailure {
     NetworkRefused(DoctorCommand, NodeError),
     /// The endpoint was not bound.
     EndpointUnbound(DoctorCommand, EndpointNotBound),
+    /// The endpoint was not bound, its chosen port still held by an endpoint of this server's own earlier join.
+    OwnPortNotLetGo(DoctorCommand, PortNotLetGo),
     /// The node did not start.
     NodeNotStarted(DoctorCommand, NodeError),
 }
@@ -276,14 +279,10 @@ impl ClaimFailure {
                     held: *held,
                 }
             }
-            Self::EndpointUnbound(doctor, unbound @ EndpointNotBound::PortNotLetGo(_)) => {
-                ErrorCode::OwnPortNotLetGo {
-                    refusal: format!(
-                        "This session did not join the network {}: {unbound}.",
-                        doctor.network().as_str()
-                    ),
-                }
-            }
+            Self::OwnPortNotLetGo(doctor, port) => ErrorCode::OwnPortNotLetGo {
+                network: doctor.network().clone(),
+                port: *port,
+            },
             Self::NetworkRefused(doctor, _)
             | Self::EndpointUnbound(
                 doctor,
@@ -369,9 +368,9 @@ impl AreaEvent for ProcessEvent {
             Self::ClaimFailed(ClaimFailure::NetworkRefused(..)) => {
                 ProcessEventName::ClaimNetworkRefused
             }
-            Self::ClaimFailed(ClaimFailure::EndpointUnbound(..)) => {
-                ProcessEventName::ClaimEndpointUnbound
-            }
+            Self::ClaimFailed(
+                ClaimFailure::EndpointUnbound(..) | ClaimFailure::OwnPortNotLetGo(..),
+            ) => ProcessEventName::ClaimEndpointUnbound,
             Self::ClaimFailed(ClaimFailure::NodeNotStarted(..)) => {
                 ProcessEventName::ClaimNodeNotStarted
             }
@@ -456,6 +455,12 @@ impl AreaEvent for ProcessEvent {
             Self::ClockBeforeUnixEpoch => Some(CLOCK_BEFORE_UNIX_EPOCH.to_owned()),
             Self::ClaimFailed(failure) => {
                 let code = failure.answered_code();
+                let unbound = |cause: &dyn fmt::Display| {
+                    format!(
+                        "join answered {}: the endpoint was not bound: {cause}",
+                        code.code()
+                    )
+                };
                 Some(match failure {
                     ClaimFailure::LockTaskFailed(_, source) => format!(
                         "join answered {}: the task that locks the card's key file did not finish: {source}",
@@ -465,10 +470,8 @@ impl AreaEvent for ProcessEvent {
                     | ClaimFailure::NodeNotStarted(_, source) => {
                         format!("join answered {}: {source}", code.code())
                     }
-                    ClaimFailure::EndpointUnbound(_, source) => format!(
-                        "join answered {}: the endpoint was not bound: {source}",
-                        code.code()
-                    ),
+                    ClaimFailure::EndpointUnbound(_, source) => unbound(source),
+                    ClaimFailure::OwnPortNotLetGo(_, port) => unbound(port),
                 })
             }
             Self::TraceNotStarted(refused) => Some(format!(

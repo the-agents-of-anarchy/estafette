@@ -34,7 +34,7 @@ use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
 use crate::errors::{
-    ASK_BEFORE_SENDING_AGAIN, CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers,
+    ASK_BEFORE_SENDING_AGAIN, CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers, PortNotLetGo,
 };
 use crate::event::{ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
@@ -764,11 +764,10 @@ impl Server {
         .await
         .map_err(|unbound| match unbound {
             EndpointNotBound::PortHeld(HeldPort(port)) if is_own_port_held => {
-                EndpointNotBound::PortNotLetGo(port)
+                ClaimFailure::OwnPortNotLetGo(self.doctor_command(), PortNotLetGo(port))
             }
-            unbound => unbound,
-        })
-        .map_err(|unbound| ClaimFailure::EndpointUnbound(self.doctor_command(), unbound))?;
+            unbound => ClaimFailure::EndpointUnbound(self.doctor_command(), unbound),
+        })?;
         let identity = Identity {
             card_key: lock.secret_key().clone(),
             requested_handle,

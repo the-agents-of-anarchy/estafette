@@ -10,12 +10,28 @@ use serde::ser::Serializer;
 use std::borrow::Cow;
 use std::fmt;
 use std::io;
+use std::num::NonZeroU16;
 use std::path::Path;
 
 /// What a sender does about a message of which nobody can know whether it arrived.
 pub const ASK_BEFORE_SENDING_AGAIN: &str = "Ask before you send it again.";
 /// What a sender without an answer knows of its message.
 const MAY_HAVE_THE_MESSAGE: &str = "It may or may not have the message.";
+
+/// The chosen UDP port that an endpoint of this server's own earlier join still holds, its close not ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortNotLetGo(pub NonZeroU16);
+
+impl fmt::Display for PortNotLetGo {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "this server has not yet let UDP port {} go from its earlier join; call `join` again, without `new`, in some seconds",
+            self.0
+        )
+    }
+}
+
 /// Why no card can be read or made, naming the directory of the cards, and what a person does about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardsKeptAway {
@@ -136,9 +152,9 @@ pub enum ErrorCode {
         network: Handle,
         held: HeldPort,
     },
-    /// The chosen port is still held by an endpoint of this server's own earlier join, as the refusal says.
     OwnPortNotLetGo {
-        refusal: String,
+        network: Handle,
+        port: PortNotLetGo,
     },
     Timeout,
     Refused,
@@ -357,9 +373,7 @@ impl ErrorCode {
             Self::TooLarge => Cow::Owned(format!(
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
             )),
-            Self::BadRequest { fault: told } | Self::OwnPortNotLetGo { refusal: told } => {
-                Cow::Owned(told.clone())
-            }
+            Self::BadRequest { fault } => Cow::Owned(fault.clone()),
             Self::AlreadyJoined { name } => Cow::Owned(format!(
                 "This server has joined as {} and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
                 name.as_str()
@@ -368,10 +382,11 @@ impl ErrorCode {
                 "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
             )),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
-                "This session did not join the network {}: {held}. If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
-                network.as_str(),
+                "{} If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
+                not_joined_over(network, held),
                 PORT_LET_GO_WITHIN.as_secs()
             )),
+            Self::OwnPortNotLetGo { network, port } => Cow::Owned(not_joined_over(network, port)),
             Self::ArgumentNotAName {
                 argument,
                 value,
@@ -379,6 +394,14 @@ impl ErrorCode {
             } => Cow::Owned(format!("invalid value '{value}' for '{argument}': {rule}")),
         }
     }
+}
+
+/// That a session did not join the network, over its chosen port.
+fn not_joined_over(network: &Handle, port: &dyn fmt::Display) -> String {
+    format!(
+        "This session did not join the network {}: {port}.",
+        network.as_str()
+    )
 }
 
 /// What is told of a name that no card here has, with the names near it and how to make its card.
