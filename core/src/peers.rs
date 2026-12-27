@@ -473,7 +473,7 @@ impl PeerTable {
         taken
     }
 
-    /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, as a direct contact alone when a Presence newer than the seq held at the send of its Introduce was taken since, or as a lookup refresh that changes no entry while the card stands departed.
+    /// Takes an `IntroduceAck` that arrived on a connection to `card`, as an accepted Presence without the seq check, as a direct contact alone when a Presence newer than the seq held at the send of its Introduce was taken since, or, while the card stands departed, as a lookup refresh that changes no entry and, when a member's card answers, a call to ask every member to announce itself, a bounded number of times for each Departure.
     pub fn receive_introduce_ack(
         &mut self,
         card: WirePublicKey,
@@ -1094,9 +1094,16 @@ mod tests {
     }
 
     /// The effects of an ack that a departed member's card gives.
-    fn lookup_and_presence_ask(card: WirePublicKey) -> Vec<Effect> {
+    fn departed_member_ack_effects(card: WirePublicKey) -> Vec<Effect> {
         let mut effects = lookup_only(card);
         effects.push(Effect::RequestPresence);
+        effects
+    }
+
+    /// The effects of an Introduce from a card held here and not heard just now.
+    fn unheard_card_introduce_effects(card: WirePublicKey) -> Vec<Effect> {
+        let mut effects = lookup_only(card);
+        effects.push(Effect::AnnounceSelf);
         effects
     }
 
@@ -1840,9 +1847,6 @@ mod tests {
         table
             .admit_departure(&departure(PEER_CARD, DEPARTURE_SEQ), NOW_MS)
             .admitted();
-        let mut lookup_and_own_announcement = introduction_effects(PEER_CARD);
-        lookup_and_own_announcement.pop();
-        lookup_and_own_announcement.push(Effect::AnnounceSelf);
         assert_eq!(
             table
                 .receive_introduce(
@@ -1851,7 +1855,7 @@ mod tests {
                     TOMBSTONE_FORGOTTEN_MS
                 )
                 .value,
-            lookup_and_own_announcement
+            unheard_card_introduce_effects(PEER_CARD)
         );
         assert_eq!(
             carried(&only_peer(&table, TOMBSTONE_FORGOTTEN_MS)),
@@ -1874,13 +1878,11 @@ mod tests {
             .admit_departure(&departure(SECOND_MEMBER_CARD, DEPARTURE_SEQ), NOW_MS)
             .admitted();
         let departed = snapshot(&table, LATER_MS);
-        let mut lookup_and_own_announcement = lookup_only(PEER_CARD);
-        lookup_and_own_announcement.push(Effect::AnnounceSelf);
         assert_eq!(
             table
                 .receive_introduce(PEER_CARD, &introduce(Some(PEER_HANDLE)), LATER_MS)
                 .value,
-            lookup_and_own_announcement
+            unheard_card_introduce_effects(PEER_CARD)
         );
         assert_eq!(
             table
@@ -1912,7 +1914,7 @@ mod tests {
                     LATER_MS
                 )
                 .value,
-            lookup_and_presence_ask(PEER_CARD)
+            departed_member_ack_effects(PEER_CARD)
         );
         assert_eq!(
             table
@@ -1923,7 +1925,7 @@ mod tests {
                     LATER_MS
                 )
                 .value,
-            lookup_and_presence_ask(SECOND_MEMBER_CARD)
+            departed_member_ack_effects(SECOND_MEMBER_CARD)
         );
         assert_eq!(snapshot(&table, LATER_MS), departed);
     }
