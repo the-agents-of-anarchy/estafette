@@ -733,6 +733,7 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let tool = ToolName::named(&request.name);
+        self.session.look_at_card().await;
         let outcome = self.answer(request).await;
         let failure = match &outcome {
             Ok(result) => result.failure(),
@@ -4342,6 +4343,31 @@ mod tests {
             json!("bob, tests\n\nAsk me about: tests\n"),
             "{told}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decision_2_each_call_of_a_tool_looks_at_the_linked_card() {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-looked-at");
+        machine.create_card("amy", AMY_SEED);
+        let card = write_linkable_card(&machine, "amy", "amy, tests\n");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        client
+            .answer("join", json!({ "name": "amy", "card": card }))
+            .await;
+
+        fs::write(&card, " \n").unwrap();
+        let blanked = client.answer("peers", json!({})).await;
+        fs::write(&card, "amy, retired\n").unwrap();
+        let mended = client.answer("peers", json!({})).await;
+
+        let refusal = CardRefused {
+            path: card,
+            fault: CardFault::Blank,
+        };
+        assert_eq!(blanked["note"], json!(refusal.to_string()), "{blanked}");
+        assert_eq!(mended.get("note"), None, "{mended}");
     }
 
     #[tokio::test]
