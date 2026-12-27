@@ -8177,6 +8177,44 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// Waits until the first member records that a Probe of the second's card, or an Introduce to it, has failed as one that reached nobody.
+    async fn contact_with_the_second_failed(events: &mut UnboundedReceiver<RecordedEvent>) {
+        next_recorded_meeting(
+            events,
+            CONTACT_FAILED,
+            |fields| {
+                fields.contains(&(PEER, short_peer_id(SECOND_SEED)))
+                    && fields.contains(&("error", UNREACHABLE_KIND.into()))
+            },
+            ANY_DIRECT_ANSWER_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_an_introduce_and_a_probe_that_a_stranger_answers_fail_at_once_and_go_on_past_nobody()
+     {
+        let scratch = Scratch::new("no-going-on").await;
+        let (record, mut events) = recorded_events();
+        let (first, replaced) = ReplacedByAStranger::beside_a_member(&scratch, record).await;
+        replaced.silent_process_gone().await;
+        contact_with_the_second_failed(&mut events).await;
+
+        for (dials, request) in [
+            (1, Effect::SendIntroduce(card(SECOND_SEED))),
+            (2, Effect::SendProbe(card(SECOND_SEED))),
+        ] {
+            first.node.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![request],
+            });
+            contact_with_the_second_failed(&mut events).await;
+
+            assert_eq!(replaced.dials_the_stranger_answered(), dials);
+        }
+        drop(scratch);
+    }
+
     /// How long the first member hears nothing on a path before it gives the path up, so that a test need not wait as long as iroh does.
     const PATH_GIVEN_UP_AFTER: Duration = Duration::from_secs(1);
     /// The longest the first member takes to give a path up that it hears nothing on, above its idle timeout and below the 10 s after which the connection itself would end.
