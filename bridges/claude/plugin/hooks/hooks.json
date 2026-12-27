@@ -20,7 +20,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" enter-a-session \"$PPID\""
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" enter-a-session \"$PPID\"",
+            "timeout": 10
           }
         ]
       },
@@ -29,7 +30,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-messages-before-a-compaction"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-messages-before-a-compaction",
+            "timeout": 10
           }
         ]
       }

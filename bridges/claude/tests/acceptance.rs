@@ -2800,6 +2800,48 @@ fn claude_code_plugin_5_a_hook_without_a_time_limit_starts_the_bridge_and_ends_t
     );
 }
 
+#[test]
+fn claude_code_plugin_5_every_hook_that_asks_the_program_at_a_session_start_is_given_a_time_limit()
+{
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    let home = machine.fixture.root.join(common::HOME_DIRECTORY);
+    let asked = home.join(ESTAFETTE_ARGUMENTS_FILE);
+    let input = machine.fixture.root.join(HOOK_INPUT_FILE);
+    let mut limits_of_the_asking_hooks = Vec::new();
+
+    for (entered, start) in [
+        (OTHER_SESSION, NEW_SESSION),
+        (OTHER_SESSION, "resume"),
+        (SESSION, "compact"),
+    ] {
+        machine.told_at_the_end_of(SESSION, "resume").unwrap();
+        fs::write(&input, format!(r#"{{"source":"{start}"}}"#)).unwrap();
+        for mut hook in plugin_hooks(&machine.fixture, SESSION_START, start).unwrap() {
+            fs::write(&asked, "").unwrap();
+            hook.command.envs(machine.variables_of(entered));
+            hook.command = machine.claude_code.running(&hook.command);
+            hook.command.stdin(fs::File::open(&input).unwrap());
+            let limit = hook.seconds_waited_for;
+            told_by(vec![hook]).unwrap();
+            if !fs::read_to_string(&asked).unwrap().is_empty() {
+                limits_of_the_asking_hooks.push((start, limit));
+            }
+        }
+    }
+
+    let limit = Some(LONGEST_WAIT_OF_A_SESSION_START_SECONDS);
+    assert_eq!(
+        limits_of_the_asking_hooks,
+        [
+            (NEW_SESSION, limit),
+            ("resume", limit),
+            ("resume", limit),
+            ("compact", limit),
+        ]
+    );
+}
+
 /// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
 const CLOSED_DIRECTORY_MODE: u32 = 0o000;
 /// The event a member records when a client connects to its inbox.
