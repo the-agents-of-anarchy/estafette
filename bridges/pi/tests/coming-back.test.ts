@@ -56,8 +56,7 @@ test("a session forked from another beside it takes no name, and keeps its own o
   await scene.startSession();
   await scene.pi.answerCall(JOIN, { name: "ben" }, '{"joined":"ben"}');
 
-  scene.pi = new StandInPi({ copiedFrom: scene.pi });
-  await scene.startSession();
+  await scene.startSessionIn(new StandInPi({ copiedFrom: scene.pi }));
   assert.deepEqual(serverParameters(scene), ["mcp"]);
 
   await scene.pi.answerCall(JOIN, { name: "anna" }, '{"joined":"anna"}');
@@ -89,15 +88,13 @@ for (const [reason, successor] of [
 
 test("the name goes on over /new in a pi that keeps no session file, and to that one session alone", async (t) => {
   const scene = await Scene.of(t);
-  scene.pi = new StandInPi({ isInMemory: true });
-  await scene.startSession();
+  await scene.startSessionIn(new StandInPi({ isInMemory: true }));
   await scene.pi.answerCall(JOIN, { name: "ben" }, '{"joined":"ben"}');
 
   await scene.replaceSession("new", new StandInPi({ isInMemory: true }));
   assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
 
-  scene.pi = new StandInPi({ isInMemory: true });
-  await scene.startSession();
+  await scene.startSessionIn(new StandInPi({ isInMemory: true }));
   assert.deepEqual(serverParameters(scene), ["mcp"]);
 });
 

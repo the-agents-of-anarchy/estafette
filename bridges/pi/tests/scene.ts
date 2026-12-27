@@ -163,6 +163,13 @@ export class Scene {
     await this.pi.fire("session_start", { reason });
   }
 
+  /** Leaves this pi as it is and starts a session in another. */
+  async startSessionIn(pi: StandInPi): Promise<void> {
+    this.#left.push(this.pi);
+    this.pi = pi;
+    await this.startSession();
+  }
+
   /** Ends the session and starts the one that follows it in the same process, as pi does with a fresh extension. */
   async replaceSession(reason: "new" | "resume" | "fork", successor = new StandInPi()): Promise<void> {
     await this.pi.unload(reason, successor.file);

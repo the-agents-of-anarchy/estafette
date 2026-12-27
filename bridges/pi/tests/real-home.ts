@@ -59,10 +59,13 @@ export class RealHome {
     return new RealHome(this.#test, this.path, this.program, this.model, { ESTAFETTE_CARDS_DIR: directory });
   }
 
-  /** Starts pi with parameters of its command line, and ends it with the test. */
+  /** Starts pi with parameters of its command line, and ends it with the test, wanting no extension to have failed in it. */
   startPi(...parameters: string[]): RealPi {
     const pi = new RealPi(parameters, this.#environment, this.path);
-    this.#test.after(() => pi.end());
+    this.#test.after(async () => {
+      await pi.end();
+      assert.deepEqual(pi.failures, []);
+    });
     return pi;
   }
 
