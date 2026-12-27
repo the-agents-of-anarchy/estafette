@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
-import { failuresOfEndings } from "./bounded.ts";
-import { Member, RealPi } from "./real-pi.ts";
+import { type Ending, failuresOfEndings } from "./bounded.ts";
+import { EVENT_WITHIN_MS, Member, RealPi } from "./real-pi.ts";
 import { StandInModel } from "./stand-in-model.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../..");
@@ -15,9 +15,9 @@ const SETTINGS = {
   extensions: [`${import.meta.dirname}/slow-extension.ts`],
 };
 
-/** What a home has started, whoever's cards it was for: how each thing ends, and every pi. */
+/** What a home has started, whoever's cards it was for, and every pi among it. */
 interface Started {
-  readonly endings: (() => unknown)[];
+  readonly endings: Ending[];
   readonly pis: RealPi[];
 }
 
@@ -49,7 +49,13 @@ export class RealHome {
     assert.ok(named, "ESTAFETTE_PROGRAM names no program for this test to run: give `just gate::check-pi` one that stands");
     const path = await mkdtemp("/tmp/estafette-pi-");
     const model = await StandInModel.started();
-    const started: Started = { endings: [() => rm(path, { recursive: true }), () => model.end()], pis: [] };
+    const started: Started = {
+      endings: [
+        { of: path, end: () => rm(path, { recursive: true }) },
+        { of: "the model", end: () => model.end() },
+      ],
+      pis: [],
+    };
     test.after(() => endAll(started));
     const home = new RealHome(started, path, resolve(named), model);
     await mkdir(dirname(home.installedProgram), { recursive: true });
@@ -74,7 +80,7 @@ export class RealHome {
   /** Starts pi with parameters of its command line, and ends it with the test. */
   startPi(...parameters: string[]): RealPi {
     const pi = new RealPi(parameters, this.#environment, this.path);
-    this.#started.endings.push(() => pi.end());
+    this.#started.endings.push({ of: "pi", end: () => pi.end() });
     this.#started.pis.push(pi);
     return pi;
   }
@@ -82,14 +88,14 @@ export class RealHome {
   /** Joins another member under a name, and ends it with the test. */
   async member(name: string): Promise<Member> {
     const member = new Member(this.program, this.#environment, this.path);
-    this.#started.endings.push(() => member.end());
+    this.#started.endings.push({ of: name, end: () => member.end() });
     await member.join(name);
     return member;
   }
 }
 
-/** Ends all that was started, whichever ending fails, and only then wants no ending and no extension in any pi to have failed. */
+/** Ends all that was started, the latest first and whichever ending fails, and only then wants no ending and no extension in any pi to have failed. */
 async function endAll({ endings, pis }: Started): Promise<void> {
-  const failures = await failuresOfEndings(endings);
+  const failures = await failuresOfEndings(EVENT_WITHIN_MS, endings);
   assert.deepEqual([...failures, ...pis.flatMap((pi) => pi.failures)], []);
 }

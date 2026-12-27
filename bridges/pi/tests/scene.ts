@@ -1,58 +1,43 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
 import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
-import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 
 import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 import { estafetteInPi } from "../extension.ts";
 import type { Machine } from "../machine.ts";
-import { endProcess, failuresOfEndings, readFromPipe, within } from "./bounded.ts";
-import { StandInPi, textOf } from "./stand-in-pi.ts";
+import { type Ending, endOfProcess, failuresOfEndings, makePipe, nextEvent, until, within } from "./bounded.ts";
+import { JsonLines } from "./json-lines.ts";
+import { EVENT_WITHIN_MS, StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
-export const EVENT_WITHIN_MS = 10_000;
-const MOST_LOOKS = 100;
+const PIDS_OF_PS_AND_ITS_CHILD = /^(\d+) (\d+)\n$/;
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 
-/** What a server was handed on its command line. */
-type Handed = { readonly name?: string; readonly card?: string };
 /** What the tool `join` answered a call. */
 export type JoinAnswer = { readonly answer: string; readonly isError: boolean };
-type ServerEvent = { handed: Handed } | { listening: true } | { answered: JoinAnswer } | { clientSince: number } | { clientLeft: true } | { stoppedListening: true };
+/** The words by which the stand-in for the server names what it tells. */
+type ServerEvent = "handed" | "listening" | "answered" | "clientSince" | "clientLeft" | "stoppedListening";
 
 /** One run of the stand-in for `estafette mcp`, started and ended as pi does. */
 export class StandInServer {
-  readonly #process: ChildProcess;
-  readonly #events: ServerEvent[] = [];
-  readonly #lines;
+  readonly #lines: JsonLines;
   #delivered = 0;
 
   constructor(command: readonly [string, ...string[]], environment: Machine["environment"]) {
-    const [program, ...parameters] = command;
-    this.#process = spawn(program, parameters, { env: environment, stdio: ["pipe", "pipe", "inherit"] });
-    this.#lines = createInterface({ input: this.#process.stdout! });
-    this.#lines.on("line", (line) => this.#events.push(JSON.parse(line)));
+    this.#lines = new JsonLines(EVENT_WITHIN_MS, command, { env: environment, errors: "inherit" });
   }
 
   get pid(): number | undefined {
-    return this.#process.pid;
+    return this.#lines.pid;
   }
 
-  /** Waits for the next event the server tells, and fails naming it. */
-  async tells(name: string): Promise<unknown> {
-    const signal = AbortSignal.timeout(EVENT_WITHIN_MS);
-    for (;;) {
-      const index = this.#events.findIndex((event) => name in event);
-      if (index >= 0) return Object.values(this.#events.splice(index, 1)[0]!)[0];
-      await once(this.#lines, "line", { signal }).catch(() => {
-        throw new Error(`the server told no ${name} within ${EVENT_WITHIN_MS} ms`);
-      });
-    }
+  /** Waits for the next such event the server tells and gives what it says, and fails naming it. */
+  async tells(name: ServerEvent): Promise<unknown> {
+    const place = await this.#lines.next(`the server tells ${name}`, 0, (event) => name in event);
+    return this.#lines.records.splice(place, 1)[0]![name];
   }
 
   /** Calls the tool `join` of the server and gives its answer. */
@@ -91,11 +76,11 @@ export class StandInServer {
 
   /** Ends the server as pi does, by closing its standard input. */
   end(): Promise<void> {
-    return endProcess(this.#process, EVENT_WITHIN_MS);
+    return this.#lines.end();
   }
 
   #order(order: string, value?: unknown): void {
-    this.#process.stdin!.write(`${JSON.stringify({ order, value })}\n`);
+    this.#lines.write({ order, value });
   }
 }
 
@@ -111,10 +96,11 @@ export class Scene {
   readonly #looks = new Set<() => Promise<void>>();
   readonly #underWay = new Set<() => Promise<void>>();
   readonly #left: StandInPi[] = [];
-  readonly #endings: (() => unknown)[] = [];
+  readonly #endings: Ending[] = [];
 
   private constructor(home: string, machine: Partial<Machine>) {
     this.home = home;
+    this.#endings.push({ of: home, end: () => rm(home, { recursive: true }) });
     this.machine = {
       piVersion: "1.12.0",
       pid: process.pid,
@@ -159,10 +145,9 @@ export class Scene {
     return scene;
   }
 
-  /** Ends what the scene started, whichever ending fails, and only then wants no ending and no extension in any of its sessions to have failed. */
+  /** Ends what the scene started, the latest first and whichever ending fails, and only then wants no ending and no extension in any of its sessions to have failed. */
   async #end(): Promise<void> {
-    this.#endings.push(() => rm(this.home, { recursive: true }));
-    const failures = await failuresOfEndings(this.#endings);
+    const failures = await failuresOfEndings(EVENT_WITHIN_MS, this.#endings);
     assert.deepEqual([...failures, ...[...this.#left, this.pi].flatMap((pi) => pi.failures)], []);
   }
 
@@ -206,13 +191,13 @@ export class Scene {
     await rename(path, `${path}.of-the-server`);
     const stranger = createServer((client) => {
       client.resume();
-      this.#endings.push(() => client.destroy());
+      this.#endings.push({ of: "the stranger's client", end: () => client.destroy() });
     });
-    this.#endings.push(() => stranger.close());
-    const connected = once(stranger, "connection").then(([socket]) => socket as Socket);
-    const client = within(EVENT_WITHIN_MS, "the extension connects to the stranger's socket", connected);
+    this.#endings.push({ of: "the stranger", end: () => stranger.close() });
+    const client = nextEvent(EVENT_WITHIN_MS, "the extension connects to the stranger's socket", stranger, "connection").then(([socket]) => socket as Socket);
+    const listening = nextEvent(EVENT_WITHIN_MS, "the stranger listens", stranger, "listening");
     stranger.listen(path);
-    await once(stranger, "listening");
+    await listening;
     return { client };
   }
 
@@ -222,19 +207,24 @@ export class Scene {
     await writeFile(`${this.home}/bin/ps`, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   }
 
-  /** Has the machine's `ps` give no answer, whose child keeps its output open even once `ps` is killed, and gives the wait for its process id. */
+  /** Has the machine's `ps` give no answer, whose child keeps its output open even once `ps` is killed, and gives the wait for the process id of `ps`. */
   async psHangs(): Promise<() => Promise<number>> {
     const directory = await mkdtemp("/tmp/estafette-pi-");
+    this.#endings.push({ of: directory, end: () => rm(directory, { recursive: true }) });
     const answer = `${directory}/answer`;
-    const start = `${directory}/start`;
-    execFileSync("mkfifo", [answer, start]);
-    await this.psDoes(`echo $$ > "${start}"; cat "${answer}"; exit 1`);
-    this.#endings.push(async () => {
-      const endOfAnswer = await open(answer, constants.O_WRONLY | constants.O_NONBLOCK).catch(() => undefined);
-      await endOfAnswer?.close();
-      await rm(directory, { recursive: true });
+    await makePipe(EVENT_WITHIN_MS, answer);
+    const heldOpen = await open(answer, constants.O_RDWR | constants.O_NONBLOCK);
+    const pids = async () => PIDS_OF_PS_AND_ITS_CHILD.exec(await readFile(`${directory}/pids`, "utf8").catch(() => ""))?.slice(1).map(Number);
+    this.#endings.push({
+      of: "the `ps` that hangs, with its child",
+      end: async () => {
+        await unlink(answer);
+        await heldOpen.close();
+        for (const pid of (await pids()) ?? []) await endOfProcess(EVENT_WITHIN_MS, pid);
+      },
     });
-    return async () => Number(await readFromPipe(EVENT_WITHIN_MS, "the extension runs `ps`", start));
+    await this.psDoes(`cat "${answer}" & echo "$$ $!" > "${directory}/pids"; wait; exit 1`);
+    return async () => (await until(EVENT_WITHIN_MS, "the extension runs `ps`", pids))[0]!;
   }
 
   /** Shows a process as Linux's `/proc` does, in a tree of the test's own. */
@@ -262,7 +252,7 @@ export class Scene {
 
   async #started(command: readonly [string, ...string[]]): Promise<StandInServer> {
     const server = new StandInServer(command, { ...this.machine.environment, STAND_IN_UID: String(this.machine.uid) });
-    this.#endings.push(() => server.end());
+    this.#endings.push({ of: `the server ${server.pid}`, end: () => server.end() });
     await server.tells("listening");
     return server;
   }
@@ -279,11 +269,14 @@ export class Scene {
 
   /** Lets the extension look for its server once more. */
   async look(): Promise<void> {
-    await Promise.all([...this.#looks].filter((act) => !this.#underWay.has(act)).map((act) => this.#once(act)));
+    await within(EVENT_WITHIN_MS, "the look of the extension is over", (givenUp) => {
+      givenUp.addEventListener("abort", () => this.runOutOfPatience());
+      return Promise.all([...this.#looks].filter((act) => !this.#underWay.has(act)).map((act) => this.#doApart(act)));
+    });
   }
 
   /** Does one repeated act, which the machine never does beside itself. */
-  async #once(act: () => Promise<void>): Promise<void> {
+  async #doApart(act: () => Promise<void>): Promise<void> {
     this.#underWay.add(act);
     await act();
     this.#underWay.delete(act);
@@ -297,14 +290,6 @@ export class Scene {
   /** Lets the extension look a number of times. */
   async lookTimes(times: number): Promise<void> {
     for (let looks = 0; looks < times; looks += 1) await this.look();
-  }
-
-  /** Lets the extension look again and again until the session is as described, and fails naming the description. */
-  async lookUntil(description: string, holds: () => boolean): Promise<void> {
-    for (let looks = 0; !holds(); looks += 1) {
-      if (looks === MOST_LOOKS) throw new Error(`not within ${MOST_LOOKS} looks: ${description}`);
-      await this.look();
-    }
   }
 
   /** The bodies of the messages the session keeps, in their order. */

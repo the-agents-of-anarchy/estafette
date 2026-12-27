@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { mkdir, rename } from "node:fs/promises";
 import { test } from "node:test";
 
+import { nextEvent } from "./bounded.ts";
 import { Scene, type StandInServer } from "./scene.ts";
+import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
 const LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS = 30_001;
 const TRUE_PS = 'exec /bin/ps "$@"';
@@ -179,11 +180,11 @@ test("a connection ends with its own server, whoever else listens on the socket 
   const own = await scene.startServer();
   const stranger = await scene.strangerListensInPlaceOf(own);
   await scene.look();
-  const client = await stranger.client;
+  const closed = nextEvent(EVENT_WITHIN_MS, "the extension lets go of the stranger's socket", await stranger.client, "close");
 
   await own.end();
   await scene.look();
-  await once(client, "close", { signal: AbortSignal.timeout(10_000) });
+  await closed;
 
   assert.deepEqual(scene.bodies(), []);
 });

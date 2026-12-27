@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { EventEmitter, once } from "node:events";
-import { promisify } from "node:util";
+import { EventEmitter } from "node:events";
 
 import type {
   AgentSettledEvent,
@@ -17,7 +15,9 @@ import type {
   TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
 
-const EVENT_WITHIN_MS = 10_000;
+import { run, seenAtAnEvent, within } from "./bounded.ts";
+
+export const EVENT_WITHIN_MS = 10_000;
 
 type Handler = (event: unknown, context: ExtensionContext) => unknown;
 type McpServerConfig = Parameters<ExtensionAPI["registerMcpServer"]>[1];
@@ -103,8 +103,8 @@ export class StandInPi {
     appendEntry: (customType: string, data: unknown) => this.#place({ type: "custom", customType, data: structuredClone(data) }),
     sendMessage: (message: SentMessage, options?: SendOptions) => this.#take(message, options),
     exec: (command: string, args: string[]) =>
-      promisify(execFile)(command, args).then(
-        (output) => ({ ...output, code: 0, killed: false }),
+      run(EVENT_WITHIN_MS, `\`${command}\` has run for the extension`, [command, ...args]).then(
+        (stdout) => ({ stdout, stderr: "", code: 0, killed: false }),
         () => ({ stdout: "", stderr: "", code: 1, killed: false }),
       ),
     getActiveTools: () => [...this.activeTools],
@@ -165,10 +165,10 @@ export class StandInPi {
     for (const handler of this.#handlers.get(name) ?? []) await this.#ask(handler, { type: name, ...event }, context);
   }
 
-  /** Asks one extension, whose failure pi prints and takes for no answer. */
-  async #ask(handler: Handler, event: object, context: ExtensionContext): Promise<unknown> {
+  /** Asks one extension, whose failure pi prints and takes for no answer, as it does here with an answer that does not come. */
+  async #ask(handler: Handler, event: { readonly type: string; readonly [field: string]: unknown }, context: ExtensionContext): Promise<unknown> {
     try {
-      return await handler(event, context);
+      return await within(EVENT_WITHIN_MS, `an extension's answer to ${event.type}`, async () => handler(event, context));
     } catch (failure) {
       this.#print(failure);
       return undefined;
@@ -331,12 +331,7 @@ export class StandInPi {
 
   /** Waits until the session is as described, and fails naming the description. */
   async until(description: string, holds: () => boolean): Promise<void> {
-    const signal = AbortSignal.timeout(EVENT_WITHIN_MS);
-    while (!holds()) {
-      await once(this.#changes, "change", { signal }).catch(() => {
-        throw new Error(`not within ${EVENT_WITHIN_MS} ms: ${description}`);
-      });
-    }
+    await seenAtAnEvent(EVENT_WITHIN_MS, description, this.#changes, "change", () => holds() || undefined);
   }
 
   async #prepare(text: string): Promise<void> {

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
+import { endOfProcess } from "./bounded.ts";
 import { Scene } from "./scene.ts";
+import { EVENT_WITHIN_MS } from "./stand-in-pi.ts";
 
 const LONGER_THAN_A_START_MS = 10_001;
 const LAST_TIME_OF_A_DATE = 8_640_000_000_000_000;
@@ -154,18 +156,8 @@ test("a ps that gives no answer is given up, and told as such", async (t) => {
   await scene.pi.type("estafette");
 
   assert.match(scene.pi.notices[1]!.text, /^server: it cannot be seen whether it runs \(the system gave no answer within 5 seconds\)$/m);
-  await scene.psDoes('exec /bin/ps "$@"');
-  await scene.lookUntil("the end of the ps given up", () => !runs(ps));
+  await endOfProcess(EVENT_WITHIN_MS, ps);
 });
-
-/** Whether a process id is taken. */
-function runs(pid: number): boolean {
-  try {
-    return process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-}
 
 test("a look that hangs holds up no message that waits for the end of a compaction", async (t) => {
   const scene = await Scene.of(t, { processTree: undefined });

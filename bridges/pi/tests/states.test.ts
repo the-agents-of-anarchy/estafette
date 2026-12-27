@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { within } from "./bounded.ts";
-import { EVENT_WITHIN_MS, Scene, type StandInServer } from "./scene.ts";
-import { textOf } from "./stand-in-pi.ts";
+import { Happening } from "./bounded.ts";
+import { Scene, type StandInServer } from "./scene.ts";
+import { EVENT_WITHIN_MS, textOf } from "./stand-in-pi.ts";
 
 const MANY_LOOKS = 5;
 const WAKE =
@@ -43,19 +43,17 @@ async function wantShown({ scene }: Meeting, bodies: string[], requests: number,
 
 /** Has another extension take its time over the next such event of pi. */
 function slowly(scene: Scene, event: string): { reached: Promise<void>; finish: () => void } {
-  let reach = () => {};
-  let finish = () => {};
-  const reached = new Promise<void>((resolve) => (reach = resolve));
-  const finished = new Promise<undefined>((resolve) => (finish = () => resolve(undefined)));
+  const reached = new Happening();
+  const finished = new Happening();
   scene.pi.api.on(event as "agent_settled", () => {
-    reach();
-    return finished;
+    reached.happen();
+    return finished.within(EVENT_WITHIN_MS, `the test lets the extension finish ${event}`);
   });
   return {
     get reached() {
-      return within(EVENT_WITHIN_MS, `an extension is asked for ${event}`, reached);
+      return reached.within(EVENT_WITHIN_MS, `an extension is asked for ${event}`);
     },
-    finish: () => finish(),
+    finish: finished.happen,
   };
 }
 

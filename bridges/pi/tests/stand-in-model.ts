@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { OPENING } from "../message.ts";
+import { Happening, nextEvent } from "./bounded.ts";
+import { EVENT_WITHIN_MS } from "./real-pi.ts";
 
 /** One request of pi to the model: each message as its role and text, and the declared tools' descriptions by their names. */
 export interface ModelRequest {
@@ -20,7 +21,8 @@ export function assertNamesAListedTool({ messages, tools }: ModelRequest): void 
 
 /** A request the model holds back, to be answered or refused when the test says so. */
 export interface HeldRequest {
-  readonly asked: Promise<void>;
+  /** Waits until pi asks for it, by the words that say what for. */
+  asked(purpose: string): Promise<void>;
   answer(): void;
   refuse(): void;
 }
@@ -67,21 +69,20 @@ export class StandInModel {
   static async started(): Promise<StandInModel> {
     const model = new StandInModel();
     model.#server.listen(0, "127.0.0.1");
-    await once(model.#server, "listening");
+    await nextEvent(EVENT_WITHIN_MS, "the model listens", model.#server, "listening");
     return model;
   }
 
   /** Holds the next request back. */
   holdNext(): HeldRequest {
     let held: { response: ServerResponse; answer: () => void } | undefined;
-    const asked = new Promise<void>((resolve) => {
-      this.#hold = (response, answer) => {
-        held = { response, answer };
-        resolve();
-      };
-    });
+    const asked = new Happening();
+    this.#hold = (response, answer) => {
+      held = { response, answer };
+      asked.happen();
+    };
     return {
-      asked,
+      asked: (purpose) => asked.within(EVENT_WITHIN_MS, `the model is asked for ${purpose}`),
       answer: () => held?.answer(),
       refuse: () => held?.response.writeHead(400).end('{"error":{"message":"refused by the test"}}'),
     };

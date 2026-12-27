@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFile, unlink } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { within, writeIntoPipe } from "./bounded.ts";
+import { makePipe, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
-import { EVENT_WITHIN_MS, type Member } from "./real-pi.ts";
+import { EVENT_WITHIN_MS, type Member, type Message } from "./real-pi.ts";
 import { HANDLES_THE_END } from "./slow-extension.ts";
 import { assertNamesAListedTool, HELD_ANSWER } from "./stand-in-model.ts";
 
@@ -16,29 +15,23 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   const machine = await RealHome.of(t);
   const { path: home, model } = machine;
   const pi = machine.startPi();
-  const prompt = async (message: string) => {
-    const after = pi.mark();
-    await pi.command("prompt", { message });
-    return after;
-  };
+  const toBen = (from: Member, body: string): Message => ({ from, to: "ben", body });
 
-  await (await prompt('call mcp__estafette__join {"name":"ben","new":true}'))("agent_settled");
+  assert.match(await pi.call("mcp__estafette__join", { name: "ben", new: true }), /^{"joined":"ben"[,}]/);
   const system = model.requests[0]!.messages.filter(({ role }) => role !== "user").map(({ text }) => text).join("\n");
   assert.match(system, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
   const anna = await machine.member("anna");
   const carol = await machine.member("carol");
 
   await t.test("one install brings the doctor and the skill, and no other command", async () => {
-    const { data } = (await pi.command("get_commands")) as { data: { commands: { name: string; source: string; sourceInfo: { origin: string } }[] } };
-    const installed = data.commands.filter(({ sourceInfo }) => sourceInfo.origin === "package");
+    const { commands } = await pi.command<{ commands: { name: string; source: string; sourceInfo: { origin: string } }[] }>("get_commands");
+    const installed = commands.filter(({ sourceInfo }) => sourceInfo.origin === "package");
     assert.deepEqual(installed.map(({ name, source }) => [source, name]), [["extension", "estafette"], ["skill", "skill:transport"]]);
   });
 
   await t.test("a message wakes the idle session, with its system prompt", async () => {
     const asked = model.requests.length;
-    const after = pi.mark();
-    await anna.send("ben", "one");
-    await after("agent_settled");
+    await pi.answers(toBen(anna, "one"));
 
     const { messages } = model.requests[asked]!;
     assert.equal(messages.at(-1)!.text, WAKE);
@@ -48,8 +41,8 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   });
 
   const startTool = async (name: string) => {
-    execFileSync("mkfifo", [`${home}/${name}`]);
-    const after = await prompt(`call bash {"command":"cat ${home}/${name}"}`);
+    await makePipe(EVENT_WITHIN_MS, `${home}/${name}`);
+    const after = await pi.begin(`call bash {"command":"cat ${home}/${name}"}`);
     await after("tool_execution_start");
     return after;
   };
@@ -57,8 +50,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("a message during a running tool is in the next request, after the tool's result", async () => {
     const after = await startTool("tool");
     const asked = model.requests.length;
-    await anna.send("ben", "two");
-    await pi.askDoctor();
+    await pi.holds(toBen(anna, "two"));
     assert.equal((await pi.bodiesOfPeers()).length, 1);
     await writeIntoPipe(EVENT_WITHIN_MS, "the tool reads its pipe", `${home}/tool`, "tool over");
     await after("agent_settled");
@@ -72,25 +64,23 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("a message waiting at Escape is kept without a turn, and the next prompt brings it once", async () => {
     const after = await startTool("escaped");
     const asked = model.requests.length;
-    await anna.send("ben", "three");
-    await pi.askDoctor();
+    await pi.holds(toBen(anna, "three"));
     await pi.command("clear_queue");
     await pi.command("abort");
     await after("agent_settled");
 
     assert.equal((await pi.bodiesOfPeers()).at(-1), "three");
     assert.equal(model.requests.length, asked);
-    await (await prompt("go on"))("agent_settled");
+    await pi.prompt("go on");
     const brought = model.requests[asked]!.messages.filter(({ text }) => /\nthree\n/.test(text));
     assert.equal(brought.length, 1);
   });
 
   await t.test("a message waiting when Escape cuts the model's answer is kept without a turn", async () => {
-    const after = await prompt(HELD_ANSWER);
+    const after = await pi.begin(HELD_ANSWER);
     await after("message_update");
     const asked = model.requests.length;
-    await anna.send("ben", "four");
-    await pi.askDoctor();
+    await pi.holds(toBen(anna, "four"));
     await pi.command("clear_queue");
     await pi.command("abort");
     await after("agent_settled");
@@ -102,25 +92,16 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   const shownNever = async (body: string) => assert.ok(!(await pi.bodiesOfPeers()).includes(body), body);
   const shownOnce = async (body: string) =>
     assert.equal((await pi.bodiesOfPeers()).filter((shown) => shown === body).length, 1, body);
-  /** Has a member send a message and waits until pi shows it. */
-  const sendShown = async (member: Member, body: string) => {
-    const shown = pi.markShown();
-    await member.send("ben", body);
-    await shown(body);
-  };
 
   await t.test("a message during an answer that ends in an error starts no turn, and the next one brings it to the model", async () => {
     const held = model.holdNext();
-    const after = await prompt("answer me");
-    await within(EVENT_WITHIN_MS, "the model is asked for the answer that is to fail", held.asked);
+    const after = await pi.begin("answer me");
+    await held.asked("the answer that is to fail");
     const asked = model.requests.length;
-    await anna.send("ben", "during the error");
-    await pi.askDoctor();
+    await pi.holds(toBen(anna, "during the error"));
     held.refuse();
     await after("agent_settled");
-    const woken = pi.mark();
-    await anna.send("ben", "after the error");
-    await woken("agent_settled");
+    await pi.answers(toBen(anna, "after the error"));
 
     assert.equal(model.requests.length, asked + 1);
     assert.match(model.requests[asked]!.messages.at(-3)!.text, /\nduring the error\n/);
@@ -130,11 +111,10 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
 
   /** Has another extension handle a run's end until the returned function is called, which waits until pi has settled that run. */
   const endARunSlowly = async () => {
-    execFileSync("mkfifo", [`${home}/run-end`]);
-    const ending = await prompt("end a run");
+    await writeFile(`${home}/run-end`, "");
+    const ending = await pi.begin("end a run");
     await ending("extension_ui_request", ({ message }) => message === HANDLES_THE_END);
     return async () => {
-      await writeIntoPipe(EVENT_WITHIN_MS, "the other extension reads its pipe", `${home}/run-ended`, "");
       await unlink(`${home}/run-ended`);
       await ending("agent_settled");
     };
@@ -143,32 +123,28 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("messages while another extension handles a run's end are shown once and wake the session, as do later ones", async () => {
     const finish = await endARunSlowly();
     const asked = model.requests.length;
-    await sendShown(anna, "as the run ended");
-    await sendShown(anna, "right behind it");
+    await pi.shows(toBen(anna, "as the run ended"));
+    await pi.shows(toBen(anna, "right behind it"));
     const woken = pi.mark();
     await finish();
     await woken("agent_start");
-    await woken("agent_end");
-    await pi.command("get_state");
+    await woken("agent_settled");
     assert.match(model.requests[asked]!.messages.at(-3)!.text, /\nas the run ended\n/);
     assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nright behind it\n/);
     assert.equal(model.requests.length, asked + 1);
 
-    const later = pi.mark();
-    await anna.send("ben", "after the run's end");
-    await later("agent_settled", () => model.requests.at(-1)!.messages.at(-2)!.text.includes("after the run's end"));
+    await pi.answers(toBen(anna, "after the run's end"));
+    assert.match(model.requests.at(-1)!.messages.at(-2)!.text, /\nafter the run's end\n/);
     await shownOnce("after the run's end");
   });
 
   const duringACompaction = async (body: string) => {
-    await pi.askDoctorUntilWell();
     const held = model.holdNext();
-    const compacted = pi.command("compact");
-    await within(EVENT_WITHIN_MS, "the model is asked for the compaction's summary", held.asked);
-    await carol.send("ben", body);
-    await pi.askDoctor();
+    const compacted = pi.command("compact").then(() => "done", ({ message }: Error) => message);
+    await held.asked("the compaction's summary");
+    await pi.holds(toBen(carol, body));
     await shownNever(body);
-    return { held, compacted: compacted.catch(() => undefined) };
+    return { held, compacted };
   };
 
   const timesKept = async (file: string, body: string) =>
@@ -177,19 +153,18 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("messages whose wake pi drops behind a prompt it refuses are shown once, in their order, and the next prompt brings them", async () => {
     const file = await pi.sessionFile();
     const finish = await endARunSlowly();
-    void pi.command("prompt", { message: "refused by pi" }).catch(() => undefined);
-    await pi.command("get_state");
-    await sendShown(carol, "first behind it");
-    await sendShown(carol, "second behind it");
+    await pi.putsOff("refused by pi");
+    await pi.shows(toBen(carol, "first behind it"));
+    await pi.shows(toBen(carol, "second behind it"));
     const held = model.holdNext();
     const compacted = pi.command("compact");
-    await within(EVENT_WITHIN_MS, "the model is asked for the summary of the compaction behind the run's end", held.asked);
+    await held.asked("the summary of the compaction behind the run's end");
     await finish();
     held.answer();
     await compacted;
     assert.match((await pi.askDoctor()).message, /\. No answer began to the last: send any prompt and the model reads it\.\n/);
     const asked = model.requests.length;
-    await (await prompt("go on"))("agent_settled");
+    await pi.prompt("go on");
 
     assert.deepEqual([...(await readFile(file, "utf8")).matchAll(/n(first|second) behind it/g)].map(([, order]) => order), ["first", "second"]);
     assert.equal(model.requests.length, asked + 1);
@@ -199,14 +174,14 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
 
   await t.test("a message while pi summarises for a move in the tree stands on the branch the session goes on with and wakes it", async () => {
     const held = model.holdNext();
-    void pi.command("prompt", { message: "/go-back" }).catch(() => undefined);
-    await within(EVENT_WITHIN_MS, "the model is asked for the summary of the move in the tree", held.asked);
+    const moved = pi.begin("/go-back");
+    await held.asked("the summary of the move in the tree");
     const asked = model.requests.length;
-    await carol.send("ben", "during the move");
-    await pi.askDoctor();
+    await pi.holds(toBen(carol, "during the move"));
     await shownNever("during the move");
     const woken = pi.mark();
     held.answer();
+    await moved;
     await woken("agent_settled");
 
     await shownOnce("during the move");
@@ -217,48 +192,48 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("a message during a compaction as the session reloads is kept", async () => {
     const { held, compacted } = await duringACompaction("before the reload");
     held.answer();
-    await compacted;
-    await pi.command("prompt", { message: "/reload-now" });
+    assert.equal(await compacted, "done");
+    const serverEnded = await pi.serverEndedBy(() => pi.begin("/reload-now"));
     await shownOnce("before the reload");
-    await (await prompt('call mcp__estafette__join {"name":"ben"}'))("agent_settled");
+    await carol.hears("ben", serverEnded);
   });
 
   await t.test("a message during a compaction as a new session starts is kept in the one left behind", async () => {
     const file = await pi.sessionFile();
     const { compacted } = await duringACompaction("before the new session");
     const asked = model.requests.length;
-    await pi.command("new_session");
-    await compacted;
+    const serverEnded = await pi.serverEndedBy(() => pi.command("new_session"));
+    assert.notEqual(await compacted, "done");
     assert.equal(model.requests.length, asked);
     assert.equal(await timesKept(file, "before the new session"), 1);
-    await (await prompt('call mcp__estafette__join {"name":"ben"}'))("agent_settled");
+    await carol.hears("ben", serverEnded);
   });
 
   await t.test("/estafette says that all is well, and once the server is gone it says so and what to do", async () => {
-    const well = await pi.askDoctorUntilWell();
-    assert.match(well.message, /^program: estafette \S+, at .*\nserver: runs as process \d+\nmessages: shown as they arrive\n/);
+    const server = await pi.server();
+    assert.match((await pi.askDoctor()).message, /^program: estafette \S+, at .*\nserver: runs as process \d+\nmessages: shown as they arrive\n/);
 
     const told = pi.mark();
-    process.kill(well.server!);
+    process.kill(server);
     const warning = await told("extension_ui_request", ({ method, notifyType }) => method === "notify" && notifyType === "warning");
     assert.match(String(warning["message"]), /the estafette server does not run\. `\/reload` starts a new server/);
     assert.match((await pi.askDoctor()).message, /^server: does not run$/m);
   });
 
   await t.test("a new server, whose numbers begin again, brings the messages back", async () => {
-    await pi.command("prompt", { message: "/mcp reconnect estafette" });
-    await (await prompt('call mcp__estafette__join {"name":"ben"}'))("agent_settled");
-    const after = pi.mark();
-    await anna.send("ben", "five");
-    await after("agent_settled");
+    const serverEnded = Date.now();
+    await pi.begin("/mcp reconnect estafette");
+    await anna.hears("ben", serverEnded);
+    await pi.answers(toBen(anna, "five"));
 
     assert.deepEqual(await pi.bodiesOfPeers(), ["five"]);
   });
 
   await t.test("a message during a compaction as pi ends is kept in its session", async () => {
     const file = await pi.sessionFile();
-    await duringACompaction("before the end");
+    const { compacted } = await duringACompaction("before the end");
     await pi.end();
+    assert.notEqual(await compacted, "done");
     assert.equal(await timesKept(file, "before the end"), 1);
   });
 });
