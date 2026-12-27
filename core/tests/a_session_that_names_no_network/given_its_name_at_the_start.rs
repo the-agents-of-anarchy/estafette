@@ -11,7 +11,7 @@ fn reads_in_the_help_what_the_name_does_one_plugin_a_harness_decision_18() {
 
     assert_eq!(
         home.told_in_the_help_of_mcp("--name <NAME>"),
-        "--name <NAME> Join under this name at the start, before `join` is called; its card must be here already"
+        "--name <NAME> Join under this name at the start, before `join` is called; unless `ESTAFETTE_KEY` hands the key, its card must be here already"
     );
 }
 

@@ -110,7 +110,7 @@ struct EstafetteArguments {
 /// Who a session is from its start, where it is handed that.
 #[derive(Debug, Args)]
 struct MemberArgs {
-    /// Join under this name at the start, before `join` is called; its card must be here already
+    /// Join under this name at the start, before `join` is called; unless `ESTAFETTE_KEY` hands the key, its card must be here already
     #[arg(long, value_name = "NAME")]
     name: Option<Handle>,
     /// Show the others the text of this file as the card of whoever joins, beside `--name <NAME>` of that name alone; its path is absolute and its name ends in `card.md`
