@@ -2670,6 +2670,10 @@ const TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES: &str = "What `inbox` gives came over 
 const TOLD_WHAT_A_COMPACTION_LOST: &str = "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came.";
 const TOLD_WHY_NONE_APPEARS: &str = "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.";
 const SHOWN_AND_ANSWERED: [&str; 2] = [TOLD_THAT_MESSAGES_APPEAR, TOLD_HOW_TO_ANSWER];
+const LOST_AND_INBOX_IS_ANSWERED: [&str; 2] = [
+    TOLD_WHAT_A_COMPACTION_LOST,
+    TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+];
 
 /// The moments at which the plugin may tell a session something.
 #[derive(Clone, Copy, Debug)]
@@ -2756,72 +2760,96 @@ fn one_line(sentences: &[&str]) -> String {
     format!("{}\n", sentences.join(" "))
 }
 
-#[test]
-fn one_plugin_a_harness_21_a_session_is_told_at_each_moment_what_the_list_says_and_nothing_else() {
+/// What the list has a session told.
+#[derive(Clone, Copy, Debug)]
+enum Told {
+    Nothing,
+    ToReconnect,
+    ToJoin,
+    HowShownIsAnswered,
+    WhyNoneAppears,
+    HowToReadAgainAndAnswer,
+}
+
+impl Told {
+    /// What the plugin writes at the moment to say this.
+    fn written_at(self, moment: Moment) -> String {
+        let line = match self {
+            Self::Nothing => return String::new(),
+            Self::ToReconnect => told_of_a_server_that_speaks_as(ANOTHERS_NAME),
+            Self::ToJoin => told_to_join_as(OWN_NAME),
+            Self::HowShownIsAnswered => one_line(&SHOWN_AND_ANSWERED),
+            Self::WhyNoneAppears => one_line(&[TOLD_WHY_NONE_APPEARS]),
+            Self::HowToReadAgainAndAnswer => {
+                one_line(&[LOST_AND_INBOX_IS_ANSWERED, SHOWN_AND_ANSWERED].concat())
+            }
+        };
+        match moment {
+            Moment::JoinAnswered => beside_an_answered_join(&[line.trim_end()]),
+            Moment::StartsNew
+            | Moment::Resumed
+            | Moment::Forked
+            | Moment::JoinRefused
+            | Moment::Cleared
+            | Moment::Compacted => line,
+        }
+    }
+}
+
+/// The list of what a session is told, a case for each moment and situation.
+const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 29] = {
     use Beside::{AServerWithoutAName, AnothersServer, ItsOwnServer, NoSocket};
     use Moment::{Cleared, Compacted, Forked, JoinAnswered, JoinRefused, Resumed, StartsNew};
     use Session::{HasJoined, NeverJoined};
-
-    let nothing = String::new();
-    let another = told_of_a_server_that_speaks_as(ANOTHERS_NAME);
-    let join_as = told_to_join_as(OWN_NAME);
-    let none_appears = one_line(&[TOLD_WHY_NONE_APPEARS]);
-    let shown_and_answered = one_line(&SHOWN_AND_ANSWERED);
-    let lost_and_inbox_is_answered = [
-        TOLD_WHAT_A_COMPACTION_LOST,
-        TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
-    ];
-    let lost_shown_and_answered =
-        one_line(&[lost_and_inbox_is_answered, SHOWN_AND_ANSWERED].concat());
-    let joined_shown_and_answered = beside_an_answered_join(&SHOWN_AND_ANSWERED);
-    let cases = [
-        (StartsNew, NeverJoined, AServerWithoutAName, &nothing),
-        (StartsNew, NeverJoined, NoSocket, &none_appears),
-        (Resumed, HasJoined, ItsOwnServer, &nothing),
-        (Resumed, HasJoined, AServerWithoutAName, &join_as),
-        (Resumed, NeverJoined, AServerWithoutAName, &nothing),
-        (Resumed, HasJoined, AnothersServer, &another),
-        (Resumed, NeverJoined, AnothersServer, &another),
-        (Resumed, HasJoined, NoSocket, &none_appears),
-        (Forked, NeverJoined, ItsOwnServer, &nothing),
-        (Forked, HasJoined, AServerWithoutAName, &nothing),
-        (Forked, HasJoined, AnothersServer, &another),
-        (Forked, NeverJoined, NoSocket, &none_appears),
+    use Told::{
+        HowShownIsAnswered, HowToReadAgainAndAnswer, Nothing, ToJoin, ToReconnect, WhyNoneAppears,
+    };
+    [
+        (StartsNew, NeverJoined, AServerWithoutAName, Nothing),
+        (StartsNew, NeverJoined, NoSocket, WhyNoneAppears),
+        (Resumed, HasJoined, ItsOwnServer, Nothing),
+        (Resumed, HasJoined, AServerWithoutAName, ToJoin),
+        (Resumed, NeverJoined, AServerWithoutAName, Nothing),
+        (Resumed, HasJoined, AnothersServer, ToReconnect),
+        (Resumed, NeverJoined, AnothersServer, ToReconnect),
+        (Resumed, HasJoined, NoSocket, WhyNoneAppears),
+        (Forked, NeverJoined, ItsOwnServer, Nothing),
+        (Forked, HasJoined, AServerWithoutAName, Nothing),
+        (Forked, HasJoined, AnothersServer, ToReconnect),
+        (Forked, NeverJoined, NoSocket, WhyNoneAppears),
         (
             JoinAnswered,
             NeverJoined,
             AServerWithoutAName,
-            &joined_shown_and_answered,
+            HowShownIsAnswered,
         ),
-        (
-            JoinAnswered,
-            HasJoined,
-            ItsOwnServer,
-            &joined_shown_and_answered,
-        ),
-        (JoinRefused, NeverJoined, AServerWithoutAName, &nothing),
-        (JoinRefused, HasJoined, ItsOwnServer, &nothing),
-        (JoinRefused, HasJoined, AnothersServer, &nothing),
-        (JoinRefused, NeverJoined, NoSocket, &nothing),
-        (Cleared, HasJoined, ItsOwnServer, &shown_and_answered),
-        (Cleared, HasJoined, AServerWithoutAName, &join_as),
-        (Cleared, NeverJoined, AServerWithoutAName, &nothing),
-        (Cleared, HasJoined, AnothersServer, &another),
-        (Cleared, NeverJoined, AnothersServer, &another),
-        (Compacted, HasJoined, ItsOwnServer, &lost_shown_and_answered),
-        (Compacted, HasJoined, AServerWithoutAName, &join_as),
-        (Compacted, NeverJoined, AServerWithoutAName, &nothing),
-        (Compacted, HasJoined, AnothersServer, &another),
-        (Compacted, NeverJoined, AnothersServer, &another),
-        (Compacted, NeverJoined, NoSocket, &nothing),
-    ];
+        (JoinAnswered, HasJoined, ItsOwnServer, HowShownIsAnswered),
+        (JoinRefused, NeverJoined, AServerWithoutAName, Nothing),
+        (JoinRefused, HasJoined, ItsOwnServer, Nothing),
+        (JoinRefused, HasJoined, AnothersServer, Nothing),
+        (JoinRefused, NeverJoined, NoSocket, Nothing),
+        (Cleared, HasJoined, ItsOwnServer, HowShownIsAnswered),
+        (Cleared, HasJoined, AServerWithoutAName, ToJoin),
+        (Cleared, NeverJoined, AServerWithoutAName, Nothing),
+        (Cleared, HasJoined, AnothersServer, ToReconnect),
+        (Cleared, NeverJoined, AnothersServer, ToReconnect),
+        (Compacted, HasJoined, ItsOwnServer, HowToReadAgainAndAnswer),
+        (Compacted, HasJoined, AServerWithoutAName, ToJoin),
+        (Compacted, NeverJoined, AServerWithoutAName, Nothing),
+        (Compacted, HasJoined, AnothersServer, ToReconnect),
+        (Compacted, NeverJoined, AnothersServer, ToReconnect),
+        (Compacted, NeverJoined, NoSocket, Nothing),
+    ]
+};
 
-    let wrong: Vec<String> = cases
+#[test]
+fn one_plugin_a_harness_21_a_session_is_told_at_each_moment_what_the_list_says_and_nothing_else() {
+    let wrong: Vec<String> = WHAT_THE_LIST_SAYS
         .into_iter()
         .filter_map(|(moment, session, beside, expected)| {
             let machine = PluginMachine::in_the_situation(session, beside).unwrap();
             let told = machine.told_on_reaching(moment, beside).unwrap();
-            (&told != expected)
+            (told != expected.written_at(moment))
                 .then(|| format!("{moment:?}, {session:?}, {beside:?}: told {told:?}"))
         })
         .collect();
