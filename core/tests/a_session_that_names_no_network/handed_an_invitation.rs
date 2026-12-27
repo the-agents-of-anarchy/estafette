@@ -177,7 +177,12 @@ impl Home {
     }
 
     /// Requires that neither the output nor a trace file of this home holds the secret in any of its text forms, whole or in part.
-    fn assert_nothing_holds_the_secret(&self, secret: &[u8; 32], output: &Output, context: &str) {
+    pub fn assert_nothing_holds_the_secret(
+        &self,
+        secret: &[u8; 32],
+        output: &Output,
+        context: &str,
+    ) {
         let mut texts = self.trace_texts();
         texts.push(String::from_utf8_lossy(&output.stdout).into_owned());
         texts.push(String::from_utf8_lossy(&output.stderr).into_owned());
@@ -1431,7 +1436,7 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
             home.variables = vec![(variable, text.clone())];
             let refused_for = belongs_in(variable);
             let commands: &[&[&str]] = match (variable, refused_for) {
-                (KEY_VARIABLE, _) => &[&["list-cards", LOCAL], &["doctor"]],
+                (KEY_VARIABLE, _) => &[&["list-cards", LOCAL], &["show-peers"]],
                 (_, Some(_)) => &[&["mcp"], &["list-cards", LOCAL], &["doctor"]],
                 (_, None) => &[&["mcp"], &["list-cards", LOCAL]],
             };

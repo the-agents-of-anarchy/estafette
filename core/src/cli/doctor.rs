@@ -1,17 +1,19 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
 use iroh::{PublicKey, RelayUrl};
 
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
-    CardFailure, CardRegistryReader, CardsDirectoryArg, NeededDirectory, ReadCard, card_files_of,
-    key_file_refusal, read_card_file,
+    CardFailure, CardRegistryReader, CardsDirectoryArg, NeededDirectory, ReadCard, SeedSource,
+    card_files_of, key_file_refusal, read_card_file,
 };
 use crate::cli::handed::INVITATION_VARIABLE;
 use crate::cli::lines::tab_separated_line;
@@ -28,12 +30,15 @@ use crate::dirs::{
 };
 use crate::event::{Event, ExitStatus};
 use crate::handle::Handle;
+use crate::keys::render_public_key;
 use crate::net::relay_check::{RelayCheck, answer_in_time, relay_failure};
 use crate::net::way_to_relays::WayToRelays;
 use crate::node::{NodeError, known_host_addresses};
+use crate::session_keys::{HandedKey, HandedKeyInvalid, REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST};
 use crate::sidecar::{SidecarError, claim};
 use crate::stream_items::join_all;
 use estafette_private_entry::{OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, shell_word};
+use estafette_trace::{KEY_VARIABLE, Variable};
 
 /// The permission bits by which others than its owner read a file.
 const READ_BITS_OF_GROUP_AND_OTHER: u32 = 0o044;
@@ -54,6 +59,50 @@ pub struct DoctorArgs {
     pub network: Option<Handle>,
     #[command(flatten)]
     pub cards_directory: CardsDirectoryArg,
+}
+
+/// What a session started here would start from, which the doctor judges before one does.
+pub struct SessionToCheck {
+    pub network: SettledNetwork,
+    pub keys: KeysOfASession,
+}
+
+/// Where a session started here gets its member's key.
+pub enum KeysOfASession {
+    /// From the card files of this machine.
+    CardFiles,
+    /// From the variable for a key, told by its public key alone, where the variable holds one.
+    Handed(Result<PublicKey, HandedKeyInvalid>),
+}
+
+impl KeysOfASession {
+    /// The keys of a session with this environment, where a variable that is set and empty hands none.
+    pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Self {
+        match HandedKey::in_environment(environment) {
+            Ok(None) => Self::CardFiles,
+            Ok(Some(key)) => Self::Handed(Ok(key.public_key())),
+            Err(invalid) => Self::Handed(Err(invalid)),
+        }
+    }
+
+    /// Judges whom the session meets in a network that names no host: those of its cards directory with card files, and nobody with a handed key.
+    fn reach_without_a_host(&self) -> Verdict {
+        match self {
+            Self::CardFiles => Verdict::Passed(sessions_meet_only_here()),
+            Self::Handed(_) => Verdict::Failed(REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST.to_owned()),
+        }
+    }
+
+    /// The effects of an observer that dials the cards such a session dials, none with a handed key.
+    fn observed_as_by_the_session(&self, effects: ObserverEffects) -> ObserverEffects {
+        match self {
+            Self::CardFiles => effects,
+            Self::Handed(_) => ObserverEffects {
+                read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
+                ..effects
+            },
+        }
+    }
 }
 
 /// The reads the doctor performs beyond the card registry, supplied by the composition root.
@@ -85,10 +134,11 @@ impl fmt::Display for DoctorError {
 
 impl std::error::Error for DoctorError {}
 
-/// One of the five checks of spec 3.13.
+/// One of the five checks of spec 3.13, or the one of a handed key.
 #[derive(Debug, Clone, Copy)]
 enum Check {
     ConfigurationFile,
+    HandedKey,
     Cards,
     Sidecars,
     KnownRelays,
@@ -100,6 +150,7 @@ impl Check {
     const fn name(self) -> &'static str {
         match self {
             Self::ConfigurationFile => "config",
+            Self::HandedKey => "key",
             Self::Cards => "cards",
             Self::Sidecars => "sidecars",
             Self::KnownRelays => "relays",
@@ -167,13 +218,13 @@ impl<'stream, Stream: Write> Report<'stream, Stream> {
     }
 }
 
-/// Runs the five checks of spec 3.13 on the network to check, printing one line per check and returning the exit status, the first check alone where no network is here yet.
+/// Checks what a session here would start from, printing one line per check, and returns the exit status.
 ///
 /// # Errors
 ///
 /// Returns [`DoctorError`] when the result stream refuses; a failed check is a line and an exit status, not an error.
 pub async fn run(
-    to_check: &SettledNetwork,
+    to_check: &SessionToCheck,
     directories: &Directories,
     filesystem: &(impl DoctorFilesystem + Sync),
     effects: ObserverEffects,
@@ -182,10 +233,14 @@ pub async fn run(
     stdout: &mut impl Write,
 ) -> Result<ExitStatus, DoctorError> {
     let mut report = Report::new(stdout);
-    let served = match to_check {
+    let served = match &to_check.network {
         SettledNetwork::Existing(served) => served,
         SettledNetwork::New(first) => {
             report.record(Check::ConfigurationFile, &no_network_yet(first))?;
+            if let KeysOfASession::Handed(handed) = &to_check.keys {
+                report.record(Check::HandedKey, &handed_key_verdict(handed))?;
+                report.record(Check::KnownRelays, &to_check.keys.reach_without_a_host())?;
+            }
             return Ok(report.exit_status());
         }
     };
@@ -195,19 +250,26 @@ pub async fn run(
         Check::ConfigurationFile,
         &configuration_file_verdict(directories, filesystem, &config_path, served),
     )?;
-    let registry = read_registry(filesystem, directories, network);
-    report.record(
-        Check::Cards,
-        &cards_verdict(&registry, directories, || {
-            trial_of_a_card(directories, filesystem, network, &*effects.fill_seed)
-                .unwrap_or_else(|| require_data_directory_of_cards(directories, filesystem))
-        }),
-    )?;
-    let (sidecars, cards_held) =
-        sidecars_verdict(directories, network, &*effects.monotonic, &registry).await;
-    report.record(Check::Sidecars, &sidecars)?;
+    let cards_held = match &to_check.keys {
+        KeysOfASession::CardFiles => {
+            record_card_checks(
+                &mut report,
+                directories,
+                filesystem,
+                network,
+                &effects.fill_seed,
+                &*effects.monotonic,
+            )
+            .await?
+        }
+        KeysOfASession::Handed(handed) => {
+            report.record(Check::HandedKey, &handed_key_verdict(handed))?;
+            Vec::new()
+        }
+    };
     let (relays, a_host_answers) = known_relays_verdict(
         served,
+        to_check.keys.reach_without_a_host(),
         directories,
         filesystem,
         way_to_relays,
@@ -221,9 +283,36 @@ pub async fn run(
     } else {
         NOBODY_ELSE_SEEN.to_owned()
     };
-    let started =
-        observer::join_as_the_doctors_observer(directories, served, effects, filesystem).await;
+    let started = observer::join_as_the_doctors_observer(
+        directories,
+        served,
+        to_check.keys.observed_as_by_the_session(effects),
+        filesystem,
+    )
+    .await;
     finish_with_visible_peer_check(report, started, nobody_seen).await
+}
+
+/// Records the checks of the network's cards and of their key files, and returns the cards that running sessions hold.
+async fn record_card_checks(
+    report: &mut Report<'_, impl Write>,
+    directories: &Directories,
+    filesystem: &(impl DoctorFilesystem + Sync),
+    network: &Handle,
+    fill_seed: &SeedSource,
+    clock: &dyn MonotonicTime,
+) -> Result<Vec<Handle>, DoctorError> {
+    let registry = read_registry(filesystem, directories, network);
+    report.record(
+        Check::Cards,
+        &cards_verdict(&registry, directories, || {
+            trial_of_a_card(directories, filesystem, network, &**fill_seed)
+                .unwrap_or_else(|| require_data_directory_of_cards(directories, filesystem))
+        }),
+    )?;
+    let (sidecars, cards_held) = sidecars_verdict(directories, network, clock, &registry).await;
+    report.record(Check::Sidecars, &sidecars)?;
+    Ok(cards_held)
 }
 
 /// What the peers check says when its observer saw no member though a host answers and these cards are held here.
@@ -334,6 +423,17 @@ fn networks_here(directories: &Directories, filesystem: &impl CardRegistryReader
         Ok(networks) if networks.is_empty() => String::new(),
         Ok(networks) => format!("{ITEM_SEPARATOR}networks here: {}", names_of(&networks)),
         Err(failure) => format!("{ITEM_SEPARATOR}{failure}"),
+    }
+}
+
+/// Passes a handed key, showing the public key as a listed card's is shown.
+fn handed_key_verdict(handed: &Result<PublicKey, HandedKeyInvalid>) -> Verdict {
+    match handed {
+        Ok(public_key) => Verdict::Passed(format!(
+            "a session started here is handed its key by `{KEY_VARIABLE}`; its public key is {}",
+            render_public_key(public_key)
+        )),
+        Err(invalid) => Verdict::Failed(invalid.to_string()),
     }
 }
 
@@ -489,9 +589,10 @@ async fn sidecars_verdict(
     (verdict, held)
 }
 
-/// Passes a network that names no host, saying whom its sessions meet, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes. Returns with it whether at least one answered as a relay.
+/// Gives the verdict for a network without a host where the network names none, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes. Returns with it whether at least one answered as a relay.
 async fn known_relays_verdict(
     served: &NetworkToServe,
+    without_a_host: Verdict,
     directories: &Directories,
     filesystem: &(impl FileTextReader + Sync),
     way_to_relays: &WayToRelays,
@@ -503,7 +604,7 @@ async fn known_relays_verdict(
         Err(refusal) => return (Verdict::Failed(refusal.to_string()), false),
     };
     if relays.is_empty() {
-        return (Verdict::Passed(sessions_meet_only_here()), false);
+        return (without_a_host, false);
     }
     let web_proxy = way_to_relays.web_proxy_to(&relays);
     let answers = join_all(
@@ -594,7 +695,6 @@ mod tests {
     use std::net::SocketAddr;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -924,9 +1024,12 @@ mod tests {
         ) -> (ExitStatus, Vec<String>) {
             let mut output = Vec::new();
             let status = run(
-                &SettledNetwork::Existing(NetworkToServe::configured_here(
-                    NETWORK_NAME.parse().unwrap(),
-                )),
+                &SessionToCheck {
+                    network: SettledNetwork::Existing(NetworkToServe::configured_here(
+                        NETWORK_NAME.parse().unwrap(),
+                    )),
+                    keys: KeysOfASession::CardFiles,
+                },
                 &self.directories,
                 &OperatingSystemFilesystem::of_this_process().unwrap(),
                 effects,

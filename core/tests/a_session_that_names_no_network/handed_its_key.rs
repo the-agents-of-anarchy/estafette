@@ -287,3 +287,219 @@ fn tells_its_key_in_no_answer_no_error_no_trace_and_no_process_list() {
     told.extend(traces);
     assert_no_text_holds_the_secret(&key.to_bytes(), &told, "a session handed its key");
 }
+
+/// The line of the doctor's report on the check.
+fn line_on<'report>(report: &'report str, check: &str) -> Option<&'report str> {
+    report
+        .lines()
+        .find(|line| line.split('\t').next() == Some(check))
+}
+
+#[test]
+fn is_told_by_the_doctor_that_it_is_handed_its_key_and_shown_the_public_one_as_list_cards_shows_it()
+{
+    let mut home = Home::with_a_network_and_no_card("key-doctor");
+    let made = home.run(&["create-card", LOCAL, "anna"]);
+    assert!(made.status.success(), "{made:?}");
+    let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
+    let public_key = listed.trim_end().strip_prefix("anna\t").unwrap();
+    let key = fs::read_to_string(home.root.join(CARDS_OF_LOCAL).join("anna.key")).unwrap();
+    home = home.with_the_key_variable_at(key.trim_end());
+
+    let (_, report) = home.diagnosed(&[]);
+
+    assert_eq!(
+        line_on(&report, "key"),
+        Some(
+            format!(
+                "key\tpass\ta session started here is handed its key by `ESTAFETTE_KEY`; its public key is {public_key}"
+            )
+            .as_str()
+        )
+    );
+}
+
+/// The checks of the doctor's report, in order.
+fn checks_of(report: &str) -> Vec<&str> {
+    report
+        .lines()
+        .map(|line| line.split('\t').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn is_told_by_the_doctor_of_no_card_where_a_damaged_one_stands_and_none_can_be_written() {
+    let home = Home::with_a_network_and_no_card("key-cardless");
+    let cards = home.root.join(CARDS_OF_LOCAL);
+    fs::create_dir_all(&cards).unwrap();
+    fs::write(cards.join("ben.yaml"), "handle: [unclosed").unwrap();
+    let home = home
+        .with_unwritable(cards)
+        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+
+    let (_, report) = home.diagnosed(&[]);
+
+    assert_eq!(
+        checks_of(&report),
+        ["config", "key", "relays", "peers"],
+        "{report}"
+    );
+}
+
+#[test]
+fn is_told_by_the_doctor_with_the_words_of_join_that_it_meets_nobody_where_no_host_is_named() {
+    let home = Home::with_a_network_and_no_card("key-hostless")
+        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+    let mut session = home.start_session("session", &[]);
+    session.shake_hands();
+    let joined = session.call("join", &json!({"name": "anna"}));
+    let said_by_join = joined["note"].as_str().unwrap();
+
+    let (code, report) = home.diagnosed(&[]);
+
+    assert_eq!(
+        line_on(&report, "relays"),
+        Some(format!("relays\tfail\t{said_by_join}").as_str())
+    );
+    assert_eq!(code, Some(FAILED_CHECK_CODE), "{report}");
+}
+
+#[test]
+fn is_not_told_by_the_doctor_of_a_session_with_card_files_that_it_cannot_meet() {
+    let home = Home::with_a_network_and_no_card("key-alone");
+    let mut ben = home.start_session("ben", &[]);
+    ben.take_part_as("ben");
+    let (_, with_card_files) = home.diagnosed(&[]);
+    let home = home.with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+
+    let (_, with_a_key) = home.diagnosed(&[]);
+
+    assert_eq!(
+        [&with_card_files, &with_a_key].map(|report| line_on(report, "peers")),
+        [
+            Some("peers\tpass\tpeers seen by the observer: 1"),
+            Some(
+                "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached"
+            )
+        ]
+    );
+}
+
+#[test]
+fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
+    let key = handed_text_of(&SecretKey::generate());
+    let (all_but_one, _) = key.split_at(key.len() - 1);
+    let home = Home::empty("key-doctor-none");
+    for (case, text) in [
+        " ",
+        all_but_one,
+        &format!("{key} "),
+        "anna",
+        &line_of(&invitation()),
+    ]
+    .map(OsStr::new)
+    .into_iter()
+    .chain([OsStr::from_bytes(&[0xff; 64])])
+    .enumerate()
+    {
+        let diagnosed = home
+            .command(&["doctor", NO_DEBUG])
+            .env(KEY_VARIABLE, text)
+            .output_within(COMMAND_ENDS_WITHIN)
+            .unwrap();
+
+        let report = String::from_utf8(diagnosed.stdout).unwrap();
+        assert_eq!(
+            diagnosed.status.code(),
+            Some(FAILED_CHECK_CODE),
+            "text {case}"
+        );
+        assert_eq!(diagnosed.stderr, b"", "text {case}");
+        assert_eq!(
+            line_on(&report, "key"),
+            Some(format!("key\tfail\t{}", NO_KEY_REFUSAL.trim_end()).as_str()),
+            "text {case}"
+        );
+    }
+}
+
+#[test]
+fn has_the_doctor_go_on_with_its_other_checks_where_the_variable_holds_no_key() {
+    let home = Home::with_a_network_and_no_card("key-doctor-on").with_the_key_variable_at("anna");
+
+    let (_, report) = home.diagnosed(&[]);
+
+    assert_eq!(
+        checks_of(&report),
+        ["config", "key", "relays", "peers"],
+        "{report}"
+    );
+}
+
+#[test]
+fn is_told_by_the_doctor_of_its_key_and_that_it_meets_nobody_before_any_network_is_here() {
+    let key = SecretKey::generate();
+    let home = Home::empty("key-doctor-first").with_the_key_variable_at(&handed_text_of(&key));
+
+    let (code, report) = home.diagnosed(&[]);
+
+    assert_eq!(
+        report,
+        format!(
+            "config\tpass\tno network is here yet: the first session that joins makes `local`\nkey\tpass\ta session started here is handed its key by `ESTAFETTE_KEY`; its public key is {}\nrelays\tfail\tthis network names no host, and a session that was handed its key meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again\n",
+            render_public_key(&key.public())
+        )
+    );
+    assert_eq!(code, Some(FAILED_CHECK_CODE));
+    assert!(!home.networks_directory().exists());
+}
+
+#[test]
+fn has_the_doctor_check_the_cards_where_the_key_variable_is_empty_as_where_it_is_not_set() {
+    let home = Home::with_a_network_and_no_card("key-doctor-empty");
+    let unset = home.diagnosed(&[]);
+    let home = home.with_the_key_variable_at("");
+
+    let empty = home.diagnosed(&[]);
+
+    assert_eq!(empty, unset);
+    assert_eq!(
+        checks_of(&empty.1),
+        ["config", "cards", "sidecars", "relays", "peers"]
+    );
+}
+
+#[test]
+fn has_its_key_told_by_the_doctor_in_no_line_no_error_and_no_trace() {
+    let key = SecretKey::generate();
+    let home = Home::with_a_network_and_no_card("key-doctor-told")
+        .with_the_key_variable_at(&handed_text_of(&key));
+
+    let diagnosed = home.run(&["doctor", DEBUG]);
+
+    let report = String::from_utf8(diagnosed.stdout.clone()).unwrap();
+    assert!(line_on(&report, "key").is_some(), "{report}");
+    assert!(
+        home.trace_texts()
+            .iter()
+            .any(|trace| trace.contains("process.exited")),
+        "no trace of the doctor"
+    );
+    home.assert_nothing_holds_the_secret(&key.to_bytes(), &diagnosed, "the doctor");
+}
+
+#[test]
+fn ends_no_command_that_reads_no_key() {
+    let home = Home::with_a_network_and_no_card("key-others")
+        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+    let to_nobody = ["test-send", LOCAL, "anna", "hello", NO_DEBUG];
+    let unset = Home::with_a_network_and_no_card("key-others-unset");
+
+    let shown = home.run(&["show-peers", NO_DEBUG]);
+    let network_made = home.run(&["network", "create", "garden"]);
+    let [sent, sent_without_a_key] = [&home, &unset].map(|home| home.run(&to_nobody));
+
+    assert!(shown.status.success(), "{shown:?}");
+    assert!(network_made.status.success(), "{network_made:?}");
+    assert_eq!(sent, sent_without_a_key);
+}

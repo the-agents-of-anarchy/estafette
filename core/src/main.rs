@@ -16,7 +16,7 @@ use estafette::argument_shown::{ARGUMENT_NOT_SHOWN, may_hold_a_secret};
 use estafette::card_files::{CardFiles, registry_keys};
 use estafette::cli::cards::{self, CardCommand, CardCommandError, CardsDirectoryArg};
 use estafette::cli::debug::{DebugArgs, Tracing};
-use estafette::cli::doctor::{self, DoctorArgs, DoctorError};
+use estafette::cli::doctor::{self, DoctorArgs, DoctorError, KeysOfASession, SessionToCheck};
 use estafette::cli::handed::{self, HandedValues, NetworkSources, handed_text};
 #[cfg(feature = "relay")]
 use estafette::cli::host_setup::{self, PreparedHostCommand};
@@ -150,7 +150,7 @@ enum Command {
         #[command(flatten)]
         debug: DebugArgs,
     },
-    /// Check the configuration file permissions, each card, each card's key file, each known relay and the visibility of a peer, print one line per check, and exit 3 when any check fails
+    /// Check the configuration file permissions, each card and each card's key file, or the key that `ESTAFETTE_KEY` hands in their place, each known relay and the visibility of a peer, print one line per check, and exit 3 when any check fails
     #[command(name = ServingCommand::Doctor.name())]
     Doctor {
         #[command(flatten)]
@@ -161,9 +161,9 @@ enum Command {
 }
 
 impl Command {
-    /// Whether the command takes the member's key it is handed, and refuses by itself whatever else stands in the key's variable.
-    const fn takes_a_handed_key(&self) -> bool {
-        matches!(self, Self::Mcp { .. })
+    /// Whether the command reads the member's key it is handed, and judges by itself whatever else stands in the key's variable.
+    const fn reads_a_handed_key(&self) -> bool {
+        matches!(self, Self::Mcp { .. } | Self::Doctor { .. })
     }
 }
 
@@ -296,7 +296,7 @@ fn command_asked(
     let parsed = EstafetteArguments::try_parse_from(arguments)
         .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
     let judged_before_the_command = |variable| {
-        if variable == KEY_VARIABLE && parsed.command.takes_a_handed_key() {
+        if variable == KEY_VARIABLE && parsed.command.reads_a_handed_key() {
             None
         } else {
             environment(variable)
@@ -443,7 +443,15 @@ fn run_command(
                     named: arguments.network,
                     handed: HandedInvitation::in_environment(&environment),
                 };
-                run_doctor_command(asked, directories, process, filesystem, &mut io::stdout())
+                let keys = KeysOfASession::in_environment(&environment);
+                run_doctor_command(
+                    asked,
+                    keys,
+                    directories,
+                    process,
+                    filesystem,
+                    &mut io::stdout(),
+                )
             },
         ),
     }
@@ -1239,15 +1247,16 @@ fn run_observer_command(
         .map_err(CommandLineFailure::Observer)
 }
 
-/// Runs the doctor on its own runtime, on the network the command was told of, and returns its exit status.
+/// Runs the doctor on its own runtime, on the network the command was told of and the keys a session here gets, and returns its exit status.
 fn run_doctor_command(
     asked: NetworkAsked,
+    keys: KeysOfASession,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
     result: &mut impl Write,
 ) -> Result<ExitStatus, CommandLineFailure> {
-    let to_check =
+    let network =
         doctor::network_to_check(asked, &directories, &filesystem, process.record.as_ref())
             .map_err(CommandLineFailure::NetworkToServe)?;
     let ObserverRuntime {
@@ -1259,7 +1268,7 @@ fn run_doctor_command(
     let check_relay = relay_check_of(process)?;
     runtime
         .block_on(doctor::run(
-            &to_check,
+            &SessionToCheck { network, keys },
             &directories,
             &filesystem,
             effects,

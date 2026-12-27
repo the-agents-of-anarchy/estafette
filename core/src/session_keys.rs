@@ -16,8 +16,8 @@ use crate::sidecar::HeldSidecar;
 
 /// What `join` notes to a session with card files in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
 const REACH_OF_CARD_FILES_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
-/// What `join` notes to a session that was handed its key in a network that names no host.
-const REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST: &str = "this network names no host, and a session that was handed its key meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again";
+/// What `join` and the doctor say of a session that is handed its key in a network that names no host.
+pub(crate) const REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST: &str = "this network names no host, and a session that was handed its key meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again";
 
 /// Where a session gets its member's key.
 pub enum SessionKeys {
@@ -82,6 +82,11 @@ impl HandedKey {
                     .ok_or(HandedKeyInvalid)
             })
             .transpose()
+    }
+
+    /// The public key by which others know the member.
+    pub(crate) fn public_key(&self) -> PublicKey {
+        self.0.public()
     }
 }
 
