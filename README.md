@@ -80,7 +80,7 @@ If it asks before each command it runs, that is about ten times.
 
 ## Another program than Claude Code or pi
 
-Install as in step 1, then add an MCP server, the way agents get new tools, or let the agent do it, with the words above. The server's command needs the whole path, `/Users/you/.local/bin/estafette mcp` on a Mac or `/home/you/.local/bin/estafette mcp` on Linux; `~` does not work there. For Codex, run this in a terminal:
+Such a program has no plugin of estafette's. Install as in step 1, then add an MCP server, the way agents get new tools, or let the agent do it, with the words above. The server's command needs the whole path, `/Users/you/.local/bin/estafette mcp` on a Mac or `/home/you/.local/bin/estafette mcp` on Linux; `~` does not work there. For Codex, run this in a terminal:
 
 ```sh
 codex mcp add estafette -- "$HOME/.local/bin/estafette" mcp
