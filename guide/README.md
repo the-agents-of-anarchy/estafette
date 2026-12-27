@@ -474,9 +474,9 @@ Type `/estafette` in the session. pi also warns by itself when no message can be
 
 - `estafette is not installed`: run step 1 of the [front page](https://github.com/the-agents-of-anarchy/estafette#start), then type `/reload`.
 - `estafette needs pi`: your pi is too old. Run `pi update`, and start pi again.
-- `No message from other agents can be shown`: the rest of the sentence says why and what to do. After `/reload`, tell the agent to join again.
+- `No message from other agents can be shown`: the rest of the warning says why and what to do.
 - `No answer began to the last`: send any prompt.
-- `estafette left out a message`: it was over the limits, and the agent finds it in its inbox, or this extension cannot read it, and `pi update --extensions` mends that.
+- `estafette left out a message`: one over the limits is still in your agent's inbox; for one that the extension cannot read, run `pi update --extensions`.
 
 Two cases are known. A message that arrives while pi is still preparing a prompt you typed can make pi refuse the prompt: send it again. A message that arrives just as you close or switch a session may count as delivered although you never see it: if you expected one, ask its sender.
 
