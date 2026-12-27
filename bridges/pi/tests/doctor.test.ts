@@ -168,3 +168,41 @@ test("a program that no longer runs is named by /estafette, with the line that i
   assert.equal(level, "warning");
   assert.ok(text.startsWith(`program: does not run, at ${scene.home}/.local/bin/estafette; the line that installs it is \`curl `), text);
 });
+
+test("ten messages of a sender in any sixty seconds are shown, and an eleventh only once they are over", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.startTurn("build it");
+  const deliver = async (body: string) => {
+    server.deliver("anna", body);
+    await scene.taken(server);
+  };
+
+  await deliver("the first");
+  scene.pass(1);
+  for (let number = 2; number <= 10; number += 1) await deliver(`number ${number}`);
+  scene.pass(59_998);
+  await deliver("a moment too early");
+  scene.pass(1);
+  await deliver("as the first is a minute old");
+  await deliver("while the second is not");
+  await scene.pi.finishTools();
+
+  assert.deepEqual(scene.bodies().slice(9), ["number 10", "as the first is a minute old"]);
+});
+
+test("a body is shown again only thirty seconds after it last came, shown or not", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.startTurn("build it");
+  const shownAfter: number[] = [];
+  for (const pause of [0, 29_999, 29_999, 30_000]) {
+    scene.pass(pause);
+    server.deliver("anna", "still here");
+    await scene.taken(server);
+    await scene.pi.finishTools();
+    shownAfter.push(scene.bodies().length);
+  }
+
+  assert.deepEqual(shownAfter, [1, 1, 1, 2]);
+});
