@@ -535,7 +535,7 @@ for (const reason of ["new", "resume", "fork", "reload", "quit"]) {
       await arrive(m, "one", "two");
 
       await (over as (ends: string) => Promise<void>)(during === "a compaction" ? "failed" : "cancelled");
-      await m.scene.pi.fire("session_shutdown", { reason });
+      await m.scene.pi.unload(reason);
 
       await wantShown(m, ["one", "two"], 0);
     });
@@ -550,7 +550,7 @@ test("pi's end during a turn: the turn is ended first, which keeps the message t
     if (m.scene.pi.isToldToAbort && m.scene.time === 1_000) void m.scene.pi.escape();
   };
 
-  await m.scene.pi.fire("session_shutdown", { reason: "quit" });
+  await m.scene.pi.unload("quit");
 
   await wantShown(m, ["one"], 1);
 });
@@ -587,6 +587,29 @@ test("a reload while a run's end is handled: the wake outlives it", async (t) =>
 
   await wantShown(m, ["one"], 2);
 });
+
+for (const reason of ["new", "resume", "fork"] as const) {
+  for (const bodies of [["one"], []]) {
+    test(`the session's end by ${reason} while a run's end is handled, ${bodies.length === 0 ? "without a message" : "with a message"}: nothing wakes it, and pi prints no error`, async (t) => {
+      let ending: ReturnType<typeof slowly> | undefined;
+      const m = await meeting(t, (scene) => (ending = slowly(scene, "agent_settled")));
+      await m.scene.pi.prompt("build it");
+      const finished = m.scene.pi.finishAnswer();
+      await ending!.reached;
+      await arrive(m, ...bodies);
+      await m.server.end();
+      const left = m.scene.pi;
+
+      await m.scene.replaceSession(reason);
+      ending!.finish();
+      await finished;
+
+      assert.deepEqual(left.errors, []);
+      assert.equal(left.requests.length, 1);
+      assert.equal(left.shown.length, bodies.length);
+    });
+  }
+}
 
 test("another extension that adds to a turn's end, or empties it: its entries stay beside the message", async (t) => {
   const m = await meeting(t);

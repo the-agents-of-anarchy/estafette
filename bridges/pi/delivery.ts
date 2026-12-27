@@ -15,12 +15,15 @@ const WAKE = {
 /** Holds the messages pi was not handed yet, and asks pi for all else: whether it is idle, and whether the model answered. */
 export class Delivery {
   readonly #pi: Pick<ExtensionAPI, "sendMessage">;
-  readonly #session: Pick<ExtensionContext, "isIdle" | "sessionManager">;
+  readonly #session: Pick<ExtensionContext, "isIdle">;
+  readonly #manager: Pick<ExtensionContext["sessionManager"], "getBranch">;
   readonly #waiting: PeerMessage[] = [];
+  #isLeft = false;
 
   constructor(pi: Pick<ExtensionAPI, "sendMessage">, session: Pick<ExtensionContext, "isIdle" | "sessionManager">) {
     this.#pi = pi;
     this.#session = session;
+    this.#manager = session.sessionManager;
   }
 
   /** Whether the model gave no answer since the last message on the branch, a failed or stopped one included. */
@@ -30,7 +33,7 @@ export class Delivery {
 
   /** Whether the model's last answer on the branch is a failed one. */
   get isAnswerFailed(): boolean {
-    return this.#session.sessionManager.getBranch().findLast(isAnswer)?.message.stopReason === "error";
+    return this.#manager.getBranch().findLast(isAnswer)?.message.stopReason === "error";
   }
 
   /** Takes a message, to be shown at once in an idle session. */
@@ -55,12 +58,17 @@ export class Delivery {
   wake(): void {
     const message = this.#findUnanswered(isPeerMessage);
     if (message === undefined) return;
-    const isWanted = () => this.#findUnanswered(({ id }) => id === message.id) !== undefined;
+    const isWanted = () => !this.#isLeft && this.#findUnanswered(({ id }) => id === message.id) !== undefined;
     this.#pi.sendMessage(WAKE, {
       get triggerTurn() {
         return isWanted();
       },
     });
+  }
+
+  /** Takes back a wake that pi has put off, since the session is left. */
+  leave(): void {
+    this.#isLeft = true;
   }
 
   /** Shows what waits as a run is about to end, and tells whether the run is to go on for an answer. */
@@ -72,7 +80,7 @@ export class Delivery {
 
   /** Finds the last such entry on the branch, unless the model answered after it. */
   #findUnanswered(isSought: (entry: SessionEntry) => boolean): SessionEntry | undefined {
-    const last = this.#session.sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isSought(entry));
+    const last = this.#manager.getBranch().findLast((entry) => isAnswer(entry) || isSought(entry));
     return last === undefined || isAnswer(last) ? undefined : last;
   }
 }

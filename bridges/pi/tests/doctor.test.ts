@@ -251,7 +251,7 @@ test("a session that ends during a look is told nothing any more", async (t) => 
   scene.pass(LONGER_THAN_A_START_MS);
 
   const look = scene.look();
-  await scene.pi.fire("session_shutdown", { reason: "new" });
+  await scene.pi.unload("new");
   await look;
 
   assert.equal(scene.pi.notices.length, 0);

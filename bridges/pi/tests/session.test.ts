@@ -126,7 +126,7 @@ test("a session that ends lets go of its server and looks for none", async (t) =
   const scene = await Scene.of(t);
   const server = await scene.connected();
 
-  await scene.pi.fire("session_shutdown", { reason: "new" });
+  await scene.pi.unload("new");
   await server.tells("clientLeft");
 
   assert.equal(scene.isLooking, false);

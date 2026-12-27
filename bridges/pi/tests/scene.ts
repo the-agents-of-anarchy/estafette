@@ -151,15 +151,14 @@ export class Scene {
 
   /** Ends the session and starts the one that follows it in the same process, as pi does with a fresh extension. */
   async replaceSession(reason: "new" | "resume" | "fork"): Promise<void> {
-    await this.pi.fire("session_shutdown", { reason });
+    await this.pi.unload(reason);
     this.pi = new StandInPi();
     await this.startSession();
   }
 
   /** Reloads the extension within its session, as pi does with a fresh one. */
   async reload(): Promise<void> {
-    await this.pi.fire("session_shutdown", { reason: "reload" });
-    this.pi.unload();
+    await this.pi.unload("reload");
     estafetteInPi(this.pi.api, this.machine);
     await this.pi.fire("session_start", { reason: "reload" });
   }

@@ -37,6 +37,10 @@ type Entry =
 type Answer = "stop" | "toolUse" | "error" | "aborted";
 /** What pi does about an answer that failed for good, where a person stops with Escape what it does to try again. */
 type AfterFailure = "gives up" | "waits to try again" | "compacts to try again";
+/** One loading of the extensions, whose context and API pi takes from them as it ends. */
+interface Loading {
+  isOver: boolean;
+}
 type PlacedEntry = Entry & { readonly id: string; readonly parentId: string | null };
 
 /** Stands in for one pi session in every state a message can meet: its branch, what each request holds, and what a person is told. */
@@ -46,7 +50,7 @@ export class StandInPi {
   /** What pi prints of an extension that asked for what it cannot do, and of a prompt it refuses. */
   readonly errors: string[] = [];
   readonly mcpServers = new Map<string, McpServerConfig>();
-  readonly #handlers = new Map<string, Handler[]>();
+  #handlers = new Map<string, Handler[]>();
   readonly #commands = new Map<string, Omit<RegisteredCommand, "name" | "sourceInfo">>();
   readonly #renderers = new Map<string, MessageRenderer<unknown>>();
   readonly #changes = new EventEmitter();
@@ -67,8 +71,10 @@ export class StandInPi {
   /** What happens inside a run between a turn's end and what follows it, as a compaction there or the wait before a retry. */
   betweenTurns: () => Promise<void> = async () => {};
 
+  #loading: Loading = { isOver: false };
+
   /** The part of pi's API the extension is handed. */
-  readonly api = {
+  readonly #api = {
     on: (name: string, handler: Handler) => {
       this.#handlers.set(name, [...(this.#handlers.get(name) ?? []), handler]);
     },
@@ -95,7 +101,7 @@ export class StandInPi {
           ],
   } as unknown as ExtensionAPI;
 
-  readonly #context = {
+  readonly #contextOfPi = {
     isIdle: () => !this.#isRunning && !this.#isMovingBranch,
     abort: () => {
       this.isToldToAbort = true;
@@ -108,6 +114,15 @@ export class StandInPi {
       },
     },
   } as unknown as ExtensionCommandContext;
+
+  /** The part of pi's API that extensions loaded by now are handed. */
+  get api(): ExtensionAPI {
+    return whileLoaded(this.#api, this.#loading);
+  }
+
+  get #context(): ExtensionCommandContext {
+    return whileLoaded(this.#contextOfPi, this.#loading);
+  }
 
   /** The messages of extensions on the branch the session goes on with. */
   get kept(): SentMessage[] {
@@ -124,18 +139,24 @@ export class StandInPi {
     return this.#entries.filter((entry) => isMessage(entry) && textOf(entry) === text).length;
   }
 
-  /** Fires one of pi's events at the extension and gives the last answer. */
-  async fire(name: string, event: object = {}): Promise<unknown> {
-    let answer: unknown;
+  /** Fires one of pi's events at the extensions loaded by now, one after another, and prints what one fails with. */
+  async fire(name: string, event: object = {}): Promise<void> {
+    const context = this.#context;
     for (const handler of this.#handlers.get(name) ?? []) {
-      answer = (await handler({ type: name, ...event }, this.#context)) ?? answer;
+      try {
+        await handler({ type: name, ...event }, context);
+      } catch (failure) {
+        this.errors.push((failure as Error).message);
+      }
     }
-    return answer;
   }
 
-  /** Lets go of every extension, as a reload does before it loads them afresh. */
-  unload(): void {
-    this.#handlers.clear();
+  /** Tells the extensions that their session ends or that they are loaded afresh, and lets go of them, though what is under way in one goes on. */
+  async unload(reason: string): Promise<void> {
+    await this.fire("session_shutdown", { reason });
+    this.#loading.isOver = true;
+    this.#loading = { isOver: false };
+    this.#handlers = new Map();
   }
 
   /** Runs a command as a person types it. */
@@ -287,8 +308,9 @@ export class StandInPi {
   async #prepare(text: string, source: InputEvent["source"]): Promise<void> {
     if (this.#isMovingBranch) throw new Error("pi takes no prompt during a compaction");
     let input = text;
+    const context = this.#context;
     for (const handler of this.#handlers.get("input") ?? []) {
-      const answer = (await handler({ type: "input", text: input, source } satisfies InputEvent, this.#context)) as InputEventResult | undefined;
+      const answer = (await handler({ type: "input", text: input, source } satisfies InputEvent, context)) as InputEventResult | undefined;
       if (answer?.action === "handled") return;
       if (answer?.action === "transform") input = answer.text;
     }
@@ -328,8 +350,9 @@ export class StandInPi {
   async #boundary(name: "turn_end" | "agent_before_settle", outcome: TurnEndEvent["outcome"]): Promise<boolean> {
     let entries: readonly SessionBoundaryDraft[] = [];
     let goesOn = false;
+    const context = this.#context;
     for (const handler of this.#handlers.get(name) ?? []) {
-      const answer = (await handler({ type: name, outcome, entries, continue: goesOn }, this.#context)) as TurnEndEventResult | undefined;
+      const answer = (await handler({ type: name, outcome, entries, continue: goesOn }, context)) as TurnEndEventResult | undefined;
       entries = answer?.entries ?? entries;
       goesOn = answer?.continue ?? goesOn;
     }
@@ -376,6 +399,16 @@ export class StandInPi {
 /** The text of a message an extension sent. */
 export function textOf(message: SentMessage): string {
   return typeof message.content === "string" ? message.content : "";
+}
+
+/** Gives the extensions a part of pi for as long as their loading lasts, after which whatever they ask of it fails. */
+function whileLoaded<Part extends object>(part: Part, loading: Loading): Part {
+  return new Proxy(part, {
+    get(target, name) {
+      if (loading.isOver) throw new Error("This extension ctx is stale after session replacement or reload");
+      return Reflect.get(target, name);
+    },
+  });
 }
 
 function isMessage<Any extends { readonly type: string }>(entry: Any): entry is Extract<Any, { type: "custom_message" }> {

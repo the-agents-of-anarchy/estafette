@@ -48,6 +48,8 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   pi.on("session_shutdown", async ({ reason }, context) => {
     session?.close();
     session?.delivery.show();
+    if (reason !== "reload") session?.delivery.leave();
+    session = undefined;
     if (reason === "quit") await endRun(context, machine);
   });
   pi.on("before_agent_start", async (run) => {
