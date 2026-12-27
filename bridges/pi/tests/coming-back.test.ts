@@ -87,15 +87,18 @@ for (const [reason, successor] of [
   });
 }
 
-test("the name goes on over /new in a pi that keeps no session file", async (t) => {
+test("the name goes on over /new in a pi that keeps no session file, and to that one session alone", async (t) => {
   const scene = await Scene.of(t);
   scene.pi = new StandInPi({ isInMemory: true });
   await scene.startSession();
   await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
 
   await scene.replaceSession("new", new StandInPi({ isInMemory: true }));
-
   assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+
+  scene.pi = new StandInPi({ isInMemory: true });
+  await scene.startSession();
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
 });
 
 test("a session that is resumed has its own name or none, whatever the one it replaces was called", async (t) => {
@@ -118,4 +121,27 @@ test("a session without a name leaves none over /new", async (t) => {
   await scene.replaceSession("new");
 
   assert.deepEqual(serverParameters(scene), ["mcp"]);
+});
+
+test("a session that joined under another name after a restart has the later one", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
+  await scene.reload();
+  await scene.pi.answerCall(JOIN, '{"joined":"anna"}');
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "anna"]);
+});
+
+test("an entry of another extension in the session is passed over", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
+  scene.pi.api.appendEntry("another-extension");
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
 });

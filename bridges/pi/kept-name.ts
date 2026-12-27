@@ -29,13 +29,13 @@ export class KeptName {
     this.#left = left;
   }
 
-  /** Gives the name a session starts with: its own, or else the one left to it, which is its own from then on. */
+  /** Gives the name a session starts with: the one left to it, which is its own from then on, or else its own. */
   take(session: Session): string | undefined {
     const left = this.#left.get(session.getSessionFile());
     this.#left.delete(session.getSessionFile());
-    const own = nameOf(session);
-    if (own === undefined && left !== undefined) this.#append(left, session);
-    return own ?? left;
+    if (left === undefined) return nameOf(session);
+    this.#append(left, session);
+    return left;
   }
 
   /** Leaves the name of a session that ends to the new one or the fork that takes its place, since pi saves no session without a message and loads the extension anew for the next. */
@@ -45,8 +45,8 @@ export class KeptName {
   }
 
   /** Keeps the name that an answer of `join` gives, if it gives one. */
-  keep(answer: Pick<ToolResultEvent, "content" | "isError">, session: Session): void {
-    const name = answer.isError ? undefined : nameIn(answer.content);
+  keep({ content }: Pick<ToolResultEvent, "content">, session: Session): void {
+    const name = nameIn(content);
     if (name !== undefined) this.#append(name, session);
   }
 
@@ -61,11 +61,10 @@ function nameOf(session: Session): string | undefined {
   return session.getEntries().filter(isName).findLast(({ data }) => data.session === id)?.data.name;
 }
 
-/** Reads the name in an answer of `join`, giving nothing for a text that is none. */
+/** Reads the name in an answer of `join`, giving nothing for a refusal or a text that is no answer. */
 function nameIn([answer]: ToolResultEvent["content"]): string | undefined {
   try {
-    const { joined } = JSON.parse(answer?.type === "text" ? answer.text : "") as { joined?: unknown };
-    return typeof joined === "string" ? joined : undefined;
+    return (JSON.parse(answer?.type === "text" ? answer.text : "") as { joined?: string }).joined;
   } catch {
     return undefined;
   }
