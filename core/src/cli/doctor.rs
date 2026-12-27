@@ -70,8 +70,10 @@ pub struct SessionToCheck {
 pub enum KeysOfASession {
     /// From the card files of this machine.
     CardFiles,
-    /// From the variable for a key, told by its public key alone, where the variable holds one.
-    Handed(Result<PublicKey, HandedKeyInvalid>),
+    /// From the variable for a key, told by its public key alone.
+    Handed(PublicKey),
+    /// From nowhere, since the variable for a key holds something else and no session starts.
+    NoKey(HandedKeyInvalid),
 }
 
 impl KeysOfASession {
@@ -79,15 +81,15 @@ impl KeysOfASession {
     pub fn in_environment(environment: impl Fn(Variable) -> Option<OsString>) -> Self {
         match HandedKey::in_environment(environment) {
             Ok(None) => Self::CardFiles,
-            Ok(Some(key)) => Self::Handed(Ok(key.public_key())),
-            Err(invalid) => Self::Handed(Err(invalid)),
+            Ok(Some(key)) => Self::Handed(key.public_key()),
+            Err(invalid) => Self::NoKey(invalid),
         }
     }
 
-    /// Judges whom the session meets in a network that names no host: those of its cards directory with card files, and nobody with a handed key.
+    /// Judges whom the session meets in a network that names no host: nobody with a handed key, and else those of its cards directory.
     fn reach_without_a_host(&self) -> Verdict {
         match self {
-            Self::CardFiles => Verdict::Passed(sessions_meet_only_here()),
+            Self::CardFiles | Self::NoKey(_) => Verdict::Passed(sessions_meet_only_here()),
             Self::Handed(_) => Verdict::Failed(REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST.to_owned()),
         }
     }
@@ -95,7 +97,7 @@ impl KeysOfASession {
     /// The effects with which an observer dials the cards that the session would, none with a handed key.
     fn dialing_as_the_session(&self, effects: ObserverEffects) -> ObserverEffects {
         match self {
-            Self::CardFiles => effects,
+            Self::CardFiles | Self::NoKey(_) => effects,
             Self::Handed(_) => ObserverEffects {
                 read_registry_keys: None,
                 ..effects
@@ -236,9 +238,15 @@ pub async fn run(
         SettledNetwork::Existing(served) => served,
         SettledNetwork::New(first) => {
             report.record(Check::ConfigurationFile, &no_network_yet(first))?;
-            if let KeysOfASession::Handed(handed) = &to_check.keys {
-                report.record(Check::HandedKey, &handed_key_verdict(handed))?;
-                report.record(Check::KnownRelays, &to_check.keys.reach_without_a_host())?;
+            match &to_check.keys {
+                KeysOfASession::CardFiles => {}
+                KeysOfASession::Handed(public_key) => {
+                    report.record(Check::HandedKey, &handed_key_shown(public_key))?;
+                    report.record(Check::KnownRelays, &to_check.keys.reach_without_a_host())?;
+                }
+                KeysOfASession::NoKey(invalid) => {
+                    report.record(Check::HandedKey, &Verdict::Failed(invalid.to_string()))?;
+                }
             }
             return Ok(report.exit_status());
         }
@@ -261,12 +269,16 @@ pub async fn run(
             )
             .await?
         }
-        KeysOfASession::Handed(handed) => {
-            report.record(Check::HandedKey, &handed_key_verdict(handed))?;
+        KeysOfASession::Handed(public_key) => {
+            report.record(Check::HandedKey, &handed_key_shown(public_key))?;
+            Vec::new()
+        }
+        KeysOfASession::NoKey(invalid) => {
+            report.record(Check::HandedKey, &Verdict::Failed(invalid.to_string()))?;
             Vec::new()
         }
     };
-    let (relays, a_host_answers) = known_relays_verdict(
+    let (relays, hosts) = known_relays_verdict(
         served,
         to_check.keys.reach_without_a_host(),
         directories,
@@ -277,10 +289,15 @@ pub async fn run(
     )
     .await;
     report.record(Check::KnownRelays, &relays)?;
-    let nobody_seen = if a_host_answers && !cards_held.is_empty() {
-        nobody_seen_beside_held_cards(&cards_held)
-    } else {
-        NOBODY_ELSE_SEEN.to_owned()
+    let nobody_seen = match hosts {
+        HostsFound::NoneNamed => match &to_check.keys {
+            KeysOfASession::Handed(_) => return Ok(report.exit_status()),
+            KeysOfASession::CardFiles | KeysOfASession::NoKey(_) => NOBODY_ELSE_SEEN.to_owned(),
+        },
+        HostsFound::SomeAnswering if !cards_held.is_empty() => {
+            nobody_seen_beside_held_cards(&cards_held)
+        }
+        HostsFound::NoneAnswering | HostsFound::SomeAnswering => NOBODY_ELSE_SEEN.to_owned(),
     };
     let started = observer::join_as_the_doctors_observer(
         directories,
@@ -426,14 +443,11 @@ fn networks_here(directories: &Directories, filesystem: &impl CardRegistryReader
 }
 
 /// Passes a handed key, showing the public key as a listed card's is shown.
-fn handed_key_verdict(handed: &Result<PublicKey, HandedKeyInvalid>) -> Verdict {
-    match handed {
-        Ok(public_key) => Verdict::Passed(format!(
-            "a session started here is handed its key by `{KEY_VARIABLE}`; its public key is {}",
-            render_public_key(public_key)
-        )),
-        Err(invalid) => Verdict::Failed(invalid.to_string()),
-    }
+fn handed_key_shown(public_key: &PublicKey) -> Verdict {
+    Verdict::Passed(format!(
+        "a session started here is handed its key by `{KEY_VARIABLE}`; its public key is {}",
+        render_public_key(public_key)
+    ))
 }
 
 /// A card file of the registry, read and validated.
@@ -588,7 +602,15 @@ async fn sidecars_verdict(
     (verdict, held)
 }
 
-/// Gives the verdict for a network without a host where the network names none, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes. Returns with it whether at least one answered as a relay.
+/// What the relays check found of the hosts that the network names.
+enum HostsFound {
+    NoneNamed,
+    /// None answered as a relay, or the names could not be read.
+    NoneAnswering,
+    SomeAnswering,
+}
+
+/// Gives the verdict for a network without a host where the network names none, and else fails naming each known relay that does not answer as a relay within the relay deadline, with what it did instead, and says which way it went to them, the way a member goes. Returns with it what it found of the hosts.
 async fn known_relays_verdict(
     served: &NetworkToServe,
     without_a_host: Verdict,
@@ -597,13 +619,18 @@ async fn known_relays_verdict(
     way_to_relays: &WayToRelays,
     check_relay: &RelayCheck,
     clock: &dyn MonotonicTime,
-) -> (Verdict, bool) {
+) -> (Verdict, HostsFound) {
     let relays = match known_relays(served, directories, filesystem) {
         Ok(relays) => relays,
-        Err(refusal) => return (Verdict::Failed(refusal.to_string()), false),
+        Err(refusal) => {
+            return (
+                Verdict::Failed(refusal.to_string()),
+                HostsFound::NoneAnswering,
+            );
+        }
     };
     if relays.is_empty() {
-        return (without_a_host, false);
+        return (without_a_host, HostsFound::NoneNamed);
     }
     let web_proxy = way_to_relays.web_proxy_to(&relays);
     let answers = join_all(
@@ -617,7 +644,11 @@ async fn known_relays_verdict(
         .zip(answers)
         .filter_map(|(relay, answer)| relay_failure(relay, answer.as_ref()))
         .collect();
-    let any_answered = failures.len() < relays.len();
+    let hosts = if failures.len() < relays.len() {
+        HostsFound::SomeAnswering
+    } else {
+        HostsFound::NoneAnswering
+    };
     let way_taken = web_proxy.map_or_else(
         || String::from("directly"),
         |web_proxy| format!("through {web_proxy}"),
@@ -635,7 +666,7 @@ async fn known_relays_verdict(
         format!("relays answering: {}, reached {way_taken}", relays.len()),
         &failures,
     );
-    (verdict, any_answered)
+    (verdict, hosts)
 }
 
 /// What the relays check says of a network that names no host, which works between the sessions here.

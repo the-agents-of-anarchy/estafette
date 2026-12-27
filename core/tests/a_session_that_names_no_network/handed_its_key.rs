@@ -341,11 +341,7 @@ fn is_told_by_the_doctor_of_no_card_where_a_damaged_one_stands_and_none_can_be_w
 
     let (_, report) = home.diagnosed(&[]);
 
-    assert_eq!(
-        checks_of(&report),
-        ["config", "key", "relays", "peers"],
-        "{report}"
-    );
+    assert_eq!(checks_of(&report), ["config", "key", "relays"], "{report}");
 }
 
 #[test]
@@ -388,24 +384,16 @@ fn is_told_by_the_doctor_which_relay_does_not_answer_where_an_invitation_names_a
 }
 
 #[test]
-fn is_not_told_by_the_doctor_of_a_session_with_card_files_that_it_cannot_meet() {
+fn is_told_by_the_doctor_of_no_peers_where_no_host_is_named_though_a_session_with_card_files_is_here()
+ {
     let home = Home::with_a_network_and_no_card("key-alone");
     let mut ben = home.start_session("ben", &[]);
     ben.take_part_as("ben");
-    let (_, with_card_files) = home.diagnosed(&[]);
     let home = home.with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
 
-    let (_, with_a_key) = home.diagnosed(&[]);
+    let (_, report) = home.diagnosed(&[]);
 
-    assert_eq!(
-        [&with_card_files, &with_a_key].map(|report| line_on(report, "peers")),
-        [
-            Some("peers\tpass\tpeers seen by the observer: 1"),
-            Some(
-                "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached"
-            )
-        ]
-    );
+    assert_eq!(checks_of(&report), ["config", "key", "relays"], "{report}");
 }
 
 #[test]
@@ -439,16 +427,23 @@ fn has_the_doctor_fail_anything_else_than_a_key_in_the_words_of_the_start() {
         );
         assert_eq!(diagnosed.stderr, b"", "text {case}");
         assert_eq!(
-            line_on(&report, "key"),
-            Some(format!("key\tfail\t{}", NO_KEY_REFUSAL.trim_end()).as_str()),
+            report,
+            format!(
+                "config\tpass\tno network is here yet: the first session that joins makes `local`\nkey\tfail\t{NO_KEY_REFUSAL}"
+            ),
             "text {case}"
         );
     }
 }
 
 #[test]
-fn has_the_doctor_go_on_with_its_other_checks_where_the_variable_holds_no_key() {
-    let home = Home::with_a_network_and_no_card("key-doctor-on").with_the_key_variable_at("anna");
+fn has_the_doctor_say_of_relays_and_peers_what_it_says_with_card_files_where_the_variable_holds_no_key()
+ {
+    let home = Home::with_a_network_and_no_card("key-doctor-on");
+    let mut ben = home.start_session("ben", &[]);
+    ben.take_part_as("ben");
+    let (_, unset) = home.diagnosed(&[]);
+    let home = home.with_the_key_variable_at("anna");
 
     let (_, report) = home.diagnosed(&[]);
 
@@ -457,6 +452,9 @@ fn has_the_doctor_go_on_with_its_other_checks_where_the_variable_holds_no_key() 
         ["config", "key", "relays", "peers"],
         "{report}"
     );
+    for check in ["relays", "peers"] {
+        assert_eq!(line_on(&report, check), line_on(&unset, check));
+    }
 }
 
 #[test]
