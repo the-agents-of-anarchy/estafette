@@ -366,7 +366,7 @@ mod tests {
     use crate::test_relays::answered_by;
     use crate::test_waits::{
         BUILT_CLAIM_LOOK_INTERVAL, OrFailTheTest, PROBE_NONCE, RecordedEvent, WaitMissed,
-        answered_within, begun_and_waiting, found_within, next_recorded_meeting,
+        answered_at_once, answered_within, found_within, next_recorded_meeting,
         record_dropping_every_event, recorded_events, recorded_until, unexpectedly_found_within,
         wall_clock_ms,
     };
@@ -2171,7 +2171,7 @@ mod tests {
         )
         .await;
         let mut sending = Box::pin(node.send(WITNESS_HANDLE, SENT_IN_A_REBIND));
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
 
         let stopping = run(&session, DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();
@@ -2222,9 +2222,9 @@ mod tests {
             .claim(card_named(FIRST_CARD), member.node, lock)
             .unwrap();
         let mut dialing = Box::pin(node.send(MARKER_HANDLE, SENT_TO_A_SILENT_PEER));
-        begun_and_waiting(&mut dialing).await;
+        assert!(answered_at_once(&mut dialing).await.is_none());
         let mut behind_it = Box::pin(node.send(MARKER_HANDLE, SENT_TO_A_SILENT_PEER));
-        begun_and_waiting(&mut behind_it).await;
+        assert!(answered_at_once(&mut behind_it).await.is_none());
 
         let stopping = run(&session, DEPARTURE_WAIT);
         stopping.input_ended.send(()).unwrap();

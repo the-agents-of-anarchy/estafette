@@ -271,14 +271,14 @@ pub async fn answered_within<Answer>(
         .map_err(|_elapsed| WaitMissed::new(awaited, within))
 }
 
-/// Begins the request, which has to wait, failing the test when it ends at once.
-pub async fn begun_and_waiting<Answer: std::fmt::Debug>(
+/// Begins the request and gives its answer where it ends at once, none where it has to wait.
+pub async fn answered_at_once<Answer>(
     request: &mut (impl Future<Output = Answer> + Unpin),
-) {
+) -> Option<Answer> {
     tokio::select! {
         biased;
-        answer = request => panic!("a request that has to wait was answered at once: {answer:?}"),
-        () = std::future::ready(()) => {}
+        answer = request => Some(answer),
+        () = std::future::ready(()) => None,
     }
 }
 
@@ -552,6 +552,7 @@ mod tests {
     const FIVE_BYTES_AS_HEX_CHARACTERS: usize = 10;
     const BOUND_RUN_OUT_WITHIN: Duration = Duration::from_millis(100);
     const BODY_WAS_TO_PANIC: &str = "the body was to panic and did not";
+    const ANSWER_OF_A_DONE_REQUEST: u8 = 7;
     const GOSSIP_EVENT_CASES: u64 = 64;
     const MOST_GOSSIP_EVENTS_DRAWN: usize = 3;
 
@@ -1054,5 +1055,25 @@ mod tests {
 
             assert_eq!(found, Some(finding_look));
         }
+    }
+
+    /// Proves that a request ready at its first look gives what it answered.
+    #[tokio::test]
+    async fn a_request_that_ends_at_once_gives_its_answer() {
+        let mut request = std::future::ready(ANSWER_OF_A_DONE_REQUEST);
+
+        let answer = answered_at_once(&mut request).await;
+
+        assert_eq!(answer, Some(ANSWER_OF_A_DONE_REQUEST));
+    }
+
+    /// Proves that a request still waiting after its first look gives no answer.
+    #[tokio::test]
+    async fn a_request_that_has_to_wait_gives_no_answer() {
+        let mut request = std::future::pending::<u8>();
+
+        let answer = answered_at_once(&mut request).await;
+
+        assert_eq!(answer, None);
     }
 }

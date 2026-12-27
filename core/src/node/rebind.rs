@@ -800,9 +800,9 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     use crate::test_relays::{RelayBehindAPort, RelayWithAGuestBook};
     use crate::test_waits::{
-        KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, answered_within,
-        begun_and_waiting, events_kept, found_within, next_recorded, recorded_events,
-        recorded_until, secret_key, wall_clock_ms,
+        KeptEvent, LOOPBACK_ANY_PORT, OrFailTheTest, RecordedEvent, WaitMissed, answered_at_once,
+        answered_within, events_kept, found_within, next_recorded, recorded_events, recorded_until,
+        secret_key, wall_clock_ms,
     };
     use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Presence, Version};
@@ -1697,9 +1697,9 @@ pub(super) mod tests {
         binds_refused.store(true, Ordering::SeqCst);
         let mut rebinding =
             Box::pin(async { presence_loop.rebind(RebindCause::Deaf).await.is_break() });
-        begun_and_waiting(&mut rebinding).await;
+        assert!(answered_at_once(&mut rebinding).await.is_none());
         let mut held_up = Box::pin(send());
-        begun_and_waiting(&mut held_up).await;
+        assert!(answered_at_once(&mut held_up).await.is_none());
 
         let stopped_the_loop = answered_within(REBIND_ENDS_WITHIN, "end of the rebind", rebinding)
             .await
@@ -3257,7 +3257,7 @@ pub(super) mod tests {
         first.rebinds_deaf().await;
 
         let mut sending = Box::pin(first.member.node.send(SECOND_HANDLE, SENT_BODY));
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
         assert!(
             !first.member.endpoint.is_closed(),
             "the old endpoint had closed before the send was called"
@@ -4242,7 +4242,7 @@ pub(super) mod tests {
         .await
         .or_fail_the_test();
         let mut sending = Box::pin(first.member.node.send(PEER_HANDLE, SENT_BODY));
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
 
         first.clock.move_forward(SPEC_LOOK_BOUND);
         let sent = answered_within(REBIND_ENDS_WITHIN, "answer of the send", sending)

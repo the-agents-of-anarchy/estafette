@@ -1866,7 +1866,7 @@ pub(crate) mod tests {
     use crate::stream_items::join_all;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};
     use crate::test_waits::{
-        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_within, begun_and_waiting,
+        LOOPBACK_ANY_PORT, OrFailTheTest, PROBE_NONCE, answered_at_once, answered_within,
         found_within,
     };
 
@@ -5823,7 +5823,7 @@ pub(crate) mod tests {
         client.drop_held_connection(peer).await;
         clock.move_forward(SPEC_ACK_TIMEOUT.saturating_sub(ONE_MILLISECOND_SHORT));
         let mut later = Box::pin(client.send_message(peer, message_to(card_of(SERVER_SEED), BODY)));
-        begun_and_waiting(&mut later).await;
+        assert!(answered_at_once(&mut later).await.is_none());
 
         clock.move_forward(ONE_MILLISECOND_SHORT);
         let answered = answered_within(
@@ -5836,7 +5836,7 @@ pub(crate) mod tests {
         .unwrap();
 
         assert_eq!(answered, Err(DirectError::Timeout));
-        begun_and_waiting(&mut later).await;
+        assert!(answered_at_once(&mut later).await.is_none());
     }
 
     #[tokio::test]
@@ -5932,7 +5932,7 @@ pub(crate) mod tests {
             peer,
             AnsweredByAnother::GoesOn,
         ));
-        begun_and_waiting(&mut dialing).await;
+        assert!(answered_at_once(&mut dialing).await.is_none());
 
         link.client.wind_down();
         link.client.drop_all_held_connections();
@@ -6079,10 +6079,10 @@ pub(crate) mod tests {
             link.client
                 .probe(link.server_node.endpoint().id(), PROBE_NONCE),
         );
-        begun_and_waiting(&mut dialing).await;
+        assert!(answered_at_once(&mut dialing).await.is_none());
 
         let mut releasing = Box::pin(link.client.release_endpoint());
-        begun_and_waiting(&mut releasing).await;
+        assert!(answered_at_once(&mut releasing).await.is_none());
         closed_within_the_documented_latency(link.client_node.endpoint().close()).await;
         let (dialed, ()) = answered_within(
             DIRECT_ANSWER_WAIT,
@@ -6211,7 +6211,7 @@ pub(crate) mod tests {
                     .client
                     .send_message(peer, message_to(card_of(SERVER_SEED), body)),
             );
-            begun_and_waiting(&mut one).await;
+            assert!(answered_at_once(&mut one).await.is_none());
             sending.push(one);
         }
 
@@ -6256,12 +6256,12 @@ pub(crate) mod tests {
                 .client
                 .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
         );
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
 
         begun
             .clock
             .move_forward(SPEC_CONNECT_TIMEOUT.saturating_sub(ONE_MILLISECOND_SHORT));
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
         begun.clock.move_forward(ONE_MILLISECOND_SHORT);
         let answered = answered_within(
             DIRECT_ANSWER_WAIT,
@@ -6307,7 +6307,7 @@ pub(crate) mod tests {
             link.client
                 .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
         );
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
 
         let (answered, _fresh) = tokio::join!(sending, async {
             link.client.begin_rebind();
@@ -6344,7 +6344,7 @@ pub(crate) mod tests {
             link.client
                 .send_message(peer, message_to(card_of(SERVER_SEED), BODY)),
         );
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
 
         let (answered, _fresh) = tokio::join!(sending, async {
             link.client.begin_rebind();

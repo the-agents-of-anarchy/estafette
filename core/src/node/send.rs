@@ -236,7 +236,7 @@ mod tests {
     use crate::payload::{OpenError, ZERO_SIGNATURE, open_request, seal_response};
     use crate::peers::Status;
     use crate::test_waits::{
-        OrFailTheTest, PROBE_NONCE, answered_within, begun_and_waiting, found_within,
+        OrFailTheTest, PROBE_NONCE, answered_at_once, answered_within, found_within,
         next_recorded_meeting, record_dropping_every_event, recorded_events, wall_clock_ms,
     };
     use crate::wire::{
@@ -793,7 +793,7 @@ mod tests {
     ) -> JoinHandle<Result<Delivery, Undelivered>> {
         let sender = Arc::clone(node);
         let mut sending = Box::pin(async move { sender.send(MARKER_HANDLE, BODY).await });
-        begun_and_waiting(&mut sending).await;
+        assert!(answered_at_once(&mut sending).await.is_none());
         tokio::spawn(sending)
     }
 
