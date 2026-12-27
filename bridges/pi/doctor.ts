@@ -1,24 +1,12 @@
 import { LIMITS_IN_WORDS } from "./limits.ts";
+import { HOW_TO_INSTALL } from "./program.ts";
 import type { Reach } from "./watch.ts";
 
-const HOW_TO_INSTALL =
-  "the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, and `/reload` must follow it.";
-const LOWEST_PI = { major: 1, minor: 2 };
 const START_ANEW =
   "`/reload` starts a new server, which takes back the name this session had, unless you registered the server yourself without `--name`: then the agent has to join again. `/mcp` shows why the last one ended.";
 const NO_ANSWER_BEGAN = ". No answer began to the last: send any prompt and the model reads it.";
 const HOW_TO_BE_SEEN =
   "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
-
-/** What keeps messages from being shown when the program is missing, in the words of Claude Code's plugin. */
-export const NOT_INSTALLED = `estafette is not installed; ${HOW_TO_INSTALL}`;
-
-/** Says what is wrong with a pi below the lowest one served, or nothing. */
-export function faultOfPi(version: string): string | undefined {
-  const [major = 0, minor = 0] = version.split(".").map(Number);
-  if (major > LOWEST_PI.major || (major === LOWEST_PI.major && minor >= LOWEST_PI.minor)) return undefined;
-  return `estafette needs pi ${LOWEST_PI.major}.${LOWEST_PI.minor}.0 or newer, and this is ${version}: here a message that wakes the session would bring the model a turn without its system prompt. \`pi update\` updates pi; start it again afterwards.`;
-}
 
 /** Says what keeps the messages of the servers from being shown and what to do, or nothing. */
 export function faultOfReach(reach: Reach): string | undefined {
@@ -45,15 +33,6 @@ function stateOfServer(reach: Reach): string {
       return `runs as process ${reach.pid}`;
   }
 }
-
-/** What a person is told when the limits leave out a message. */
-export function leftOutByLimits(from: string): string {
-  return `estafette left out a message from ${from}: ${LIMITS_IN_WORDS}. The agent still finds it in its inbox, and /estafette counts what is left out.`;
-}
-
-/** What a person is told when a server sends what is no message to this version. */
-export const leftOutUnreadable =
-  "estafette left out a message that cannot be read by this version of the extension. `pi update --extensions` updates it, and /estafette counts what is left out.";
 
 /** What the doctor finds in a session whose program was found, which gives no version where it no longer runs. */
 export interface Findings {

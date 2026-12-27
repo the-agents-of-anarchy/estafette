@@ -2,14 +2,23 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { Alarm } from "./alarm.ts";
 import { Delivery } from "./delivery.ts";
-import { type Findings, faultOfReach, leftOutByLimits, leftOutUnreadable, report } from "./doctor.ts";
+import { type Findings, faultOfReach, report } from "./doctor.ts";
 import type { Frame } from "./inbox.ts";
-import { Limits } from "./limits.ts";
+import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
 import { peerMessage } from "./message.ts";
 import { ServerWatch } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;
+
+/** What a person is told when the limits leave out a message. */
+function leftOutByLimits(from: string): string {
+  return `estafette left out a message from ${from}: ${LIMITS_IN_WORDS}. The agent still finds it in its inbox, and /estafette counts what is left out.`;
+}
+
+/** What a person is told when a server sends what is no message to this version. */
+const leftOutUnreadable =
+  "estafette left out a message that cannot be read by this version of the extension. `pi update --extensions` updates it, and /estafette counts what is left out.";
 
 /** One pi session while it is open: the servers watched for it, and what became of their messages. */
 export class Session {

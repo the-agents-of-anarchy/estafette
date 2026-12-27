@@ -1,11 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { faultOfPi, NOT_INSTALLED } from "./doctor.ts";
 import { Instructions } from "./instructions.ts";
 import { KeptName } from "./kept-name.ts";
 import type { Machine } from "./machine.ts";
 import { MESSAGE_TYPE } from "./message.ts";
-import { findProgram } from "./program.ts";
+import { findProgram, NOT_INSTALLED } from "./program.ts";
 import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
 
@@ -14,6 +13,7 @@ const JOIN_TOOL = `mcp__${SERVER_NAME}__join`;
 const SECTION_NAME = "estafette";
 const RUN_ENDS_WITHIN_MS = 5_000;
 const ASK_EVERY_MS = 50;
+const LOWEST_PI = { major: 1, minor: 2 };
 const DOCTOR = {
   name: "estafette",
   description: "Show whether messages from other agents reach this session, and what to do where they do not",
@@ -26,6 +26,13 @@ export function estafetteInPi(pi: ExtensionAPI, machine: Machine): void {
   if (fault !== undefined) tellFault(pi, fault);
   else if (program === undefined) tellFault(pi, NOT_INSTALLED);
   else serve(pi, machine, program);
+}
+
+/** Says what is wrong with a pi below the lowest one served, or nothing. */
+function faultOfPi(version: string): string | undefined {
+  const [major = 0, minor = 0] = version.split(".").map(Number);
+  if (major > LOWEST_PI.major || (major === LOWEST_PI.major && minor >= LOWEST_PI.minor)) return undefined;
+  return `estafette needs pi ${LOWEST_PI.major}.${LOWEST_PI.minor}.0 or newer, and this is ${version}: here a message that wakes the session would bring the model a turn without its system prompt. \`pi update\` updates pi; start it again afterwards.`;
 }
 
 /** Tells what keeps estafette from pi, once at a session's start and whenever the doctor is asked. */
