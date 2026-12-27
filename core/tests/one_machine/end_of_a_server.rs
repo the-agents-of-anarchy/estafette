@@ -80,7 +80,7 @@ mod a_server_that_never_joined {
     );
     /// The call of the tool that lists the cards.
     const LIST_CARDS_CALL: &str = concat!(
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_cards","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"peers","arguments":{}}}"#,
         "\n",
     );
 

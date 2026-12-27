@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{
-    INIT_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, init_arguments, online,
+    JOIN_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, join_arguments, online,
 };
 use crate::member::Member;
 use crate::scratch_machine::KeptFilesPolicy;
@@ -61,7 +61,7 @@ fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_w
 }
 
 #[test]
-fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_family_fails_naming_the_port_and_its_holder()
+fn member_wishes_decision_7_a_join_on_a_port_another_process_holds_on_either_family_fails_naming_the_port_and_its_holder()
  {
     let network = LocalNetwork::create("p7", &KeptFilesPolicy::from_environment());
     network.add_host_that_never_answers();
@@ -77,14 +77,14 @@ fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_famil
 
         let refused = amy
             .server_mut()
-            .call(INIT_TOOL, &init_arguments(&card.name));
+            .call(JOIN_TOOL, &join_arguments(&card.name));
 
         assert!(!call_succeeded(&refused), "{address}: {refused}");
         assert_eq!(refused["code"], json!(UNREACHABLE_CODE));
         assert_eq!(
             refused["message"],
             json!(format!(
-                "This session did not join the network {NETWORK}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+                "This session did not join the network {NETWORK}: another process holds UDP port {port}. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             )),
             "{address}"
         );
@@ -122,7 +122,7 @@ fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
     let claim = amy
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&card.name));
+        .call(JOIN_TOOL, &join_arguments(&card.name));
     assert!(call_succeeded(&claim), "{claim}");
 
     amy.counters_snapshot_of_moment(REBOUND_MOMENT, REBOUND_WITHIN);
@@ -168,7 +168,7 @@ fn a_rebind_keeps_its_ports_5_a_member_given_no_port_rebinds_on_the_ports_the_sy
     let mut amy = network.start_member();
     let claim = amy
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&card.name));
+        .call(JOIN_TOOL, &join_arguments(&card.name));
     assert!(call_succeeded(&claim), "{claim}");
     let on_ipv4 = amy.bound_udp_ports();
     let on_ipv6 = amy.ipv6_udp_ports();

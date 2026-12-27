@@ -1280,14 +1280,17 @@ mod tests {
     #[test]
     fn spec_3_10_a_refusal_reason_is_too_large_only_when_it_is_the_too_large_code() {
         let other_codes = [
-            ErrorCode::NotClaimed,
-            ErrorCode::CardNotFound,
+            ErrorCode::NotJoined,
+            ErrorCode::CardNameUnknown {
+                name: "amy".parse().unwrap(),
+                near: Vec::new(),
+            },
             ErrorCode::CardsOutOfReach(CardsKeptAway {
                 reason: String::new(),
                 in_the_way: crate::dirs::InTheWay::TheOneNamed,
                 elsewhere: String::new(),
             }),
-            ErrorCode::CardHeld,
+            ErrorCode::NameInUse,
             ErrorCode::CardInvalid {
                 doctor: doctor_of_the_default_cards("acme"),
             },
@@ -1307,7 +1310,9 @@ mod tests {
             ErrorCode::Timeout,
             ErrorCode::Refused,
             ErrorCode::BadRequest,
-            ErrorCode::AlreadyJoined,
+            ErrorCode::AlreadyJoined {
+                name: "amy".parse().unwrap(),
+            },
             ErrorCode::DescriptionTooLong,
         ];
         assert_eq!(refusal_error(Some("too_large")), ErrorCode::TooLarge);

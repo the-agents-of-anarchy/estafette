@@ -80,7 +80,7 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
     assert!(call_succeeded(&member.claimed), "{}", member.claimed);
-    assert_eq!(member.claimed["handle"], CARD, "{}", member.claimed);
+    assert_eq!(member.claimed["joined"], CARD, "{}", member.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 

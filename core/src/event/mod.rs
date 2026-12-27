@@ -50,7 +50,7 @@ mod transport;
 pub use crate::errors::ErrorCode;
 pub use direct::DirectEvent;
 pub use gossip::GossipEvent;
-pub use inbox::{InboxEvent, ListCardsFailure};
+pub use inbox::InboxEvent;
 pub use peer_table::{CauseWord, PeerTableEvent, StatusWord};
 pub use process::{
     CLOCK_BEFORE_UNIX_EPOCH, ClaimFailure, ConfigurationRewrite, ExitStatus, HeldInMemory,
@@ -264,7 +264,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 83] = [
+    const PINNED_EVENT_NAMES: [&str; 81] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
@@ -338,8 +338,6 @@ mod tests {
         "inbox.frame_delivered",
         "inbox.client_connected",
         "inbox.client_gone",
-        "tool.list_cards_registry_unreadable",
-        "tool.list_cards_task_failed",
         "tool.handshake_failed",
         "tool.answering_failed",
         "tool.standard_input_failed",

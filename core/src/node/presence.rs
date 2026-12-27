@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RelayStatus};
@@ -266,6 +266,11 @@ impl Node {
         endpoint_id(card).and_then(|id| self.client.held_path_kind(id))
     }
 
+    /// Shows the others the public mapping in place of the one this node announced so far.
+    pub(crate) fn show_public(&self, public: Vec<u8>) {
+        self.state.show_public(public);
+    }
+
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     pub(super) fn start_stopping(&self) {
         self.state.start_stopping();
@@ -377,7 +382,7 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 /// What the direct server and the presence loop share: the public half of the identity, the peer table, this node's address and the inbox.
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
-    public: Vec<u8>,
+    public: Mutex<Vec<u8>>,
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
     inbox: Arc<InboxSocket>,
@@ -416,7 +421,7 @@ impl NodeState {
         let own_card = wire::WirePublicKey::from(identity.card_key.public());
         Self {
             own_card,
-            public: identity.public.clone(),
+            public: Mutex::new(identity.public.clone()),
             own_handle: OnceLock::new(),
             client,
             inbox: Arc::clone(&effects.inbox),
@@ -556,6 +561,22 @@ impl DirectHost for Arc<NodeState> {
 }
 
 impl NodeState {
+    /// The public mapping this node announces now.
+    fn public(&self) -> Vec<u8> {
+        self.public
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Announces the public mapping from now on, to every member at once.
+    fn show_public(&self, public: Vec<u8>) {
+        *self.public.lock().unwrap_or_else(PoisonError::into_inner) = public;
+        self.hand_to_loop(LoopEvent::Effects {
+            effects: vec![Effect::AnnounceSelf],
+        });
+    }
+
     /// This node's introduction: the effective handle once assigned, the public mapping, the attached flag and the address.
     fn introduction(&self) -> Introduce {
         Introduce {
@@ -564,7 +585,7 @@ impl NodeState {
                 .own_handle
                 .get()
                 .map(|handle| handle.as_str().to_owned()),
-            public: self.public.clone(),
+            public: self.public(),
             attached: self.attached.is_attached(),
             addr: self.own_addr(),
             mac: ZERO_MAC,
@@ -1153,7 +1174,7 @@ impl PresenceLoop {
             v: Version::CURRENT,
             card: self.state.own_card,
             handle: own_handle.as_str().to_owned(),
-            public: self.state.public.clone(),
+            public: self.state.public(),
             attached: self.state.attached.is_attached(),
             addr: addr.clone(),
             seq,

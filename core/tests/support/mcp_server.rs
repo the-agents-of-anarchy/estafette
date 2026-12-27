@@ -21,9 +21,9 @@ const CLIENT_VERSION: &str = "0";
 /// How long the server may take to answer a request: chosen, not measured, far above its slowest answer, an init that waits out the join timeout and the observer wait (spec 3.14), so only a hung server fails it.
 const RESPONSE_WAIT: Duration = Duration::from_secs(60);
 /// The tool a member claims its card with (spec 3.10).
-pub const INIT_TOOL: &str = "init";
+pub const JOIN_TOOL: &str = "join";
 /// The init tool's argument naming the card to claim (spec 3.10).
-const CARD_ARGUMENT: &str = "card";
+const NAME_ARGUMENT: &str = "name";
 /// The key that a failure alone holds, its code (spec/five-tools.md decision 3).
 const CODE_KEY: &str = "code";
 /// The tool a member sends a message with (spec 3.10).
@@ -100,6 +100,11 @@ impl McpServer {
         server
             .write(&json!({ "jsonrpc": JSON_RPC_VERSION, "method": "notifications/initialized" }));
         server
+    }
+
+    /// The id of the server's process, which its inbox socket is named by.
+    pub fn process_id(&self) -> u32 {
+        self.process.child().id()
     }
 
     /// Sends the JSON-RPC request and returns the result its response carries.
@@ -248,8 +253,8 @@ fn names_the_peer(line: &TraceLine, handle: &str) -> bool {
 }
 
 /// The init tool's arguments claiming the card of that name (spec 3.10).
-pub fn init_arguments(card: &str) -> Value {
-    json!({ (CARD_ARGUMENT): card })
+pub fn join_arguments(card: &str) -> Value {
+    json!({ (NAME_ARGUMENT): card })
 }
 
 /// The JSON that the one text of a tool's result holds.

@@ -1394,10 +1394,10 @@ mod spec_3_15_test_1_on_one_machine {
         let MetPair {
             mut amy,
             bob,
-            bob_inbox_path,
+            bob_inbox_socket,
             ..
         } = network.amy_and_bob_met(&host);
-        let mut inbox = InboxClient::connect(&bob_inbox_path, 0);
+        let mut inbox = InboxClient::connect(&bob_inbox_socket, 0);
         bob.wait_for_event(CLIENT_CONNECTED_EVENT, CLIENT_CONNECTED_WITHIN);
 
         let sent = send(&mut amy, BOB);
@@ -1582,8 +1582,15 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
             },
         );
 
-        assert_eq!(ann_claim["handle"], json!(second_effective));
-        assert_eq!(restarted_claim["handle"], json!(TAKEN));
+        assert_eq!(ann_claim["joined"], json!(second_effective));
+        let note = ann_claim["note"].as_str().unwrap();
+        assert!(
+            note.starts_with(&format!(
+                "another {TAKEN} is here, so the others know you as {second_effective}; "
+            )),
+            "{note}"
+        );
+        assert_eq!(restarted_claim["joined"], json!(TAKEN));
         assert_eq!(own_after_restart["you"], json!(second_effective));
     }
 
@@ -1699,7 +1706,7 @@ mod spec_3_15_with_one_member {
         short_id_text,
     };
     use crate::local_network::{AMY, LocalNetwork};
-    use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments};
+    use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, join_arguments};
     use crate::member::{Member, loopback_address};
     use crate::member_events::COUNTERS_EVENT;
     use crate::node_start::MOMENT_FIELD;
@@ -1711,16 +1718,8 @@ mod spec_3_15_with_one_member {
 
     /// Spec 3.15 test 6: the two inits are written within this long of each other.
     const SPEC_SIMULTANEOUS_INIT_WINDOW: Duration = Duration::from_millis(100);
-    /// The six MCP tools of spec 3.10 and the seventh of spec/network-on-one-machine.md decision 10, in the order the tool list gives them.
-    const SPEC_TOOL_NAMES: [&str; 7] = [
-        "list_cards",
-        "init",
-        "peers",
-        "send",
-        "broadcast",
-        "inbox",
-        "create_card",
-    ];
+    /// The tools of spec/five-tools.md decision 7, in the order the tool list gives them.
+    const SPEC_TOOL_NAMES: [&str; 5] = ["join", "peers", "send", "broadcast", "inbox"];
     /// The gate timeout of spec 3.14 (3000 ms) with slack: how long a gate closing may take to be recorded.
     const SPEC_GATE_TIMEOUT_WITH_SLACK: Duration = Duration::from_secs(5);
     /// The event a member records for each gossip connection its gate closes (spec/observability.md decision 9).
@@ -1931,10 +1930,10 @@ mod spec_3_15_with_one_member {
         let first_written = Instant::now();
         let first_init = first
             .server_mut()
-            .start_call("init", &json!({ "card": card.name }));
+            .start_call("join", &json!({"name": card.name }));
         let second_init = second
             .server_mut()
-            .start_call("init", &json!({ "card": card.name }));
+            .start_call("join", &json!({"name": card.name }));
         let between_inits = first_written.elapsed();
         let answers = [
             first.server().answer(&first_init),
@@ -1951,9 +1950,9 @@ mod spec_3_15_with_one_member {
             .filter(|answer| !call_succeeded(answer))
             .collect();
         assert_eq!(claimed.len(), 1, "{answers:?}");
-        assert_eq!(claimed[0]["handle"], json!(AMY));
+        assert_eq!(claimed[0]["joined"], json!(AMY));
         assert_eq!(refused.len(), 1, "{answers:?}");
-        assert_eq!(refused[0]["code"], json!("card_held"));
+        assert_eq!(refused[0]["code"], json!("name_in_use"));
     }
 
     #[test]
@@ -2043,7 +2042,7 @@ mod spec_3_15_with_one_member {
         let mut amy = network.start_member();
 
         let before = amy.server_mut().request("tools/list", &json!({}));
-        let claim = amy.server_mut().call("init", &json!({ "card": card.name }));
+        let claim = amy.server_mut().call("join", &json!({"name": card.name }));
         let after = amy.server_mut().request("tools/list", &json!({}));
 
         assert!(call_succeeded(&claim), "{claim}");
@@ -2065,7 +2064,7 @@ mod spec_3_15_with_one_member {
         network.set_sidecar_mode(&card, LOOSE_SIDECAR_MODE);
         let mut amy = network.start_member();
 
-        let refused = amy.server_mut().call("init", &json!({ "card": card.name }));
+        let refused = amy.server_mut().call("join", &json!({"name": card.name }));
 
         assert!(!call_succeeded(&refused), "{refused}");
         assert_eq!(refused["code"], json!("sidecar_invalid"));
@@ -2081,7 +2080,7 @@ mod spec_3_15_with_one_member {
 
         let claim = amy
             .server_mut()
-            .call(INIT_TOOL, &init_arguments(&card.name));
+            .call(JOIN_TOOL, &join_arguments(&card.name));
 
         assert!(call_succeeded(&claim), "{claim}");
     }
@@ -2234,9 +2233,9 @@ mod spec_3_16_absences_on_one_machine {
         let host = network.stand_in_host();
         let mut amy = network.start_member();
 
-        let claim = amy.init_through(&card, &host);
+        amy.init_through(&card, &host);
 
-        let socket = PathBuf::from(claim["inbox_path"].as_str().unwrap());
+        let socket = network.inbox_socket_of(&mut amy);
         let socket_name = socket.file_name().unwrap().to_string_lossy().into_owned();
         let listed_names: Vec<String> = network
             .base_directory_files()
@@ -2335,7 +2334,7 @@ mod spec_3_16_absences_on_one_machine {
         let addressed_by_fingerprint = send(&mut amy, &fingerprint);
 
         for refused in [&addressed_by_key, &addressed_by_fingerprint] {
-            assert_eq!(refused["code"], json!("unknown_handle"), "{refused}");
+            assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
         }
         assert_eq!(bob.inbox_bodies(), Vec::<Value>::new());
     }
@@ -3351,9 +3350,9 @@ mod observability_decision_6_on_one_machine {
         let amy_card = network.create_card(AMY);
         let bob_card = network.create_card(BOB);
         let mut amy = network.start_member();
-        let amy_claim = amy.init_through(&amy_card, &host);
+        amy.init_through(&amy_card, &host);
         let mut bob = network.start_member();
-        let bob_claim = bob.init_through(&bob_card, &host);
+        bob.init_through(&bob_card, &host);
         amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
         bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
         let host_address = host.addr();
@@ -3367,8 +3366,8 @@ mod observability_decision_6_on_one_machine {
                 .chain(host_ports.iter().copied())
                 .map(|port| SocketAddr::new(LOOPBACK, port)),
         ));
-        for claim in [&amy_claim, &bob_claim] {
-            markers.insert(claim["inbox_path"].as_str().unwrap().to_owned());
+        for member in [&mut amy, &mut bob] {
+            markers.insert(network.inbox_socket_of(member).display().to_string());
         }
         markers.insert(MARKER_BODY.to_owned());
 
@@ -3452,7 +3451,7 @@ mod observability_decision_9_on_one_machine {
     use serde_json::{Value, json};
 
     use crate::local_network::{AMY, BOB, LocalNetwork};
-    use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
+    use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, join_arguments, online};
     use crate::member::Member;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::since_every_frame::SPEC_SINCE_EVERY_FRAME;
@@ -3464,7 +3463,7 @@ mod observability_decision_9_on_one_machine {
     const ATTACHED_BODY: &str = "sent while bob has an inbox client";
     /// The body amy broadcasts to bob and to a handle no member holds.
     const BROADCAST_BODY: &str = "broadcast to bob and to nobody";
-    /// A handle no member of the exchange holds, so its send is answered `unknown_handle` (spec 3.10).
+    /// A handle no member of the exchange holds, so its send is answered `name_unknown` (spec 3.10).
     const NO_MEMBER: &str = "nobody";
     /// The departure wait at exit of spec 3.14, in milliseconds, as `process.departure_wait_over` writes it.
     const SPEC_DEPARTURE_WAIT_MS: u64 = 5000;
@@ -3537,7 +3536,7 @@ mod observability_decision_9_on_one_machine {
         events_lines_in(&network.machine().traces_directory_of_member(number)).unwrap()
     }
 
-    /// Starts a member, claims the card through the host, and returns it with its number and the inbox socket its claim names.
+    /// Starts a member, claims the card through the host, and returns it with its number and the inbox socket it serves.
     fn claimed_member(
         network: &LocalNetwork,
         host: &crate::scripted_node::ScriptedNode,
@@ -3545,8 +3544,8 @@ mod observability_decision_9_on_one_machine {
     ) -> (Member, u32, PathBuf) {
         let number = network.machine().members_started();
         let mut member = network.start_member();
-        let claim = member.init_through(card, host);
-        let socket = PathBuf::from(claim["inbox_path"].as_str().unwrap());
+        member.init_through(card, host);
+        let socket = network.inbox_socket_of(&mut member);
         (member, number, socket)
     }
 
@@ -3605,9 +3604,7 @@ mod observability_decision_9_on_one_machine {
             &json!({ "to": [NO_MEMBER, BOB], "body": BROADCAST_BODY }),
         );
         let broadcast_id = broadcast["results"][1]["id"].as_str().unwrap().to_owned();
-        let second_claim = amy
-            .server_mut()
-            .call(INIT_TOOL, &init_arguments(&amy_card.name));
+        let second_claim = amy.server_mut().call(JOIN_TOOL, &join_arguments(NO_MEMBER));
         let bad_inbox = bob
             .server_mut()
             .call("inbox", &json!({ "since": SPEC_BELOW_ANY_SEQ }));
@@ -3758,7 +3755,7 @@ mod observability_decision_9_on_one_machine {
                 json!([
                     ["to", NO_MEMBER],
                     ["outcome", "error"],
-                    ["code", "unknown_handle"]
+                    ["code", "name_unknown"]
                 ]),
                 json!([["to", BOB], ["outcome", "ok"], ["message", broadcast_id]]),
             ]
@@ -3777,13 +3774,13 @@ mod observability_decision_9_on_one_machine {
         let amy_tools = fields_named(amy_lines, "tool.answered");
         assert_eq!(
             amy_tools.first(),
-            Some(&json!([["tool", "init"], ["outcome", "ok"]]))
+            Some(&json!([["tool", "join"], ["outcome", "ok"]]))
         );
         assert!(amy_tools.contains(&json!([["tool", "peers"], ["outcome", "ok"]])));
         assert_eq!(
             amy_tools.last(),
             Some(&json!([
-                ["tool", "init"],
+                ["tool", "join"],
                 ["outcome", "error"],
                 ["code", "bad_request"]
             ]))

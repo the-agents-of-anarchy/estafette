@@ -796,7 +796,7 @@ mod spec_3_15_two_members_through_the_live_host {
     use crate::live_host::live_host_to_itself;
     use crate::live_network::LiveNetwork;
     use crate::mcp_server::{
-        INIT_TOOL, McpServer, PRESENCE_WAIT, SEND_TOOL, call_succeeded, gone, init_arguments,
+        JOIN_TOOL, McpServer, PRESENCE_WAIT, SEND_TOOL, call_succeeded, gone, join_arguments,
         online, send_arguments,
     };
     use crate::member_ended_at_its_peer::{
@@ -892,6 +892,15 @@ mod spec_3_15_two_members_through_the_live_host {
         machine: LabMachine,
     }
 
+    impl LabMember {
+        /// The inbox socket the member serves.
+        fn inbox_socket(&self) -> std::path::PathBuf {
+            self.machine
+                .scratch()
+                .inbox_socket_of(self.member.process_id())
+        }
+    }
+
     /// Waits until the member has recorded the replayed presence, the one signed by the key with that seq, dropped.
     #[track_caller]
     fn replay_dropped_by(member: &LabMember, signer: &SecretKey, seq: u64) {
@@ -920,8 +929,8 @@ mod spec_3_15_two_members_through_the_live_host {
         let card = machine.scratch().create_card(handle);
         let mut member = machine.start_server();
         let claim = member.call(
-            INIT_TOOL,
-            &init_arguments_describing(&card.name, description),
+            JOIN_TOOL,
+            &join_arguments_describing(&card.name, description),
         );
         assert!(call_succeeded(&claim), "{claim}");
         LabMember {
@@ -933,9 +942,9 @@ mod spec_3_15_two_members_through_the_live_host {
         }
     }
 
-    /// The init tool's arguments claiming the card of that name with the description (spec 3.10).
-    fn init_arguments_describing(card: &str, description: &str) -> Value {
-        let mut arguments = init_arguments(card);
+    /// The join tool's arguments under that name with the description (spec 3.10).
+    fn join_arguments_describing(card: &str, description: &str) -> Value {
+        let mut arguments = join_arguments(card);
         arguments[DESCRIPTION_ARGUMENT] = json!(description);
         arguments
     }
@@ -1149,7 +1158,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let mut amy = lab_member(&network, "t1-amy", &unique_handle("amy"), FIRST_SESSION);
         let mut bob = lab_member(&network, "t1-bob", &unique_handle("bob"), FIRST_SESSION);
         meet(&mut amy, &mut bob);
-        let mut inbox = InboxClient::connect(&bob.claim["inbox_path"], 0);
+        let mut inbox = InboxClient::connect(&bob.inbox_socket(), 0);
         amy.member.peer_within(&bob.handle, PRESENCE_WAIT, |bob| {
             bob["attached"] == json!(true)
         });
@@ -1333,7 +1342,7 @@ mod spec_3_15_two_members_through_the_live_host {
         );
         let mut restarted = timed("the restarted amy starts", || amy.machine.start_server());
         let restarted_claim = timed("the restarted amy claims its card", || {
-            restarted.call(INIT_TOOL, &init_arguments(&amy.card.name))
+            restarted.call(JOIN_TOOL, &join_arguments(&amy.card.name))
         });
         let restarted_at_ann = timed("ann lists the restarted amy online as <h>", || {
             ann.member.peer_within(&taken, PRESENCE_WAIT, online)
@@ -1348,10 +1357,10 @@ mod spec_3_15_two_members_through_the_live_host {
             restarted.peer_within(&second_effective, PRESENCE_WAIT, online)
         });
 
-        assert_eq!(ann.claim["handle"], json!(second_effective));
+        assert_eq!(ann.claim["joined"], json!(second_effective));
         assert_eq!(at_amy["handle"], json!(second_effective));
         assert_eq!(at_bob["handle"], json!(second_effective));
-        assert_eq!(restarted_claim["handle"], json!(taken));
+        assert_eq!(restarted_claim["joined"], json!(taken));
         assert_eq!(restarted_at_ann["handle"], json!(taken));
         assert_eq!(restarted_at_bob["handle"], json!(taken));
         assert_eq!(ann_at_restarted["handle"], json!(second_effective));
@@ -1440,7 +1449,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let bob_handle = bob.handle.clone();
         let body_of = |seq: u64| format!("message {seq}");
 
-        let mut first_client = InboxClient::connect(&bob.claim["inbox_path"], 0);
+        let mut first_client = InboxClient::connect(&bob.inbox_socket(), 0);
         for seq in 1..=MESSAGES_BEFORE_RECONNECT {
             send(&mut amy, &bob_handle, &body_of(seq));
             first_client.next_frame(FRAME_WAIT);
@@ -1449,8 +1458,7 @@ mod spec_3_15_two_members_through_the_live_host {
         for seq in MESSAGES_BEFORE_RECONNECT.checked_add(1).unwrap()..=MESSAGES_IN_ALL {
             send(&mut amy, &bob_handle, &body_of(seq));
         }
-        let mut reconnected =
-            InboxClient::connect(&bob.claim["inbox_path"], MESSAGES_BEFORE_RECONNECT);
+        let mut reconnected = InboxClient::connect(&bob.inbox_socket(), MESSAGES_BEFORE_RECONNECT);
         let replayed = [
             reconnected.next_frame(FRAME_WAIT),
             reconnected.next_frame(FRAME_WAIT),
@@ -1469,7 +1477,7 @@ mod spec_3_15_two_members_through_the_live_host {
     }
 
     #[test]
-    fn spec_3_15_test_14_a_broadcast_to_three_handles_one_unknown_returns_two_delivered_and_one_unknown_handle()
+    fn spec_3_15_test_14_a_broadcast_to_three_handles_one_unknown_returns_two_delivered_and_one_unknown_name()
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
@@ -1493,7 +1501,7 @@ mod spec_3_15_two_members_through_the_live_host {
         assert_eq!(results[0]["delivered"], json!(true));
         assert_eq!(results[1]["to"], json!(unknown));
         assert_eq!(results[1]["delivered"], json!(false));
-        assert_eq!(results[1]["code"], json!("unknown_handle"));
+        assert_eq!(results[1]["code"], json!("name_unknown"));
         assert_eq!(results[2]["to"], json!(cid.handle));
         assert_eq!(results[2]["delivered"], json!(true));
         assert_eq!(at_bob["messages"][0]["id"], results[0]["id"]);
@@ -1526,7 +1534,7 @@ mod spec_3_15_two_members_through_the_live_host {
             network.host_address(),
         );
         let mut amy = machine.start_server();
-        let claim = amy.call(INIT_TOOL, &init_arguments(&card.name));
+        let claim = amy.call(JOIN_TOOL, &join_arguments(&card.name));
         let mut bob = lab_member(&network, "t17-bob", &unique_handle("bob"), FIRST_SESSION);
 
         let at_bob = bob
@@ -1606,7 +1614,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let killed_ms = wall_clock_reading();
         let mut restarted = timed("the restarted bob starts", || bob.machine.start_server());
         let claim = timed("the restarted bob claims its card", || {
-            restarted.call(INIT_TOOL, &init_arguments(&bob.card.name))
+            restarted.call(JOIN_TOOL, &join_arguments(&bob.card.name))
         });
         let new_presence = timed("amy accepts the restarted bob's new presence", || {
             new_presence_accepted(amy.member.events(), bob.card.id, killed_ms)
@@ -1651,8 +1659,8 @@ mod spec_3_15_two_members_through_the_live_host {
         );
         let mut bob = bob_machine.start_server();
         let claim = bob.call(
-            INIT_TOOL,
-            &init_arguments_describing(&bob_card.name, SECOND_SESSION),
+            JOIN_TOOL,
+            &join_arguments_describing(&bob_card.name, SECOND_SESSION),
         );
         let before_replay = amy.member.peer_within(&bob_handle, PRESENCE_WAIT, online);
         let replayer = Forger::join_through(

@@ -23,7 +23,7 @@ use crate::lab_machine::{LabMachine, traces_directory_of_latest_member};
 use crate::lab_server::LabServer;
 use crate::live_host::live_host_to_itself;
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments, online};
+use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments, online};
 use crate::member_transport_events::{
     acknowledged_message_rode_a_relay_path, message_rode_a_relay_path, no_member_rebound,
     relay_added_within,
@@ -52,8 +52,6 @@ const BOB: &str = "bob";
 const CID: &str = "cid";
 /// The handle bases of the three members a test starts on this machine.
 const TRIO: [&str; 3] = [AMY, BOB, CID];
-/// The key of the init tool's result holding the inbox socket's path (spec 3.10).
-const INBOX_PATH_KEY: &str = "inbox_path";
 /// The key of a send result holding the message id (spec 3.10).
 const ID_KEY: &str = "id";
 /// The key of a send result saying whether the message was delivered (spec 3.10).
@@ -141,10 +139,11 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
     let bob_card = bob_machine.scratch().create_card(&bob_handle);
     let mut bob = bob_machine.start_server();
     let claim = timed("bob claims his card on this machine", || {
-        bob.call(INIT_TOOL, &init_arguments(&bob_card.name))
+        bob.call(JOIN_TOOL, &join_arguments(&bob_card.name))
     });
     assert!(call_succeeded(&claim), "{claim}");
-    let mut inbox = InboxClient::connect(&claim[INBOX_PATH_KEY], 0);
+    let mut inbox =
+        InboxClient::connect(&bob_machine.scratch().inbox_socket_of(bob.process_id()), 0);
     timed("amy lists bob online and attached", || {
         amy.peer_within(&bob_handle, PRESENCE_WAIT, |bob| {
             online(bob) && bob[ATTACHED_KEY] == json!(true)
@@ -223,7 +222,7 @@ impl Member {
     fn serving(machine: ScratchMachine, card: Card, handle: String) -> Self {
         let (process, events) = machine.spawn_recorded_mcp_server(&[]);
         let mut server = McpServer::handshaken(process, events);
-        let claim = server.call(INIT_TOOL, &init_arguments(&card.name));
+        let claim = server.call(JOIN_TOOL, &join_arguments(&card.name));
         assert!(call_succeeded(&claim), "{claim}");
         Self {
             server,

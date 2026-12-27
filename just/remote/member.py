@@ -58,11 +58,11 @@ class McpSession:
         self.write({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def call_tool(self, name, arguments):
-        """Calls one tool and returns its envelope."""
+        """Calls one tool and returns the JSON its one text holds."""
         request_id = self.next_id
         self.next_id += 1
         result = self.request(request_id, "tools/call", {"name": name, "arguments": arguments})
-        return result.get("structuredContent", result)
+        return json.loads(result["content"][0]["text"]) if "content" in result else result
 
     def stop(self):
         """Closes standard input, which starts the member's clean stop, and returns its exit code."""
@@ -74,7 +74,7 @@ def serve(binary, network, card, control_path):
     """Claims the card, then answers each control connection's one tool call until SIGTERM or SIGINT stops the member cleanly."""
     session = McpSession(binary, network)
     session.initialize()
-    print_stamped(json.dumps(session.call_tool("init", {"card": card})))
+    print_stamped(json.dumps(session.call_tool("join", {"name": card})))
     for stop_signal in (signal.SIGTERM, signal.SIGINT):
         signal.signal(stop_signal, lambda _signal, _frame: sys.exit(session.stop()))
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
@@ -84,12 +84,12 @@ def serve(binary, network, card, control_path):
             connection, _address = control.accept()
             with connection, connection.makefile("rw") as stream:
                 tool_call = json.loads(stream.readline())
-                envelope = session.call_tool(tool_call["name"], tool_call["arguments"])
-                stream.write(json.dumps(envelope) + "\n")
+                answer = session.call_tool(tool_call["name"], tool_call["arguments"])
+                stream.write(json.dumps(answer) + "\n")
 
 
 def call(control_path, name, arguments):
-    """Asks the serving member to call one tool and prints its envelope stamped with the wall clock."""
+    """Asks the serving member to call one tool and prints its answer stamped with the wall clock."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
         control.connect(control_path)
         with control.makefile("rw") as stream:

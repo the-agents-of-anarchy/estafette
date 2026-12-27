@@ -203,13 +203,30 @@ impl Card {
     ///
     /// Returns the byte size `public` would reach when it passes the cap.
     pub fn with_description(mut self, description: &str) -> Result<Self, DescriptionOverCap> {
-        self.public.insert(
-            DESCRIPTION_FIELD.to_owned(),
-            Value::String(description.to_owned()),
-        );
-        self.public = refuse_over_cap(self.public).map_err(|bytes| DescriptionOverCap { bytes })?;
+        self.public = described(self.public, description)?;
         Ok(self)
     }
+
+    /// Refuses a description that would not fit in a `public` which holds nothing else.
+    ///
+    /// # Errors
+    ///
+    /// Returns the byte size `public` would reach when it passes the cap.
+    pub fn check_description(description: &str) -> Result<(), DescriptionOverCap> {
+        described(Map::new(), description).map(|_public| ())
+    }
+}
+
+/// The public mapping with the description in it, refused over the cap.
+fn described(
+    mut public: Map<String, Value>,
+    description: &str,
+) -> Result<Map<String, Value>, DescriptionOverCap> {
+    public.insert(
+        DESCRIPTION_FIELD.to_owned(),
+        Value::String(description.to_owned()),
+    );
+    refuse_over_cap(public).map_err(|bytes| DescriptionOverCap { bytes })
 }
 
 /// Why a card cannot be used on a network, mapped to `card_invalid` by the MCP server.

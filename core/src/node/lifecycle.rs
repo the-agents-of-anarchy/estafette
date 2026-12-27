@@ -133,7 +133,9 @@ impl Session {
                 drop(phase);
                 Ok((node, identity))
             }
-            Phase::Claimed(_) => Err(ErrorCode::AlreadyJoined),
+            Phase::Claimed(claimed) => Err(ErrorCode::AlreadyJoined {
+                name: claimed.identity.card.clone(),
+            }),
             Phase::Stopping(_) => Err(ErrorCode::SessionEnding),
         }
     }
@@ -148,13 +150,13 @@ impl Session {
         }
     }
 
-    /// The claimed node, for every tool but `list_cards` and `init`.
+    /// The claimed node, for every tool but `join`.
     ///
     /// # Errors
-    /// `ErrorCode::NotClaimed` until init succeeds, `ErrorCode::SessionEnding` once the session is stopping.
+    /// `ErrorCode::NotJoined` until a join succeeds, `ErrorCode::SessionEnding` once the session is stopping.
     pub fn node(&self) -> Result<Arc<Node>, ErrorCode> {
         match &*self.phase() {
-            Phase::Unclaimed => Err(ErrorCode::NotClaimed),
+            Phase::Unclaimed => Err(ErrorCode::NotJoined),
             Phase::Claimed(claimed) => Ok(Arc::clone(&claimed.node)),
             Phase::Stopping(_) => Err(ErrorCode::SessionEnding),
         }
@@ -663,7 +665,12 @@ mod tests {
             .unwrap();
         let refused = session.claim(card_named(SECOND_CARD), second.node, second_lock);
 
-        assert_eq!(refused.err(), Some(ErrorCode::AlreadyJoined));
+        assert_eq!(
+            refused.err(),
+            Some(ErrorCode::AlreadyJoined {
+                name: card_named(FIRST_CARD)
+            })
+        );
 
         assert_eq!(
             recorded_so_far(&mut recorded),
@@ -725,7 +732,7 @@ mod tests {
     fn spec_3_9_before_init_the_session_is_unclaimed_and_every_tool_gets_not_claimed() {
         let session = session_on_a_standing_clock(record_dropping_every_event());
 
-        assert_eq!(session.node().err(), Some(ErrorCode::NotClaimed));
+        assert_eq!(session.node().err(), Some(ErrorCode::NotJoined));
     }
 
     #[tokio::test]
@@ -741,7 +748,12 @@ mod tests {
             .unwrap();
         let second_claim = session.claim(card_named(SECOND_CARD), second.node, second_lock);
 
-        assert_eq!(second_claim.err(), Some(ErrorCode::AlreadyJoined));
+        assert_eq!(
+            second_claim.err(),
+            Some(ErrorCode::AlreadyJoined {
+                name: card_named(FIRST_CARD)
+            })
+        );
         assert!(Arc::ptr_eq(&session.node().unwrap(), &claimed));
         drop(scratch);
     }

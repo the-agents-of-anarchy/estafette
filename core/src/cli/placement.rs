@@ -61,7 +61,7 @@ fn chosen_port(text: &str) -> Result<NonZeroU16, NotAChosenPort> {
 /// The flags that say where a command's endpoint is bound and what it announces.
 #[derive(Debug, Clone, Args)]
 pub struct PlacementArgs {
-    /// The UDP port this member's endpoint binds, 1 to 65535, on IPv4 and, where this machine has it, on IPv6, kept for the life of the process; init fails while another process holds it; any free port when left out; refused in a network that names no host
+    /// The UDP port this member's endpoint binds, 1 to 65535, on IPv4 and, where this machine has it, on IPv6, kept for the life of the process; a join fails while another process holds it; any free port when left out; refused in a network that names no host
     #[arg(long, value_name = "PORT", value_parser = chosen_port)]
     udp_port: Option<NonZeroU16>,
     #[command(flatten)]

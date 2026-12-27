@@ -24,7 +24,7 @@ use crate::host_behind_a_proxy::{
     web_proxy_every_run_goes_through,
 };
 use crate::local_network::{AMY, LocalNetwork, NETWORK};
-use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
+use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{LOOPBACK, Member, loopback_address, terminate};
 use crate::payload_placeholders::wall_clock_ms;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
@@ -300,7 +300,7 @@ fn network_on_one_machine_decision_13_an_agent_on_the_hosts_own_machine_reaches_
 
     let claim = amy
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&amy_card.name));
+        .call(JOIN_TOOL, &join_arguments(&amy_card.name));
 
     assert!(call_succeeded(&claim), "{claim}");
     let neighbor = amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);

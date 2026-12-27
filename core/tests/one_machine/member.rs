@@ -7,7 +7,7 @@ use estafette_trace_reader::{TraceLine, WallMs};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use serde_json::{Value, json};
 
-use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments};
+use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments};
 use crate::member_events::{COUNTERS_EVENT, MemberEvents};
 use crate::node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use crate::scratch_machine::Card;
@@ -75,7 +75,7 @@ impl Member {
     pub fn init_through(&mut self, card: &Card, node: &ScriptedNode) -> Value {
         let init = self
             .server_mut()
-            .start_call(INIT_TOOL, &init_arguments(&card.name));
+            .start_call(JOIN_TOOL, &join_arguments(&card.name));
         node.admit(loopback_address(card.id, &self.bound_udp_ports()));
         let claim = self.server().answer(&init);
         assert!(call_succeeded(&claim), "{claim}");
@@ -306,7 +306,7 @@ mod stopping_a_claimed_member {
     use super::{INBOX_TOOL, Member};
     use crate::end_of_a_server::{events_of_an_end_that_left_nothing, standing_inbox_socket};
     use crate::local_network::{AMY, BOB, LocalNetwork};
-    use crate::mcp_server::{INIT_TOOL, PEERS_TOOL, SEND_TOOL, init_arguments, send_arguments};
+    use crate::mcp_server::{JOIN_TOOL, PEERS_TOOL, SEND_TOOL, join_arguments, send_arguments};
     use crate::message_body::BODY;
     use crate::scratch_machine::KeptFilesPolicy;
 
@@ -338,7 +338,7 @@ mod stopping_a_claimed_member {
     /// The code each tool that needs the joined session is answered with once the member is stopping (spec 3.8).
     const REFUSED_CODE: &str = "refused";
     /// The message each of them is answered with then (spec/what-a-person-is-told-after-an-update-and-at-a-refusal.md decision 4).
-    const SESSION_ENDING_MESSAGE: &str = "This session is ending, so nothing was done. Once the server is started again, a new session joins by `init` with the same card.";
+    const SESSION_ENDING_MESSAGE: &str = "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.";
 
     /// A member that claimed a card through a stand-in host, with the network it lives in kept alive beside it.
     fn claimed_member(test_tag: &str) -> (Member, LocalNetwork) {
@@ -412,7 +412,7 @@ mod stopping_a_claimed_member {
         let answers = [
             (INBOX_TOOL, json!({})),
             (PEERS_TOOL, json!({})),
-            (INIT_TOOL, init_arguments(AMY)),
+            (JOIN_TOOL, join_arguments(AMY)),
             (SEND_TOOL, send_arguments(BOB, BODY)),
             (BROADCAST_TOOL, json!({ "to": [BOB], "body": BODY })),
         ]

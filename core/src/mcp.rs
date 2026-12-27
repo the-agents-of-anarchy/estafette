@@ -1,4 +1,4 @@
-//! The MCP server of spec 3.10: seven static tools over standard input and output, each answered once, as text that holds JSON.
+//! The MCP server of spec 3.10: five static tools over standard input and output, each answered once, as text that holds JSON.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -32,12 +32,10 @@ use crate::crypto::GateKey;
 use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
 use crate::errors::{CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers};
 use crate::event::{
-    AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
-    StateEvent,
+    AnsweredFailure, ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent,
 };
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
-use crate::keys::render_public_key;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
@@ -71,12 +69,14 @@ const SCHEMA_MAX_LENGTH_KEY: &str = "maxLength";
 const SCHEMA_STRING_TYPE: &str = "string";
 /// The JSON Schema type of a list argument.
 const SCHEMA_ARRAY_TYPE: &str = "array";
+/// The JSON Schema type of a yes-or-no argument.
+const SCHEMA_BOOLEAN_TYPE: &str = "boolean";
 /// The JSON Schema type of a whole-number argument.
 const SCHEMA_INTEGER_TYPE: &str = "integer";
-/// The argument naming the card, spec 3.10.
-const CARD_ARGUMENT: &str = "card";
-/// The argument naming the handle a new card carries, spec/network-on-one-machine.md decision 10.
-const HANDLE_ARGUMENT: &str = "handle";
+/// The argument carrying the name a session joins under, spec/five-tools.md decision 8.
+const NAME_ARGUMENT: &str = "name";
+/// The argument by which a session asks for a card of a new name, spec/five-tools.md decision 8.
+const NEW_ARGUMENT: &str = "new";
 /// The argument carrying the member's description, spec 3.10.
 const DESCRIPTION_ARGUMENT: &str = "description";
 /// The argument naming the receiving handles, spec 3.10.
@@ -86,8 +86,11 @@ const BODY_ARGUMENT: &str = "body";
 /// The argument naming the sequence after which the inbox is read, spec 3.10.
 const SINCE_ARGUMENT: &str = "since";
 
-/// What `init` answers under `reach` in a network that names no host, spec/network-on-one-machine.md decision 15.
+/// What `join` notes in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
 const REACH_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
+
+/// What stands between two notes of one answer.
+const NOTES_SEPARATOR: &str = "; ";
 
 /// Binds the node's endpoint under the card key, the gate key and the relays of the known hosts, as the composition root binds it.
 pub type BindEndpoint =
@@ -111,14 +114,12 @@ impl ServedNetwork {
 
 /// The side effects the server runs on, initialized by the composition root.
 pub struct ServerEffects {
-    /// The node's own side effects, handed to the node at init and used by the server to write its own events through `node.report`.
+    /// The node's own side effects, handed to the node at the join and used by the server to write its own events through `node.report`.
     pub node: NodeEffects,
-    /// Binds the node's endpoint at init.
+    /// Binds the node's endpoint at the join.
     pub bind_endpoint: BindEndpoint,
     /// Reads the card registry.
     pub registry: Arc<dyn CardRegistryReader + Send + Sync>,
-    /// Whether a sidecar's lock is taken, learned by trying it and releasing it at once.
-    pub is_card_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
     /// Makes the directory a new card is written in, and takes away what the trial of a card made.
     pub card_directories: Arc<dyn TrialFilesystem + Send + Sync>,
     /// Fills the seed of a new card's key from a secure random source.
@@ -158,7 +159,7 @@ impl fmt::Display for RegistryFailure {
     }
 }
 
-/// Serves the seven tools over the standard streams until the end of standard input or a signal, then says how the session ended.
+/// Serves the five tools over the standard streams until the end of standard input or a signal, then says how the session ended.
 pub async fn serve(
     standard_input: impl AsyncRead + Unpin + Send + 'static,
     standard_output: impl AsyncWrite + Unpin + Send + 'static,
@@ -235,20 +236,20 @@ async fn answer_until_closed(
     }
 }
 
-/// The handler of the seven tools for the one session of this process.
+/// The handler of the five tools for the one session of this process.
 struct Server {
     session: Arc<Session>,
-    init_gate: tokio::sync::Mutex<()>,
+    join_gate: tokio::sync::Mutex<()>,
     served: Arc<ServedNetwork>,
     effects: ServerEffects,
 }
 
 impl Server {
-    /// A server whose session has claimed no card yet.
+    /// A server whose session has not joined yet.
     fn new(session: Arc<Session>, served: ServedNetwork, effects: ServerEffects) -> Self {
         Self {
             session,
-            init_gate: tokio::sync::Mutex::const_new(()),
+            join_gate: tokio::sync::Mutex::const_new(()),
             served: Arc::new(served),
             effects,
         }
@@ -261,11 +262,7 @@ impl Server {
         arguments: JsonObject,
     ) -> Result<ToolResult, ErrorCode> {
         match tool.ok_or(ErrorCode::BadRequest)? {
-            ToolName::ListCards => {
-                input_of::<NoInput>(arguments)?;
-                self.list_cards().await
-            }
-            ToolName::Init => self.init(input_of(arguments)?).await,
+            ToolName::Join => self.join(input_of(arguments)?).await,
             ToolName::Peers => {
                 input_of::<NoInput>(arguments)?;
                 let node = self.session.node()?;
@@ -276,35 +273,7 @@ impl Server {
             ToolName::Send => self.send(input_of(arguments)?).await,
             ToolName::Broadcast => self.broadcast(input_of(arguments)?).await,
             ToolName::Inbox => self.inbox(input_of::<InboxInput>(arguments)?.since),
-            ToolName::CreateCard => self.create_card(&input_of(arguments)?),
         }
-    }
-
-    /// Makes a card in the served network's registry, with a fresh key unless its key file already stands, claiming nothing.
-    fn create_card(&self, input: &CreateCardInput) -> Result<ToolResult, ErrorCode> {
-        let card = handle_argument(CARD_ARGUMENT, &input.card)?;
-        let handle = handle_argument(HANDLE_ARGUMENT, &input.handle)?;
-        let public_key = create_card_in_registry(
-            &self.served.directories,
-            self.effects.card_directories.as_ref(),
-            &self.served.network,
-            NewCard {
-                file_name: &card,
-                handle: &handle,
-            },
-            |seed| (self.effects.fill_card_seed)(seed),
-        )
-        .map_err(|refusal| ErrorCode::CardNotCreated {
-            reason: if refusal.is_of_an_existing_card() {
-                format!("{refusal}: to use that card, call `init` with its name, else make one under another name")
-            } else {
-                refusal.with_its_act(&self.served.directories, self.effects.registry.as_ref())
-            },
-        })?;
-        Ok(ToolResult::CreatedCard {
-            handle: handle.as_str().to_owned(),
-            public_key: render_public_key(&public_key),
-        })
     }
 
     /// Sends the body to the one member the input names, by the send algorithm of spec 3.10.
@@ -365,52 +334,108 @@ impl Server {
         Ok(ToolResult::Inbox { messages, last_seq })
     }
 
-    /// Claims the input's card for this session by the init sequence of spec 3.10 and returns its effective handle, its inbox path and, without a host, whom it can meet, recording once why it did not, whether its checks, a failure or the session stopped it.
-    async fn init(&self, input: InitInput) -> Result<ToolResult, ErrorCode> {
-        let _one_init_at_a_time = self.init_gate.lock().await;
-        self.claim_prepared(input)
+    /// Joins the network under the input's name for the life of this session, or answers a session that has joined under it as the first time, recording once why it did neither.
+    async fn join(&self, input: JoinInput) -> Result<ToolResult, ErrorCode> {
+        let _one_join_at_a_time = self.join_gate.lock().await;
+        self.joined(input)
             .await
-            .and_then(|(name, node, lock)| {
-                self.claim(name, node, lock).map_err(InitRefusal::Refused)
-            })
             .map_err(|refusal| self.recorded(refusal))
     }
 
-    /// The card name, the started node and the held sidecar lock the session is to claim, by the init sequence of spec 3.10 up to the claim itself.
+    /// The answer of a join under the input's name, whose card it claims unless this session has joined under that name already.
+    async fn joined(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
+        let name = name_argument(&input.name)?;
+        let node = match self.session.node() {
+            Ok(node) => {
+                self.refuse_a_second_name(&name)?;
+                if input.description.is_some() {
+                    let card = self.registry_card(&name)?;
+                    node.show_public(public_with_description(card, input.description.as_deref())?);
+                }
+                node
+            }
+            Err(ErrorCode::NotJoined) => {
+                let (node, lock) = self.claim_prepared(&name, &input).await?;
+                self.session.claim(name.clone(), node, lock)?
+            }
+            Err(ending) => return Err(ending.into()),
+        };
+        Ok(ToolResult::Joined {
+            note: self.note_of_a_join(&name, &node),
+            joined: node.own_handle().as_str().to_owned(),
+        })
+    }
+
+    /// Refuses a name other than the one this session has joined under.
+    fn refuse_a_second_name(&self, name: &Handle) -> Result<(), ErrorCode> {
+        match self.session.claimed_card() {
+            Some(claimed) if claimed.card != *name => {
+                Err(ErrorCode::AlreadyJoined { name: claimed.card })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The started node and the held sidecar lock the session is to claim under the name, by the claim sequence of spec 3.10 up to the claim itself, its card made first where the input asks for a new one.
     async fn claim_prepared(
         &self,
-        input: InitInput,
-    ) -> Result<(Handle, Node, HeldSidecar), InitRefusal> {
-        self.refuse_a_second_claim()?;
-        let name: Handle = input
-            .card
-            .parse()
-            .map_err(|_no_card_has_this_name| self.why_no_card_is_found())?;
-        let card = self.registry_card(&name)?;
+        name: &Handle,
+        input: &JoinInput,
+    ) -> Result<(Node, HeldSidecar), JoinRefusal> {
+        let description = input.description.as_deref();
+        if input.new {
+            refuse_a_description_over_the_cap(description)?;
+            self.make_card(name)?;
+        }
+        let card = self.registry_card(name)?;
         let public_key = card
             .check_usable_on(self.served.network.as_str())
             .map_err(|_unusable| self.card_invalid())?;
-        let public = public_with_description(card, input.description.as_deref())?;
-        let lock = self.lock_sidecar(&name, public_key).await?;
+        let public = public_with_description(card, description)?;
+        let lock = self.lock_sidecar(name, public_key).await?;
         let node = self.start_node(&lock, name.clone().into(), public).await?;
-        Ok((name, node, lock))
+        Ok((node, lock))
     }
 
-    /// That the session has joined already once it has claimed a card, and the session's refusal while it is stopping.
-    fn refuse_a_second_claim(&self) -> Result<(), ErrorCode> {
-        self.session.node().map_or_else(
-            |refusal| {
-                if refusal == ErrorCode::NotClaimed {
-                    Ok(())
-                } else {
-                    Err(refusal)
-                }
+    /// Makes the name's card in the served network's registry, with a fresh key unless its key file already stands.
+    fn make_card(&self, name: &Handle) -> Result<(), ErrorCode> {
+        create_card_in_registry(
+            &self.served.directories,
+            self.effects.card_directories.as_ref(),
+            &self.served.network,
+            NewCard {
+                file_name: name,
+                handle: name,
             },
-            |_claimed| Err(ErrorCode::AlreadyJoined),
+            |seed| (self.effects.fill_card_seed)(seed),
         )
+        .map(|_public_key| ())
+        .map_err(|refusal| ErrorCode::CardNotCreated {
+            reason: if refusal.is_of_an_existing_card() {
+                format!(
+                    "{} has a card here already. If that is not you, choose another name; if it is, call join without new.",
+                    name.as_str()
+                )
+            } else {
+                refusal.with_its_act(&self.served.directories, self.effects.registry.as_ref())
+            },
+        })
     }
 
-    /// The registry's card of that name, `card_not_found` when it has none or none can be reached and `card_invalid` when its file is unreadable or no card.
+    /// What is unusual about a join under the name: that the others know this member by another, and what keeps it from meeting them.
+    fn note_of_a_join(&self, name: &Handle, node: &Node) -> Option<String> {
+        let own = node.own_handle().as_str();
+        let renamed = (own != name.as_str()).then(|| {
+            format!(
+                "another {} is here, so the others know you as {own}",
+                name.as_str()
+            )
+        });
+        let notes: Vec<String> = renamed.into_iter().chain(self.reach_of(node)).collect();
+        (!notes.is_empty()).then(|| notes.join(NOTES_SEPARATOR))
+    }
+
+    /// The registry's card of that name, `name_unknown` when it has none or none can be reached and `card_invalid` when its file is unreadable or no card.
     fn registry_card(&self, name: &Handle) -> Result<Card, ErrorCode> {
         let card_path = self
             .served
@@ -422,7 +447,7 @@ impl Server {
             .read_text(&card_path)
             .map_err(|unread| {
                 if unread.kind() == io::ErrorKind::NotFound {
-                    self.why_no_card_is_found()
+                    self.why_no_card_is_found(name)
                 } else {
                     self.why_the_cards_are_out_of_reach()
                         .unwrap_or_else(|| self.card_invalid())
@@ -443,11 +468,30 @@ impl Server {
         self.served.doctor_command()
     }
 
-    /// What `init` answers for a card that is not found: which directory keeps cards from being read or made, or, where none does, that no card has that name.
-    fn why_no_card_is_found(&self) -> ErrorCode {
+    /// What `join` answers for a name without a card: which directory keeps cards from being read or made, or, where none does, that no card here has that name and which have one near it.
+    fn why_no_card_is_found(&self, name: &Handle) -> ErrorCode {
         self.why_the_cards_are_out_of_reach()
             .or_else(|| self.why_the_disk_takes_no_card())
-            .unwrap_or(ErrorCode::CardNotFound)
+            .unwrap_or_else(|| ErrorCode::CardNameUnknown {
+                name: name.clone(),
+                near: self.card_names_near(name),
+            })
+    }
+
+    /// The names of the cards here that are one slip away from the name, in their order.
+    fn card_names_near(&self, name: &Handle) -> Vec<Handle> {
+        let mut near: Vec<Handle> = card_files_in(
+            &self.served.directories,
+            &self.served.network,
+            self.effects.registry.as_ref(),
+        )
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|path| card_name_of(path))
+        .filter(|card| card.is_one_slip_from(name))
+        .collect();
+        near.sort_by(|first, second| first.as_str().cmp(second.as_str()));
+        near
     }
 
     /// The closed directory that keeps the cards from being read, none where they can be read or fail to for another cause.
@@ -490,7 +534,7 @@ impl Server {
         &self,
         name: &Handle,
         public_key: PublicKey,
-    ) -> Result<HeldSidecar, InitRefusal> {
+    ) -> Result<HeldSidecar, JoinRefusal> {
         let sidecar_path = self
             .served
             .directories
@@ -501,7 +545,7 @@ impl Server {
             &*self.effects.node.monotonic,
         )
         .await
-        .map_err(|refusal| InitRefusal::Refused(claim_refusal(self.doctor_command(), &refusal)))
+        .map_err(|refusal| JoinRefusal::Refused(claim_refusal(self.doctor_command(), &refusal)))
     }
 
     /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned.
@@ -510,7 +554,7 @@ impl Server {
         lock: &HeldSidecar,
         requested_handle: AnnouncedHandle,
         public: Vec<u8>,
-    ) -> Result<Node, InitRefusal> {
+    ) -> Result<Node, JoinRefusal> {
         let network = Network::new(self.served.config.clone(), self.served.config_path.clone())
             .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
         let endpoint = (self.effects.bind_endpoint)(
@@ -540,16 +584,6 @@ impl Server {
         answered
     }
 
-    /// Hands the card, the node and the lock to the session, which alone holds what the claim names.
-    fn claim(&self, card: Handle, node: Node, lock: HeldSidecar) -> Result<ToolResult, ErrorCode> {
-        let node = self.session.claim(card, node, lock)?;
-        Ok(ToolResult::Claimed {
-            handle: node.own_handle().as_str().to_owned(),
-            inbox_path: self.effects.node.inbox.path().to_owned(),
-            reach: self.reach_of(&node),
-        })
-    }
-
     /// Whom the session can meet, told where its network names no host or none answers yet, and none where nothing keeps it from the others.
     fn reach_of(&self, node: &Node) -> Option<String> {
         if self.served.config.hosts.is_empty() {
@@ -557,38 +591,6 @@ impl Server {
         }
         self.no_host_answers(node)
             .map(|no_host_answers| no_host_answers.to_string())
-    }
-
-    /// Every card of the registry in name order, each with whether its sidecar lock is taken, read off the runtime's threads.
-    async fn list_cards(&self) -> Result<ToolResult, ErrorCode> {
-        let served = Arc::clone(&self.served);
-        let registry = Arc::clone(&self.effects.registry);
-        let is_card_held = Arc::clone(&self.effects.is_card_held);
-        let claimed = self.session.claimed_card().map(|claimed| claimed.card);
-        let listing = tokio::task::spawn_blocking(move || {
-            listed_cards(
-                &served.directories,
-                &served.network,
-                registry.as_ref(),
-                is_card_held.as_ref(),
-                claimed.as_ref(),
-            )
-        })
-        .await;
-        match listing {
-            Ok(Ok(cards)) => Ok(ToolResult::Cards { cards }),
-            Ok(Err(closed)) if closed.is_of_a_closed_directory() => {
-                (self.effects.node.report)(InboxEvent::CardsOutOfReach(closed).into());
-                Ok(ToolResult::Cards { cards: Vec::new() })
-            }
-            Ok(Err(unreadable)) => Err(self.recorded(ListCardsFailure::RegistryUnreadable(
-                self.doctor_command(),
-                unreadable,
-            ))),
-            Err(failure) => {
-                Err(self.recorded(ListCardsFailure::TaskFailed(self.doctor_command(), failure)))
-            }
-        }
     }
 }
 
@@ -660,27 +662,6 @@ fn json_text(answer: &impl Serialize) -> Result<Vec<ContentBlock>, serde_json::E
     Ok(vec![ContentBlock::text(serde_json::to_string(answer)?)])
 }
 
-/// Every card of the registry in name order, held without a try for the card this session claimed and by the probe otherwise.
-fn listed_cards(
-    directories: &Directories,
-    network: &Handle,
-    registry: &(dyn CardRegistryReader + Send + Sync),
-    is_card_held: &(dyn Fn(&Path) -> bool + Send + Sync),
-    claimed: Option<&Handle>,
-) -> Result<Vec<ListedCard>, RegistryFailure> {
-    let mut cards: Vec<ListedCard> = registry_cards(directories, network, registry)?
-        .into_iter()
-        .map(|(name, _public_key)| ListedCard {
-            held: claimed == Some(&name)
-                || is_card_held(&directories.card_sidecar_file(network, &name)),
-            name: name.as_str().to_owned(),
-            handle: name.as_str().to_owned(),
-        })
-        .collect();
-    cards.sort_by(|first, second| first.name.cmp(&second.name));
-    Ok(cards)
-}
-
 /// The cards of the network's registry whose name and text are valid, none when its directory does not exist, a failure when it cannot be read.
 fn registry_cards(
     directories: &Directories,
@@ -728,10 +709,15 @@ fn registry_card_at(
     path: &Path,
     network: &str,
 ) -> Option<(Handle, PublicKey)> {
-    let name = path.file_stem()?.to_str()?.parse().ok()?;
+    let name = card_name_of(path)?;
     let card: Card = registry.read_text(path).ok()?.parse().ok()?;
     let public_key = card.check_usable_on(network).ok()?;
     Some((name, public_key))
+}
+
+/// The card name the file's own name gives, none where it is no name.
+fn card_name_of(path: &Path) -> Option<Handle> {
+    path.file_stem()?.to_str()?.parse().ok()
 }
 
 /// The relays of the configuration's hosts, which the endpoint's relay map starts from (spec 3.8).
@@ -748,10 +734,10 @@ fn input_of<Input: DeserializeOwned>(arguments: JsonObject) -> Result<Input, Err
     serde_json::from_value(Value::Object(arguments)).map_err(|_mismatch| ErrorCode::BadRequest)
 }
 
-/// The argument's value as a handle, refused in the words of the command line when it is none, which show no value that may hold a secret.
-fn handle_argument(argument: &'static str, value: &str) -> Result<Handle, ErrorCode> {
-    value.parse().map_err(|rule| ErrorCode::ArgumentNotAHandle {
-        argument,
+/// The name a session gives as its own, refused in the words of the command line when it is none, which show no value that may hold a secret.
+fn name_argument(value: &str) -> Result<Handle, ErrorCode> {
+    value.parse().map_err(|rule| ErrorCode::ArgumentNotAName {
+        argument: NAME_ARGUMENT,
         value: shown_in_a_refusal(value).to_owned(),
         rule,
     })
@@ -768,10 +754,17 @@ fn public_with_description(card: Card, description: Option<&str>) -> Result<Vec<
     }
 }
 
-/// The error code of a sidecar that could not be claimed: `card_held` for a lock still taken, `sidecar_invalid` for anything else.
+/// Refuses a description that a new card, which shows nothing else, could not carry.
+fn refuse_a_description_over_the_cap(description: Option<&str>) -> Result<(), ErrorCode> {
+    description
+        .map_or(Ok(()), Card::check_description)
+        .map_err(|_over_cap| ErrorCode::DescriptionTooLong)
+}
+
+/// The error code of a sidecar that could not be claimed: `name_in_use` for a lock still taken, `sidecar_invalid` for anything else.
 fn claim_refusal(doctor: DoctorCommand, refusal: &SidecarError) -> ErrorCode {
     match refusal {
-        SidecarError::CardHeld => ErrorCode::CardHeld,
+        SidecarError::CardHeld => ErrorCode::NameInUse,
         SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid { doctor },
     }
 }
@@ -781,20 +774,14 @@ fn claim_refusal(doctor: DoctorCommand, refusal: &SidecarError) -> ErrorCode {
 #[serde(deny_unknown_fields)]
 struct NoInput {}
 
-/// The arguments of `init`.
+/// The arguments of `join`, claiming a card that stands when `new` is absent.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InitInput {
-    card: String,
+struct JoinInput {
+    name: String,
+    #[serde(default)]
+    new: bool,
     description: Option<String>,
-}
-
-/// The arguments of `create_card`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateCardInput {
-    card: String,
-    handle: String,
 }
 
 /// The arguments of `send`.
@@ -855,14 +842,10 @@ struct InboxInput {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ToolResult {
-    Cards {
-        cards: Vec<ListedCard>,
-    },
-    Claimed {
-        handle: String,
-        inbox_path: PathBuf,
+    Joined {
+        joined: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        reach: Option<String>,
+        note: Option<String>,
     },
     Peers {
         you: String,
@@ -876,18 +859,6 @@ enum ToolResult {
         messages: Vec<InboxFrame>,
         last_seq: u64,
     },
-    CreatedCard {
-        handle: String,
-        public_key: String,
-    },
-}
-
-/// A card as `list_cards` lists it.
-#[derive(Serialize)]
-struct ListedCard {
-    name: String,
-    handle: String,
-    held: bool,
 }
 
 /// A peer as the peers tool lists it.
@@ -938,25 +909,25 @@ impl SentMessage {
     }
 }
 
-/// Why init claimed no card: a refusal answered with its code, or a failure recorded under its own event.
-enum InitRefusal {
+/// Why a join claimed no card: a refusal answered with its code, or a failure recorded under its own event.
+enum JoinRefusal {
     Refused(ErrorCode),
     Failed(Box<ClaimFailure>),
 }
 
-impl From<ErrorCode> for InitRefusal {
+impl From<ErrorCode> for JoinRefusal {
     fn from(code: ErrorCode) -> Self {
         Self::Refused(code)
     }
 }
 
-impl From<ClaimFailure> for InitRefusal {
+impl From<ClaimFailure> for JoinRefusal {
     fn from(failure: ClaimFailure) -> Self {
         Self::Failed(Box::new(failure))
     }
 }
 
-impl AnsweredFailure for InitRefusal {
+impl AnsweredFailure for JoinRefusal {
     fn answered_code(&self) -> ErrorCode {
         match self {
             Self::Refused(code) => code.clone(),
@@ -965,11 +936,11 @@ impl AnsweredFailure for InitRefusal {
     }
 }
 
-impl From<InitRefusal> for Event {
-    fn from(refusal: InitRefusal) -> Self {
+impl From<JoinRefusal> for Event {
+    fn from(refusal: JoinRefusal) -> Self {
         match refusal {
-            InitRefusal::Refused(code) => ProcessEvent::ClaimRefused { code }.into(),
-            InitRefusal::Failed(failure) => (*failure).into(),
+            JoinRefusal::Refused(code) => ProcessEvent::ClaimRefused { code }.into(),
+            JoinRefusal::Failed(failure) => (*failure).into(),
         }
     }
 }
@@ -1042,7 +1013,7 @@ fn present_peers(
 /// Declares the tool enum and the list of every tool from one list of tool names.
 macro_rules! declared_tools {
     ($($tool:ident),+ $(,)?) => {
-        /// The six tools of spec 3.10 (D28) and `create_card` of spec/network-on-one-machine.md decision 10, the same before and after init.
+        /// The tools of spec/five-tools.md decision 7, the same before and after the join.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum ToolName {
             $($tool),+
@@ -1055,7 +1026,7 @@ macro_rules! declared_tools {
     };
 }
 
-declared_tools!(ListCards, Init, Peers, Send, Broadcast, Inbox, CreateCard);
+declared_tools!(Join, Peers, Send, Broadcast, Inbox);
 
 impl ToolName {
     /// The tool a client calls by this name, if any.
@@ -1066,25 +1037,20 @@ impl ToolName {
     /// The name a client calls the tool by.
     pub(crate) const fn name(self) -> &'static str {
         match self {
-            Self::ListCards => "list_cards",
-            Self::Init => "init",
+            Self::Join => "join",
             Self::Peers => "peers",
             Self::Send => "send",
             Self::Broadcast => "broadcast",
             Self::Inbox => "inbox",
-            Self::CreateCard => "create_card",
         }
     }
 
     /// The description given to the harness of a server whose network that command checks, exactly as spec 3.10 words it, or decisions 3 and 4 of spec/member-wishes.md and decisions 10, 11 and 15 of spec/network-on-one-machine.md where they replace it.
     fn description(self, doctor: &DoctorCommand) -> Cow<'static, str> {
         match self {
-            Self::ListCards => Cow::Borrowed(
-                "List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.",
-            ),
-            Self::Init => Cow::Borrowed(
-                "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, something keeps some or all others from meeting you: `reach` says what, and what a person can do.",
-            ),
+            Self::Join => {
+                Cow::Borrowed("Join the network under your name. Call it once, before the others.")
+            }
             Self::Peers => Cow::Owned(format!(
                 "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, {doctor} in a shell tells why."
             )),
@@ -1096,9 +1062,6 @@ impl ToolName {
             ),
             Self::Inbox => Cow::Borrowed(
                 "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones.",
-            ),
-            Self::CreateCard => Cow::Borrowed(
-                "Create an identity card here, with the handle others will see. Then call init with it.",
             ),
         }
     }
@@ -1113,14 +1076,14 @@ impl ToolName {
             )
         };
         match self {
-            Self::ListCards | Self::Peers => object_schema(Vec::new(), &[]),
-            Self::Init => object_schema(
-                vec![(CARD_ARGUMENT, text()), (DESCRIPTION_ARGUMENT, text())],
-                &[CARD_ARGUMENT],
-            ),
-            Self::CreateCard => object_schema(
-                vec![(CARD_ARGUMENT, text()), (HANDLE_ARGUMENT, text())],
-                &[CARD_ARGUMENT, HANDLE_ARGUMENT],
+            Self::Peers => object_schema(Vec::new(), &[]),
+            Self::Join => object_schema(
+                vec![
+                    (NAME_ARGUMENT, text()),
+                    (NEW_ARGUMENT, typed(SCHEMA_BOOLEAN_TYPE, Vec::new())),
+                    (DESCRIPTION_ARGUMENT, text()),
+                ],
+                &[NAME_ARGUMENT],
             ),
             Self::Send => object_schema(
                 vec![(TO_ARGUMENT, recipient()), (BODY_ARGUMENT, text())],
@@ -1248,7 +1211,9 @@ mod tests {
     const FIRST_PROCESS_ID: u32 = 41;
     const SECOND_PROCESS_ID: u32 = 42;
     const NOT_A_KEY: &str = "not a key";
-    const SPEC_TOOL_COUNT: usize = 7;
+    /// What a join notes in a network that names no host, in the words the member had under `reach`.
+    const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
+    const SPEC_TOOL_COUNT: usize = 5;
     const SPEC_LOCAL_HANDLE_MAX_CHARACTERS: usize = 74;
     const METHOD_NOT_FOUND_CODE: i64 = -32601;
     const UNREACHABLE_RELAY: &str = "https://relay.estafette.invalid/";
@@ -1259,8 +1224,6 @@ mod tests {
     const AMY_SEED: u8 = 51;
     const BOB_SEED: u8 = 52;
     const ZED_SEED: u8 = 53;
-    const CAL_SEED: u8 = 54;
-    const DEE_SEED: u8 = 55;
     const MADE_CARD_SEED: u8 = 56;
     const FIRST_HOST_SEED: u8 = 61;
     const SECOND_HOST_SEED: u8 = 62;
@@ -1269,8 +1232,7 @@ mod tests {
     const PLAIN_HTTP_HOST_RELAY: &str = "http://relay.plain.invalid/";
     const THIRD_HOST_RELAY: &str = "https://relay.third.invalid/";
     const LOOSE_SIDECAR_MODE: u32 = 0o644;
-    const UNREADABLE_SIDECAR_MODE: u32 = 0o000;
-    const INIT_SLACK_PAST_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(3000);
+    const JOIN_SLACK_PAST_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(3000);
     const NODE_TESTS_AT_ONCE: usize = 1;
     const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
 
@@ -1328,7 +1290,7 @@ mod tests {
         }
 
         /// Drives the clock through every wait the two inits make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout.
-        async fn moved_through_the_waits_of_the_two_inits(&self) -> Infallible {
+        async fn moved_through_the_waits_of_the_two_joins(&self) -> Infallible {
             self.standing.moved_through_the_claim_pauses().await;
             self.moved_to_the_wake_asked_a_span_past_a_reading(
                 "the winner's join timeout",
@@ -1418,12 +1380,12 @@ mod tests {
         }
 
         fn write_card_text(&self, name: &str, text: &str) {
-            fs::write(
-                self.directories()
-                    .card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
-                text,
-            )
-            .unwrap();
+            fs::write(self.card_path(name), text).unwrap();
+        }
+
+        fn card_path(&self, name: &str) -> PathBuf {
+            self.directories()
+                .card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap())
         }
 
         fn sidecar_path(&self, name: &str) -> PathBuf {
@@ -1533,7 +1495,6 @@ mod tests {
         config: NetworkConfig,
         bind_endpoint: BindEndpoint,
         report: RunRecord,
-        is_card_held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
         monotonic: MonotonicClock,
         clock: Clock,
     }
@@ -1545,9 +1506,6 @@ mod tests {
                 config: network_config(Vec::new()),
                 bind_endpoint: bind_alone(),
                 report: record_dropping_every_event(),
-                is_card_held: Arc::new(|sidecar_path: &Path| {
-                    sidecar::is_held(sidecar_path).is_ok_and(|held| held)
-                }),
                 monotonic: Arc::new(RuntimeClock),
                 clock: Arc::new(wall_clock_ms),
             }
@@ -1566,9 +1524,6 @@ mod tests {
                 }]),
                 bind_endpoint: bind_meeting(meeting, record_dropping_every_event()),
                 report: record_dropping_every_event(),
-                is_card_held: Arc::new(|sidecar_path: &Path| {
-                    sidecar::is_held(sidecar_path).is_ok_and(|held| held)
-                }),
                 monotonic: Arc::new(RuntimeClock),
                 clock: Arc::new(wall_clock_ms),
             }
@@ -1666,10 +1621,10 @@ mod tests {
         amy.initialize().await;
         bob.initialize().await;
         let (amy_claim, bob_claim) = tokio::join!(
-            amy.answer("init", json!({ "card": "amy" })),
+            amy.answer("join", json!({ "name": "amy" })),
             bob.answer(
-                "init",
-                json!({ "card": "bob", "description": BOB_DESCRIPTION })
+                "join",
+                json!({ "name": "bob", "description": BOB_DESCRIPTION })
             ),
         );
         assert!(call_succeeded(&amy_claim), "{amy_claim}");
@@ -1728,7 +1683,6 @@ mod tests {
             },
             bind_endpoint: plan.bind_endpoint,
             registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
-            is_card_held: plan.is_card_held,
             card_directories: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
             fill_card_seed: Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
         };
@@ -1844,15 +1798,25 @@ mod tests {
         }
 
         async fn peer_listed_within(&mut self, handle: &str, within: Duration) -> Value {
+            self.peer_meeting(handle, within, |_peer| true).await
+        }
+
+        /// The listed peer of the handle once it meets the condition.
+        async fn peer_meeting(
+            &mut self,
+            handle: &str,
+            within: Duration,
+            condition: impl Fn(&Value) -> bool + Send + Sync,
+        ) -> Value {
             let mut listed = Value::Null;
-            let awaited = format!("{handle} listed as a peer");
+            let awaited = format!("{handle} listed as a peer that meets the condition");
             let found = found_within(within, &awaited, async || {
                 listed = self.answer("peers", json!({})).await;
                 listed["peers"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|peer| peer["handle"] == handle)
+                    .find(|peer| peer["handle"] == handle && condition(peer))
                     .cloned()
             })
             .await;
@@ -1922,7 +1886,7 @@ mod tests {
         );
         client.initialize().await;
 
-        client.answer("list_cards", json!({})).await;
+        client.answer("join", json!({ "name": "amy" })).await;
         client.answer("peers", json!({})).await;
         client.answer("inbox", json!({ "since": -1 })).await;
         client.answer("rename_card", json!({})).await;
@@ -1932,14 +1896,18 @@ mod tests {
             vec![
                 (
                     "tool.answered",
-                    vec![("tool", json!("list_cards")), ("outcome", json!("ok"))]
+                    vec![
+                        ("tool", json!("join")),
+                        ("outcome", json!("error")),
+                        ("code", json!("name_unknown"))
+                    ]
                 ),
                 (
                     "tool.answered",
                     vec![
                         ("tool", json!("peers")),
                         ("outcome", json!("error")),
-                        ("code", json!("not_claimed"))
+                        ("code", json!("not_joined"))
                     ]
                 ),
                 (
@@ -2100,7 +2068,7 @@ mod tests {
             },
         );
         client.initialize().await;
-        let claim = client.answer("init", json!({ "card": "amy" })).await;
+        let claim = client.answer("join", json!({ "name": "amy" })).await;
         assert!(call_succeeded(&claim), "{claim}");
 
         let is_node_interval = |fields: &crate::event::EventFields| {
@@ -2170,21 +2138,23 @@ mod tests {
     #[tokio::test]
     async fn five_tools_decisions_3_and_4_an_answer_goes_out_once_as_text_that_holds_json_and_a_failure_by_its_mark()
      {
+        let _slot = node_slot().await;
         let machine = Machine::new("result-form");
+        machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
         let failed = client.call("peers", json!({})).await;
-        let done = client.call("list_cards", json!({})).await;
+        let done = client.call("join", json!({ "name": "amy" })).await;
 
         assert_eq!(
             failed["content"],
-            json!([{ "type": "text", "text": r#"{"code":"not_claimed","message":"Claim a card with init first."}"# }])
+            json!([{ "type": "text", "text": r#"{"code":"not_joined","message":"Join first, with the name you were given."}"# }])
         );
         assert_eq!(failed["isError"], json!(true));
         assert_eq!(
             done["content"],
-            json!([{ "type": "text", "text": r#"{"cards":[]}"# }])
+            json!([{ "type": "text", "text": format!(r#"{{"joined":"amy","note":"{NOTE_WITHOUT_A_HOST}"}}"#) }])
         );
         assert_eq!(done["isError"], json!(false));
         for answer in [failed, done] {
@@ -2193,7 +2163,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_before_init_invalid_input_is_bad_request_and_valid_input_is_not_claimed() {
+    async fn five_tools_decision_15_before_a_join_invalid_input_is_bad_request_and_valid_input_is_not_joined()
+     {
         let machine = Machine::new("before-init");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -2218,7 +2189,7 @@ mod tests {
             let unclaimed_answer = client.answer(tool, valid).await;
 
             assert_eq!(refused["code"], "bad_request", "{tool}");
-            assert_eq!(unclaimed_answer["code"], "not_claimed", "{tool}");
+            assert_eq!(unclaimed_answer["code"], "not_joined", "{tool}");
         }
     }
 
@@ -2289,8 +2260,8 @@ mod tests {
         assert!(two_byte_characters_within_the_limit.len() > SPEC_LOCAL_HANDLE_MAX_CHARACTERS);
         assert_eq!(sent_too_long["code"], "bad_request");
         assert_eq!(broadcast_too_long["code"], "bad_request");
-        assert_eq!(sent_longest["code"], "not_claimed");
-        assert_eq!(sent_within_by_characters["code"], "not_claimed");
+        assert_eq!(sent_longest["code"], "not_joined");
+        assert_eq!(sent_within_by_characters["code"], "not_joined");
         assert_eq!(sent_past_by_characters["code"], "bad_request");
     }
 
@@ -2311,181 +2282,8 @@ mod tests {
         assert_eq!(response["error"]["code"], json!(METHOD_NOT_FOUND_CODE));
     }
 
-    #[tokio::test]
-    async fn spec_3_10_list_cards_names_each_card_with_its_handle_and_whether_its_lock_is_taken() {
-        let machine = Machine::new("list-cards");
-        machine.create_card("zed", ZED_SEED);
-        machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
-        let _held_by_another_process = machine.hold_card("bob", BOB_SEED).await;
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        let listed = client.answer("list_cards", json!({})).await;
-
-        assert_eq!(
-            listed,
-            json!({ "cards": [
-                    { "name": "amy", "handle": "amy", "held": false },
-                    { "name": "bob", "handle": "bob", "held": true },
-                    { "name": "zed", "handle": "zed", "held": false }
-                ] })
-        );
-    }
-
     #[test]
-    fn spec_864_list_cards_answers_for_a_card_whose_sidecar_is_a_fifo_and_shows_it_not_held() {
-        let fifo = crate::test_waits::FifoWithNoWriter::made("list-cards");
-        let fifo_path = fifo.path();
-
-        let listed = crate::test_waits::ended_on_a_thread_within(
-            "end of a list_cards call over a card whose sidecar is a FIFO",
-            crate::test_waits::FIFO_WORK_ENDS_WITHIN,
-            &fifo,
-            async move || {
-                let machine = Machine::new("list-cards-fifo");
-                machine.create_card("zed", ZED_SEED);
-                machine.create_card("amy", AMY_SEED);
-                machine.create_card("bob", BOB_SEED);
-                machine.create_card("cal", CAL_SEED);
-                machine.create_card("dee", DEE_SEED);
-                let _held_by_another_process = machine.hold_card("bob", BOB_SEED).await;
-                let amy_sidecar = machine.sidecar_path("amy");
-                fs::rename(&amy_sidecar, machine.root.join("amy-set-aside")).unwrap();
-                std::os::unix::fs::symlink(&fifo_path, &amy_sidecar).unwrap();
-                fs::rename(
-                    machine.sidecar_path("cal"),
-                    machine.root.join("cal-set-aside"),
-                )
-                .unwrap();
-                fs::set_permissions(
-                    machine.sidecar_path("dee"),
-                    fs::Permissions::from_mode(UNREADABLE_SIDECAR_MODE),
-                )
-                .unwrap();
-                let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-                client.initialize().await;
-                client.answer("list_cards", json!({})).await
-            },
-        );
-
-        assert_eq!(
-            listed,
-            json!({ "cards": [
-                    { "name": "amy", "handle": "amy", "held": false },
-                    { "name": "bob", "handle": "bob", "held": true },
-                    { "name": "cal", "handle": "cal", "held": false },
-                    { "name": "dee", "handle": "dee", "held": false },
-                    { "name": "zed", "handle": "zed", "held": false }
-                ] })
-        );
-    }
-
-    #[tokio::test]
-    async fn spec_3_5_list_cards_leaves_out_a_card_init_would_refuse_as_card_invalid() {
-        let machine = Machine::new("list-unusable");
-        machine.create_card("amy", AMY_SEED);
-        let key = render_public_key(&SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public());
-        machine.write_card_text(
-            "other-network",
-            &format!("handle: amy\npublic_key: {key}\nnetwork: other\n"),
-        );
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        let listed = client.answer("list_cards", json!({})).await;
-
-        assert_eq!(
-            listed["cards"],
-            json!([{ "name": "amy", "handle": "amy", "held": false }])
-        );
-    }
-
-    #[tokio::test]
-    async fn spec_3_10_list_cards_whose_listing_task_fails_answers_card_invalid_and_records_why() {
-        let machine = Machine::new("listing-task");
-        machine.create_card("amy", AMY_SEED);
-        let records = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&records);
-        let mut client = start_server(
-            &machine,
-            ServerPlan {
-                report: Arc::new(move |event: Event| {
-                    recorded.lock().unwrap().extend(event.run_record_line());
-                }),
-                is_card_held: Arc::new(|_sidecar_path: &Path| {
-                    panic!("the lock probe fails under the listing task")
-                }),
-                ..ServerPlan::alone(FIRST_PROCESS_ID)
-            },
-        );
-        client.initialize().await;
-
-        let listed = client.answer("list_cards", json!({})).await;
-
-        assert!(!call_succeeded(&listed), "{listed}");
-        assert_eq!(listed["code"], "card_invalid");
-        let records = records.lock().unwrap().clone();
-        assert_eq!(records.len(), 1, "{records:?}");
-        assert!(
-            records[0]
-                .starts_with("list_cards answered card_invalid: the listing task did not finish"),
-            "{records:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn spec_3_10_list_cards_of_a_network_with_no_cards_directory_lists_no_card() {
-        let machine = Machine::new("no-cards-dir");
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        let listed = client.answer("list_cards", json!({})).await;
-
-        assert!(call_succeeded(&listed), "{listed}");
-        assert_eq!(listed, json!({ "cards": [] }));
-    }
-
-    #[tokio::test]
-    async fn spec_3_10_list_cards_of_an_unreadable_cards_directory_answers_card_invalid_and_records_why()
-     {
-        let machine = Machine::new("bad-cards-dir");
-        let cards_directory = machine
-            .directories()
-            .cards_directory(&NETWORK.parse().unwrap());
-        fs::create_dir_all(cards_directory.parent().unwrap()).unwrap();
-        fs::write(
-            &cards_directory,
-            "a file where the registry directory belongs",
-        )
-        .unwrap();
-        let records = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&records);
-        let mut client = start_server(
-            &machine,
-            ServerPlan {
-                report: Arc::new(move |event: Event| {
-                    recorded.lock().unwrap().extend(event.run_record_line());
-                }),
-                ..ServerPlan::alone(FIRST_PROCESS_ID)
-            },
-        );
-        client.initialize().await;
-
-        let listed = client.answer("list_cards", json!({})).await;
-
-        assert!(!call_succeeded(&listed), "{listed}");
-        assert_eq!(listed["code"], "card_invalid");
-        let records = records.lock().unwrap().clone();
-        assert_eq!(records.len(), 1, "{records:?}");
-        assert!(
-            records[0].starts_with("list_cards answered card_invalid: the card registry at "),
-            "{records:?}"
-        );
-    }
-
-    #[test]
-    fn spec_864_a_sidecar_that_is_a_fifo_fails_init_with_sidecar_invalid_and_the_server_answers_the_next_call()
+    fn spec_864_a_sidecar_that_is_a_fifo_fails_a_join_with_sidecar_invalid_and_the_server_answers_the_next_call()
      {
         let fifo = crate::test_waits::FifoWithNoWriter::made("init");
         let fifo_path = fifo.path();
@@ -2502,7 +2300,7 @@ mod tests {
                 std::os::unix::fs::symlink(&fifo_path, &sidecar).unwrap();
                 let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
                 client.initialize().await;
-                let refused = client.answer("init", json!({ "card": "amy" })).await;
+                let refused = client.answer("join", json!({ "name": "amy" })).await;
                 let listed = client.request("tools/list", json!({})).await;
                 (refused, listed)
             },
@@ -2513,7 +2311,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_16_a_sidecar_with_permissions_0644_fails_init_with_sidecar_invalid() {
+    async fn spec_3_15_test_16_a_sidecar_with_permissions_0644_fails_a_join_with_sidecar_invalid() {
         let machine = Machine::new("test-16");
         machine.create_card("amy", AMY_SEED);
         fs::set_permissions(
@@ -2524,7 +2322,7 @@ mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let refused = client.answer("init", json!({ "card": "amy" })).await;
+        let refused = client.answer("join", json!({ "name": "amy" })).await;
 
         assert_eq!(
             refused,
@@ -2536,49 +2334,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn network_on_one_machine_decision_11_init_of_a_name_the_registry_does_not_hold_names_the_tool_that_makes_the_card()
-     {
-        let machine = Machine::new("not-found");
-        machine.create_card("amy", AMY_SEED);
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        for name in ["nobody", "../acme/amy", "Amy"] {
-            let refused = client.answer("init", json!({ "card": name })).await;
-
-            assert_eq!(
-                refused,
-                json!({
-                    "code": "card_not_found",
-                    "message": "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`."
-                }),
-                "{name}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn member_wishes_decision_2_init_of_a_card_another_session_holds_says_to_ask_the_user_for_another_name()
-     {
-        let machine = Machine::new("card-held");
-        machine.create_card("amy", AMY_SEED);
-        let _held = machine.hold_card("amy", AMY_SEED).await;
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        let refused = client.answer("init", json!({ "card": "amy" })).await;
-
-        assert_eq!(
-            refused,
-            json!({
-                "code": "card_held",
-                "message": "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card."
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn spec_3_5_init_of_a_card_that_fails_validation_is_card_invalid() {
+    async fn spec_3_5_a_join_with_a_card_that_fails_validation_is_card_invalid() {
         let machine = Machine::new("invalid");
         machine.create_card("amy", AMY_SEED);
         let key = render_public_key(&SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public());
@@ -2598,7 +2354,7 @@ mod tests {
         client.initialize().await;
 
         for (name, _) in cases {
-            let refused = client.answer("init", json!({ "card": name })).await;
+            let refused = client.answer("join", json!({ "name": name })).await;
 
             assert_eq!(
                 refused,
@@ -2609,29 +2365,6 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn spec_3_10_a_description_that_takes_public_past_3072_bytes_is_bad_request_before_the_lock()
-     {
-        let machine = Machine::new("over-cap");
-        machine.create_card("amy", AMY_SEED);
-        let _held_by_another_process = machine.hold_card("amy", AMY_SEED).await;
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-        let description = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
-
-        let refused = client
-            .answer("init", json!({ "card": "amy", "description": description }))
-            .await;
-
-        assert_eq!(
-            refused,
-            json!({
-                "code": "bad_request",
-                "message": "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes."
-            })
-        );
     }
 
     #[tokio::test]
@@ -2649,65 +2382,40 @@ mod tests {
             let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
             client.initialize().await;
 
-            let claimed = client.answer("init", json!({ "card": "amy" })).await;
+            let joined = client.answer("join", json!({ "name": "amy" })).await;
 
-            assert_eq!(claimed["handle"], json!("amy"), "{handle_line}");
+            assert_eq!(joined["joined"], json!("amy"), "{handle_line}");
         }
     }
 
     #[tokio::test]
-    async fn a_second_init_is_told_that_the_session_has_joined_and_how_to_go_on() {
-        let _slot = node_slot().await;
-        let machine = Machine::new("second-init");
-        machine.create_card("amy", AMY_SEED);
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-        client.answer("init", json!({ "card": "amy" })).await;
-
-        let again = client.answer("init", json!({ "card": "amy" })).await;
-
-        assert_eq!(
-            again,
-            json!({
-                "code": "bad_request",
-                "message": "This session has already joined. Go on with `peers`, `send` and `inbox`."
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn spec_3_10_init_claims_the_card_and_returns_its_handle_its_inbox_path_and_whom_it_can_reach_without_a_host_in_time()
+    async fn five_tools_decision_8_join_answers_the_name_and_in_a_note_whom_the_session_can_meet_without_a_host_in_time()
      {
         let _slot = node_slot().await;
-        let machine = Machine::new("init");
+        let machine = Machine::new("join");
         machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let started = Instant::now();
 
-        let claimed = client
-            .answer("init", json!({ "card": "amy", "description": "tester" }))
+        let joined = client
+            .answer("join", json!({ "name": "amy", "description": "tester" }))
             .await;
 
         assert!(
-            started.elapsed() < SPEC_JOIN_TIMEOUT.saturating_add(INIT_SLACK_PAST_THE_JOIN_TIMEOUT)
+            started.elapsed() < SPEC_JOIN_TIMEOUT.saturating_add(JOIN_SLACK_PAST_THE_JOIN_TIMEOUT)
         );
-        let inbox_path = machine.directories().inbox_socket_file(FIRST_PROCESS_ID);
         assert_eq!(
-            claimed,
-            json!({
-                "handle": "amy",
-                "inbox_path": inbox_path,
-                "reach": "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again"
-            })
+            joined,
+            json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
         );
     }
 
     #[tokio::test]
-    async fn told_at_a_refusal_decision_13_init_says_that_no_host_answers_where_the_one_of_the_network_does_not()
+    async fn five_tools_decision_8_join_notes_that_no_host_answers_where_the_one_of_the_network_does_not()
      {
         let _slot = node_slot().await;
-        let machine = Machine::new("init-with-host");
+        let machine = Machine::new("join-with-host");
         machine.create_card("amy", AMY_SEED);
         let mut client = start_server(
             &machine,
@@ -2718,38 +2426,233 @@ mod tests {
         );
         client.initialize().await;
 
-        let claimed = client.answer("init", json!({ "card": "amy" })).await;
+        let joined = client.answer("join", json!({ "name": "amy" })).await;
 
         assert_eq!(
-            claimed,
+            joined,
             json!({
-                "handle": "amy",
-                "inbox_path": machine.directories().inbox_socket_file(FIRST_PROCESS_ID),
-                "reach": "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more"
+                "joined": "amy",
+                "note": "no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more"
             })
         );
     }
 
     #[tokio::test]
-    async fn spec_3_10_list_cards_reports_the_card_this_process_holds_as_held_without_trying_it() {
-        let _slot = node_slot().await;
-        let machine = Machine::new("own-held");
+    async fn five_tools_decision_8_join_of_a_name_with_no_card_makes_none_and_names_those_near_it_and_no_other()
+     {
+        let machine = Machine::new("name-unknown");
+        for (seed, name) in ["ben", "cleo", "eva"].into_iter().enumerate() {
+            machine.create_card(name, u8::try_from(seed).unwrap());
+        }
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        for (name, message) in [
+            (
+                "bne",
+                "No card here has the name bne. Near it is: ben. If you were given bne and it is new, call `join` again with `new: true`, which makes its card.",
+            ),
+            (
+                "sarah",
+                "No card here has the name sarah. If you were given sarah and it is new, call `join` again with `new: true`, which makes its card.",
+            ),
+        ] {
+            let refused = client.answer("join", json!({ "name": name })).await;
+
+            assert_eq!(
+                refused,
+                json!({ "code": "name_unknown", "message": message })
+            );
+            assert!(!machine.card_path(name).exists(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_join_refuses_what_is_no_name_by_the_rule_of_names_and_makes_no_card()
+     {
+        let machine = Machine::new("no-name");
         machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        client.answer("init", json!({ "card": "amy" })).await;
-        fs::remove_file(machine.sidecar_path("amy")).unwrap();
 
-        let listed = client.answer("list_cards", json!({})).await;
+        for name in ["../acme/amy", "Amy", ""] {
+            for new in [false, true] {
+                let refused = client
+                    .answer("join", json!({ "name": name, "new": new }))
+                    .await;
+
+                assert_eq!(
+                    refused,
+                    json!({
+                        "code": "bad_request",
+                        "message": format!("invalid value '{name}' for 'name': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters")
+                    })
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_join_with_new_makes_the_card_under_the_name_and_joins_with_it() {
+        let _slot = node_slot().await;
+        let machine = Machine::new("join-new");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        let joined = client
+            .answer("join", json!({ "name": "amy", "new": true }))
+            .await;
 
         assert_eq!(
-            listed,
-            json!({ "cards": [{ "name": "amy", "handle": "amy", "held": true }] })
+            joined,
+            json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+        );
+        let card: Card = fs::read_to_string(machine.card_path("amy"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            card.public_key(),
+            render_public_key(&SecretKey::from_bytes(&[MADE_CARD_SEED; KEY_BYTES]).public())
+        );
+        assert!(sidecar::is_held(&machine.sidecar_path("amy")).unwrap());
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_join_with_new_refuses_a_name_that_has_a_card_held_or_not_and_leaves_it()
+     {
+        let machine = Machine::new("join-new-standing");
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("ben", BOB_SEED);
+        let _held = machine.hold_card("amy", AMY_SEED).await;
+        let cards_before =
+            ["amy", "ben"].map(|name| fs::read_to_string(machine.card_path(name)).unwrap());
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        for name in ["amy", "ben"] {
+            let refused = client
+                .answer("join", json!({ "name": name, "new": true }))
+                .await;
+
+            assert_eq!(
+                refused,
+                json!({
+                    "code": "card_not_created",
+                    "message": format!("{name} has a card here already. If that is not you, choose another name; if it is, call join without new.")
+                })
+            );
+        }
+
+        assert_eq!(
+            ["amy", "ben"].map(|name| fs::read_to_string(machine.card_path(name)).unwrap()),
+            cards_before
         );
     }
 
     #[tokio::test]
-    async fn spec_3_8_an_init_binds_its_endpoint_with_the_relays_of_the_configured_hosts_that_parse_as_relays()
+    async fn five_tools_decision_8_join_refuses_a_name_that_another_running_session_here_holds() {
+        let machine = Machine::new("name-in-use");
+        machine.create_card("amy", AMY_SEED);
+        let _held = machine.hold_card("amy", AMY_SEED).await;
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        let refused = client.answer("join", json!({ "name": "amy" })).await;
+
+        assert_eq!(
+            refused,
+            json!({
+                "code": "name_in_use",
+                "message": "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_a_description_past_the_cap_is_refused_before_the_lock_and_leaves_no_new_card()
+     {
+        let machine = Machine::new("over-cap");
+        machine.create_card("amy", AMY_SEED);
+        let _held_by_another_process = machine.hold_card("amy", AMY_SEED).await;
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        let description = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
+
+        for (name, new) in [("amy", false), ("ben", true)] {
+            let refused = client
+                .answer(
+                    "join",
+                    json!({ "name": name, "new": new, "description": description }),
+                )
+                .await;
+
+            assert_eq!(
+                refused,
+                json!({
+                    "code": "bad_request",
+                    "message": "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes."
+                })
+            );
+        }
+
+        assert!(!machine.card_path("ben").exists());
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_a_session_that_joined_is_answered_the_same_to_its_name_and_refused_another()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("second-join");
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("ben", BOB_SEED);
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        let first = client.answer("join", json!({ "name": "amy" })).await;
+
+        for again in [
+            json!({ "name": "amy" }),
+            json!({ "name": "amy", "new": true }),
+        ] {
+            assert_eq!(client.answer("join", again.clone()).await, first, "{again}");
+        }
+        for other in [
+            json!({ "name": "ben" }),
+            json!({ "name": "carol", "new": true }),
+        ] {
+            assert_eq!(
+                client.answer("join", other).await,
+                json!({
+                    "code": "bad_request",
+                    "message": "This session has joined as amy and keeps that name for its life. Go on with `peers`, `send` and `inbox`."
+                })
+            );
+        }
+        assert!(!machine.card_path("carol").exists());
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_8_a_description_given_at_a_second_join_reaches_the_others_and_one_left_out_changes_nothing()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("second-description");
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+
+        let again = bob
+            .answer("join", json!({ "name": "bob", "description": "retired" }))
+            .await;
+        let silent = bob.answer("join", json!({ "name": "bob" })).await;
+
+        assert_eq!(again, json!({ "joined": "bob" }));
+        assert_eq!(silent, again);
+        amy.peer_meeting("bob", PEER_LISTED_WITHIN, |peer| {
+            peer["public"] == json!({ "description": "retired" })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn spec_3_8_a_join_binds_its_endpoint_with_the_relays_of_the_configured_hosts_that_parse_as_relays()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("host-relays");
@@ -2769,7 +2672,7 @@ mod tests {
         );
         client.initialize().await;
 
-        client.answer("init", json!({ "card": "amy" })).await;
+        client.answer("join", json!({ "name": "amy" })).await;
 
         let expected: Vec<RelayUrl> = vec![
             FIRST_HOST_RELAY.parse().unwrap(),
@@ -2779,10 +2682,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_9_of_two_inits_in_flight_at_once_one_claims_and_the_other_is_bad_request_without_a_node()
+    async fn spec_3_9_of_two_joins_in_flight_at_once_one_claims_and_the_other_is_bad_request_without_a_node()
      {
         let _slot = node_slot().await;
-        let machine = Machine::new("two-inits");
+        let machine = Machine::new("two-joins");
         machine.create_card("amy", AMY_SEED);
         machine.create_card("bob", BOB_SEED);
         let binds = Arc::new(AtomicUsize::new(0));
@@ -2797,15 +2700,15 @@ mod tests {
 
         let answers = client
             .answers_of_calls_at_once(&[
-                ("init", json!({ "card": "amy" })),
-                ("init", json!({ "card": "bob" })),
+                ("join", json!({ "name": "amy" })),
+                ("join", json!({ "name": "bob" })),
             ])
             .await;
 
         let mut outcomes: Vec<&str> = answers
             .iter()
             .map(|answer| {
-                answer["handle"]
+                answer["joined"]
                     .as_str()
                     .or_else(|| answer["code"].as_str())
                     .unwrap()
@@ -2820,7 +2723,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_an_init_whose_node_does_not_start_answers_unreachable_records_why_and_releases_the_lock()
+    async fn spec_3_10_a_join_whose_node_does_not_start_answers_unreachable_records_why_and_releases_the_lock()
      {
         let machine = Machine::new("not-started");
         let _apart_from_child_spawns =
@@ -2843,7 +2746,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let refused = client.answer("init", json!({ "card": "amy" })).await;
+        let refused = client.answer("join", json!({ "name": "amy" })).await;
 
         assert_eq!(
             refused,
@@ -2856,7 +2759,7 @@ mod tests {
         assert_eq!(records.len(), 1, "{records:?}");
         assert!(
             records[0].starts_with(
-                "init answered unreachable: the network configuration's secret is refused: "
+                "join answered unreachable: the network configuration's secret is refused: "
             ),
             "{records:?}"
         );
@@ -2864,7 +2767,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_6_two_servers_init_one_card_at_once_and_exactly_one_claims_it() {
+    async fn spec_3_15_test_6_two_servers_join_with_one_card_at_once_and_exactly_one_claims_it() {
         let _slot = node_slot().await;
         let machine = Machine::new("test-6");
         machine.create_card("amy", AMY_SEED);
@@ -2887,15 +2790,15 @@ mod tests {
         second.initialize().await;
 
         let (first_answer, second_answer) =
-            answered_within(RESPONSE_WAIT, "answers of the two inits", async {
+            answered_within(RESPONSE_WAIT, "answers of the two joins", async {
                 tokio::select! {
                     answers = async {
                         tokio::join!(
-                            first.answer("init", json!({ "card": "amy" })),
-                            second.answer("init", json!({ "card": "amy" })),
+                            first.answer("join", json!({ "name": "amy" })),
+                            second.answer("join", json!({ "name": "amy" })),
                         )
                     } => answers,
-                    never = clock.moved_through_the_waits_of_the_two_inits() => match never {},
+                    never = clock.moved_through_the_waits_of_the_two_joins() => match never {},
                 }
             })
             .await
@@ -2903,7 +2806,7 @@ mod tests {
 
         let mut outcomes = [&first_answer, &second_answer]
             .map(|answer| {
-                answer["handle"]
+                answer["joined"]
                     .as_str()
                     .or_else(|| answer["code"].as_str())
                     .unwrap()
@@ -2911,7 +2814,7 @@ mod tests {
             })
             .to_vec();
         outcomes.sort();
-        assert_eq!(outcomes, ["amy", "card_held"]);
+        assert_eq!(outcomes, ["amy", "name_in_use"]);
     }
 
     #[tokio::test]
@@ -2966,34 +2869,6 @@ mod tests {
         assert_eq!(first_read["messages"][0]["body"], json!("second-body"));
         assert_eq!(second_read, first_read);
         assert_eq!(whole_inbox["messages"].as_array().unwrap().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn spec_3_10_an_init_in_flight_beside_list_cards_probes_claims_its_card_and_each_listing_answers()
-     {
-        const LISTINGS_BESIDE_THE_INIT: usize = 8;
-        let _slot = node_slot().await;
-        let machine = Machine::new("init-and-probes");
-        machine.create_card("amy", AMY_SEED);
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-        let mut calls: Vec<(&str, Value)> = (0..LISTINGS_BESIDE_THE_INIT)
-            .map(|_listing| ("list_cards", json!({})))
-            .collect();
-        calls.push(("init", json!({ "card": "amy" })));
-
-        let answers = client.answers_of_calls_at_once(&calls).await;
-
-        let (init, listings) = answers.split_last().unwrap();
-        assert_eq!(init["handle"], json!("amy"), "{init}");
-        for listing in listings {
-            assert!(call_succeeded(listing), "{listing}");
-            let cards = listing["cards"].as_array().unwrap();
-            assert_eq!(cards.len(), 1, "{listing}");
-            assert_eq!(cards[0]["name"], json!("amy"));
-        }
-        let after = client.answer("list_cards", json!({})).await;
-        assert_eq!(after["cards"][0]["held"], json!(true));
     }
 
     #[tokio::test]
@@ -3102,7 +2977,7 @@ mod tests {
             },
         );
         amy.initialize().await;
-        let claim = amy.answer("init", json!({ "card": "amy" })).await;
+        let claim = amy.answer("join", json!({ "name": "amy" })).await;
         assert!(call_succeeded(&claim), "{claim}");
         let address = addresses.recv().await.unwrap();
         (amy, address)
@@ -3287,7 +3162,7 @@ mod tests {
                 {
                     "to": "nobody",
                     "delivered": false,
-                    "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
+                    "error": { "code": "name_unknown", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
                 },
                 { "to": "bob", "id": id, "delivered": true, "attached": false }
             ] })
@@ -3335,7 +3210,7 @@ mod tests {
                     vec![
                         ("to", Value::Null),
                         ("outcome", json!("error")),
-                        ("code", json!("unknown_handle"))
+                        ("code", json!("name_unknown"))
                     ]
                 ),
                 (
@@ -3343,7 +3218,7 @@ mod tests {
                     vec![
                         ("to", json!("nobody")),
                         ("outcome", json!("error")),
-                        ("code", json!("unknown_handle"))
+                        ("code", json!("name_unknown"))
                     ]
                 ),
                 (
@@ -3389,7 +3264,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let answer = client.answer("init", json!({ "card": "amy" })).await;
+        let answer = client.answer("join", json!({ "name": "amy" })).await;
 
         assert_eq!(
             answer,
@@ -3434,7 +3309,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let answer = client.answer("init", json!({ "card": "amy" })).await;
+        let answer = client.answer("join", json!({ "name": "amy" })).await;
 
         assert_eq!(
             answer,
@@ -3480,7 +3355,7 @@ mod tests {
             },
         );
         client.initialize().await;
-        let claimed = client.answer("init", json!({ "card": "amy" })).await;
+        let claimed = client.answer("join", json!({ "name": "amy" })).await;
         assert!(call_succeeded(&claimed), "{claimed}");
         let _holder_of_the_port = held.recv().await.unwrap();
         recorded_until(&mut recorded, PORT_AWAITED, |_fields| true, RESPONSE_WAIT)
@@ -3606,7 +3481,7 @@ mod tests {
         client.initialize().await;
         let before = client.request("tools/list", json!({})).await["result"].clone();
 
-        let claimed = client.answer("init", json!({ "card": "amy" })).await;
+        let claimed = client.answer("join", json!({ "name": "amy" })).await;
         let after = client.request("tools/list", json!({})).await["result"].clone();
 
         assert!(call_succeeded(&claimed), "{claimed}");
@@ -3616,14 +3491,12 @@ mod tests {
 
     fn every_tool_call() -> Vec<(&'static str, Value)> {
         vec![
-            ("list_cards", json!({})),
             ("peers", json!({})),
             ("send", json!({ "to": "bob", "body": "hi" })),
             ("broadcast", json!({ "to": ["bob"], "body": "hi" })),
             ("inbox", json!({ "since": 0 })),
-            ("create_card", json!({ "card": "bob", "handle": "bob" })),
             ("unknown_tool", json!({})),
-            ("init", json!({ "card": "amy" })),
+            ("join", json!({ "name": "amy" })),
         ]
     }
 
@@ -3647,79 +3520,24 @@ mod tests {
         assert_eq!(
             answers,
             vec![
-                (
-                    "list_cards",
-                    json!({ "cards": [
-                        { "name": "amy", "handle": "amy", "held": true },
-                        { "name": "bob", "handle": "bob", "held": false }
-                    ] })
-                ),
                 ("peers", json!({ "you": "amy", "peers": [] })),
-                ("send", json!("unknown_handle")),
+                ("send", json!("name_unknown")),
                 (
                     "broadcast",
                     json!({ "results": [{
                         "to": "bob",
                         "delivered": false,
-                        "error": { "code": "unknown_handle", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
+                        "error": { "code": "name_unknown", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
                     }] })
                 ),
                 ("inbox", json!({ "messages": [], "last_seq": 0 })),
-                ("create_card", json!("card_not_created")),
                 ("unknown_tool", json!("bad_request")),
-                ("init", json!("bad_request")),
+                (
+                    "join",
+                    json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+                ),
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn network_on_one_machine_decision_10_create_card_after_init_makes_a_second_card_and_keeps_the_claim()
-     {
-        let _slot = node_slot().await;
-        let machine = Machine::new("create-card-claimed");
-        machine.create_card("amy", AMY_SEED);
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-        client.answer("init", json!({ "card": "amy" })).await;
-
-        let made = client
-            .answer("create_card", json!({ "card": "bob", "handle": "bob" }))
-            .await;
-
-        assert_eq!(
-            made,
-            json!({
-                "handle": "bob",
-                "public_key": render_public_key(
-                    &SecretKey::from_bytes(&[MADE_CARD_SEED; KEY_BYTES]).public()
-                )
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn network_on_one_machine_decision_10_create_card_without_both_inputs_or_with_another_makes_none()
-     {
-        let machine = Machine::new("create-card-schema");
-        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
-        client.initialize().await;
-
-        for arguments in [
-            json!({}),
-            json!({ "card": "amy" }),
-            json!({ "handle": "amy" }),
-            json!({ "card": "amy", "handle": "amy", "network": "acme" }),
-        ] {
-            let refused = client.answer("create_card", arguments.clone()).await;
-
-            assert_eq!(
-                refused,
-                json!({ "code": "bad_request", "message": "The input did not match the tool schema." }),
-                "{arguments}"
-            );
-        }
-        let listed = client.answer("list_cards", json!({})).await;
-        assert_eq!(listed, json!({ "cards": [] }));
     }
 
     #[tokio::test]
@@ -3748,7 +3566,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn member_wishes_decision_3_the_tool_list_is_the_six_tools_of_spec_3_10_and_create_card_with_their_exact_descriptions_and_schemas()
+    async fn five_tools_decisions_7_and_17_the_tool_list_is_the_five_tools_with_their_exact_descriptions_and_schemas()
      {
         let machine = Machine::new("tool-list");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
@@ -3762,17 +3580,16 @@ mod tests {
             listed["result"]["tools"],
             json!([
                 {
-                    "name": "list_cards",
-                    "description": "List the identity cards kept here and whether each is in use. If the list is empty, create one with create_card.",
-                    "inputSchema": no_input
-                },
-                {
-                    "name": "init",
-                    "description": "Claim one card for this session. Returns the handle you must use. Call it once for each start of this server. Where the answer holds `reach`, something keeps some or all others from meeting you: `reach` says what, and what a person can do.",
+                    "name": "join",
+                    "description": "Join the network under your name. Call it once, before the others.",
                     "inputSchema": {
                         "type": "object",
-                        "properties": { "card": { "type": "string" }, "description": { "type": "string" } },
-                        "required": ["card"],
+                        "properties": {
+                            "name": { "type": "string" },
+                            "new": { "type": "boolean" },
+                            "description": { "type": "string" }
+                        },
+                        "required": ["name"],
                         "additionalProperties": false
                     }
                 },
@@ -3810,16 +3627,6 @@ mod tests {
                     "inputSchema": {
                         "type": "object",
                         "properties": { "since": { "type": "integer", "minimum": 0 } },
-                        "additionalProperties": false
-                    }
-                },
-                {
-                    "name": "create_card",
-                    "description": "Create an identity card here, with the handle others will see. Then call init with it.",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": { "card": { "type": "string" }, "handle": { "type": "string" } },
-                        "required": ["card", "handle"],
                         "additionalProperties": false
                     }
                 }

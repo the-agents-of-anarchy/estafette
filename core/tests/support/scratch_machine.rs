@@ -375,6 +375,11 @@ impl ScratchMachine {
         .unwrap()
     }
 
+    /// The inbox socket that the machine's member process of that id serves.
+    pub fn inbox_socket_of(&self, process_id: u32) -> PathBuf {
+        self.directories().inbox_socket_file(process_id)
+    }
+
     /// The binary with this machine's environment alone.
     pub fn command(&self) -> Command {
         let mut command = Command::new(BINARY);

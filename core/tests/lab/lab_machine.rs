@@ -9,7 +9,7 @@ use estafette_trace::Variable;
 
 use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments};
+use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments};
 use crate::member_events::MemberEvents;
 use crate::scratch_machine::ScratchMachine;
 
@@ -102,7 +102,7 @@ impl LabMachine {
     #[track_caller]
     pub fn start_member(self, card: &str) -> ClaimedMember {
         let mut server = self.start_server();
-        let claim = server.call(INIT_TOOL, &init_arguments(card));
+        let claim = server.call(JOIN_TOOL, &join_arguments(card));
         assert!(call_succeeded(&claim), "{claim}");
         ClaimedMember {
             server,

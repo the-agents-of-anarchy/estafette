@@ -4,13 +4,10 @@ use rmcp::service::ServerInitializeError;
 use serde_json::Value;
 use tokio::task::JoinError;
 
-use super::{
-    AnsweredFailure, AreaEvent, Event, EventFields, OUTCOME_FIELD, TO_FIELD, answered,
-    message_field,
-};
-use crate::errors::{DoctorCommand, ErrorCode};
+use super::{AreaEvent, EventFields, OUTCOME_FIELD, TO_FIELD, answered, message_field};
+use crate::errors::ErrorCode;
 use crate::handle::LocalHandle;
-use crate::mcp::{RegistryFailure, ToolName};
+use crate::mcp::ToolName;
 use crate::node::{Delivery, Undelivered};
 use crate::wire::MessageId;
 use estafette_trace::FRAME_FIELD;
@@ -30,8 +27,6 @@ super::event_names! {
         ClientGone => "inbox.client_gone",
         ToolAnswered => "tool.answered",
         SendAnswered => "tool.send_answered",
-        ListCardsRegistryUnreadable => "tool.list_cards_registry_unreadable",
-        ListCardsTaskFailed => "tool.list_cards_task_failed",
         HandshakeFailed => "tool.handshake_failed",
         AnsweringFailed => "tool.answering_failed",
         StandardInputFailed => "tool.standard_input_failed",
@@ -62,42 +57,12 @@ pub enum InboxEvent {
         to: Option<LocalHandle>,
         outcome: Result<MessageId, Undelivered>,
     },
-    /// `list_cards` answered with the failure's own code.
-    ListCardsFailed(ListCardsFailure),
-    /// `list_cards` answered no card, the cards directory being closed to the user.
-    CardsOutOfReach(RegistryFailure),
     /// The MCP handshake failed.
     HandshakeFailed(Box<ServerInitializeError>),
     /// The MCP server stopped answering.
     AnsweringFailed(JoinError),
     /// Reading standard input failed and is treated as its end.
     StandardInputFailed(io::Error),
-}
-
-/// Why `list_cards` could not list the registry, each cause answering the code a card file that cannot be read gets at init.
-pub enum ListCardsFailure {
-    /// The card registry of the network could not be read.
-    RegistryUnreadable(DoctorCommand, RegistryFailure),
-    /// The listing task did not finish.
-    TaskFailed(DoctorCommand, JoinError),
-}
-
-impl AnsweredFailure for ListCardsFailure {
-    fn answered_code(&self) -> ErrorCode {
-        match self {
-            Self::RegistryUnreadable(doctor, _) | Self::TaskFailed(doctor, _) => {
-                ErrorCode::CardInvalid {
-                    doctor: doctor.clone(),
-                }
-            }
-        }
-    }
-}
-
-impl From<ListCardsFailure> for Event {
-    fn from(failure: ListCardsFailure) -> Self {
-        InboxEvent::ListCardsFailed(failure).into()
-    }
 }
 
 impl InboxEvent {
@@ -161,13 +126,6 @@ impl AreaEvent for InboxEvent {
             Self::ClientGone { .. } => InboxEventName::ClientGone,
             Self::ToolAnswered { .. } => InboxEventName::ToolAnswered,
             Self::SendAnswered { .. } => InboxEventName::SendAnswered,
-            Self::CardsOutOfReach(_)
-            | Self::ListCardsFailed(ListCardsFailure::RegistryUnreadable(..)) => {
-                InboxEventName::ListCardsRegistryUnreadable
-            }
-            Self::ListCardsFailed(ListCardsFailure::TaskFailed(..)) => {
-                InboxEventName::ListCardsTaskFailed
-            }
             Self::HandshakeFailed(_) => InboxEventName::HandshakeFailed,
             Self::AnsweringFailed(_) => InboxEventName::AnsweringFailed,
             Self::StandardInputFailed(_) => InboxEventName::StandardInputFailed,
@@ -184,19 +142,6 @@ impl AreaEvent for InboxEvent {
             Self::AcceptFailed(source) => Some(format!(
                 "the inbox socket could not accept a client: {source}"
             )),
-            Self::ListCardsFailed(failure) => {
-                let code = failure.answered_code();
-                Some(match failure {
-                    ListCardsFailure::RegistryUnreadable(_, source) => {
-                        format!("list_cards answered {}: {source}", code.code())
-                    }
-                    ListCardsFailure::TaskFailed(_, source) => format!(
-                        "list_cards answered {}: the listing task did not finish: {source}",
-                        code.code()
-                    ),
-                })
-            }
-            Self::CardsOutOfReach(source) => Some(format!("list_cards answered no card: {source}")),
             Self::HandshakeFailed(source) => Some(format!(
                 "the MCP handshake failed: {}",
                 handshake_failure_reason(source)
@@ -212,7 +157,6 @@ impl AreaEvent for InboxEvent {
 
     fn fields(&self) -> EventFields {
         match self {
-            Self::ListCardsFailed(failure) => answered(&failure.answered_code()),
             Self::FrameDelivered {
                 message,
                 frame,
@@ -250,7 +194,6 @@ impl AreaEvent for InboxEvent {
                 .concat()
             }
             Self::AcceptFailed(_)
-            | Self::CardsOutOfReach(_)
             | Self::HandshakeFailed(_)
             | Self::AnsweringFailed(_)
             | Self::StandardInputFailed(_) => Vec::new(),
@@ -271,6 +214,7 @@ fn handshake_failure_reason(failure: &ServerInitializeError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::Event;
     use crate::event::test_fixtures::{cancelled_task_failure, run_record_of};
 
     const FAILURE_TEXT: &str = "disk on fire";

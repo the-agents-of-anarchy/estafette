@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -15,9 +16,9 @@ pub struct InboxClient {
 }
 
 impl InboxClient {
-    /// Connects to the inbox socket at the path init returned and asks for the frames after `since`.
-    pub fn connect(inbox_path: &Value, since: u64) -> Self {
-        let mut socket = UnixStream::connect(inbox_path.as_str().unwrap()).unwrap();
+    /// Connects to the inbox socket and asks for the frames after `since`.
+    pub fn connect(inbox_socket: &Path, since: u64) -> Self {
+        let mut socket = UnixStream::connect(inbox_socket).unwrap();
         writeln!(socket, "{}", json!({ "since": since })).unwrap();
         Self {
             frames: BufReader::new(socket),

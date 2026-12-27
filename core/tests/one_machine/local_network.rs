@@ -18,7 +18,6 @@ use estafette::wire::{
 use iroh::RelayUrl;
 use iroh::{EndpointId, SecretKey};
 use iroh_gossip::TopicId;
-use serde_json::Value;
 
 use crate::held_connections_of_a_dialer::HeldConnections;
 use crate::mcp_server::{PRESENCE_WAIT, online};
@@ -44,13 +43,13 @@ pub struct LocalNetwork {
     keys: NetworkKeys,
 }
 
-/// Two members, amy and bob, joined through a host, each listing the other online, with the inbox path bob's claim returned.
+/// Two members, amy and bob, joined through a host, each listing the other online, with the inbox socket bob serves.
 pub struct MetPair {
     pub amy: Member,
     pub amy_card: Card,
     pub bob: Member,
     pub bob_card: Card,
-    pub bob_inbox_path: Value,
+    pub bob_inbox_socket: PathBuf,
 }
 
 impl LocalNetwork {
@@ -205,6 +204,12 @@ impl LocalNetwork {
         ScriptedNode::start_at_relay(key, *self.keys.gate_key(), self.topic(), relay)
     }
 
+    /// The inbox socket the member serves.
+    pub fn inbox_socket_of(&self, member: &mut Member) -> PathBuf {
+        self.machine
+            .inbox_socket_of(member.server_mut().process_id())
+    }
+
     /// Starts amy and bob on cards of those names, each claiming through the host, and waits until each lists the other online.
     #[track_caller]
     pub fn amy_and_bob_met(&self, host: &ScriptedNode) -> MetPair {
@@ -213,7 +218,8 @@ impl LocalNetwork {
         let mut amy = self.start_member();
         amy.init_through(&amy_card, host);
         let mut bob = self.start_member();
-        let bob_inbox_path = bob.init_through(&bob_card, host)["inbox_path"].clone();
+        bob.init_through(&bob_card, host);
+        let bob_inbox_socket = self.inbox_socket_of(&mut bob);
         amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
         bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
         MetPair {
@@ -221,7 +227,7 @@ impl LocalNetwork {
             amy_card,
             bob,
             bob_card,
-            bob_inbox_path,
+            bob_inbox_socket,
         }
     }
 

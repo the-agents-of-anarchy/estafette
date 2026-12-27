@@ -94,7 +94,7 @@ pub enum CardCommand {
     CreateCard {
         #[command(flatten)]
         registry: RegistryArgs,
-        /// The name this card is stored under, which `init` takes
+        /// The name this card is stored under, which a session joins under
         card: Handle,
         /// Kept in the card's file, and passed over: the others know the card by its name
         handle: Handle,

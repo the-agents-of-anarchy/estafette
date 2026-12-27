@@ -9,7 +9,7 @@ use estafette::net::loopback::loopback_address_of;
 
 use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, NETWORK};
 use crate::mcp_server::{
-    INIT_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, init_arguments, online,
+    JOIN_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, join_arguments, online,
 };
 use crate::member::{Member, internet_sockets_of};
 use crate::scratch_machine::bounded_command::{
@@ -32,7 +32,7 @@ fn start_claiming(network: &LocalNetwork, card: &Card) -> (Member, PendingCall) 
     let mut member = network.start_member();
     let claim = member
         .server_mut()
-        .start_call(INIT_TOOL, &init_arguments(&card.name));
+        .start_call(JOIN_TOOL, &join_arguments(&card.name));
     (member, claim)
 }
 
@@ -314,7 +314,7 @@ fn stranger_at(sockets: &[SocketAddr], test_tag: &str) -> Option<(LocalNetwork, 
     let mut stranger = network.start_member_with(&["--udp-port", &port.to_string()]);
     let claimed = stranger
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&card.name));
+        .call(JOIN_TOOL, &join_arguments(&card.name));
     call_succeeded(&claimed).then_some((network, stranger))
 }
 

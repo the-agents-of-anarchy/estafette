@@ -178,7 +178,7 @@ impl Fixture {
             _process: process,
         };
         member.shake_hands()?;
-        member.claimed = member.call("init", &json!({"card": card}))?;
+        member.claimed = member.call("join", &json!({"name": card}))?;
         Ok(member)
     }
 

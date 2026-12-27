@@ -14,7 +14,7 @@ use estafette_trace::Variable;
 use estafette_trace_reader::events_files_in;
 
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
-use crate::mcp_server::{INIT_TOOL, call_succeeded, init_arguments};
+use crate::mcp_server::{JOIN_TOOL, call_succeeded, join_arguments};
 use crate::member::{
     LOOPBACK, LSOF_NAME_FIELD, OPEN_FILES_COMMAND, ipv4_udp_ports_of, terminate,
     wait_for_first_line_named,
@@ -491,7 +491,7 @@ fn session_from_what_it_is_handed_decision_8_a_host_and_an_observer_reach_the_re
     let mut amy = host.network.start_member();
     let claim = amy
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&card.name));
+        .call(JOIN_TOOL, &join_arguments(&card.name));
     assert!(call_succeeded(&claim), "{claim}");
     amy.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
 
@@ -517,7 +517,7 @@ fn session_from_what_it_is_handed_decision_7_a_test_send_handed_the_invitation_a
     let mut bob = host.network.start_member();
     let claim = bob
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&card.name));
+        .call(JOIN_TOOL, &join_arguments(&card.name));
     assert!(call_succeeded(&claim), "{claim}");
     bob.wait_for_event(NEIGHBOR_UP_EVENT, NEIGHBOR_GAINED_WITHIN);
     let invitation = machine.run(&["network", "show-invitation", NETWORK]);

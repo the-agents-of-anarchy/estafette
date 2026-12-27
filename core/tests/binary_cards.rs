@@ -867,8 +867,8 @@ const SHORT_RUNTIME_PARENT: &str = "/tmp";
 const SHORT_RUNTIME_NAME: &str = "ebc-mcp-runtime";
 const MCP_ANSWERS_WITHIN: Duration = Duration::from_secs(20);
 const MCP_INITIALIZE_ID: u64 = 1;
-const MCP_INIT_TOOL_CALL_ID: u64 = 2;
-const MCP_INIT_TOOL: &str = "init";
+const MCP_JOIN_TOOL_CALL_ID: u64 = 2;
+const MCP_JOIN_TOOL: &str = "join";
 const JSON_RPC_VERSION: &str = "2.0";
 const MCP_INITIALIZE_METHOD: &str = "initialize";
 const MCP_INITIALIZED_NOTIFICATION: &str = "notifications/initialized";
@@ -936,7 +936,7 @@ fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::R
     for request in [
         json!({"jsonrpc": JSON_RPC_VERSION, "id": MCP_INITIALIZE_ID, "method": MCP_INITIALIZE_METHOD, "params": {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}}}),
         json!({"jsonrpc": JSON_RPC_VERSION, "method": MCP_INITIALIZED_NOTIFICATION}),
-        json!({"jsonrpc": JSON_RPC_VERSION, "id": MCP_INIT_TOOL_CALL_ID, "method": MCP_TOOL_CALL_METHOD, "params": {"name": MCP_INIT_TOOL, "arguments": {"card": card}}}),
+        json!({"jsonrpc": JSON_RPC_VERSION, "id": MCP_JOIN_TOOL_CALL_ID, "method": MCP_TOOL_CALL_METHOD, "params": {"name": MCP_JOIN_TOOL, "arguments": {"name": card}}}),
     ] {
         writeln!(requests, "{request}")?;
     }
@@ -950,7 +950,7 @@ fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::R
                 ))
             })??;
         let answer: Value = serde_json::from_str(&line).map_err(io::Error::other)?;
-        if answer.get("id").and_then(Value::as_u64) == Some(MCP_INIT_TOOL_CALL_ID) {
+        if answer.get("id").and_then(Value::as_u64) == Some(MCP_JOIN_TOOL_CALL_ID) {
             return Ok(answer);
         }
     }

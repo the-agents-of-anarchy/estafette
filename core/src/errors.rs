@@ -80,10 +80,14 @@ impl fmt::Display for CardsKeptAway {
 /// The closed list of failures a tool may report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
-    NotClaimed,
-    CardNotFound,
+    NotJoined,
+    /// No card here has the name, which the cards of the near ones resemble.
+    CardNameUnknown {
+        name: Handle,
+        near: Vec<Handle>,
+    },
     CardsOutOfReach(CardsKeptAway),
-    CardHeld,
+    NameInUse,
     CardInvalid {
         doctor: DoctorCommand,
     },
@@ -118,9 +122,12 @@ pub enum ErrorCode {
     SessionEnding,
     TooLarge,
     BadRequest,
-    AlreadyJoined,
+    /// This session has joined under the name, the only one of its life.
+    AlreadyJoined {
+        name: Handle,
+    },
     DescriptionTooLong,
-    ArgumentNotAHandle {
+    ArgumentNotAName {
         argument: &'static str,
         value: String,
         rule: HandleError,
@@ -196,13 +203,15 @@ impl ErrorCode {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::NotClaimed => "not_claimed",
-            Self::CardNotFound | Self::CardsOutOfReach(_) => "card_not_found",
-            Self::CardHeld => "card_held",
+            Self::NotJoined => "not_joined",
+            Self::CardNameUnknown { .. }
+            | Self::CardsOutOfReach(_)
+            | Self::UnknownHandle
+            | Self::NoHostAnswers(_) => "name_unknown",
+            Self::NameInUse => "name_in_use",
             Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
             Self::SidecarInvalid { .. } => "sidecar_invalid",
-            Self::UnknownHandle | Self::NoHostAnswers(_) => "unknown_handle",
             Self::AmbiguousHandle { .. } => "ambiguous_handle",
             Self::Unreachable
             | Self::AnswerLost
@@ -212,21 +221,19 @@ impl ErrorCode {
             Self::Refused | Self::SessionEnding | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
             Self::BadRequest
-            | Self::AlreadyJoined
+            | Self::AlreadyJoined { .. }
             | Self::DescriptionTooLong
-            | Self::ArgumentNotAHandle { .. } => "bad_request",
+            | Self::ArgumentNotAName { .. } => "bad_request",
         }
     }
 
     /// The sentence that tells the caller what the failure means.
     fn message(&self) -> Cow<'static, str> {
         match self {
-            Self::NotClaimed => Cow::Borrowed("Claim a card with init first."),
-            Self::CardNotFound => Cow::Borrowed(
-                "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`.",
-            ),
-            Self::CardHeld => Cow::Borrowed(
-                "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card.",
+            Self::NotJoined => Cow::Borrowed("Join first, with the name you were given."),
+            Self::CardNameUnknown { name, near } => Cow::Owned(name_unknown_message(name, near)),
+            Self::NameInUse => Cow::Borrowed(
+                "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
             ),
             Self::CardInvalid { doctor } => Cow::Owned(format!(
                 "A card's file here cannot be read, is damaged, or is for another network. {doctor} in a shell names it."
@@ -266,30 +273,51 @@ impl ErrorCode {
                 "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
             ),
             Self::SessionEnding => Cow::Borrowed(
-                "This session is ending, so nothing was done. Once the server is started again, a new session joins by `init` with the same card.",
+                "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.",
             ),
             Self::TooLarge => Cow::Owned(format!(
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes. Send it in parts."
             )),
             Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
-            Self::AlreadyJoined => Cow::Borrowed(
-                "This session has already joined. Go on with `peers`, `send` and `inbox`.",
-            ),
+            Self::AlreadyJoined { name } => Cow::Owned(format!(
+                "This session has joined as {} and keeps that name for its life. Go on with `peers`, `send` and `inbox`.",
+                name.as_str()
+            )),
             Self::DescriptionTooLong => Cow::Owned(format!(
                 "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
             )),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
-                "This session did not join the network {}: {held}. If your own session on it just ended, call `init` again in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
+                "This session did not join the network {}: {held}. If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 network.as_str(),
                 PORT_LET_GO_WITHIN.as_secs()
             )),
-            Self::ArgumentNotAHandle {
+            Self::ArgumentNotAName {
                 argument,
                 value,
                 rule,
             } => Cow::Owned(format!("invalid value '{value}' for '{argument}': {rule}")),
         }
     }
+}
+
+/// What is told of a name that no card here has, with the names near it and how to make its card.
+fn name_unknown_message(name: &Handle, near: &[Handle]) -> String {
+    let name = name.as_str();
+    let near = match near {
+        [] => String::new(),
+        [one] => format!(" Near it is: {}.", one.as_str()),
+        several => format!(
+            " Near it are: {}.",
+            several
+                .iter()
+                .map(Handle::as_str)
+                .collect::<Vec<&str>>()
+                .join(", ")
+        ),
+    };
+    format!(
+        "No card here has the name {name}.{near} If you were given {name} and it is new, call `join` again with `new: true`, which makes its card."
+    )
 }
 
 impl Serialize for ErrorCode {
@@ -328,8 +356,8 @@ pub mod tests {
     #[test]
     fn an_error_prints_its_message_alone_for_the_operator() {
         assert_eq!(
-            ErrorCode::CardHeld.to_string(),
-            "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card."
+            ErrorCode::NameInUse.to_string(),
+            "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
         );
     }
 
@@ -348,7 +376,7 @@ pub mod tests {
         assert_eq!(held.code(), failed_init.code());
         assert_eq!(
             held.to_string(),
-            "This session did not join the network acme: another process holds UDP port 4242. If your own session on it just ended, call `init` again in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
+            "This session did not join the network acme: another process holds UDP port 4242. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
         );
     }
 
@@ -361,7 +389,7 @@ pub mod tests {
             elsewhere: "go elsewhere".to_owned(),
         });
 
-        assert_eq!(out_of_reach.code(), ErrorCode::CardNotFound.code());
+        assert_eq!(out_of_reach.code(), "name_unknown");
         assert_eq!(
             out_of_reach.to_string(),
             "the reason; make that directory if it is missing, and open it to the user of this session alone; or go elsewhere"
@@ -407,19 +435,22 @@ pub mod tests {
     fn every_error_renders_its_code_of_spec_3_10_with_its_message_of_member_wishes_decision_2() {
         let expected = [
             (
-                ErrorCode::NotClaimed,
-                "not_claimed",
-                "Claim a card with init first.",
+                ErrorCode::NotJoined,
+                "not_joined",
+                "Join first, with the name you were given.",
             ),
             (
-                ErrorCode::CardNotFound,
-                "card_not_found",
-                "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`.",
+                ErrorCode::CardNameUnknown {
+                    name: "sara".parse().unwrap(),
+                    near: vec!["sarah".parse().unwrap(), "tara".parse().unwrap()],
+                },
+                "name_unknown",
+                "No card here has the name sara. Near it are: sarah, tara. If you were given sara and it is new, call `join` again with `new: true`, which makes its card.",
             ),
             (
-                ErrorCode::CardHeld,
-                "card_held",
-                "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card.",
+                ErrorCode::NameInUse,
+                "name_in_use",
+                "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",
             ),
             (
                 ErrorCode::CardInvalid {
@@ -444,7 +475,7 @@ pub mod tests {
             ),
             (
                 ErrorCode::UnknownHandle,
-                "unknown_handle",
+                "name_unknown",
                 "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
             ),
             (
@@ -484,7 +515,7 @@ pub mod tests {
             (
                 ErrorCode::SessionEnding,
                 "refused",
-                "This session is ending, so nothing was done. Once the server is started again, a new session joins by `init` with the same card.",
+                "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.",
             ),
             (
                 ErrorCode::AnswerUnreadable,
@@ -522,20 +553,22 @@ pub mod tests {
                 "The input did not match the tool schema.",
             ),
             (
-                ErrorCode::AlreadyJoined,
-                "This session has already joined. Go on with `peers`, `send` and `inbox`.",
+                ErrorCode::AlreadyJoined {
+                    name: "amy".parse().unwrap(),
+                },
+                "This session has joined as amy and keeps that name for its life. Go on with `peers`, `send` and `inbox`.",
             ),
             (
                 ErrorCode::DescriptionTooLong,
                 "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes.",
             ),
             (
-                ErrorCode::ArgumentNotAHandle {
-                    argument: "card",
+                ErrorCode::ArgumentNotAName {
+                    argument: "name",
                     value: "Ana".to_owned(),
                     rule: HandleError::NotAHandle,
                 },
-                "invalid value 'Ana' for 'card': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
+                "invalid value 'Ana' for 'name': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters",
             ),
         ];
         for (error, message) in expected {

@@ -3,7 +3,6 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::io::{self, Write};
-use std::path::Path;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::NonNull;
@@ -51,7 +50,6 @@ use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
 use estafette::node::{Exit, Network, NodeEffects, NodeError, ReadRegistryKeys, ShutdownSignal};
-use estafette::sidecar;
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
     LOCATION_SALT_BYTES, LocationSalt, RUN_ID_BYTES, RunId, Trace, TraceBounds, TraceClocks,
@@ -990,9 +988,6 @@ fn server_effects(
             )
         }),
         registry: Arc::new(filesystem),
-        is_card_held: Arc::new(|sidecar_path: &Path| {
-            sidecar::is_held(sidecar_path).is_ok_and(|held| held)
-        }),
         card_directories: Arc::new(filesystem),
         fill_card_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
             fill_with_secure_random_bytes(seed);
@@ -1466,6 +1461,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::ffi::OsStr;
     use std::num::NonZeroU64;
+    use std::path::Path;
     use std::path::PathBuf;
     use std::time::Duration;
 

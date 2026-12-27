@@ -133,7 +133,7 @@ impl LeftToDo {
     }
 }
 
-/// What the process records of its command, its clock and the claim init makes.
+/// What the process records of its command, its clock and the claim a join makes.
 pub enum ProcessEvent {
     /// The command ended in failure, stated for whoever ran it.
     CommandFailed(Box<dyn std::error::Error + Send + Sync>),
@@ -251,7 +251,7 @@ impl PanicLocation {
     }
 }
 
-/// Why init failed once it held or tried the card's sidecar lock, each cause answering its own code.
+/// Why a join failed once it held or tried the card's sidecar lock, each cause answering its own code.
 pub enum ClaimFailure {
     /// The sidecar lock task ended without a result.
     LockTaskFailed(DoctorCommand, JoinError),
@@ -444,15 +444,15 @@ impl AreaEvent for ProcessEvent {
                 let code = failure.answered_code();
                 Some(match failure {
                     ClaimFailure::LockTaskFailed(_, source) => format!(
-                        "init answered {}: the task that locks the card's key file did not finish: {source}",
+                        "join answered {}: the task that locks the card's key file did not finish: {source}",
                         code.code()
                     ),
                     ClaimFailure::NetworkRefused(_, source)
                     | ClaimFailure::NodeNotStarted(_, source) => {
-                        format!("init answered {}: {source}", code.code())
+                        format!("join answered {}: {source}", code.code())
                     }
                     ClaimFailure::EndpointUnbound(_, source) => format!(
-                        "init answered {}: the endpoint was not bound: {source}",
+                        "join answered {}: the endpoint was not bound: {source}",
                         code.code()
                     ),
                 })
@@ -559,7 +559,7 @@ mod tests {
 
         assert!(
             line.starts_with(
-                "init answered sidecar_invalid: the task that locks the card's key file did not finish: "
+                "join answered sidecar_invalid: the task that locks the card's key file did not finish: "
             ),
             "{line}"
         );
@@ -576,7 +576,7 @@ mod tests {
         let line = run_record_of(&event);
 
         assert!(
-            line.starts_with("init answered unreachable: the endpoint was not bound: "),
+            line.starts_with("join answered unreachable: the endpoint was not bound: "),
             "{line}"
         );
     }

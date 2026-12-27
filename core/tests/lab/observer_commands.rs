@@ -11,7 +11,7 @@ use crate::handles::unique_handle;
 use crate::lab_machine::LabMachine;
 use crate::live_host::live_host_to_itself;
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments};
+use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments};
 use crate::scratch_machine::Card;
 use crate::scratch_machine::this_process_directory::fresh_directory_of_this_process_in;
 use crate::tail::{
@@ -57,9 +57,9 @@ impl DescribedMember {
         let handle = unique_handle(MEMBER);
         let card = machine.scratch().create_card(&handle);
         let mut server = machine.start_server();
-        let mut arguments = init_arguments(&card.name);
+        let mut arguments = join_arguments(&card.name);
         arguments[DESCRIPTION_ARGUMENT] = json!(DESCRIPTION);
-        let claim = server.call(INIT_TOOL, &arguments);
+        let claim = server.call(JOIN_TOOL, &arguments);
         assert!(call_succeeded(&claim), "{claim}");
         Self {
             _server: server,

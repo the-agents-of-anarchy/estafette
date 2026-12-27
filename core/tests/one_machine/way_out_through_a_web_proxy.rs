@@ -19,7 +19,7 @@ use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
 use crate::host_behind_a_proxy::NEIGHBOR_UP_EVENT;
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
-use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments, online};
+use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, join_arguments, online};
 use crate::member::Member;
 use crate::message_body::BODY;
 use crate::node_start::is_counters_snapshot_of_moment;
@@ -308,7 +308,7 @@ impl NetworkBehindAWebProxy {
         let mut member = self.network.start_member();
         let init = member
             .server_mut()
-            .start_call(INIT_TOOL, &init_arguments(&card.name));
+            .start_call(JOIN_TOOL, &join_arguments(&card.name));
         self.admit(card);
         let claim = member.server().answer(&init);
         assert!(call_succeeded(&claim), "{claim}");
@@ -552,7 +552,7 @@ fn session_from_what_it_is_handed_decision_8_the_rebinds_relay_probe_finds_a_rel
 
     let claim = amy
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&card.name));
+        .call(JOIN_TOOL, &join_arguments(&card.name));
 
     assert!(call_succeeded(&claim), "{claim}");
     let probed = amy.wait_for_event(RELAY_PROBED_EVENT, PROBED_WITHIN);
@@ -567,7 +567,7 @@ fn session_from_what_it_is_handed_decision_8_a_member_behind_a_proxy_rebinds_on_
     let mut amy = network.network.start_member();
     let init = amy
         .server_mut()
-        .start_call(INIT_TOOL, &init_arguments(&card.name));
+        .start_call(JOIN_TOOL, &join_arguments(&card.name));
     let ports_before = amy.bound_udp_ports();
     let claim = amy.server().answer(&init);
     assert!(call_succeeded(&claim), "{claim}");
@@ -1044,7 +1044,7 @@ fn told_at_a_refusal_decision_9_the_doctor_names_the_card_of_a_session_from_befo
     let mut amy = network.network.start_member();
     let claimed = amy
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&amy_card.name));
+        .call(JOIN_TOOL, &join_arguments(&amy_card.name));
     assert!(call_succeeded(&claimed), "{claimed}");
     fs::write(&config_file, &with_its_host).unwrap();
 
@@ -1172,9 +1172,9 @@ fn refusals_to(member: &mut Member, handle: &str) -> [Value; 2] {
     [sent, broadcast["results"][0]["error"].clone()]
 }
 
-/// The error of a send to a handle that is not listed, in the words.
-fn unknown_handle(message: &str) -> Value {
-    json!({"code": "unknown_handle", "message": message})
+/// The error of a send to a name that is not listed, in the words.
+fn name_unknown(message: &str) -> Value {
+    json!({"code": "name_unknown", "message": message})
 }
 
 #[test]
@@ -1189,7 +1189,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
             let mut amy = network.start_member();
             let claimed = amy
                 .server_mut()
-                .call(INIT_TOOL, &init_arguments(&amy_card.name));
+                .call(JOIN_TOOL, &join_arguments(&amy_card.name));
             let refused = refusals_to(&mut amy, BOB);
             (amy, claimed, refused)
         });
@@ -1208,16 +1208,16 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
 
     assert!(call_succeeded(&claimed_alone), "{claimed_alone}");
     let no_host_answers = told_that_no_host_answers(&network.network);
-    assert_eq!(claimed_alone["reach"], json!(no_host_answers));
-    let alone = unknown_handle(&format!("Nothing was sent: {no_host_answers}."));
+    assert_eq!(claimed_alone["note"], json!(no_host_answers));
+    let alone = name_unknown(&format!("Nothing was sent: {no_host_answers}."));
     assert_eq!(refused_alone, [alone.clone(), alone]);
-    let not_listed = unknown_handle(NO_PRESENT_MEMBER);
+    let not_listed = name_unknown(NO_PRESENT_MEMBER);
     assert_eq!(
         refused_beside_its_host,
         [not_listed.clone(), not_listed.clone()]
     );
     let fields_of_bobs_claim: Vec<&String> = bob_claimed.as_object().unwrap().keys().collect();
-    assert_eq!(fields_of_bobs_claim, ["handle", "inbox_path"]);
+    assert_eq!(fields_of_bobs_claim, ["joined"]);
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(refused_once_met, [not_listed.clone(), not_listed]);
 }
@@ -1231,7 +1231,7 @@ fn told_at_a_refusal_decision_13_a_session_with_no_neighbor_and_no_member_met_ke
 
     let claimed = amy
         .server_mut()
-        .call(INIT_TOOL, &init_arguments(&amy_card.name));
+        .call(JOIN_TOOL, &join_arguments(&amy_card.name));
     let refused = refusals_to(&mut amy, BOB);
 
     let neighbors_gained = amy.wait_until(
@@ -1251,7 +1251,7 @@ fn told_at_a_refusal_decision_13_a_session_with_no_neighbor_and_no_member_met_ke
     );
     assert_eq!(neighbors_gained, 0);
     assert!(call_succeeded(&claimed), "{claimed}");
-    assert_eq!(claimed.get("reach"), None, "{claimed}");
-    let not_listed = unknown_handle(NO_PRESENT_MEMBER);
+    assert_eq!(claimed.get("note"), None, "{claimed}");
+    let not_listed = name_unknown(NO_PRESENT_MEMBER);
     assert_eq!(refused, [not_listed.clone(), not_listed]);
 }

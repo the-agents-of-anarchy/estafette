@@ -216,7 +216,7 @@ fn serves_its_network_beside_a_local_one_and_others_decision_1() {
 
     session.shake_hands();
 
-    assert_eq!(session.listed_cards(), [INVITED]);
+    session.join_as(INVITED);
 }
 
 #[test]
@@ -549,7 +549,6 @@ fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so
 
     session.shake_hands();
 
-    assert_eq!(session.listed_cards(), [INVITED]);
     assert_eq!(
         session.standard_error(),
         format!(
@@ -558,6 +557,7 @@ fn serves_from_memory_where_the_networks_directory_cannot_be_written_and_says_so
         )
     );
     assert_eq!(home.network_file_names(), Vec::<String>::new());
+    session.join_as(INVITED);
 }
 
 #[test]
@@ -572,7 +572,6 @@ fn serves_from_memory_where_the_config_directory_cannot_be_made_decision_3() {
 
     session.shake_hands();
 
-    assert_eq!(session.listed_cards(), [INVITED]);
     assert_eq!(
         session.standard_error(),
         format!(
@@ -580,6 +579,7 @@ fn serves_from_memory_where_the_config_directory_cannot_be_made_decision_3() {
             home.networks_directory().display()
         )
     );
+    session.join_as(INVITED);
 }
 
 #[test]
@@ -594,7 +594,8 @@ fn serves_from_memory_where_only_the_runtime_directory_can_be_written_decision_3
 
     session.shake_hands();
 
-    assert_eq!(session.listed_cards(), Vec::<String>::new());
+    let refused = session.call("join", &json!({"name": "ada"}));
+    assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
     let told = session.standard_error();
     let lines: Vec<&str> = told.lines().collect();
     let [trace, network] = lines.as_slice() else {
@@ -617,7 +618,6 @@ fn serves_from_memory_where_its_user_may_not_enter_the_config_directory_decision
 
         session.shake_hands();
 
-        assert_eq!(session.listed_cards(), [INVITED], "{closed}");
         let told = session.standard_error();
         assert!(
             told.starts_with(
@@ -626,6 +626,7 @@ fn serves_from_memory_where_its_user_may_not_enter_the_config_directory_decision
             "{closed}: {told}"
         );
         assert_eq!(told.lines().count(), 1, "{closed}: {told}");
+        session.join_as(INVITED);
     }
 }
 
@@ -640,19 +641,14 @@ fn starts_in_the_home_of_another_user_which_its_own_may_not_enter_decision_3() {
     let mut session = home.start_session("session", &[DEBUG]);
 
     session.shake_hands();
-    let refused = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
+    let refused = session.call("join", &json!({"name": "ada", "new": true}));
 
-    assert_eq!(session.listed_cards(), Vec::<String>::new());
     assert_eq!(refused["code"], json!("card_not_created"));
     let told = session.standard_error();
     let lines: Vec<&str> = told.lines().collect();
-    let [trace, network, listed] = lines.as_slice() else {
-        panic!("three lines: {told}");
+    let [trace, network] = lines.as_slice() else {
+        panic!("two lines: {told}");
     };
-    assert!(
-        listed.starts_with("list_cards answered no card: "),
-        "{told}"
-    );
     assert!(trace.starts_with("no debug trace is written: "), "{told}");
     assert!(
         network.starts_with("network handed is held in memory alone"),
@@ -706,7 +702,7 @@ fn spares_the_config_directory_to_the_commands_that_read_it_and_to_no_other_deci
 fn assert_reached_its_send(ended: &Output) {
     let told = told_by(ended);
     assert!(
-        told.starts_with("delivery was not confirmed: unknown_handle")
+        told.starts_with("delivery was not confirmed: name_unknown")
             || told.starts_with("the message was not delivered: "),
         "{told}"
     );
@@ -1250,7 +1246,7 @@ fn has_a_test_send_leave_the_network_file_that_show_peers_leaves_decision_7() {
 }
 
 #[test]
-fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_create_card_does_decision_7()
+fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_join_with_new_does_decision_7()
  {
     for state in CARDS_DIRECTORIES_THAT_TAKE_NO_CARD {
         let mut home = Home::empty(&format!("test-send-{}", state.tag));
@@ -1277,8 +1273,8 @@ fn has_a_test_send_name_the_directory_that_takes_no_card_and_its_cause_as_create
         let sent = home.run(&TEST_SEND);
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
-        let refused = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
-        let answered = refused["error"]["message"].as_str().unwrap();
+        let refused = session.call("join", &json!({"name": "ada", "new": true}));
+        let answered = refused["message"].as_str().unwrap();
 
         assert_eq!(sent.status.code(), Some(FAILURE_CODE), "{sent:?}");
         let told = told_by(&sent);
@@ -1570,7 +1566,7 @@ fn assert_refused_and_not_repeated(
 }
 
 #[test]
-fn given_to_a_tool_as_a_name_or_a_handle_is_refused_and_not_repeated_decision_6() {
+fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
     let secret = bytes_of(SECRET_SEED);
     let [uppercase, _, lowercase] = text_forms_of(&secret);
     let home = Home::empty("line-to-a-tool");
@@ -1584,9 +1580,8 @@ fn given_to_a_tool_as_a_name_or_a_handle_is_refused_and_not_repeated_decision_6(
         .chain([uppercase, lowercase])
     {
         for call in [
-            ("create_card", json!({"card": text, "handle": "ana"})),
-            ("create_card", json!({"card": "bob", "handle": text})),
-            ("init", json!({"card": text})),
+            ("join", json!({"name": text})),
+            ("join", json!({"name": text, "new": true})),
         ] {
             assert_refused_and_not_repeated(&mut unclaimed, &secret, call);
         }
@@ -1603,7 +1598,9 @@ fn given_to_a_tool_as_a_name_or_a_handle_is_refused_and_not_repeated_decision_6(
             assert_refused_and_not_repeated(&mut claimed, &secret, call);
         }
     }
-    assert_eq!(unclaimed.listed_cards(), ["ana"]);
+    let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
+    assert!(listed.starts_with("ana\t"), "{listed}");
+    assert_eq!(listed.lines().count(), 1, "{listed}");
 }
 
 /// The most characters a handle has before a suffix is assigned to it.
@@ -1648,23 +1645,20 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
 }
 
 #[test]
-fn given_to_create_card_as_a_name_is_refused_by_the_argument_and_the_rule_decision_6() {
+fn given_to_join_as_a_name_is_refused_by_the_argument_and_the_rule_decision_6() {
     let home = Home::empty("words-to-a-tool");
     let mut session = home.start_session("session", &[]);
     session.shake_hands();
     let line = line_of(&invitation());
 
-    for (argument, arguments) in [
-        ("card", json!({"card": line, "handle": "ana"})),
-        ("handle", json!({"card": "ana", "handle": line})),
-    ] {
-        let refused = session.call("create_card", &arguments);
+    for new in [false, true] {
+        let refused = session.call("join", &json!({"name": line, "new": new}));
 
         assert_eq!(
             refused,
             json!({
                 "code": "bad_request",
-                "message": format!("invalid value '<an argument which may hold a secret, not shown>' for '{argument}': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters")
+                "message": "invalid value '<an argument which may hold a secret, not shown>' for 'name': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters"
             })
         );
     }
