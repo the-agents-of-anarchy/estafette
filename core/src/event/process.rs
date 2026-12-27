@@ -28,6 +28,9 @@ const LINE_FIELD: &str = "line";
 const CARD_FIELD: &str = "card";
 const SIGNAL_FIELD: &str = "signal";
 const WAIT_FIELD: &str = "wait_ms";
+const JOINED_FIELD: &str = "joined";
+const SUCCESSOR_JOINED_FIELD: &str = "successor_joined";
+const HEARD_FIELD: &str = "heard_ms";
 const VARIABLE_FIELD: &str = "variable";
 
 /// How the process ends.
@@ -76,6 +79,7 @@ super::event_names! {
         Exited => "process.exited",
         Panicked => "process.panicked",
         Claimed => "process.claimed",
+        Superseded => "process.superseded",
         ClaimRefused => "process.claim_refused",
         JoinAtStartRefused => "process.join_at_start_refused",
         InputEnded => "process.input_ended",
@@ -193,6 +197,12 @@ pub enum ProcessEvent {
     Panicked(PanicLocation),
     /// The session claimed the card, and the node assigned itself the handle.
     Claimed(ClaimedCard),
+    /// The session left the network to one that holds its key too: when each joined, by its own clock, and over what span this one heard the other.
+    Superseded {
+        joined_ms: u64,
+        successor_joined_ms: u64,
+        heard_over: Duration,
+    },
     /// A join was refused with the code, whether its checks or the session refused it.
     ClaimRefused { code: ErrorCode },
     /// The join under the name the server was started with was refused with the code, which no call awaits.
@@ -383,6 +393,7 @@ impl AreaEvent for ProcessEvent {
             Self::Exited { .. } => ProcessEventName::Exited,
             Self::Panicked(_) => ProcessEventName::Panicked,
             Self::Claimed(_) => ProcessEventName::Claimed,
+            Self::Superseded { .. } => ProcessEventName::Superseded,
             Self::ClaimRefused { .. } => ProcessEventName::ClaimRefused,
             Self::JoinAtStartRefused { .. } => ProcessEventName::JoinAtStartRefused,
             Self::InputEnded => ProcessEventName::InputEnded,
@@ -401,6 +412,7 @@ impl AreaEvent for ProcessEvent {
             | Self::Exited { .. }
             | Self::Panicked(_)
             | Self::Claimed(_)
+            | Self::Superseded { .. }
             | Self::ClaimRefused { .. }
             | Self::InputEnded
             | Self::SignalReceived { .. }
@@ -535,12 +547,23 @@ impl AreaEvent for ProcessEvent {
             Self::SignalReceived { signal } => {
                 vec![(SIGNAL_FIELD, Value::from(signal_name(*signal)))]
             }
-            Self::DepartureWaitOver { waited } => vec![(
-                WAIT_FIELD,
-                Value::from(u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)),
-            )],
+            Self::DepartureWaitOver { waited } => vec![(WAIT_FIELD, whole_milliseconds(*waited))],
+            Self::Superseded {
+                joined_ms,
+                successor_joined_ms,
+                heard_over,
+            } => vec![
+                (JOINED_FIELD, Value::from(*joined_ms)),
+                (SUCCESSOR_JOINED_FIELD, Value::from(*successor_joined_ms)),
+                (HEARD_FIELD, whole_milliseconds(*heard_over)),
+            ],
         }
     }
+}
+
+/// The span in whole milliseconds, as the events file writes it.
+fn whole_milliseconds(span: Duration) -> Value {
+    Value::from(u64::try_from(span.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

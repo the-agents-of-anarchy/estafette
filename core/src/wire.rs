@@ -235,7 +235,7 @@ impl<'de> Deserialize<'de> for SignatureBytes {
 checked_as_decoded!(SignatureBytes);
 
 /// A relay URL within the relay URL length cap.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct WireRelayUrl(String);
 
 impl WireRelayUrl {
@@ -265,8 +265,8 @@ impl Checked for WireRelayUrl {
     }
 }
 
-/// The relay URLs and direct socket addresses of an endpoint, within the caps of spec 3.6.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The relay URLs and direct socket addresses of an endpoint, within the caps of spec 3.6, ordered by the relay URLs first.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Addr {
     relays: Vec<WireRelayUrl>,
     direct: Vec<SocketAddr>,

@@ -473,7 +473,7 @@ impl PresenceLoop {
     }
 
     /// Closes the endpoint with the direct listener and the gossip instance on it, and with them every connection, recording a shutdown that failed or ran past its bound.
-    async fn close_endpoint(&self) {
+    pub(super) async fn close_endpoint(&self) {
         if let Err(failure) = self
             .router
             .shut_down_within(OLD_ROUTER_WAIT, &*self.monotonic)

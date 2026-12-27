@@ -42,19 +42,19 @@ pub enum Exit {
     Stopped,
 }
 
-/// What ended the departure wait: the wait itself, run whole, or another process that claimed the card.
+/// What ended the departure wait: the wait itself, run whole, or another process that took the card, seen at its lock or heard under its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DepartureWaitEnd {
     RanWhole,
-    CardClaimedAgain,
+    CardTakenAgain,
 }
 
 impl DepartureWaitEnd {
     /// The longest the node's process then waits for the close of its connections, short where the card is claimed and the node keeps to this machine, since a close frame to another machine can wait behind a slow way or be lost on one.
     const fn close_bound(self, keeps_to_this_machine: bool) -> Duration {
         match (self, keeps_to_this_machine) {
-            (Self::CardClaimedAgain, true) => CLOSE_FRAMES_LEAVE_WITHIN,
-            (Self::CardClaimedAgain, false) | (Self::RanWhole, _) => SHUTDOWN_BOUND,
+            (Self::CardTakenAgain, true) => CLOSE_FRAMES_LEAVE_WITHIN,
+            (Self::CardTakenAgain, false) | (Self::RanWhole, _) => SHUTDOWN_BOUND,
         }
     }
 }
@@ -222,18 +222,22 @@ impl Session {
         self.record(first);
     }
 
-    /// Enters Stopping, handing the Departure over, letting its key go, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
+    /// Enters Stopping, handing the Departure over unless the node has left the network to a later joined session of its card, letting its key go, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
     async fn stop(&self, departure_wait: Duration) {
         let Some(claimed) = self.enter_stopping() else {
             return;
         };
         claimed.node.start_stopping();
-        self.record(ProcessEvent::DepartureHandedOver);
+        if !claimed.node.is_superseded() {
+            self.record(ProcessEvent::DepartureHandedOver);
+        }
         let let_go = self.let_go_of(claimed.key);
         claimed.node.rewrite_configuration_if_newer();
         claimed.node.drop_held_connections();
         self.record(ProcessEvent::HeldConnectionsDropped);
-        let (waited, end) = self.wait_to_depart(departure_wait, let_go).await;
+        let (waited, end) = self
+            .wait_to_depart(claimed.node.taken_over(), departure_wait, let_go)
+            .await;
         claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver { waited });
         claimed
@@ -257,16 +261,18 @@ impl Session {
         }
     }
 
-    /// Waits the departure wait, or until another process has claimed the card, whose connections this one's would stand in the way of, and says how long that took and which of the two ended it.
+    /// Waits the departure wait, or until another process has claimed the card or speaks under its key as one that joined later, whose connections this one's would stand in the way of, and says how long that took and which of the two ended it.
     async fn wait_to_depart(
         &self,
+        taken_over: impl Future<Output = ()>,
         departure_wait: Duration,
         let_go: KeyLetGo,
     ) -> (Duration, DepartureWaitEnd) {
         let began = self.monotonic.now();
         let end = tokio::select! {
             () = paused_for(&*self.monotonic, departure_wait) => DepartureWaitEnd::RanWhole,
-            () = claimed_again(let_go, &*self.monotonic) => DepartureWaitEnd::CardClaimedAgain,
+            () = claimed_again(let_go, &*self.monotonic) => DepartureWaitEnd::CardTakenAgain,
+            () = taken_over => DepartureWaitEnd::CardTakenAgain,
         };
         let waited = self
             .monotonic
@@ -2929,6 +2935,7 @@ mod tests {
 
         let (waited, ()) = tokio::join!(
             session.wait_to_depart(
+                std::future::pending(),
                 TEST_DEPARTURE_WAIT,
                 KeyLetGo::OfACard(Err(io::Error::other("the lock was not let go"))),
             ),
@@ -2947,6 +2954,7 @@ mod tests {
         let clock = StandingClock::standing_now();
         let session = Session::new(record_dropping_every_event(), clock.monotonic());
         let mut waiting = Box::pin(session.wait_to_depart(
+            std::future::pending(),
             TEST_DEPARTURE_WAIT,
             KeyLetGo::OfACard(Ok(
                 lock.release().unwrap().whose_looks_keep_the_lock_and_fail(),

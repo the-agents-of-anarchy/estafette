@@ -20,6 +20,7 @@ use super::announcements::{
     rumor_admission,
 };
 use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_in_background};
+use super::doubled_key::{DoubledKey, HeardOfASuccessor, LivingSuccessor};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
 use super::known_hosts::{
     HostHeard, KnownHosts, PARTED_AFTER_NO_HOST_FOR, RelayOfRecord, known_host_addresses,
@@ -328,6 +329,12 @@ impl Node {
             && !is_connected_to_a_relay()
     }
 
+    /// Whether this node has left the network for good because a session that joined after it holds its key.
+    #[must_use]
+    pub fn is_superseded(&self) -> bool {
+        self.state.is_superseded()
+    }
+
     /// The peer table of this node and the direct exchanges its tests read.
     #[cfg(test)]
     pub(crate) fn rows(&self) -> &PeerRows {
@@ -343,6 +350,11 @@ impl Node {
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     pub(super) fn start_stopping(&self) {
         self.state.start_stopping();
+    }
+
+    /// Waits until this node knows of a session that joined after it under its key, or not at all once it does.
+    pub(super) async fn taken_over(&self) {
+        self.state.taken_over.wait().await;
     }
 
     /// Notes that the departure wait has ended, so a Departure still held goes out no more.
@@ -455,6 +467,7 @@ pub(super) struct NodeState {
     clock: Clock,
     to_loop: mpsc::UnboundedSender<LoopEvent>,
     stop: SetOnce<Stop>,
+    taken_over: SetOnce<TakenOver>,
     rows: PeerRows,
     may_hold_a_neighbor: AtomicBool,
     taken_messages: TakenMessages,
@@ -472,6 +485,13 @@ impl Stop {
             departure_wait_over: AtomicBool::new(false),
         }
     }
+}
+
+/// What a node was at when it heard that a session which joined after it holds its key: stopping anyway, or a member, which has left the network to that session for good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TakenOver {
+    WhileStopping,
+    WhileAMember,
 }
 
 impl NodeState {
@@ -496,6 +516,7 @@ impl NodeState {
             clock: Arc::clone(&effects.clock),
             to_loop,
             stop: SetOnce::new(),
+            taken_over: SetOnce::new(),
             rows: PeerRows::new(own_card, held_connections, Arc::clone(&effects.report)),
             may_hold_a_neighbor: AtomicBool::new(false),
             taken_messages: TakenMessages::default(),
@@ -549,6 +570,22 @@ impl NodeState {
         });
     }
 
+    /// Whether this node has left the network to a session that joined after it under its key.
+    fn is_superseded(&self) -> bool {
+        self.taken_over.get() == Some(&TakenOver::WhileAMember)
+    }
+
+    /// Refuses Messages, ignores Probes and Introduces and ends the wait of every request for a connection from now on, for good, telling nobody of a departure, since the card is still there.
+    fn leave_to_the_successor(&self) {
+        drop(self.taken_over.set(TakenOver::WhileAMember));
+        self.client.wind_down();
+    }
+
+    /// Notes that a session which joined after this stopping one speaks under its key.
+    fn note_the_successor_of_a_stop(&self) {
+        drop(self.taken_over.set(TakenOver::WhileStopping));
+    }
+
     /// Waits until a stop has begun, or not at all once one has.
     async fn stop_begun(&self) {
         self.stop.wait().await;
@@ -596,7 +633,7 @@ impl NodeState {
 
 impl DirectHost for Arc<NodeState> {
     fn is_stopping(&self) -> bool {
-        self.stop.get().is_some()
+        self.stop.get().is_some() || self.is_superseded()
     }
 
     fn own_card(&self) -> Option<wire::WirePublicKey> {
@@ -754,6 +791,7 @@ enum Wake {
     CardLinked,
     RegistryRoundDue,
     CardAnswered(Connection),
+    OtherSessionAskDue,
 }
 
 /// The one task that owns the topic and performs every effect of the events/actions table of spec 3.8, the rebind included.
@@ -777,6 +815,7 @@ struct PresenceLoop {
     announcer: Announcer,
     card_pace: CardPace,
     heard_requests: HeardPresenceRequests,
+    doubled_key: DoubledKey,
     request_seqs: RequestSeqs,
     relay_loss: RelayLossWatch,
     known_hosts: Arc<KnownHosts>,
@@ -829,6 +868,7 @@ impl PresenceLoop {
                 network.owner,
             ))
         });
+        let doubled_key = DoubledKey::unheard_of(state.own_card, &state.introduction());
         let presence_loop = Self {
             state,
             card_key: identity.card_key,
@@ -849,6 +889,7 @@ impl PresenceLoop {
             announcer: Announcer::default(),
             card_pace: CardPace::starting_at(subscribed),
             heard_requests: HeardPresenceRequests::default(),
+            doubled_key,
             request_seqs: RequestSeqs::default(),
             relay_loss: RelayLossWatch::default(),
             known_hosts: Arc::new(KnownHosts::new(network.config, network.keeping)),
@@ -898,6 +939,7 @@ impl PresenceLoop {
         let registry_round_due = self.registry_round_due();
         let linked_card = self.state.own_public().linked();
         let card_look_due = linked_card.is_some().then(|| self.card_pace.look_due());
+        let other_session_ask_due = self.doubled_key.ask_due();
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -922,6 +964,7 @@ impl PresenceLoop {
             () = look_ended(linked_card.as_ref()) => Wake::CardLookEnded,
             () = self.state.card_linked.notified() => Wake::CardLinked,
             () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
+            () = deadline_reached(&*self.monotonic, other_session_ask_due) => Wake::OtherSessionAskDue,
             answered = card_answered(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::CardAnswered(answered),
         }
     }
@@ -943,7 +986,12 @@ impl PresenceLoop {
                 }
                 (self.report)(crate::event::GossipEvent::TopicFailed(failure).into());
             }
-            Wake::Topic(Some(Ok(event))) => self.take_gossip_event(event).await,
+            Wake::Topic(Some(Ok(event))) => {
+                self.take_gossip_event(event).await;
+                if self.state.is_superseded() {
+                    return ControlFlow::Break(());
+                }
+            }
             Wake::Loop(event) => self.take_loop_event(event).await,
             Wake::AttachedChanged => self.announce_presence().await,
             Wake::InboxGone => self.inbox = InboxWatch::Gone,
@@ -968,6 +1016,10 @@ impl PresenceLoop {
             Wake::CardLookEnded | Wake::CardLinked => self.announce_a_new_card().await,
             Wake::RegistryRoundDue => self.dial_registry_cards(),
             Wake::CardAnswered(connection) => self.take_answered_card(connection).await,
+            Wake::OtherSessionAskDue => {
+                self.doubled_key.asked();
+                self.request_presence().await;
+            }
         }
         ControlFlow::Continue(self)
     }
@@ -995,9 +1047,46 @@ impl PresenceLoop {
             }
             GossipEvent::Payload(payload) => {
                 self.rebinding.heard(&payload, self.monotonic.world_now());
+                let heard = self.doubled_key.hears(&payload, self.monotonic.now());
                 self.take_payload(*payload, now_ms).await;
+                self.give_way(heard).await;
             }
         }
+    }
+
+    /// Leaves the network to a session of this card that joined later and lives, once and for good, or ends the farewell of a stop at that session's first word.
+    async fn give_way(&mut self, heard: HeardOfASuccessor) {
+        match heard {
+            HeardOfASuccessor::ThatItLives(_) | HeardOfASuccessor::ItsWord
+                if self.state.is_stopping() =>
+            {
+                self.state.note_the_successor_of_a_stop();
+            }
+            HeardOfASuccessor::ThatItLives(successor) => self.leave_to(successor).await,
+            HeardOfASuccessor::ItsWord | HeardOfASuccessor::Nothing => {}
+        }
+    }
+
+    /// Leaves the network to the successor without a Departure, which would be the successor's: assigns the handle an unfinished start waits for, records the leaving, and closes every connection with the endpoint.
+    async fn leave_to(&mut self, successor: LivingSuccessor) {
+        self.state.leave_to_the_successor();
+        (self.report)(
+            ProcessEvent::Superseded {
+                joined_ms: self.state.joined_ms,
+                successor_joined_ms: successor.joined_ms,
+                heard_over: successor.heard_over,
+            }
+            .into(),
+        );
+        match std::mem::replace(&mut self.init, Init::Done) {
+            Init::AwaitingJoin(pending) | Init::ObserverWait { pending, .. } => {
+                let (assigned, _held_introduces) = pending.into_parts();
+                self.assign_own_handle(assigned);
+            }
+            Init::Done => {}
+        }
+        self.client.drop_all_held_connections();
+        self.close_endpoint().await;
     }
 
     /// Asks every member to announce itself at every join, then starts the observer wait at the first join, announces at every later join, and starts the member join wait after a rebind's.
@@ -1088,7 +1177,7 @@ impl PresenceLoop {
         drop(assigned.send(own_handle));
     }
 
-    /// Applies the row of spec 3.8 for a verified payload: Presence, Departure, Unreachable or Infrastructure.
+    /// Applies the row of spec 3.8 for a verified payload: Presence, Departure, Unreachable or Infrastructure, answering a Departure of this node's own card, which another session of it sent, with a Presence, since the others now list the card as gone.
     async fn take_payload(&mut self, payload: OpenedPayload, now_ms: u64) {
         match payload {
             OpenedPayload::Presence(presence) => {
@@ -1098,6 +1187,9 @@ impl PresenceLoop {
             OpenedPayload::Departure(departure) => {
                 let effects = self.state.rows.take_departure(&departure, now_ms);
                 self.perform(effects).await;
+                if departure.card == self.state.own_card {
+                    self.announce_presence().await;
+                }
             }
             OpenedPayload::Unreachable(report) if report.card == self.state.own_card => {
                 let admitted = rumor_admission(report.ts, self.announcer.last_seq(), now_ms);
@@ -1270,7 +1362,7 @@ impl PresenceLoop {
     }
 
     /// Broadcasts this node's Departure with the seq.
-    async fn broadcast_departure(&self, seq: u64) {
+    async fn broadcast_departure(&mut self, seq: u64) {
         self.broadcast(Payload::Departure(Departure {
             v: Version::CURRENT,
             card: self.state.own_card,
@@ -1333,7 +1425,7 @@ impl PresenceLoop {
         self.let_a_new_card_out();
         let addr = self.state.own_addr();
         let seq = self.announcer.next_seq(self.state.now_ms());
-        let presence = Payload::Presence(Presence {
+        let presence = Presence {
             v: Version::CURRENT,
             card: self.state.own_card,
             handle: own_handle.as_str().to_owned(),
@@ -1343,13 +1435,15 @@ impl PresenceLoop {
             seq,
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
-        });
+        };
+        self.doubled_key.announces(&presence);
         self.announcer.record(seq, addr, self.monotonic.now());
+        let presence = Payload::Presence(presence);
         self.broadcast(presence).await;
     }
 
     /// Broadcasts that the card is unreachable, as observed now by this node.
-    async fn broadcast_unreachable(&self, card: wire::WirePublicKey) {
+    async fn broadcast_unreachable(&mut self, card: wire::WirePublicKey) {
         let report = Payload::Unreachable(Unreachable {
             v: Version::CURRENT,
             card,
@@ -1362,7 +1456,9 @@ impl PresenceLoop {
     }
 
     /// Signs and broadcasts the payload under the card key, recording its kind and stamp once sent and a failure otherwise.
-    async fn broadcast(&self, payload: Payload) {
+    async fn broadcast(&mut self, payload: Payload) {
+        self.doubled_key
+            .remembers(payload.facts(), self.monotonic.now());
         broadcast_recording_outcome(&self.topic, &self.card_key, payload, &*self.report).await;
     }
 
@@ -1612,7 +1708,7 @@ pub(super) mod tests {
     pub(in crate::node) const KIND: &str = "kind";
     pub(in crate::node) const PRESENCE_KIND: &str = "presence";
     pub(in crate::node) const PRESENCE_REQUEST_KIND: &str = "presence_request";
-    const PAYLOAD_DROPPED: &str = "gossip.payload_dropped";
+    pub(in crate::node) const PAYLOAD_DROPPED: &str = "gossip.payload_dropped";
     const RULE: &str = "rule";
     const NOT_ABOVE_REQUESTER_SEQ_RULE: &str = "not_above_requester_seq";
     const NOT_NEWER_THAN_HELD_RULE: &str = "not_newer_than_held";
@@ -3200,7 +3296,7 @@ pub(super) mod tests {
     const LATE_DEPARTURE_SEQ_AFTER_START_MS: u64 = 10_000;
     const LATE_DEPARTURE_ARRIVAL_AFTER_SEQ_MS: u64 = 20_000;
 
-    fn departure_of(seed: u8, seq: u64) -> Payload {
+    pub(in crate::node) fn departure_of(seed: u8, seq: u64) -> Payload {
         Payload::Departure(crate::wire::Departure {
             v: Version::CURRENT,
             card: card(seed),
@@ -3716,7 +3812,7 @@ pub(super) mod tests {
         (presence.seq, presence.attached)
     }
 
-    fn presence_request_from(requester_seed: u8, seq: u64) -> Payload {
+    pub(in crate::node) fn presence_request_from(requester_seed: u8, seq: u64) -> Payload {
         Payload::PresenceRequest(crate::wire::PresenceRequest {
             v: Version::CURRENT,
             requester: card(requester_seed),
@@ -3785,7 +3881,7 @@ pub(super) mod tests {
     }
 
     /// Whether the fields name a payload of the kind, signed by the card of the seed and stamped with the seq.
-    fn names_payload(
+    pub(in crate::node) fn names_payload(
         fields: &crate::event::EventFields,
         kind: &str,
         signer_seed: u8,
@@ -4303,7 +4399,10 @@ pub(super) mod tests {
     }
 
     /// The fields of each broadcast of a payload of the kind among the events, in order.
-    fn broadcasts_of(events: &[RecordedEvent], kind: &str) -> Vec<crate::event::EventFields> {
+    pub(in crate::node) fn broadcasts_of(
+        events: &[RecordedEvent],
+        kind: &str,
+    ) -> Vec<crate::event::EventFields> {
         events
             .iter()
             .filter(|(name, fields)| {
