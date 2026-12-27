@@ -14,6 +14,7 @@ export type Reach =
 interface Followed {
   lastSeq: number;
   brokenBy: string | undefined;
+  readonly ended: AbortController;
 }
 
 /** Follows every server this pi runs, each from the last number seen of that very process, since a new one numbers from one again. */
@@ -29,11 +30,13 @@ export class ServerWatch {
     this.#session = session;
   }
 
-  /** Finds the servers that run now, forgets those that ended and connects to each that is not connected. */
+  /** Finds the servers that run now, lets go of those that ended and connects to each that is not connected. */
   async look(): Promise<void> {
     const servers = await findServers(this.#environment);
-    for (const pid of this.#followed.keys()) {
-      if (!servers.some((server) => server.pid === pid)) this.#followed.delete(pid);
+    for (const [pid, { ended }] of this.#followed) {
+      if (servers.some((server) => server.pid === pid)) continue;
+      this.#followed.delete(pid);
+      ended.abort();
     }
     await Promise.all(servers.map(({ pid, socket }) => this.#connect(socket, this.#followedAs(pid))));
   }
@@ -49,7 +52,7 @@ export class ServerWatch {
   }
 
   #followedAs(pid: number): Followed {
-    const followed = this.#followed.get(pid) ?? { lastSeq: 0, brokenBy: NOT_TRIED };
+    const followed = this.#followed.get(pid) ?? { lastSeq: 0, brokenBy: NOT_TRIED, ended: new AbortController() };
     this.#followed.set(pid, followed);
     return followed;
   }
@@ -67,6 +70,6 @@ export class ServerWatch {
         followed.brokenBy = cause;
       },
     };
-    await followInbox(socket, followed.lastSeq, events, this.#session);
+    await followInbox(socket, followed.lastSeq, events, AbortSignal.any([this.#session, followed.ended.signal]));
   }
 }

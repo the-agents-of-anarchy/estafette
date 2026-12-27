@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { test } from "node:test";
 
 import { Scene } from "./scene.ts";
@@ -47,6 +48,7 @@ test("the model is told the server's instructions and how pi shows a message, on
 test("the first prompt waits while the server connects", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();
+  scene.pi.serverInstructions = undefined;
   scene.onPause = () => {
     if (scene.time >= 1_000) scene.pi.serverInstructions = "Take a card.";
   };
@@ -60,6 +62,7 @@ test("the first prompt waits while the server connects", async (t) => {
 test("a server that does not connect holds up the first prompt for five seconds and no later one", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();
+  scene.pi.serverInstructions = undefined;
 
   assert.deepEqual(await scene.pi.sectionsOfARun(), {});
   assert.equal(scene.time, 5_000);
@@ -90,4 +93,19 @@ test("a session that ends lets go of its server and looks for none", async (t) =
   await server.tells("clientLeft");
 
   assert.equal(scene.isLooking, false);
+});
+
+test("a connection ends with its own server, whoever else listens on the socket of that name", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  const own = await scene.startServer();
+  const stranger = await scene.strangerListensInPlaceOf(own);
+  await scene.look();
+  const client = await stranger.client;
+
+  await own.end();
+  await scene.look();
+  await once(client, "close", { signal: AbortSignal.timeout(10_000) });
+
+  assert.deepEqual(scene.bodies(), []);
 });

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 
@@ -139,6 +140,21 @@ export class Scene {
     const config = this.pi.mcpServers.get("estafette");
     if (config === undefined || !("command" in config)) throw new Error("the extension registered no server");
     return this.#started([config.command, ...(config.args ?? [])]);
+  }
+
+  /** Has another process's listener take the socket of a server, as a container that shares the directory can. */
+  async strangerListensInPlaceOf(server: StandInServer): Promise<{ client: Promise<Socket> }> {
+    const path = `${this.home}/estafette-${process.getuid?.()}/${server.pid}.sock`;
+    await rename(path, `${path}.of-the-server`);
+    const stranger = createServer((client) => {
+      client.resume();
+      this.#test.after(() => client.destroy());
+    });
+    this.#test.after(() => stranger.close());
+    const client = once(stranger, "connection").then(([socket]) => socket as Socket);
+    stranger.listen(path);
+    await once(stranger, "listening");
+    return { client };
   }
 
   /** Starts a server as another session does, so that it is no child of this process. */
