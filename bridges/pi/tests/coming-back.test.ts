@@ -155,3 +155,17 @@ test("a session that the others know by another name keeps the one it asked for,
 
   assert.deepEqual(serverParameters(scene), ["mcp", "--name", "anna"]);
 });
+
+test("a session that went back in the tree before its join keeps its name", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.prompt("build it");
+  await scene.pi.answerCall(JOIN, { name: "ben" }, '{"joined":"ben"}');
+  await scene.pi.finishAnswer();
+  const arrive = await scene.pi.moveInTree();
+  await arrive("moved");
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+});
