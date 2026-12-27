@@ -3,6 +3,8 @@ import { once } from "node:events";
 import { createInterface, type Interface } from "node:readline";
 import { promisify } from "node:util";
 
+import { endByClosingInput } from "./bounded.ts";
+
 const EVENT_WITHIN_MS = 30_000;
 const PI = `${import.meta.dirname}/../node_modules/.bin/pi`;
 
@@ -37,10 +39,8 @@ class JsonLines {
     }
   }
 
-  async end(): Promise<void> {
-    if (this.process.exitCode !== null || this.process.signalCode !== null) return;
-    this.process.stdin!.end();
-    await once(this.process, "exit", { signal: AbortSignal.timeout(EVENT_WITHIN_MS) });
+  end(): Promise<void> {
+    return endByClosingInput(this.process, EVENT_WITHIN_MS);
   }
 }
 

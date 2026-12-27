@@ -11,6 +11,7 @@ import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 import { estafetteInPi } from "../extension.ts";
 import type { Machine } from "../machine.ts";
+import { endByClosingInput } from "./bounded.ts";
 import { StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
@@ -79,10 +80,8 @@ export class StandInServer {
   }
 
   /** Ends the server as pi does, by closing its standard input. */
-  async end(): Promise<void> {
-    if (this.#process.exitCode !== null) return;
-    this.#process.stdin!.end();
-    await once(this.#process, "exit", { signal: AbortSignal.timeout(EVENT_WITHIN_MS) });
+  end(): Promise<void> {
+    return endByClosingInput(this.#process, EVENT_WITHIN_MS);
   }
 
   #order(order: string, value?: unknown): void {
