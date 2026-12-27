@@ -1916,7 +1916,6 @@ const PLUGIN_DATA: &str = "CLAUDE_PLUGIN_DATA";
 const TOOL_SUCCEEDED: &str = "PostToolUse";
 const JOIN_TOOL: &str = "mcp__plugin_estafette_estafette__join";
 const HOOK_INPUT_FILE: &str = "hook-input";
-const LOCALE: &str = "LC_ALL";
 
 /// Which Claude Code runs the hooks.
 #[derive(Clone, Copy, Debug)]
@@ -1982,8 +1981,8 @@ struct PluginMachine {
     /// What `CLAUDE_PLUGIN_DATA` holds, where Claude Code sets it.
     data_directory_told: Option<PathBuf>,
     has_a_messaging_socket: bool,
-    /// What `LC_ALL` holds for what Claude Code starts, where it is set.
-    locale: Option<&'static str>,
+    /// What the person's environment holds beside what the plugin is given, or in place of it.
+    persons_variables: Vec<(&'static str, OsString)>,
 }
 
 impl PluginMachine {
@@ -2003,7 +2002,7 @@ impl PluginMachine {
             fixture,
             claude_code: ClaudeCode::ThisProcess,
             has_a_messaging_socket: true,
-            locale: None,
+            persons_variables: Vec::new(),
         })
     }
 
@@ -2036,7 +2035,7 @@ impl PluginMachine {
                     .iter()
                     .map(|told| (PLUGIN_DATA, told.into())),
             )
-            .chain(self.locale.map(|locale| (LOCALE, locale.into())))
+            .chain(self.persons_variables.iter().cloned())
             .collect()
     }
 
@@ -3864,29 +3863,47 @@ fn a_member_shows_a_card_1_a_kept_path_whose_file_is_gone_is_given_all_the_same(
     );
 }
 
-/// A locale of macOS in which `sed` and `awk` refuse the bytes of UTF-8 text.
-const LOCALE_THAT_IS_NOT_UTF_8: &str = "ja_JP.eucJP";
+/// The variables of which one alone names the locale for a text.
+const LOCALE_VARIABLES: [&str; 3] = ["LC_ALL", "LC_CTYPE", "LANG"];
+/// Paths outside ASCII, each beside a locale of macOS that reads its bytes as other text.
+const PATHS_AND_LOCALES_THAT_MISREAD_THEM: [(&str, &str); 4] = [
+    ("/work/名.card.md", "ja_JP.eucJP"),
+    ("/work/名é ü \"anna\".card.md", "ja_JP.eucJP"),
+    ("/work/名\"x.card.md", "ja_JP.SJIS"),
+    ("/work/表\".card.md", "zh_TW.Big5"),
+];
+const HOME: &str = "HOME";
+const HOME_OUTSIDE_ASCII: &str = "home-名表é";
 
-/// A path outside ASCII is kept and given though the person's locale reads it as no text.
+/// A path outside ASCII is kept, given and told whichever variable names a locale that reads it as other text, under a home directory outside ASCII too.
 #[test]
 fn a_member_shows_a_card_1_a_path_outside_ascii_is_kept_whatever_the_locale_of_the_session() {
-    let card_path = "/work/名é ü \"anna\".card.md";
-    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-    machine.locale = Some(LOCALE_THAT_IS_NOT_UTF_8);
+    for variable in LOCALE_VARIABLES {
+        for (card_path, locale) in PATHS_AND_LOCALES_THAT_MISREAD_THEM {
+            let context = format!("{variable}={locale} {card_path:?}");
+            let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+            let home = machine.fixture.root.join(HOME_OUTSIDE_ASCII);
+            std::os::unix::fs::symlink(machine.fixture.root.join(common::HOME_DIRECTORY), &home)
+                .unwrap();
+            machine.persons_variables = vec![(variable, locale.into()), (HOME, home.into())];
 
-    machine
-        .joined_with_card(SESSION, "anna", card_path)
-        .unwrap();
+            machine
+                .joined_with_card(SESSION, "anna", card_path)
+                .unwrap();
 
-    assert_eq!(
-        machine.words_of_the_server_of(SESSION).unwrap(),
-        server_words("anna", Some(card_path))
-    );
-    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
-    assert_eq!(
-        machine.joined_as(OTHER_SESSION, "anna").unwrap(),
-        beside_a_join_whose_card_is_not_shown(card_path)
-    );
+            assert_eq!(
+                machine.words_of_the_server_of(SESSION).unwrap(),
+                server_words("anna", Some(card_path)),
+                "{context}"
+            );
+            machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+            assert_eq!(
+                machine.joined_as(OTHER_SESSION, "anna").unwrap(),
+                beside_a_join_whose_card_is_not_shown(card_path),
+                "{context}"
+            );
+        }
+    }
 }
 
 /// Two members who linked one file are told apart, so the second hears that the server has not his.

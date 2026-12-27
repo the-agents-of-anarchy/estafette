@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts estafette for Claude Code, from ~/.local/bin, where the installer puts it, or else from PATH.
+export LC_ALL=C
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
-LC_ALL=C
 
 names_directory=${CLAUDE_PLUGIN_DATA:-}/names
 card_paths_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths
