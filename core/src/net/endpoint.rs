@@ -9,7 +9,7 @@ use std::time::Duration;
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::{
     Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig,
-    RelayStatus, Side, VarInt, presets,
+    QuicTransportConfigBuilder, RelayStatus, Side, VarInt, presets,
 };
 use iroh::metrics::SocketMetrics;
 use iroh::protocol::{Router, RouterBuilder};
@@ -48,7 +48,7 @@ pub const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_millis(
 const LOCATION_HASH_BYTES: usize = 8;
 /// The longest a router's shutdown or an endpoint's close is awaited, which is also the departure wait: the longest wait at exit the limits table names.
 pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
-/// The longest the close of an endpoint being let go is awaited, its router having closed it already or been given up: time for the peers that still answer.
+/// The longest the close of an endpoint being let go is awaited, time for the peers that still answer; a router that shut down has closed it already.
 const LAST_CLOSE_WAIT: Duration = Duration::from_millis(500);
 
 /// How long the first dial that another key answered is followed by none, each later one twice as long as the one before.
@@ -270,7 +270,7 @@ impl BoundEndpoint {
         self.iroh.connect(target, alpn).await
     }
 
-    /// Dials the card under the ALPN at every address known for it, and again after each answer under another key on an endpoint that has no other way to look for the card's session; none when the card does not answer.
+    /// Dials the card under the ALPN at every address known for it; on an endpoint with no other way to look for the card's session it dials again after each answer under another key for as long as it is awaited, so the caller bounds it; none once a dial fails and is not made again.
     pub(crate) async fn connect_to_card(
         &self,
         card: EndpointId,
@@ -284,7 +284,7 @@ impl BoundEndpoint {
         }
     }
 
-    /// Looks for the card's session on this machine and connects to it under the ALPN, dialing the port where the session answers, the only one this endpoint is told of as the card's, asked for once, since asking before each dial was seen to lose more of them; none where no session answers as the card, once the clock reads the look's length past its reading now, or on an endpoint that is not on loopback alone.
+    /// Looks for the card's session on this machine and connects to it under the ALPN, dialing the port where the session answers, the only one this endpoint is told of as the card's, asked for once, since asking before each dial was seen to lose more dials; none where no session answers as the card, once the clock reads the look's length past its reading now, or on an endpoint that is not on loopback alone.
     pub(crate) async fn connect_to_session_here(
         &self,
         card: EndpointId,
@@ -302,7 +302,7 @@ impl BoundEndpoint {
         .flatten()
     }
 
-    /// Dials the address, and again after a growing pause each time another key answers, at an address the card's session left; none when no session answers as the card.
+    /// Dials the address, and again after a growing pause each time another key answers, at an address the card's session left, for as long as it is awaited; none once a dial fails any other way.
     async fn connect_past_other_keys(
         &self,
         address: EndpointAddr,
@@ -573,7 +573,7 @@ impl Binding {
                 .secret_key(self.secret_key.clone())
                 .alpns(vec![DIRECT_ALPN.to_vec(), GOSSIP_ALPN.to_vec()])
                 .relay_mode(RelayMode::Custom(self.relay_map.clone()))
-                .transport_config(quic_transport_config())
+                .transport_config(quic_transport_config().build())
                 .address_lookup(self.address_lookup.clone())
                 .hooks(gate),
             known_relays,
@@ -581,12 +581,11 @@ impl Binding {
     }
 }
 
-/// The QUIC transport config with the idle timeout of spec 3.14 and the keep-alive interval.
-fn quic_transport_config() -> QuicTransportConfig {
+/// The QUIC transport config, still open to change, with the idle timeout of spec 3.14 and the keep-alive interval.
+fn quic_transport_config() -> QuicTransportConfigBuilder {
     QuicTransportConfig::builder()
         .keep_alive_interval(QUIC_KEEP_ALIVE_INTERVAL)
         .max_idle_timeout(Some(QUIC_IDLE_TIMEOUT_MILLIS.into()))
-        .build()
 }
 
 /// The run record a process hands its transport, with the salt that hides every network location it records.
@@ -1035,9 +1034,7 @@ pub(crate) mod tests {
         ) -> Self {
             let binding = self.released().await;
             let builder = binding.unplaced_builder(&BTreeSet::new()).transport_config(
-                QuicTransportConfig::builder()
-                    .keep_alive_interval(QUIC_KEEP_ALIVE_INTERVAL)
-                    .max_idle_timeout(Some(QUIC_IDLE_TIMEOUT_MILLIS.into()))
+                quic_transport_config()
                     .default_path_max_idle_timeout(path_given_up_after)
                     .build(),
             );
@@ -1100,7 +1097,7 @@ pub(crate) mod tests {
             self.iroh.insert_relay(relay, entry).await
         }
 
-        /// Dials the address on a connection that takes a packet to its peer and back to last the round trip, as one does whose last answer lay unread while its machine slept.
+        /// Dials the address on a connection that starts from the round trip given, the one a connection is left with whose last answer lay unread while its machine slept.
         pub(crate) async fn connect_over_a_round_trip_of(
             &self,
             round_trip: Duration,
@@ -1834,7 +1831,7 @@ pub(crate) mod tests {
 
     #[test]
     fn spec_3_14_quic_transport_config_sets_the_idle_timeout_to_10000_ms() {
-        let rendered = format!("{:?}", quic_transport_config());
+        let rendered = format!("{:?}", quic_transport_config().build());
 
         assert!(
             rendered.contains(SPEC_QUIC_IDLE_TIMEOUT_RENDERED),
