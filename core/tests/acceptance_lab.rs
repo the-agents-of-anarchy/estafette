@@ -1478,7 +1478,7 @@ mod spec_3_15_two_members_through_the_live_host {
 
         let broadcast = amy.member.call(
             "broadcast",
-            &json!({ "to": [bob.handle, unknown, cid.handle], "body": BODY }),
+            &json!({ "to": [bob.handle, unknown, cid.handle], "message": BODY }),
         );
         let at_bob = bob.member.call("inbox", &json!({}));
         let at_cid = cid.member.call("inbox", &json!({}));

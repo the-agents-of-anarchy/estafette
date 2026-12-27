@@ -3035,7 +3035,7 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
 
     let started_sending = Instant::now();
     while ben
-        .call("send", &json!({"to": CARD, "body": "a first message"}))
+        .call("send", &json!({"to": CARD, "message": "a first message"}))
         .unwrap()
         .pointer("/delivered")
         != Some(&json!(true))
@@ -3170,7 +3170,7 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
     while ana
         .call(
             "send",
-            &json!({"to": OTHER_CARD, "body": "a message of this session"}),
+            &json!({"to": OTHER_CARD, "message": "a message of this session"}),
         )
         .unwrap()
         .pointer("/delivered")

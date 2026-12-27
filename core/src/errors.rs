@@ -676,9 +676,9 @@ pub mod tests {
         let expected = [
             (
                 ErrorCode::BadRequest {
-                    fault: "`body` is missing; a text belongs there.".to_owned(),
+                    fault: "`message` is missing; a text belongs there.".to_owned(),
                 },
-                "`body` is missing; a text belongs there.",
+                "`message` is missing; a text belongs there.",
             ),
             (
                 ErrorCode::AlreadyJoined {

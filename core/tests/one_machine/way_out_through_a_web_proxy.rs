@@ -1167,7 +1167,7 @@ fn rebinds_ended(member: &Member, at_least: usize) -> usize {
 fn refusals_to(member: &mut Member, handle: &str) -> [Value; 2] {
     let server = member.server_mut();
     let sent = server.send(handle, BODY);
-    let broadcast = server.call("broadcast", &json!({"to": [handle], "body": BODY}));
+    let broadcast = server.call("broadcast", &json!({"to": [handle], "message": BODY}));
     let mut not_delivered = broadcast["not_delivered"][0].clone();
     let to = not_delivered.as_object_mut().unwrap().remove("to");
     assert_eq!(to, Some(json!([handle])), "{broadcast}");

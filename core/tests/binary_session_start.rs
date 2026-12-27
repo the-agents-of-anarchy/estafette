@@ -386,7 +386,7 @@ mod a_session_that_names_no_network {
         /// Sends the other session, which holds the handle, a message that must be delivered and stand in its inbox.
         fn delivers_to(&mut self, other: &mut Self, handle: &str) {
             let body = format!("a first message to {handle}");
-            let sent = self.call("send", &json!({"to": handle, "body": body}));
+            let sent = self.call("send", &json!({"to": handle, "message": body}));
             assert_eq!(sent["delivered"], json!(true), "{sent}");
             other.wait_until_received(&body);
         }

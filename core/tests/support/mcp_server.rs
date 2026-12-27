@@ -31,8 +31,8 @@ const CODE_KEY: &str = "code";
 pub const SEND_TOOL: &str = "send";
 /// The send tool's argument naming the member the message goes to (spec 3.10).
 const TO_ARGUMENT: &str = "to";
-/// The send tool's argument holding the message body (spec 3.10).
-const BODY_ARGUMENT: &str = "body";
+/// The send tool's argument holding the text of the message (spec/five-tools.md decision 10).
+const MESSAGE_ARGUMENT: &str = "message";
 /// The tool a member lists its peers with (spec 3.10).
 pub const PEERS_TOOL: &str = "peers";
 /// The key of what is told of a peer that holds its name (spec/five-tools.md decision 9).
@@ -285,7 +285,7 @@ pub fn call_succeeded(answer: &Value) -> bool {
 
 /// The send tool's arguments for the body to the handle (spec 3.10).
 pub fn send_arguments(to: &str, body: &str) -> Value {
-    json!({ (TO_ARGUMENT): to, (BODY_ARGUMENT): body })
+    json!({ (TO_ARGUMENT): to, (MESSAGE_ARGUMENT): body })
 }
 
 /// Whether the peers tool tells that the peer is here.

@@ -88,8 +88,8 @@ const NEW_ARGUMENT: &str = "new";
 const DESCRIPTION_ARGUMENT: &str = "description";
 /// The argument naming whom a text goes to, spec 3.10.
 const TO_ARGUMENT: &str = "to";
-/// The argument carrying the message body, spec 3.10.
-const BODY_ARGUMENT: &str = "body";
+/// The argument carrying the text of a message, spec/five-tools.md decisions 10 and 11.
+const MESSAGE_ARGUMENT: &str = "message";
 /// The argument telling how many of the newest messages to give again, spec/five-tools.md decision 12.
 const LAST_ARGUMENT: &str = "last";
 
@@ -333,12 +333,12 @@ impl Server {
             .ok_or(ErrorCode::MemberUnknown)
     }
 
-    /// Sends the body to the one member the input names, by the send algorithm of spec 3.10, and tells how that ended.
+    /// Sends the message to the one member the input names, by the send algorithm of spec 3.10, and tells how that ended.
     async fn send(&self, input: SendInput) -> Result<ToolResult, ErrorCode> {
         let node = self.joined_node().await?;
         let MemberName(to) = input.to;
         refuse_to_send_to_oneself(&node, &to)?;
-        let delivery = node.send(&to, &input.body).await;
+        let delivery = node.send(&to, &input.message).await;
         match self.ending_of(&node, &to, delivery) {
             SendEnding::Arrived { attached } => Ok(ToolResult::Arrived {
                 delivered: true,
@@ -394,7 +394,7 @@ impl Server {
         )
     }
 
-    /// Sends the body once to each member the input names, and tells whom it reached, whom it did not by cause, and whom nobody can know of.
+    /// Sends the message once to each member the input names, and tells whom it reached, whom it did not by cause, and whom nobody can know of.
     async fn broadcast(&self, input: BroadcastInput) -> Result<ToolResult, ErrorCode> {
         let node = self.joined_node().await?;
         let mut names: Vec<String> = Vec::new();
@@ -407,7 +407,7 @@ impl Server {
         if names.is_empty() {
             return Err(ErrorCode::NobodyNamed);
         }
-        let results = node.broadcast(&names, &input.body).await;
+        let results = node.broadcast(&names, &input.message).await;
         Ok(ToolResult::Broadcast(BroadcastEnding::of(
             results.into_iter().map(|BroadcastResult { to, outcome }| {
                 let ending = self.ending_of(&node, &to, outcome);
@@ -1093,7 +1093,7 @@ struct PeersInput {
 #[serde(deny_unknown_fields)]
 struct SendInput {
     to: MemberName,
-    body: String,
+    message: String,
 }
 
 /// The arguments of `broadcast`.
@@ -1101,7 +1101,7 @@ struct SendInput {
 #[serde(deny_unknown_fields)]
 struct BroadcastInput {
     to: Vec<MemberName>,
-    body: String,
+    message: String,
 }
 
 /// The name of a member as a tool takes it, no longer than any local name of spec 3.1.
@@ -1500,7 +1500,7 @@ impl ToolName {
                 const {
                     &[
                         ToolInput::required(TO_ARGUMENT, InputKind::MemberName),
-                        ToolInput::required(BODY_ARGUMENT, InputKind::Text),
+                        ToolInput::required(MESSAGE_ARGUMENT, InputKind::Text),
                     ]
                 }
             }
@@ -1508,7 +1508,7 @@ impl ToolName {
                 const {
                     &[
                         ToolInput::required(TO_ARGUMENT, InputKind::MemberNames),
-                        ToolInput::required(BODY_ARGUMENT, InputKind::Text),
+                        ToolInput::required(MESSAGE_ARGUMENT, InputKind::Text),
                     ]
                 }
             }
@@ -2436,7 +2436,7 @@ mod tests {
             let awaited = format!("a path to {handle} told after a send");
             let found = found_within(PATH_LISTED_WITHIN, &awaited, async || {
                 let sent = self
-                    .answer("send", json!({ "to": handle, "body": MESSAGE_BODY }))
+                    .answer("send", json!({ "to": handle, "message": MESSAGE_BODY }))
                     .await;
                 assert!(call_succeeded(&sent), "{sent}");
                 told = self.answer("peers", json!({ "name": handle })).await;
@@ -2777,13 +2777,13 @@ mod tests {
             ("peers", json!({}), json!({ "verbose": true })),
             (
                 "send",
-                json!({ "to": "bob", "body": "hi" }),
+                json!({ "to": "bob", "message": "hi" }),
                 json!({ "to": "bob" }),
             ),
             (
                 "broadcast",
-                json!({ "to": ["bob", "cal"], "body": "hi" }),
-                json!({ "to": "bob", "body": "hi" }),
+                json!({ "to": ["bob", "cal"], "message": "hi" }),
+                json!({ "to": "bob", "message": "hi" }),
             ),
             ("inbox", json!({ "last": 3 }), json!({ "last": "3" })),
             ("inbox", json!({}), json!({ "last": 1.5 })),
@@ -2809,32 +2809,32 @@ mod tests {
         for (tool, arguments, told) in [
             (
                 "send",
-                json!({ "to": ["ben"], "body": "hi" }),
+                json!({ "to": ["ben"], "message": "hi" }),
                 "Nothing was sent: `to` is a list; a name of at most 74 characters belongs there.",
             ),
             (
                 "send",
-                json!({ "to": too_long, "body": "hi" }),
+                json!({ "to": too_long, "message": "hi" }),
                 "Nothing was sent: `to` is a text of 75 characters; a name of at most 74 characters belongs there.",
             ),
             (
                 "send",
                 json!({ "to": "ben" }),
-                "Nothing was sent: `body` is missing; a text belongs there.",
+                "Nothing was sent: `message` is missing; a text belongs there.",
             ),
             (
                 "send",
-                json!({ "to": "ben", "body": "hi", "urgent": true }),
-                "Nothing was sent: `send` takes no `urgent`; it takes `to` and `body`.",
+                json!({ "to": "ben", "message": "hi", "urgent": true }),
+                "Nothing was sent: `send` takes no `urgent`; it takes `to` and `message`.",
             ),
             (
                 "broadcast",
-                json!({ "to": "ben", "body": "hi" }),
+                json!({ "to": "ben", "message": "hi" }),
                 "Nothing was sent: `to` is a text; a list of names of at most 74 characters belongs there.",
             ),
             (
                 "broadcast",
-                json!({ "to": ["ben", { "name": "cleo" }], "body": "hi" }),
+                json!({ "to": ["ben", { "name": "cleo" }], "message": "hi" }),
                 "Nothing was sent: an item of `to` is an object; a name of at most 74 characters belongs there.",
             ),
             (
@@ -3044,16 +3044,16 @@ mod tests {
         let too_long = format!("{longest}2");
 
         let sent_too_long = client
-            .answer("send", json!({ "to": too_long, "body": "hi" }))
+            .answer("send", json!({ "to": too_long, "message": "hi" }))
             .await;
         let broadcast_too_long = client
             .answer(
                 "broadcast",
-                json!({ "to": ["bob", too_long], "body": "hi" }),
+                json!({ "to": ["bob", too_long], "message": "hi" }),
             )
             .await;
         let sent_longest = client
-            .answer("send", json!({ "to": longest, "body": "hi" }))
+            .answer("send", json!({ "to": longest, "message": "hi" }))
             .await;
         let two_byte_characters_within_the_limit =
             "é".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS / "é".len() + 1);
@@ -3061,13 +3061,13 @@ mod tests {
         let sent_within_by_characters = client
             .answer(
                 "send",
-                json!({ "to": two_byte_characters_within_the_limit, "body": "hi" }),
+                json!({ "to": two_byte_characters_within_the_limit, "message": "hi" }),
             )
             .await;
         let sent_past_by_characters = client
             .answer(
                 "send",
-                json!({ "to": two_byte_characters_past_the_limit, "body": "hi" }),
+                json!({ "to": two_byte_characters_past_the_limit, "message": "hi" }),
             )
             .await;
 
@@ -3776,7 +3776,7 @@ mod tests {
             .await;
 
         let refused = renamed
-            .answer("send", json!({ "to": "zed", "body": "hi" }))
+            .answer("send", json!({ "to": "zed", "message": "hi" }))
             .await;
         let too_long = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
         let undescribed = renamed
@@ -4561,7 +4561,7 @@ mod tests {
         let (mut amy, mut bob) = claimed_pair(&machine).await;
 
         let sent = amy
-            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
             .await;
         let read = bob.answer("inbox", json!({})).await;
 
@@ -4579,6 +4579,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn five_tools_decisions_10_and_11_a_text_is_sent_as_message_and_nothing_is_sent_for_a_body()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("text-as-message");
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+        let calls_with_a_body = [
+            (
+                "send",
+                json!({ "to": "bob", "body": "hi" }),
+                "Nothing was sent: `message` is missing; a text belongs there.",
+            ),
+            (
+                "send",
+                json!({ "to": "bob", "message": "hi", "body": "hi" }),
+                "Nothing was sent: `send` takes no `body`; it takes `to` and `message`.",
+            ),
+            (
+                "broadcast",
+                json!({ "to": ["bob"], "body": "hi" }),
+                "Nothing was sent: `message` is missing; a text belongs there.",
+            ),
+            (
+                "broadcast",
+                json!({ "to": ["bob"], "message": "hi", "body": "hi" }),
+                "Nothing was sent: `broadcast` takes no `body`; it takes `to` and `message`.",
+            ),
+        ];
+
+        for (tool, arguments, told) in calls_with_a_body {
+            let refused = amy.answer(tool, arguments).await;
+
+            assert_eq!(
+                refused,
+                json!({ "code": "bad_request", "message": told }),
+                "{tool}"
+            );
+        }
+        let after_the_refusals = bob.answer("inbox", json!({})).await;
+        amy.answer("send", json!({ "to": "bob", "message": "to one" }))
+            .await;
+        amy.answer(
+            "broadcast",
+            json!({ "to": ["bob"], "message": "to several" }),
+        )
+        .await;
+        let after_the_messages = bob.answer("inbox", json!({})).await;
+
+        assert_eq!(after_the_refusals, json!({ "messages": [] }));
+        let told: Vec<&Value> = after_the_messages["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| &message["message"])
+            .collect();
+        assert_eq!(told, [&json!("to one"), &json!("to several")]);
+    }
+
+    #[tokio::test]
     async fn five_tools_decision_12_the_inbox_tells_each_message_once_and_the_last_ones_again_when_asked()
      {
         const FROZEN_MILLISECOND: u64 = 1_700_000_000_000;
@@ -4591,9 +4649,9 @@ mod tests {
         )
         .await;
         let told = |text: &str| json!({ "from": "bob", "at": "2023-11-15T03:43:20+05:30", "message": text });
-        let mut sent_by_bob = async |body: &str| {
+        let mut sent_by_bob = async |text: &str| {
             let sent = bob
-                .answer("send", json!({ "to": "amy", "body": body }))
+                .answer("send", json!({ "to": "amy", "message": text }))
                 .await;
             assert_eq!(sent["delivered"], json!(true), "{sent}");
         };
@@ -5024,10 +5082,13 @@ mod tests {
         .await;
 
         let sent = amy
-            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
             .await;
         let broadcast = amy
-            .answer("broadcast", json!({ "to": ["bob"], "body": MESSAGE_BODY }))
+            .answer(
+                "broadcast",
+                json!({ "to": ["bob"], "message": MESSAGE_BODY }),
+            )
             .await;
 
         assert_eq!(sent, json!({ "delivered": true }));
@@ -5047,10 +5108,10 @@ mod tests {
         .await;
 
         let left = amy
-            .call("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .call("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
             .await;
         let nobody = amy
-            .call("send", json!({ "to": "carol", "body": MESSAGE_BODY }))
+            .call("send", json!({ "to": "carol", "message": MESSAGE_BODY }))
             .await;
 
         assert_eq!(left["isError"], json!(true));
@@ -5084,7 +5145,7 @@ mod tests {
         let held = zed.answer(zed.dialed_by_amy().await).await;
         amy.path_listed_as(json!("direct")).await;
         tokio::join!(
-            amy.call("send", json!({ "to": "zed", "body": MESSAGE_BODY })),
+            amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
             zed.takes_a_message_and_goes(held)
         );
 
@@ -5113,7 +5174,7 @@ mod tests {
         let signals = amy.signals.clone();
 
         let (sent, _dial_of_the_send) = tokio::join!(
-            amy.call("send", json!({ "to": "zed", "body": MESSAGE_BODY })),
+            amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
             async {
                 let dial = zed.dialed_by_amy().await;
                 signals.send(ShutdownSignal::Terminate).unwrap();
@@ -5150,7 +5211,7 @@ mod tests {
         amy.path_listed_as(json!("direct")).await;
 
         let (sent, ()) = tokio::join!(
-            amy.call("send", json!({ "to": "zed", "body": MESSAGE_BODY })),
+            amy.call("send", json!({ "to": "zed", "message": MESSAGE_BODY })),
             zed.takes_a_message_and_goes(held)
         );
 
@@ -5175,7 +5236,7 @@ mod tests {
         let (broadcast, ()) = tokio::join!(
             amy.call(
                 "broadcast",
-                json!({ "to": ["carol", "zed", "dan", "zed"], "body": MESSAGE_BODY })
+                json!({ "to": ["carol", "zed", "dan", "zed"], "message": MESSAGE_BODY })
             ),
             zed.takes_a_message_and_goes(held)
         );
@@ -5205,14 +5266,14 @@ mod tests {
         let reached = amy
             .call(
                 "broadcast",
-                json!({ "to": ["bob", "carol", "bob"], "body": MESSAGE_BODY }),
+                json!({ "to": ["bob", "carol", "bob"], "message": MESSAGE_BODY }),
             )
             .await;
         let read = bob.answer("inbox", json!({})).await;
         let reached_nobody = amy
             .call(
                 "broadcast",
-                json!({ "to": ["carol"], "body": MESSAGE_BODY }),
+                json!({ "to": ["carol"], "message": MESSAGE_BODY }),
             )
             .await;
 
@@ -5260,7 +5321,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                amy.answer(tool, json!({ "to": to, "body": MESSAGE_BODY }))
+                amy.answer(tool, json!({ "to": to, "message": MESSAGE_BODY }))
                     .await,
                 told
             );
@@ -5287,14 +5348,17 @@ mod tests {
         let (mut amy, _bob) = claimed_pair_with_amy_recording_to(&machine, record).await;
 
         let sent = amy
-            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
             .await;
-        amy.answer("send", json!({ "to": NOT_A_HANDLE, "body": MESSAGE_BODY }))
-            .await;
+        amy.answer(
+            "send",
+            json!({ "to": NOT_A_HANDLE, "message": MESSAGE_BODY }),
+        )
+        .await;
         let broadcast = amy
             .answer(
                 "broadcast",
-                json!({ "to": ["nobody", "bob"], "body": MESSAGE_BODY }),
+                json!({ "to": ["nobody", "bob"], "message": MESSAGE_BODY }),
             )
             .await;
 
@@ -5567,7 +5631,7 @@ mod tests {
         recorded_so_far(&mut received);
 
         let failed = amy
-            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
             .await;
 
         let recorded = recorded_so_far(&mut received);
@@ -5612,10 +5676,10 @@ mod tests {
         .await;
 
         let first = amy
-            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
             .await;
         let second = amy
-            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
             .await;
 
         assert!(call_succeeded(&first), "{first}");
@@ -5647,8 +5711,8 @@ mod tests {
     fn every_tool_call() -> Vec<(&'static str, Value)> {
         vec![
             ("peers", json!({})),
-            ("send", json!({ "to": "bob", "body": "hi" })),
-            ("broadcast", json!({ "to": ["bob"], "body": "hi" })),
+            ("send", json!({ "to": "bob", "message": "hi" })),
+            ("broadcast", json!({ "to": ["bob"], "message": "hi" })),
             ("inbox", json!({ "last": 1 })),
             ("unknown_tool", json!({})),
             ("join", json!({ "name": "amy" })),
@@ -5760,8 +5824,8 @@ mod tests {
                     "description": "Send a text to one member. It arrives now or not at all, and the answer says which.",
                     "inputSchema": {
                         "type": "object",
-                        "properties": { "to": recipient, "body": { "type": "string" } },
-                        "required": ["to", "body"],
+                        "properties": { "to": recipient, "message": { "type": "string" } },
+                        "required": ["to", "message"],
                         "additionalProperties": false
                     }
                 },
@@ -5772,9 +5836,9 @@ mod tests {
                         "type": "object",
                         "properties": {
                             "to": { "type": "array", "items": recipient },
-                            "body": { "type": "string" }
+                            "message": { "type": "string" }
                         },
-                        "required": ["to", "body"],
+                        "required": ["to", "message"],
                         "additionalProperties": false
                     }
                 },

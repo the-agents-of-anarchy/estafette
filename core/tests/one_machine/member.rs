@@ -424,7 +424,7 @@ mod stopping_a_claimed_member {
             (PEERS_TOOL, json!({})),
             (JOIN_TOOL, join_arguments(AMY)),
             (SEND_TOOL, send_arguments(BOB, BODY)),
-            (BROADCAST_TOOL, json!({ "to": [BOB], "body": BODY })),
+            (BROADCAST_TOOL, json!({ "to": [BOB], "message": BODY })),
         ]
         .map(|(tool, arguments)| (tool, member.server_mut().call(tool, &arguments)));
 

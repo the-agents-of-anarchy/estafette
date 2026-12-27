@@ -1590,13 +1590,13 @@ fn given_to_a_tool_as_a_name_is_refused_and_not_repeated_decision_6() {
         }
         let longest_recipient = text.get(..text.len().min(LONGEST_RECIPIENT)).unwrap();
         for call in [
-            ("send", json!({"to": longest_recipient, "body": "hello"})),
+            ("send", json!({"to": longest_recipient, "message": "hello"})),
             (
                 "broadcast",
-                json!({"to": [longest_recipient], "body": "hello"}),
+                json!({"to": [longest_recipient], "message": "hello"}),
             ),
-            ("send", json!({"to": text, "body": "hello"})),
-            ("broadcast", json!({"to": [text], "body": "hello"})),
+            ("send", json!({"to": text, "message": "hello"})),
+            ("broadcast", json!({"to": [text], "message": "hello"})),
         ] {
             assert_refused_and_not_repeated(&mut claimed, &secret, call);
         }
@@ -1631,7 +1631,7 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
     let mut session = home.start_session("session", &[]);
     session.take_part_as("ana");
 
-    let answer = session.call("broadcast", &json!({"to": recipients, "body": "hello"}));
+    let answer = session.call("broadcast", &json!({"to": recipients, "message": "hello"}));
 
     let shown: Vec<&str> = answer["not_delivered"][0]["to"]
         .as_array()

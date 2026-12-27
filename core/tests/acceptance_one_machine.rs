@@ -3589,7 +3589,7 @@ mod observability_decision_9_on_one_machine {
         bob.wait_for_event("inbox.client_gone", EVENT_WAIT);
         amy.server_mut().call(
             "broadcast",
-            &json!({ "to": [NO_MEMBER, BOB], "body": BROADCAST_BODY }),
+            &json!({ "to": [NO_MEMBER, BOB], "message": BROADCAST_BODY }),
         );
         let [unattached_id, attached_id, broadcast_id] =
             [1, 2, 4].map(|number| amy.server().message_id_of_send(number));
