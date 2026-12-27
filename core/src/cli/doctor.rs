@@ -93,8 +93,8 @@ impl KeysOfASession {
         }
     }
 
-    /// The effects of an observer that dials the cards such a session dials, none with a handed key.
-    fn observed_as_by_the_session(&self, effects: ObserverEffects) -> ObserverEffects {
+    /// The effects with which an observer dials the cards that the session would, none with a handed key.
+    fn dialing_as_the_session(&self, effects: ObserverEffects) -> ObserverEffects {
         match self {
             Self::CardFiles => effects,
             Self::Handed(_) => ObserverEffects {
@@ -286,7 +286,7 @@ pub async fn run(
     let started = observer::join_as_the_doctors_observer(
         directories,
         served,
-        to_check.keys.observed_as_by_the_session(effects),
+        to_check.keys.dialing_as_the_session(effects),
         filesystem,
     )
     .await;
