@@ -10,6 +10,7 @@ REPOSITORY = PEERS.parent.parent
 SKILL = PEERS / "skills" / "transport"
 CLAUDE_CODE_BRIDGE = PEERS.parent / "claude"
 CLAUDE_CODE_PLUGIN = CLAUDE_CODE_BRIDGE / "plugin"
+HARNESS_BRIDGES = sorted(folder for folder in PEERS.parent.iterdir() if folder.is_dir() and folder != PEERS)
 
 A_HARNESS_NAME = re.compile(r"claude|codex|cursor|gemini|opencode|\bpi\b", re.IGNORECASE)
 A_SOCIETY_NAME = re.compile(r"societ|agents of anarchy|(?<![\w-])peers:[a-z]|peers? (?:protocol|plugin|skill)|member card|(?<!the-)agents-of-anarchy", re.IGNORECASE)
@@ -64,7 +65,7 @@ def test_the_claude_code_plugin_depends_on_no_other_plugin():
     assert not [entry for entry in [plugin, *marketplace["plugins"]] if "dependencies" in entry]
 
 
-@pytest.mark.parametrize("bridge", [CLAUDE_CODE_BRIDGE], ids=lambda bridge: bridge.name)
+@pytest.mark.parametrize("bridge", HARNESS_BRIDGES, ids=lambda bridge: bridge.name)
 def test_no_file_of_a_harness_bridge_names_the_society(bridge):
     files = files_standing_in(bridge)
     assert files, f"no file stands in {bridge}"
