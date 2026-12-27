@@ -455,8 +455,7 @@ pub(crate) fn create_card_in_registry(
         &directories.card_sidecar_file(network, name),
         Path::to_path_buf,
     );
-    let mut seed = [0; SEED_BYTES];
-    fill_seed(&mut seed);
+    let seed = generate_secret_key(fill_seed).to_bytes();
     write_new_card(&place, filesystem, name, seed)
 }
 
