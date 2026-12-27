@@ -11,9 +11,10 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-/// What a sender without an answer knows of its message, and what to do.
-const MAY_HAVE_THE_MESSAGE: &str =
-    "It may or may not have the message. Ask before you send it again.";
+/// What a sender does about a message of which nobody can know whether it arrived.
+pub const ASK_BEFORE_SENDING_AGAIN: &str = "Ask before you send it again.";
+/// What a sender without an answer knows of its message.
+const MAY_HAVE_THE_MESSAGE: &str = "It may or may not have the message.";
 /// Why no card can be read or made, naming the directory of the cards, and what a person does about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardsKeptAway {
@@ -297,17 +298,17 @@ impl ErrorCode {
                 "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.",
             ),
             Self::AnswerLost => Cow::Owned(format!(
-                "The connection to that member ended before it answered. {MAY_HAVE_THE_MESSAGE}"
+                "The connection to that member ended before it answered. {MAY_HAVE_THE_MESSAGE} {ASK_BEFORE_SENDING_AGAIN}"
             )),
             Self::NetworkUnopened { doctor } => Cow::Owned(format!(
                 "This session could not join the network {}. {doctor} in a shell tells why (the installer puts it at `~/.local/bin/estafette`).",
                 doctor.network().as_str()
             )),
             Self::Timeout => Cow::Owned(format!(
-                "That member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE}"
+                "That member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE} {ASK_BEFORE_SENDING_AGAIN}"
             )),
             Self::AnswerUnreadable => Cow::Owned(format!(
-                "That member's answer could not be read. {MAY_HAVE_THE_MESSAGE}"
+                "That member's answer could not be read. {MAY_HAVE_THE_MESSAGE} {ASK_BEFORE_SENDING_AGAIN}"
             )),
             Self::Refused => Cow::Borrowed(
                 "That member refused the message, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly.",

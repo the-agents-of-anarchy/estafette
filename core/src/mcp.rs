@@ -31,7 +31,9 @@ use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
-use crate::errors::{CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers};
+use crate::errors::{
+    ASK_BEFORE_SENDING_AGAIN, CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers,
+};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent,
 };
@@ -315,7 +317,7 @@ impl Server {
             }),
             SendEnding::NotArrived(cause) => Err(cause),
             SendEnding::NobodyKnows => Ok(ToolResult::NobodyKnows {
-                unknown: format!("{to} may or may not have it. Ask before you send it again."),
+                unknown: format!("{to} may or may not have it. {ASK_BEFORE_SENDING_AGAIN}"),
             }),
         }
     }
@@ -1157,7 +1159,7 @@ struct NotDelivered {
 #[derive(Serialize)]
 struct NobodyKnowsOf {
     to: Vec<String>,
-    message: &'static str,
+    message: String,
 }
 
 impl BroadcastEnding {
@@ -1178,7 +1180,9 @@ impl BroadcastEnding {
                     .unknown
                     .get_or_insert_with(|| NobodyKnowsOf {
                         to: Vec::new(),
-                        message: "Each of these may or may not have it. Ask before you send it again.",
+                        message: format!(
+                            "Each of these may or may not have it. {ASK_BEFORE_SENDING_AGAIN}"
+                        ),
                     })
                     .to
                     .push(to),
