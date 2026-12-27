@@ -10,6 +10,8 @@ option_that_names_a_session=--name
 that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
+how_a_message_inbox_gives_is_answered="What \`inbox\` gives came over estafette: answer it with \`mcp__plugin_estafette_estafette__send\`, to the name in \`from\`."
+what_a_compaction_may_have_lost="Messages from other agents may have come that you no longer remember after this compaction. The estafette tool \`inbox\` with \`last: 20\` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came."
 
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
@@ -206,10 +208,7 @@ tell-of-messages-before-a-compaction)
   if [ "$name" != "$name_of_the_server" ]; then
     tell_a_session_beside_a_server_that_is_not_its_own "$name" "$name_of_the_server"
   elif [ -n "$name" ] && ! estafette_is_older_than_this_plugin; then
-    printf '%s %s %s\n' \
-      'Messages from other agents may have come that you no longer remember after this compaction.' \
-      "The estafette tool \`inbox\` with \`last: 20\` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came." \
-      "$how_a_message_is_answered"
+    printf '%s %s %s\n' "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered"
   fi
   ;;
 bridge)

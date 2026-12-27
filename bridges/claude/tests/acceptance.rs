@@ -2666,6 +2666,8 @@ impl PluginMachine {
 
 const TOLD_THAT_MESSAGES_APPEAR: &str = "Messages appear here by themselves.";
 const TOLD_HOW_TO_ANSWER: &str = "Answer a message the way it came: `from` absent, `mcp__plugin_estafette_estafette__send` to `from-name`; `from` present, `SendMessage`.";
+const TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES: &str = "What `inbox` gives came over estafette: answer it with `mcp__plugin_estafette_estafette__send`, to the name in `from`.";
+const TOLD_WHAT_A_COMPACTION_LOST: &str = "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came.";
 const TOLD_WHY_NONE_APPEARS: &str = "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.";
 const SHOWN_AND_ANSWERED: [&str; 2] = [TOLD_THAT_MESSAGES_APPEAR, TOLD_HOW_TO_ANSWER];
 
@@ -2765,6 +2767,12 @@ fn one_plugin_a_harness_21_a_session_is_told_at_each_moment_what_the_list_says_a
     let join_as = told_to_join_as(OWN_NAME);
     let none_appears = one_line(&[TOLD_WHY_NONE_APPEARS]);
     let shown_and_answered = one_line(&SHOWN_AND_ANSWERED);
+    let lost_and_inbox_is_answered = [
+        TOLD_WHAT_A_COMPACTION_LOST,
+        TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+    ];
+    let lost_shown_and_answered =
+        one_line(&[lost_and_inbox_is_answered, SHOWN_AND_ANSWERED].concat());
     let joined_shown_and_answered = beside_an_answered_join(&SHOWN_AND_ANSWERED);
     let cases = [
         (StartsNew, NeverJoined, AServerWithoutAName, &nothing),
@@ -2800,6 +2808,7 @@ fn one_plugin_a_harness_21_a_session_is_told_at_each_moment_what_the_list_says_a
         (Cleared, NeverJoined, AServerWithoutAName, &nothing),
         (Cleared, HasJoined, AnothersServer, &another),
         (Cleared, NeverJoined, AnothersServer, &another),
+        (Compacted, HasJoined, ItsOwnServer, &lost_shown_and_answered),
         (Compacted, HasJoined, AServerWithoutAName, &join_as),
         (Compacted, NeverJoined, AServerWithoutAName, &nothing),
         (Compacted, HasJoined, AnothersServer, &another),
@@ -2878,31 +2887,6 @@ fn claude_code_plugin_5_a_compacted_session_with_an_older_program_is_told_of_no_
     assert_eq!(
         machine.told_at_the_start_of(SESSION, "compact").unwrap(),
         ""
-    );
-}
-
-#[test]
-fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how_to_read_its_messages_again()
- {
-    let machine = PluginMachine::new().unwrap();
-    assert_eq!(
-        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
-        ""
-    );
-
-    machine.joined_as(SESSION, "anna").unwrap();
-
-    assert_eq!(
-        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
-        format!(
-            "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came. {TOLD_HOW_TO_ANSWER}\n"
-        )
-    );
-    assert_eq!(
-        machine
-            .told_at_the_start_of(OTHER_SESSION, "compact")
-            .unwrap(),
-        told_of_a_server_that_speaks_as("anna")
     );
 }
 
