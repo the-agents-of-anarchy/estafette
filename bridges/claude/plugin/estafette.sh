@@ -7,7 +7,9 @@ servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 option_that_names_a_session=--name
+that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
+how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
 
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
@@ -127,7 +129,7 @@ tell_a_session_under_whose_name_it_speaks() {
 }
 
 tell_beside_an_answered_join_how_a_message_is_answered() {
-  [ -z "$1" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$how_a_message_is_answered"
+  [ -z "$1" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$how_a_shown_message_comes_and_is_answered"
 }
 
 tell_a_named_session_to_join_as() {
@@ -192,7 +194,7 @@ enter-a-session)
   name_of_the_server=$(name_of_the_server_of_claude_code "$2")
   if [ "$name" = "$name_of_the_server" ]; then
     if [ -n "$name" ] && session_starts_after_a_clear "$input" && ! estafette_is_older_than_this_plugin; then
-      printf '%s\n' "$how_a_message_is_answered"
+      printf '%s\n' "$how_a_shown_message_comes_and_is_answered"
     fi
   else
     tell_a_session_beside_a_server_that_is_not_its_own "$name" "$name_of_the_server"

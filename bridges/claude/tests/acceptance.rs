@@ -1811,7 +1811,7 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_or_its_token_is_
             for start in ["startup", "resume", "fork"] {
                 assert_eq!(
                     told_by_the_plugin_without(variable, &fixture, held, start).unwrap(),
-                    "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.\n",
+                    one_line(&[TOLD_WHY_NONE_APPEARS]),
                     "{variable} {held:?} {start}"
                 );
             }
@@ -1979,6 +1979,7 @@ struct PluginMachine {
     claude_code: ClaudeCode,
     /// What `CLAUDE_PLUGIN_DATA` holds, where Claude Code sets it.
     data_directory_told: Option<PathBuf>,
+    has_a_messaging_socket: bool,
 }
 
 impl PluginMachine {
@@ -1996,6 +1997,7 @@ impl PluginMachine {
             data_directory_told: Some(Self::plugin_data_under(&fixture.root)),
             fixture,
             claude_code: ClaudeCode::ThisProcess,
+            has_a_messaging_socket: true,
         })
     }
 
@@ -2046,6 +2048,9 @@ impl PluginMachine {
         let mut hooks = plugin_hooks(&self.fixture, event, told)?;
         for hook in &mut hooks {
             hook.command.envs(self.variables_of(session));
+            if !self.has_a_messaging_socket {
+                hook.command.env_remove(MESSAGING_SOCKET);
+            }
             hook.command = self.claude_code.running(&hook.command);
             hook.command.stdin(fs::File::open(&input)?);
         }
@@ -2103,7 +2108,7 @@ fn one_plugin_a_harness_18_a_resumed_session_has_its_server_started_under_the_na
 
     let told = machine.joined_as(SESSION, "anna").unwrap();
 
-    assert_eq!(told, told_beside_an_answered_join());
+    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp --name anna\n"
@@ -2237,7 +2242,7 @@ fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
                 .unwrap()
         });
 
-    assert_eq!(told, [TOLD_HOW_TO_ANSWER; 2]);
+    assert_eq!(told, [(); 2].map(|()| one_line(&SHOWN_AND_ANSWERED)));
     for session in [CLEARED_SESSION, OTHER_SESSION] {
         assert_eq!(
             machine.arguments_of_the_server_of(session).unwrap(),
@@ -2247,74 +2252,11 @@ fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
     }
 }
 
-/// The line that says how a message is answered.
-const TOLD_HOW_TO_ANSWER: &str = "Answer a message the way it came: `from` absent, `mcp__plugin_estafette_estafette__send` to `from-name`; `from` present, `SendMessage`.\n";
-
-#[test]
-fn one_plugin_a_harness_18_a_cleared_session_beside_its_own_server_is_told_how_to_answer_a_message()
-{
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-
-    let told = machine
-        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
-        .unwrap();
-
-    assert_eq!(told, TOLD_HOW_TO_ANSWER);
-}
-
-#[test]
-fn one_plugin_a_harness_18_a_cleared_session_that_never_had_a_name_is_told_no_tool_to_answer_with()
-{
-    let machine = PluginMachine::new().unwrap();
-    machine.arguments_of_the_server_of(SESSION).unwrap();
-
-    let told = machine
-        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
-        .unwrap();
-
-    assert_eq!(told, "");
-}
-
-#[test]
-fn claude_code_plugin_5_a_cleared_session_with_no_program_installed_is_told_no_tool_to_answer_with()
-{
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    for program in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
-        fs::remove_file(
-            installed_programs_of(&machine.fixture)
-                .unwrap()
-                .join(program),
-        )
-        .unwrap();
-    }
-
-    let told = machine
-        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
-        .unwrap();
-
-    assert_eq!(told, "");
-}
-
-#[test]
-fn claude_code_plugin_5_a_cleared_session_with_an_older_program_is_told_no_tool_to_answer_with() {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
-
-    let told = machine
-        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
-        .unwrap();
-
-    assert_eq!(told, "");
-}
-
-/// What a `join` that was answered gives the agent beside its answer.
-fn told_beside_an_answered_join() -> String {
+/// What a `join` that was answered gives the agent beside its answer, where it gives the sentences.
+fn beside_an_answered_join(sentences: &[&str]) -> String {
     format!(
         "{}\n",
-        json!({"hookSpecificOutput": {"additionalContext": TOLD_HOW_TO_ANSWER.trim_end(), "hookEventName": TOOL_SUCCEEDED}})
+        json!({"hookSpecificOutput": {"additionalContext": sentences.join(" "), "hookEventName": TOOL_SUCCEEDED}})
     )
 }
 
@@ -2332,7 +2274,7 @@ fn one_plugin_a_harness_18_each_answered_join_tells_the_agent_how_to_answer_a_me
 
     assert_eq!(
         told,
-        std::array::from_fn(|_| told_beside_an_answered_join())
+        std::array::from_fn(|_| beside_an_answered_join(&SHOWN_AND_ANSWERED))
     );
 }
 
@@ -2462,79 +2404,6 @@ fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_an
 }
 
 #[test]
-fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how_to_read_its_messages_again()
- {
-    let machine = PluginMachine::new().unwrap();
-    assert_eq!(
-        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
-        ""
-    );
-
-    machine.joined_as(SESSION, "anna").unwrap();
-
-    assert_eq!(
-        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
-        format!(
-            "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came. {TOLD_HOW_TO_ANSWER}"
-        )
-    );
-    assert_eq!(
-        machine
-            .told_at_the_start_of(OTHER_SESSION, "compact")
-            .unwrap(),
-        told_of_a_server_that_speaks_as("anna")
-    );
-}
-
-#[test]
-fn one_plugin_a_harness_19_a_compacted_session_beside_a_server_that_is_not_its_own_is_told_what_a_clear_tells_it_there()
- {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(OTHER_SESSION, "ben").unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-
-    let beside_anothers_server = [OTHER_SESSION, FOURTH_SESSION]
-        .map(|session| machine.told_at_the_start_of(session, "compact").unwrap());
-    machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
-    let beside_an_unnamed_server = machine
-        .told_at_the_start_of(OTHER_SESSION, "compact")
-        .unwrap();
-
-    assert_eq!(
-        beside_anothers_server,
-        std::array::from_fn(|_| told_of_a_server_that_speaks_as("anna"))
-    );
-    assert_eq!(beside_an_unnamed_server, told_to_join_as("ben"));
-}
-
-#[test]
-fn claude_code_plugin_5_a_compacted_session_with_an_older_program_beside_anothers_server_is_told_nothing()
- {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(OTHER_SESSION, "ben").unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
-
-    let told = machine
-        .told_at_the_start_of(OTHER_SESSION, "compact")
-        .unwrap();
-
-    assert_eq!(told, "");
-}
-
-#[test]
-fn claude_code_plugin_5_a_compacted_session_with_an_older_program_is_told_of_no_option_of_inbox() {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
-
-    assert_eq!(
-        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
-        ""
-    );
-}
-
-#[test]
 fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on_unnamed_with_no_fault_told()
  {
     let machine = PluginMachine::new().unwrap();
@@ -2547,7 +2416,10 @@ fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on
     ]
     .map(Result::unwrap);
 
-    assert_eq!(told, [&told_beside_an_answered_join(), "", ""]);
+    assert_eq!(
+        told,
+        [&beside_an_answered_join(&SHOWN_AND_ANSWERED), "", ""]
+    );
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp\n"
@@ -2595,7 +2467,11 @@ fn one_plugin_a_harness_18_without_a_data_directory_the_plugin_reaches_for_no_fi
         )
         .unwrap_or_default();
         assert_eq!(asked_for, "", "{told:?}");
-        assert_eq!(joined, told_beside_an_answered_join(), "{told:?}");
+        assert_eq!(
+            joined,
+            beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            "{told:?}"
+        );
         assert_eq!(said.concat(), "", "{told:?}");
         assert_eq!(arguments, "mcp\n", "{told:?}");
     }
@@ -2674,7 +2550,7 @@ fn one_plugin_a_harness_18_a_name_that_cannot_be_written_whole_leaves_the_one_ke
 
     let told = machine.joined_as(SESSION, "ben").unwrap();
 
-    assert_eq!(told, told_beside_an_answered_join());
+    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
     assert_eq!(machine.kept().unwrap(), kept);
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
@@ -2770,7 +2646,7 @@ fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere(
     ]
     .map(Result::unwrap);
 
-    assert_eq!(told, [&told_beside_an_answered_join(), ""]);
+    assert_eq!(told, [&beside_an_answered_join(&SHOWN_AND_ANSWERED), ""]);
     assert_eq!(
         machine.arguments_of_the_server_of(SESSION).unwrap(),
         "mcp --name anna\n"
@@ -2786,6 +2662,248 @@ impl PluginMachine {
     ) -> io::Result<String> {
         self.switched((left, "resume"), (entered, source))
     }
+}
+
+const TOLD_THAT_MESSAGES_APPEAR: &str = "Messages appear here by themselves.";
+const TOLD_HOW_TO_ANSWER: &str = "Answer a message the way it came: `from` absent, `mcp__plugin_estafette_estafette__send` to `from-name`; `from` present, `SendMessage`.";
+const TOLD_WHY_NONE_APPEARS: &str = "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.";
+const SHOWN_AND_ANSWERED: [&str; 2] = [TOLD_THAT_MESSAGES_APPEAR, TOLD_HOW_TO_ANSWER];
+
+/// The moments at which the plugin may tell a session something.
+#[derive(Clone, Copy, Debug)]
+enum Moment {
+    StartsNew,
+    Resumed,
+    Forked,
+    JoinAnswered,
+    JoinRefused,
+    Cleared,
+    Compacted,
+}
+
+/// Whether the session, or the one it was forked from, joined under a name.
+#[derive(Clone, Copy, Debug)]
+enum Session {
+    HasJoined,
+    NeverJoined,
+}
+
+/// The server beside the session, and whether Claude Code gave the session a messaging socket.
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    ItsOwnServer,
+    AServerWithoutAName,
+    AnothersServer,
+    NoSocket,
+}
+
+const OWN_NAME: &str = "anna";
+const ANOTHERS_NAME: &str = "ben";
+const SESSION_BEFORE: &str = "0c1d2e3f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
+
+impl PluginMachine {
+    /// A machine on which the session stands beside the server so, with the programs of this plugin.
+    fn in_the_situation(session: Session, beside: Beside) -> io::Result<Self> {
+        let mut machine = Self::new()?;
+        if matches!(session, Session::HasJoined) {
+            machine.joined_as(SESSION, OWN_NAME)?;
+        }
+        match beside {
+            Beside::ItsOwnServer | Beside::NoSocket => {}
+            Beside::AServerWithoutAName => {
+                machine.arguments_of_the_server_of(FOURTH_SESSION)?;
+            }
+            Beside::AnothersServer => {
+                machine.joined_as(OTHER_SESSION, ANOTHERS_NAME)?;
+            }
+        }
+        machine.has_a_messaging_socket = !matches!(beside, Beside::NoSocket);
+        Ok(machine)
+    }
+
+    /// What the plugin tells the session as it reaches the moment.
+    fn told_on_reaching(&self, moment: Moment, beside: Beside) -> io::Result<String> {
+        match moment {
+            Moment::StartsNew => {
+                self.switched((SESSION_BEFORE, "clear"), (CLEARED_SESSION, NEW_SESSION))
+            }
+            Moment::Resumed => self.switched((SESSION_BEFORE, "resume"), (SESSION, "resume")),
+            Moment::Forked => self.switched((SESSION, "resume"), (CLEARED_SESSION, "fork")),
+            Moment::JoinAnswered => {
+                let name = match beside {
+                    Beside::AnothersServer => ANOTHERS_NAME,
+                    Beside::ItsOwnServer | Beside::AServerWithoutAName | Beside::NoSocket => {
+                        OWN_NAME
+                    }
+                };
+                self.joined_as(SESSION, name)
+            }
+            Moment::JoinRefused => self.joined(
+                SESSION,
+                r#"{"name":"eva"}"#,
+                r#"{"code":"name_in_use","message":"eva is in use by another session here."}"#,
+            ),
+            Moment::Cleared => self.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
+            Moment::Compacted => self.told_at_the_start_of(SESSION, "compact"),
+        }
+    }
+}
+
+/// The sentences a session reads together, as the one line the plugin writes them in.
+fn one_line(sentences: &[&str]) -> String {
+    format!("{}\n", sentences.join(" "))
+}
+
+#[test]
+fn one_plugin_a_harness_21_a_session_is_told_at_each_moment_what_the_list_says_and_nothing_else() {
+    use Beside::{AServerWithoutAName, AnothersServer, ItsOwnServer, NoSocket};
+    use Moment::{Cleared, Compacted, Forked, JoinAnswered, JoinRefused, Resumed, StartsNew};
+    use Session::{HasJoined, NeverJoined};
+
+    let nothing = String::new();
+    let another = told_of_a_server_that_speaks_as(ANOTHERS_NAME);
+    let join_as = told_to_join_as(OWN_NAME);
+    let none_appears = one_line(&[TOLD_WHY_NONE_APPEARS]);
+    let shown_and_answered = one_line(&SHOWN_AND_ANSWERED);
+    let joined_shown_and_answered = beside_an_answered_join(&SHOWN_AND_ANSWERED);
+    let cases = [
+        (StartsNew, NeverJoined, AServerWithoutAName, &nothing),
+        (StartsNew, NeverJoined, NoSocket, &none_appears),
+        (Resumed, HasJoined, ItsOwnServer, &nothing),
+        (Resumed, HasJoined, AServerWithoutAName, &join_as),
+        (Resumed, NeverJoined, AServerWithoutAName, &nothing),
+        (Resumed, HasJoined, AnothersServer, &another),
+        (Resumed, NeverJoined, AnothersServer, &another),
+        (Resumed, HasJoined, NoSocket, &none_appears),
+        (Forked, NeverJoined, ItsOwnServer, &nothing),
+        (Forked, HasJoined, AServerWithoutAName, &nothing),
+        (Forked, HasJoined, AnothersServer, &another),
+        (Forked, NeverJoined, NoSocket, &none_appears),
+        (
+            JoinAnswered,
+            NeverJoined,
+            AServerWithoutAName,
+            &joined_shown_and_answered,
+        ),
+        (
+            JoinAnswered,
+            HasJoined,
+            ItsOwnServer,
+            &joined_shown_and_answered,
+        ),
+        (JoinRefused, NeverJoined, AServerWithoutAName, &nothing),
+        (JoinRefused, HasJoined, ItsOwnServer, &nothing),
+        (JoinRefused, HasJoined, AnothersServer, &nothing),
+        (JoinRefused, NeverJoined, NoSocket, &nothing),
+        (Cleared, HasJoined, ItsOwnServer, &shown_and_answered),
+        (Cleared, HasJoined, AServerWithoutAName, &join_as),
+        (Cleared, NeverJoined, AServerWithoutAName, &nothing),
+        (Cleared, HasJoined, AnothersServer, &another),
+        (Cleared, NeverJoined, AnothersServer, &another),
+        (Compacted, HasJoined, AServerWithoutAName, &join_as),
+        (Compacted, NeverJoined, AServerWithoutAName, &nothing),
+        (Compacted, HasJoined, AnothersServer, &another),
+        (Compacted, NeverJoined, AnothersServer, &another),
+        (Compacted, NeverJoined, NoSocket, &nothing),
+    ];
+
+    let wrong: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(moment, session, beside, expected)| {
+            let machine = PluginMachine::in_the_situation(session, beside).unwrap();
+            let told = machine.told_on_reaching(moment, beside).unwrap();
+            (&told != expected)
+                .then(|| format!("{moment:?}, {session:?}, {beside:?}: told {told:?}"))
+        })
+        .collect();
+
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn claude_code_plugin_5_a_cleared_session_with_no_program_installed_is_told_no_tool_to_answer_with()
+{
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    for program in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
+        fs::remove_file(
+            installed_programs_of(&machine.fixture)
+                .unwrap()
+                .join(program),
+        )
+        .unwrap();
+    }
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(told, "");
+}
+
+#[test]
+fn claude_code_plugin_5_a_cleared_session_with_an_older_program_is_told_no_tool_to_answer_with() {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(told, "");
+}
+
+#[test]
+fn claude_code_plugin_5_a_compacted_session_with_an_older_program_beside_anothers_server_is_told_nothing()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(OTHER_SESSION, "ben").unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    let told = machine
+        .told_at_the_start_of(OTHER_SESSION, "compact")
+        .unwrap();
+
+    assert_eq!(told, "");
+}
+
+#[test]
+fn claude_code_plugin_5_a_compacted_session_with_an_older_program_is_told_of_no_option_of_inbox() {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how_to_read_its_messages_again()
+ {
+    let machine = PluginMachine::new().unwrap();
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+        ""
+    );
+
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+        format!(
+            "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came. {TOLD_HOW_TO_ANSWER}\n"
+        )
+    );
+    assert_eq!(
+        machine
+            .told_at_the_start_of(OTHER_SESSION, "compact")
+            .unwrap(),
+        told_of_a_server_that_speaks_as("anna")
+    );
 }
 
 /// What a session is told whose server speaks under another session's name.
@@ -2900,10 +3018,10 @@ fn one_plugin_a_harness_18_a_named_session_left_and_returned_to_beside_its_own_s
 #[test]
 fn one_plugin_a_harness_18_a_reconnect_gives_the_server_the_name_of_the_session_it_happened_in() {
     for (visited, told_at_the_clear, told_on_return) in [
-        (FOURTH_SESSION, "", told_to_join_as("anna")),
+        (FOURTH_SESSION, String::new(), told_to_join_as("anna")),
         (
             OTHER_SESSION,
-            TOLD_HOW_TO_ANSWER,
+            one_line(&SHOWN_AND_ANSWERED),
             told_of_a_server_that_speaks_as("ben"),
         ),
     ] {
