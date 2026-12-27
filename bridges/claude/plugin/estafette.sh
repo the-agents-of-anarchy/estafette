@@ -174,7 +174,7 @@ enter-a-session)
   fi
   ;;
 tell-of-messages-before-a-compaction)
-  if [ -n "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ]; then
+  if [ -n "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ] && ! estafette_is_older_than_this_plugin; then
     printf '%s %s\n' \
       'Messages from other agents may have come that you no longer remember after this compaction.' \
       'The estafette tool `inbox` with `last: 20` gives the last twenty again.'

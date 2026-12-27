@@ -2286,6 +2286,18 @@ fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how
 }
 
 #[test]
+fn claude_code_plugin_5_a_compacted_session_with_an_older_program_is_told_of_no_option_of_inbox() {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+        ""
+    );
+}
+
+#[test]
 fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on_unnamed_with_nothing_told()
  {
     let machine = PluginMachine::new().unwrap();
