@@ -159,18 +159,17 @@ export class Member {
   readonly #server: JsonLines;
   #asked = 0;
 
-  private constructor(program: string, environment: Environment, directory: string) {
+  /** Starts a member's server, which belongs to no name until it joins. */
+  constructor(program: string, environment: Environment, directory: string) {
     this.#server = new JsonLines(program, ["mcp"], environment, directory);
   }
 
-  /** Starts a member and joins it under a name. */
-  static async joined(name: string, program: string, environment: Environment, directory: string): Promise<Member> {
-    const member = new Member(program, environment, directory);
+  /** Introduces the member to its server and joins it under a name. */
+  async join(name: string): Promise<void> {
     const client = { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name, version: "0" } };
-    await member.#ask("initialize", client);
-    member.#server.write({ jsonrpc: "2.0", method: "notifications/initialized" });
-    await member.#call("join", { name, new: true });
-    return member;
+    await this.#ask("initialize", client);
+    this.#server.write({ jsonrpc: "2.0", method: "notifications/initialized" });
+    await this.#call("join", { name, new: true });
   }
 
   /** Sends a message and waits until the other session's server has it. */

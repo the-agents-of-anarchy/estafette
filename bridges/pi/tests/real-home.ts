@@ -81,8 +81,9 @@ export class RealHome {
 
   /** Joins another member under a name, and ends it with the test. */
   async member(name: string): Promise<Member> {
-    const member = await Member.joined(name, this.program, this.#environment, this.path);
+    const member = new Member(this.program, this.#environment, this.path);
     this.#started.endings.push(() => member.end());
+    await member.join(name);
     return member;
   }
 }
