@@ -7,6 +7,7 @@ audit_pin := "0.22.2"
 uv_pin := "0.12.23"
 peers_python_pin := "3.13.16"
 peers_test_tool_pins := "--from pytest==9.1.1 --with iniconfig==2.3.0 --with packaging==26.3 --with pluggy==1.6.0 --with pygments==2.21.0"
+peers_pytest := "PYTHONDONTWRITEBYTECODE=1 uvx --no-config --python " + peers_python_pin + " " + peers_test_tool_pins + " pytest -p no:cacheprovider"
 built_binary := "target/debug/estafette"
 claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
 
@@ -32,7 +33,12 @@ check-heavy evidence_path="":
 [doc("Run the tests of bridges/peers/ against the estafette program given, by name or path, else the one ESTAFETTE_PROGRAM names, else the installed one, with Python, pytest and uv held at their pinned versions; the commit hook runs it on a commit that changes bridges/peers/")]
 [group('verify')]
 check-peers program=env("ESTAFETTE_PROGRAM", "estafette"): uv-pin-held
-    ESTAFETTE_PROGRAM={{ quote(program) }} PYTHONDONTWRITEBYTECODE=1 uvx --no-config --python {{ peers_python_pin }} {{ peers_test_tool_pins }} pytest -p no:cacheprovider bridges/peers/tests
+    ESTAFETTE_PROGRAM={{ quote(program) }} {{ peers_pytest }} bridges/peers/tests
+
+[doc("Run the test of the cut between bridges/peers/ and the harness bridges beside it, which needs no estafette program; the commit hook runs it on a commit that changes a file under bridges/ or .claude-plugin/")]
+[group('verify')]
+check-cut: uv-pin-held
+    {{ peers_pytest }} bridges/peers/tests/test_the_cut.py
 
 [doc("Fail unless the installed uv is the pinned version")]
 [private]

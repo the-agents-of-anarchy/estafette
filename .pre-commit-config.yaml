@@ -26,6 +26,15 @@ repos:
             language: system
             files: '^bridges/peers/'
             pass_filenames: false
+          - id: check-cut
+            name: just gate::check-cut
+            entry: just gate::check-cut
+            language: system
+            files: '^(bridges/|\.claude-plugin/)'
+            exclude: '^bridges/peers/'
+            types: []
+            types_or: [file, symlink]
+            pass_filenames: false
           - id: records
             name: just records
             entry: just records
