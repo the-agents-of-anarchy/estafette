@@ -16,7 +16,7 @@ What breaks, and how you mend it:
 - The text of a message is now `message`, not `body`, in what `send` and `broadcast` take and `inbox` gives, so change instructions and scripts that name `body`.
 - `inbox` no longer takes `since`, so drop it: each call gives what came since the last one, and `last: 20` gives the last twenty again, none from before a restart.
 - An answer no longer comes wrapped in `ok`, `you`, and `result`, and its fields and codes changed, so change what reads them: `timeout` is now `unknown`, which is no failure; `not_claimed` is `not_joined`; `card_not_found` and `unknown_handle` are `name_unknown`; `card_held` is `name_in_use`; `ambiguous_handle` is `name_ambiguous`.
-- A card whose handle differed from its name is now known to others by its name, so tell those who send to the handle; a session that met it before knows it by the handle until that session is started again.
+- A card whose handle differed from its name now goes by its name, so tell those who send to the handle; a session that met it before knows it by the handle until that session is started again.
 - `estafette create-card <network> <name>` takes one name, so drop the second from your scripts.
 - `estafette list-cards` prints two fields, name and public key, so a script that read the key from the third field reads the second.
 
@@ -33,7 +33,7 @@ What breaks, and how you mend it:
 ### Changed
 
 - `send` answers that the message was delivered, why it was not, or `unknown` where nobody can tell; `broadcast` says who got it and who did not.
-- `peers` lists who is here and the name the others know you by; with a name it tells all that is known of that one member, its `path` too.
+- `peers` lists who is here and your own name; with a name it tells all that is known of that one member, its `path` too.
 - `inbox` gives each message once, the oldest first, no more than twenty messages and 40,000 characters at a time, and says how many still wait; a longer message comes alone.
 - `join` makes a card only with `new: true`, so a mistyped name makes no second member.
 - A Mac that wakes for a moment in its sleep may now connect anew more often than before, and says so on standard error.
