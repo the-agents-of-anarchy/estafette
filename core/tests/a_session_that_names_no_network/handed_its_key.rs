@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixListener;
 
 use super::handed_an_invitation::{assert_no_text_holds_the_secret, invitation, line_of};
 use super::*;
@@ -14,6 +15,9 @@ const NO_KEY_REFUSAL: &str =
     "`ESTAFETTE_KEY` holds no key; 64 hexadecimal characters are wanted.\n";
 /// The cards directory of the network `local`, from the home.
 const CARDS_OF_LOCAL: &str = ".local/share/estafette/cards/local";
+/// A process id past every one that macOS and Linux give out.
+const ID_OF_NO_PROCESS: u32 = 4_194_305;
+const EXECUTABLE_MODE: u32 = 0o700;
 
 /// The key as the variable holds it, without the line end that its file has.
 fn handed_text_of(key: &SecretKey) -> String {
@@ -33,6 +37,18 @@ impl Home {
         let made = home.run(&["network", "create", LOCAL]);
         assert!(made.status.success(), "{made:?}");
         home
+    }
+
+    /// The directory of the inbox sockets, which any command makes.
+    fn sockets_directory(&self) -> PathBuf {
+        fs::read_dir(&self.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("estafette-"))
+            })
+            .unwrap()
     }
 }
 
@@ -195,6 +211,44 @@ fn does_not_start_on_anything_else_than_a_key_and_says_so_without_what_was_there
             );
         }
     }
+}
+
+#[test]
+fn starts_no_process_that_has_the_key_in_its_environment() {
+    let mut home = Home::with_a_network_and_no_card("key-child")
+        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+    drop(
+        UnixListener::bind(
+            home.sockets_directory()
+                .join(format!("{ID_OF_NO_PROCESS}.sock")),
+        )
+        .unwrap(),
+    );
+    let programs = home.root.join("programs");
+    let environment_seen = home.root.join("environment-seen");
+    fs::create_dir(&programs).unwrap();
+    let process_status = programs.join("ps");
+    fs::write(
+        &process_status,
+        format!(
+            "#!/bin/sh\n/usr/bin/env > '{}'\nexit 1\n",
+            environment_seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&process_status, Permissions::from_mode(EXECUTABLE_MODE)).unwrap();
+    home.variables
+        .push(("PATH", programs.to_str().unwrap().to_owned()));
+    let mut session = home.start_session("session", &[]);
+
+    session.shake_hands();
+
+    let seen = fs::read_to_string(environment_seen).unwrap();
+    assert!(seen.contains("XDG_RUNTIME_DIR="), "the variables: {seen}");
+    assert!(
+        !seen.contains(KEY_VARIABLE),
+        "the key's variable was handed on"
+    );
 }
 
 #[test]
