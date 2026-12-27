@@ -2,15 +2,15 @@
 
 use std::path::PathBuf;
 
-use crate::card_files::CardFiles;
 use crate::config::{ConfigError, NetworkConfig};
 use crate::event::ConfigurationRewrite;
 use crate::handle::Handle;
+use crate::session_keys::SessionKeys;
 
 /// All that makes a session somebody, handed to the server whole.
 pub struct SessionStart {
-    /// Where the session gets the key of a name, and holds it.
-    pub keys: CardFiles,
+    /// Where the session gets its member's key.
+    pub keys: SessionKeys,
     /// The network the session joins.
     pub network: SessionNetwork,
     /// The name the session joins under at its start, none where its agent chooses one.

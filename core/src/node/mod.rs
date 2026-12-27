@@ -12,6 +12,7 @@ mod relay_loss;
 mod send;
 mod taken_messages;
 
+pub use crate::errors::DoctorCommand;
 pub(crate) use addresses::replace_lookup_entry;
 #[cfg(test)]
 pub(crate) use direct_requests::DirectContact;

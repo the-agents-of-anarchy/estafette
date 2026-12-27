@@ -29,9 +29,8 @@ pub struct CardFiles {
     fill_seed: SeedSource,
 }
 
-/// A member's card as it is kept: its name, its key, and what the others are shown of the member.
+/// A member's card as it is kept: its key, and what the others are shown of the member.
 pub(crate) struct MemberCard {
-    pub(crate) name: Handle,
     pub(crate) public_key: PublicKey,
     pub(crate) public: PublicMapping,
 }
@@ -54,8 +53,7 @@ impl CardFiles {
     }
 
     /// The command that checks the network and these files.
-    #[must_use]
-    pub fn doctor_command(&self) -> DoctorCommand {
+    fn doctor_command(&self) -> DoctorCommand {
         DoctorCommand::of(&self.network, &self.directories)
     }
 
@@ -96,22 +94,20 @@ impl CardFiles {
             .check_usable_on(self.network.as_str())
             .map_err(|_unusable| self.card_invalid())?;
         Ok(MemberCard {
-            name: name.clone(),
             public_key,
             public: card.into_public(),
         })
     }
 
-    /// Validates the card's key file and takes its lock within the lock retry window, pausing between tries on the clock.
+    /// Validates the key file of the name's card against the card's public key and takes its lock within the lock retry window, pausing between tries on the clock.
     pub(crate) async fn hold_key(
         &self,
-        card: &MemberCard,
+        name: &Handle,
+        public_key: &PublicKey,
         clock: &dyn MonotonicTime,
     ) -> Result<HeldSidecar, ErrorCode> {
-        let key_file = self
-            .directories
-            .card_sidecar_file(&self.network, &card.name);
-        sidecar::claim(&key_file, card.public_key.as_bytes(), clock)
+        let key_file = self.directories.card_sidecar_file(&self.network, name);
+        sidecar::claim(&key_file, public_key.as_bytes(), clock)
             .await
             .map_err(|refusal| self.claim_refusal(&refusal))
     }

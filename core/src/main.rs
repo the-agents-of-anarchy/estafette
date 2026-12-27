@@ -51,7 +51,8 @@ use estafette::net::endpoint::{GateFailure, NodeEndpoint, TransportRecord};
 use estafette::net::placement::{EndpointNotBound, EndpointPlacement};
 use estafette::net::relay_check::{RelayCheck, relay_check_as_a_member};
 use estafette::net::way_to_relays::{WayOut, WayToRelays};
-use estafette::node::{Exit, Network, NodeEffects, NodeError, ShutdownSignal};
+use estafette::node::{DoctorCommand, Exit, Network, NodeEffects, NodeError, ShutdownSignal};
+use estafette::session_keys::{HandedKey, HandedKeyInvalid, SessionKeys};
 use estafette::session_start::{SessionNetwork, SessionStart};
 use estafette::trace::iroh_lines::{self, IrohLinesRefused};
 use estafette::trace::{
@@ -59,7 +60,7 @@ use estafette::trace::{
     TraceEffects, TraceRefused, TraceStop,
 };
 use estafette::wire::Nonce;
-use estafette_trace::{Variable, process_variable, require_no_misplaced_secret_line};
+use estafette_trace::{KEY_VARIABLE, Variable, process_variable, require_no_misplaced_secret_line};
 use iroh::dns::DnsResolver;
 use iroh::{RelayUrl, SecretKey};
 use rustls_native_certs::load_native_certs;
@@ -159,6 +160,13 @@ enum Command {
     },
 }
 
+impl Command {
+    /// Whether the command takes the member's key it is handed, and refuses by itself whatever else stands in the key's variable.
+    const fn takes_a_handed_key(&self) -> bool {
+        matches!(self, Self::Mcp { .. })
+    }
+}
+
 /// What stops a command before or while it runs, by the part of the program that refused.
 #[derive(Debug)]
 enum CommandLineFailure {
@@ -171,6 +179,7 @@ enum CommandLineFailure {
     NetworkConfig(ConfigError),
     NetworkRefused(NodeError),
     FlagsWithoutAHost(FlagsWithoutAHost),
+    HandedKey(HandedKeyInvalid),
     Runtime(io::Error),
     InboxSocket(InboxSocketError),
     Observer(ObserverCommandError),
@@ -198,6 +207,7 @@ impl fmt::Display for CommandLineFailure {
             Self::NetworkConfig(source) => write!(formatter, "{source}"),
             Self::NetworkRefused(source) => write!(formatter, "{source}"),
             Self::FlagsWithoutAHost(source) => write!(formatter, "{source}"),
+            Self::HandedKey(source) => write!(formatter, "{source}"),
             Self::Runtime(source) => write!(formatter, "cannot start the async runtime: {source}"),
             Self::InboxSocket(source) => write!(formatter, "{source}"),
             Self::Observer(source) => write!(formatter, "{source}"),
@@ -228,7 +238,7 @@ impl CommandLineFailure {
             Self::Network(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
             Self::Cards(source) => source.exit_status(),
-            Self::FlagsWithoutAHost(_) => ExitStatus::UsageError,
+            Self::FlagsWithoutAHost(_) | Self::HandedKey(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
             Self::Infrastructure(_) => ExitStatus::Failure,
             Self::Directories(_)
@@ -285,7 +295,14 @@ fn command_asked(
 ) -> Result<Command, ExitStatus> {
     let parsed = EstafetteArguments::try_parse_from(arguments)
         .map_err(|refusal| end_of_a_refused_command_line(&refusal, arguments))?;
-    require_no_misplaced_secret_line(environment).map_err(|refused| {
+    let judged_before_the_command = |variable| {
+        if variable == KEY_VARIABLE && parsed.command.takes_a_handed_key() {
+            None
+        } else {
+            environment(variable)
+        }
+    };
+    require_no_misplaced_secret_line(judged_before_the_command).map_err(|refused| {
         standard_error_record()(ProcessEvent::CommandFailed(Box::new(refused)).into());
         ExitStatus::UsageError
     })?;
@@ -404,21 +421,14 @@ fn run_command(
             placement,
             member,
             debug,
-        } => run_traced(
-            TracedCommand::Serving(ServingCommand::Mcp),
-            debug.tracing(),
+        } => run_mcp_command(
+            network,
+            cards_directory,
+            placement,
+            member,
+            debug,
             &environment,
-            CardsDirectoryOverride::Offered(cards_directory.cards_dir),
-            io::stderr(),
             setup,
-            |directories, process| {
-                let asked = NetworkAsked {
-                    command: ServingCommand::Mcp,
-                    named: network,
-                    handed: HandedInvitation::in_environment(&environment),
-                };
-                serve_mcp(asked, placement, member, directories, process, filesystem)
-            },
         ),
         Command::Doctor { arguments, debug } => run_traced(
             TracedCommand::Serving(ServingCommand::Doctor),
@@ -437,6 +447,52 @@ fn run_command(
             },
         ),
     }
+}
+
+/// Serves a session as the member of the key that the environment hands over, or of a card of this machine where it hands over none, a usage error before anything else is done where something else stands in the key's place.
+fn run_mcp_command(
+    network: Option<Handle>,
+    cards_directory: CardsDirectoryArg,
+    placement: PlacementArgs,
+    member: MemberArgs,
+    debug: DebugArgs,
+    environment: impl Fn(Variable) -> Option<OsString>,
+    setup: ProcessSetup<'_>,
+) -> ExitStatus {
+    let handed_key = match HandedKey::in_environment(&environment) {
+        Ok(handed_key) => handed_key,
+        Err(refused) => {
+            return exit_status_after(
+                Err(CommandLineFailure::HandedKey(refused)),
+                standard_error_record().as_ref(),
+            );
+        }
+    };
+    let filesystem = setup.filesystem;
+    run_traced(
+        TracedCommand::Serving(ServingCommand::Mcp),
+        debug.tracing(),
+        &environment,
+        CardsDirectoryOverride::Offered(cards_directory.cards_dir),
+        io::stderr(),
+        setup,
+        |directories, process| {
+            let asked = NetworkAsked {
+                command: ServingCommand::Mcp,
+                named: network,
+                handed: HandedInvitation::in_environment(&environment),
+            };
+            serve_mcp(
+                asked,
+                placement,
+                member,
+                handed_key,
+                directories,
+                process,
+                filesystem,
+            )
+        },
+    )
 }
 
 /// The run record of one process that starts an endpoint, its debug trace unless `--no-debug` was given, the salt its events file hashes every network location under, and the way its endpoint goes out to its relays.
@@ -869,6 +925,7 @@ fn serve_mcp(
     asked: NetworkAsked,
     placement: PlacementArgs,
     member: MemberArgs,
+    handed_key: Option<HandedKey>,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
@@ -880,7 +937,8 @@ fn serve_mcp(
             .map_err(CommandLineFailure::FlagsWithoutAHost)?;
     }
     let served = network_made_where_new(settled, &directories, filesystem, process)?;
-    let start = session_start(&served, member, &directories, filesystem)?;
+    let start = session_start(&served, member, handed_key, &directories, filesystem)?;
+    let doctor = DoctorCommand::of(served.network(), &directories);
     let placement = placement
         .placement_in(served.network(), &start.network.config)
         .map_err(CommandLineFailure::FlagsWithoutAHost)?;
@@ -901,7 +959,7 @@ fn serve_mcp(
         )
         .map_err(CommandLineFailure::InboxSocket)?;
         let signals = forward_shutdown_signals()?;
-        let effects = server_effects(Arc::new(inbox), process, placement, &start.keys)?;
+        let effects = server_effects(Arc::new(inbox), process, placement, &start.keys, doctor)?;
         Ok(mcp::serve(
             tokio::io::stdin(),
             tokio::io::stdout(),
@@ -915,10 +973,11 @@ fn serve_mcp(
     Ok(exit_status_of(exit))
 }
 
-/// What a session of the network starts from, refusing a network whose keys no node takes: the cards and keys of this machine's files, the network from its file or the invitation, and the name and the card given.
+/// What a session of the network starts from, refusing a network whose keys no node takes: the key it was handed, or else the card files of this machine, the network from its file or the invitation, and the name and the card given.
 fn session_start(
     served: &NetworkToServe,
     member: MemberArgs,
+    handed_key: Option<HandedKey>,
     directories: &Directories,
     filesystem: OperatingSystemFilesystem,
 ) -> Result<SessionStart, CommandLineFailure> {
@@ -928,13 +987,18 @@ fn session_start(
     let SessionNetwork { config, keeping } = &network;
     Network::new(config.clone(), keeping.clone()).map_err(CommandLineFailure::NetworkRefused)?;
     Ok(SessionStart {
-        keys: CardFiles::new(
-            directories.clone(),
-            served.network().clone(),
-            filesystem,
-            Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
-                fill_with_secure_random_bytes(seed);
-            }),
+        keys: handed_key.map_or_else(
+            || {
+                SessionKeys::CardFiles(CardFiles::new(
+                    directories.clone(),
+                    served.network().clone(),
+                    filesystem,
+                    Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
+                        fill_with_secure_random_bytes(seed);
+                    }),
+                ))
+            },
+            SessionKeys::Handed,
         ),
         network,
         name: member.name,
@@ -975,12 +1039,13 @@ fn relay_check_of(process: &ProcessRecord) -> Result<RelayCheck, CommandLineFail
     .map_err(CommandLineFailure::RelayTrust)
 }
 
-/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the endpoint binding where the placement says and recording its transport to the process, the run record, and the reading of every member's key where the placement calls for it.
+/// The side effects of the MCP server and its node: the clocks, a secure random source, the question asked of relays, the endpoint binding where the placement says and recording its transport to the process, the run record, the command that checks the network, and the reading of every kept member's key where the session's own is kept beside them and the placement calls for it.
 fn server_effects(
     inbox: Arc<InboxSocket>,
     process: ProcessRecord,
     placement: EndpointPlacement,
-    keys: &CardFiles,
+    keys: &SessionKeys,
+    doctor: DoctorCommand,
 ) -> Result<ServerEffects, CommandLineFailure> {
     Ok(ServerEffects {
         node: NodeEffects {
@@ -990,11 +1055,14 @@ fn server_effects(
             report: Arc::clone(&process.record),
             inbox,
             probe_relay: relay_check_of(&process)?,
-            read_registry_keys: {
-                let keys = keys.clone();
-                registry_reader_at(&placement, Arc::new(move || keys.keys_of_every_member()))
+            read_registry_keys: match keys {
+                SessionKeys::CardFiles(files) => {
+                    let files = files.clone();
+                    registry_reader_at(&placement, Arc::new(move || files.keys_of_every_member()))
+                }
+                SessionKeys::Handed(_) => None,
             },
-            doctor: keys.doctor_command(),
+            doctor,
         },
         bind_endpoint: Arc::new(move |card_key, gate_key, relays, monotonic| {
             recorded_endpoint(

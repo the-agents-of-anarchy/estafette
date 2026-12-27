@@ -13,7 +13,8 @@ use crate::event::{ProcessEvent, RunRecord};
 use crate::handle::{Handle, LocalHandle};
 use crate::net::endpoint::SHUTDOWN_BOUND;
 use crate::node::presence::Node;
-use crate::sidecar::{HeldSidecar, ReleasedSidecar};
+use crate::session_keys::TakenKey;
+use crate::sidecar::ReleasedSidecar;
 
 const STANDARD_INPUT_CHUNK_BYTES: usize = 8192;
 
@@ -58,6 +59,14 @@ impl DepartureWaitEnd {
     }
 }
 
+/// What a stopping session has left of its key, by which it can learn that another one goes on as the same member.
+enum KeyLetGo {
+    /// The key file of a card, whose lock another session takes, or the failure that left none to look at.
+    OfACard(io::Result<ReleasedSidecar>),
+    /// A handed key, of which no word comes yet that another session has it.
+    Handed,
+}
+
 /// The card this session claimed and the effective handle its node assigned itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedCard {
@@ -67,7 +76,7 @@ pub struct ClaimedCard {
 
 struct Claimed {
     node: Arc<Node>,
-    lock: HeldSidecar,
+    key: TakenKey,
     identity: ClaimedCard,
 }
 
@@ -95,7 +104,7 @@ impl Session {
         }
     }
 
-    /// Claims the card for the node, refusing a second claim as one that has joined already and a claim while Stopping as one of a session that is ending, and records the claim, leaving a refusal to the caller that answers it.
+    /// Claims the card for the node that runs under the key taken, refusing a second claim as one that has joined already and a claim while Stopping as one of a session that is ending, and records the claim, leaving a refusal to the caller that answers it.
     ///
     /// # Errors
     /// `ErrorCode::AlreadyJoined` when a card is claimed, `ErrorCode::SessionEnding` when the session is stopping.
@@ -103,9 +112,9 @@ impl Session {
         &self,
         card: Handle,
         node: Node,
-        lock: HeldSidecar,
+        key: impl Into<TakenKey>,
     ) -> Result<Arc<Node>, ErrorCode> {
-        let (node, identity) = self.claimed_by(card, node, lock)?;
+        let (node, identity) = self.claimed_by(card, node, key.into())?;
         self.record(ProcessEvent::Claimed(identity));
         Ok(node)
     }
@@ -115,7 +124,7 @@ impl Session {
         &self,
         card: Handle,
         node: Node,
-        lock: HeldSidecar,
+        key: TakenKey,
     ) -> Result<(Arc<Node>, ClaimedCard), ErrorCode> {
         let mut phase = self.phase();
         match &*phase {
@@ -127,7 +136,7 @@ impl Session {
                 let node = Arc::new(node);
                 *phase = Phase::Claimed(Box::new(Claimed {
                     node: Arc::clone(&node),
-                    lock,
+                    key,
                     identity: identity.clone(),
                 }));
                 drop(phase);
@@ -213,19 +222,18 @@ impl Session {
         self.record(first);
     }
 
-    /// Enters Stopping, handing the Departure over, releasing the lock, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
+    /// Enters Stopping, handing the Departure over, letting its key go, rewriting the network configuration, dropping held connections, waits to depart, ends the wait for the node and closes its connections, recording each step as it ends except the last two.
     async fn stop(&self, departure_wait: Duration) {
         let Some(claimed) = self.enter_stopping() else {
             return;
         };
         claimed.node.start_stopping();
         self.record(ProcessEvent::DepartureHandedOver);
-        let released = claimed.lock.release();
-        self.record(ProcessEvent::LockReleased);
+        let let_go = self.let_go_of(claimed.key);
         claimed.node.rewrite_configuration_if_newer();
         claimed.node.drop_held_connections();
         self.record(ProcessEvent::HeldConnectionsDropped);
-        let (waited, end) = self.wait_to_depart(departure_wait, released).await;
+        let (waited, end) = self.wait_to_depart(departure_wait, let_go).await;
         claimed.node.end_departure_wait();
         self.record(ProcessEvent::DepartureWaitOver { waited });
         claimed
@@ -237,16 +245,28 @@ impl Session {
             .await;
     }
 
+    /// Lets the key go, releasing the lock of the one that has a lock.
+    fn let_go_of(&self, key: TakenKey) -> KeyLetGo {
+        match key {
+            TakenKey::OfACard(lock) => {
+                let released = lock.release();
+                self.record(ProcessEvent::LockReleased);
+                KeyLetGo::OfACard(released)
+            }
+            TakenKey::Handed(_) => KeyLetGo::Handed,
+        }
+    }
+
     /// Waits the departure wait, or until another process has claimed the card, whose connections this one's would stand in the way of, and says how long that took and which of the two ended it.
     async fn wait_to_depart(
         &self,
         departure_wait: Duration,
-        released: io::Result<ReleasedSidecar>,
+        let_go: KeyLetGo,
     ) -> (Duration, DepartureWaitEnd) {
         let began = self.monotonic.now();
         let end = tokio::select! {
             () = paused_for(&*self.monotonic, departure_wait) => DepartureWaitEnd::RanWhole,
-            () = claimed_again(released, &*self.monotonic) => DepartureWaitEnd::CardClaimedAgain,
+            () = claimed_again(let_go, &*self.monotonic) => DepartureWaitEnd::CardClaimedAgain,
         };
         let waited = self
             .monotonic
@@ -273,13 +293,13 @@ impl Session {
     }
 }
 
-/// Waits until another process has claimed the card of the released sidecar, for ever once a failed release or a failed look leaves none to look at, since only a claim that was seen ends a departure wait early.
-async fn claimed_again(released: io::Result<ReleasedSidecar>, clock: &dyn MonotonicTime) {
-    let claimed = match released {
-        Ok(released) => released.claimed_again(clock).await,
-        Err(not_released) => Err(not_released),
+/// Waits until another process goes on as the member of the key let go, for ever where none can be seen to: after a failed release or a failed look at the lock of a card, and with a handed key.
+async fn claimed_again(let_go: KeyLetGo, clock: &dyn MonotonicTime) {
+    let is_claim_seen = match let_go {
+        KeyLetGo::OfACard(Ok(released)) => released.claimed_again(clock).await.is_ok(),
+        KeyLetGo::OfACard(Err(_)) | KeyLetGo::Handed => false,
     };
-    if claimed.is_err() {
+    if !is_claim_seen {
         std::future::pending::<()>().await;
     }
 }
@@ -370,6 +390,7 @@ mod tests {
     use crate::node::{Delivery, Undelivered};
     use crate::peers::{Peer, Status};
     use crate::port_for_one_test::port_for_one_test;
+    use crate::session_keys::tests::handed_key;
     use crate::sidecar;
     use crate::stream_items::join_all;
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
@@ -1491,6 +1512,49 @@ mod tests {
         )
         .await
         .unwrap();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1_a_session_with_a_handed_key_stops_through_its_whole_departure_wait_and_lets_no_lock_go()
+     {
+        let scratch = Scratch::new("handed-key-stop").await;
+        let (first, second) = start_pair(&scratch).await;
+        listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
+            .await
+            .or_fail_the_test();
+        let (record, mut recorded) = recorded_events();
+        let clock = StandingClock::standing_now();
+        let session = Arc::new(Session::new(record, clock.monotonic()));
+        session
+            .claim(
+                card_named(SECOND_CARD),
+                second.node,
+                TakenKey::Handed(handed_key(SECOND_SEED)),
+            )
+            .unwrap();
+        recorded_so_far(&mut recorded);
+        let stopping = run(&session, SHORT_DEPARTURE_WAIT);
+
+        stopping.input_ended.send(()).unwrap();
+        second_gone_at_first_within(&first, SPEC_GONE_WITHIN)
+            .await
+            .or_fail_the_test();
+        pass_the_departure_wait(&clock, SHORT_DEPARTURE_WAIT).await;
+        stopping.exit.await.unwrap();
+
+        assert_eq!(
+            recorded_so_far(&mut recorded),
+            vec![
+                ("process.input_ended", vec![]),
+                ("process.departure_handed_over", vec![]),
+                ("process.held_connections_dropped", vec![]),
+                (
+                    "process.departure_wait_over",
+                    vec![("wait_ms", serde_json::Value::from(SHORT_DEPARTURE_WAIT_MS))]
+                ),
+            ]
+        );
         drop(scratch);
     }
 
@@ -2866,7 +2930,7 @@ mod tests {
         let (waited, ()) = tokio::join!(
             session.wait_to_depart(
                 TEST_DEPARTURE_WAIT,
-                Err(io::Error::other("the lock was not let go")),
+                KeyLetGo::OfACard(Err(io::Error::other("the lock was not let go"))),
             ),
             pass_the_departure_wait(&clock, TEST_DEPARTURE_WAIT),
         );
@@ -2884,7 +2948,9 @@ mod tests {
         let session = Session::new(record_dropping_every_event(), clock.monotonic());
         let mut waiting = Box::pin(session.wait_to_depart(
             TEST_DEPARTURE_WAIT,
-            Ok(lock.release().unwrap().whose_looks_keep_the_lock_and_fail()),
+            KeyLetGo::OfACard(Ok(
+                lock.release().unwrap().whose_looks_keep_the_lock_and_fail(),
+            )),
         ));
 
         let (ended_at_the_failed_look, ()) = tokio::join!(

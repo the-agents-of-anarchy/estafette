@@ -49,6 +49,7 @@ listed_variables! {
     MessagingSocket = "CLAUDE_CODE_MESSAGING_SOCKET" holds Path,
     MessagingToken = "CLAUDE_CODE_MESSAGING_TOKEN" holds SessionToken,
     Invitation = "ESTAFETTE_INVITATION" holds SecretLine,
+    MemberKey = "ESTAFETTE_KEY" holds MemberKey,
     OwnerKey = "ESTAFETTE_OWNER_KEY" holds SecretLine,
     HostSetup = "ESTAFETTE_HOST_SETUP" holds SecretLine,
     HttpsProxy = "HTTPS_PROXY" holds WebProxy,
@@ -73,6 +74,8 @@ pub const TEMPORARY_DIRECTORY_VARIABLE: Variable = Variable::TemporaryDirectory;
 pub const CARDS_DIRECTORY_VARIABLE: Variable = Variable::CardsDirectory;
 /// The variable that hands a command the invitation of the network it serves or prepares a host for.
 pub const INVITATION_VARIABLE: Variable = Variable::Invitation;
+/// The variable that hands a session the key of its member.
+pub const KEY_VARIABLE: Variable = Variable::MemberKey;
 /// The variable that stands for the owner key's file where none stands.
 pub const OWNER_KEY_VARIABLE: Variable = Variable::OwnerKey;
 /// The variable a new host takes its setup line from.
@@ -110,6 +113,8 @@ enum VariableContent {
     Path,
     /// The token of the harness's session.
     SessionToken,
+    /// The key of a session's member, which no prefix marks.
+    MemberKey,
     /// A line with a secret in it, handed over on purpose.
     SecretLine,
     /// A web proxy or the hosts reached without one, which may hold a password and are never told.
@@ -154,11 +159,17 @@ pub fn require_path_without_a_secret_line(
     place: &'static str,
     path: &str,
 ) -> Result<(), MisplacedSecretLine> {
-    if holds_a_secret_line(path) {
-        return Err(MisplacedSecretLine {
-            place,
-            belongs: "a path",
-        });
+    require_without_a_secret_line(place, "a path", path)
+}
+
+/// Refuses a text that holds the start of a line with a secret in it at the place where another thing belongs.
+fn require_without_a_secret_line(
+    place: &'static str,
+    belongs: &'static str,
+    text: &str,
+) -> Result<(), MisplacedSecretLine> {
+    if holds_a_secret_line(text) {
+        return Err(MisplacedSecretLine { place, belongs });
     }
     Ok(())
 }
@@ -179,15 +190,13 @@ pub fn require_no_misplaced_secret_line(
         let place = variable.name();
         match variable.content() {
             VariableContent::Path => require_path_without_a_secret_line(place, &value),
-            VariableContent::SessionToken if holds_a_secret_line(&value) => {
-                Err(MisplacedSecretLine {
-                    place,
-                    belongs: "the session's token",
-                })
+            VariableContent::SessionToken => {
+                require_without_a_secret_line(place, "the session's token", &value)
             }
-            VariableContent::SessionToken
-            | VariableContent::SecretLine
-            | VariableContent::WebProxy => Ok(()),
+            VariableContent::MemberKey => {
+                require_without_a_secret_line(place, "a member's key", &value)
+            }
+            VariableContent::SecretLine | VariableContent::WebProxy => Ok(()),
         }
     })
 }
@@ -242,6 +251,7 @@ mod tests {
                 ("CLAUDE_CODE_MESSAGING_SOCKET", VariableContent::Path),
                 ("CLAUDE_CODE_MESSAGING_TOKEN", VariableContent::SessionToken),
                 ("ESTAFETTE_INVITATION", VariableContent::SecretLine),
+                ("ESTAFETTE_KEY", VariableContent::MemberKey),
                 ("ESTAFETTE_OWNER_KEY", VariableContent::SecretLine),
                 ("ESTAFETTE_HOST_SETUP", VariableContent::SecretLine),
                 ("HTTPS_PROXY", VariableContent::WebProxy),

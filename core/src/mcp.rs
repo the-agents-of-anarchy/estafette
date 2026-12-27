@@ -26,7 +26,7 @@ use tokio::time::Instant;
 
 use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{DESCRIPTION_FIELD, PublicMapping};
-use crate::card_files::MemberCard;
+use crate::card_files::{CardFiles, MemberCard};
 use crate::clock::{MonotonicClock, before_deadline, later_by};
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
@@ -47,11 +47,11 @@ use crate::node::{
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::{MetMember, Peer, Status};
+use crate::session_keys::{KeyAsked, KeyToTake, MemberToJoin, TakenKey};
 use crate::session_start::{SessionNetwork, SessionStart};
 use crate::shown_card::{
     CARD_FIELD, CardOfAMember, CardRefused, LinkedCard, TimeZoneNow, WRITTEN_FIELD,
 };
-use crate::sidecar::HeldSidecar;
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -411,12 +411,12 @@ impl Server {
             None => None,
         };
         let asked = if input.new {
-            CardAsked::New
+            self.start.keys.of_a_new_member()?
         } else {
-            CardAsked::Standing
+            self.start.keys.of_a_kept_member()
         };
         if self.join_at_start.is_under_way_under(&name) {
-            self.card_to_join_with(&name, asked)?;
+            member_to_join_as(&name, asked)?;
             self.join_at_start.shared_end().await?;
         }
         let _one_call_at_a_time = self.join_gate.lock().await;
@@ -430,12 +430,8 @@ impl Server {
                 Ok(self.answer_of_a_join(&name, &node))
             }
             Err(ErrorCode::NotJoined) => {
-                let card = self.card_to_join_with(&name, asked)?;
-                let lock = self
-                    .start
-                    .keys
-                    .hold_key(&card, &*self.effects.node.monotonic)
-                    .await?;
+                let member = member_to_join_as(&name, asked)?;
+                let key = member.take_key(&*self.effects.node.monotonic).await?;
                 self.join_at_start.make_way().await;
                 self.refuse_a_second_name(&name)?;
                 let linked = match linked {
@@ -443,7 +439,7 @@ impl Server {
                     None => self.card_of_the_start(&name).await,
                 };
                 let Ok(node) = self
-                    .joined_with(card, linked, lock, pending::<Infallible>())
+                    .joined_with(member, linked, key, pending::<Infallible>())
                     .await?;
                 Ok(self.answer_of_a_join(&name, &node))
             }
@@ -465,20 +461,15 @@ impl Server {
         }
     }
 
-    /// The node of a join under the name of a card that stands, tried again until the deadline while another session here has it, or none once the agent calls for another name.
+    /// The node of a join under the name of a member that is kept, tried again until the deadline while another session here has it, or none once the agent calls for another name.
     async fn joined_once_free(
         &self,
         name: &Handle,
         asks_until: Instant,
     ) -> Result<Result<Arc<Node>, Overruled>, JoinRefusal> {
         loop {
-            let card = self.card_to_join_with(name, CardAsked::Standing)?;
-            match self
-                .start
-                .keys
-                .hold_key(&card, &*self.effects.node.monotonic)
-                .await
-            {
+            let member = member_to_join_as(name, self.start.keys.of_a_kept_member())?;
+            match member.take_key(&*self.effects.node.monotonic).await {
                 Err(ErrorCode::NameInUse)
                     if self.effects.node.monotonic.now() < asks_until
                         && !self.join_at_start.is_overruled() =>
@@ -486,10 +477,10 @@ impl Server {
                     self.join_at_start.name_was_in_use();
                 }
                 taken => {
-                    let lock = taken?;
+                    let key = taken?;
                     let linked = self.card_of_the_start(name).await;
                     return self
-                        .joined_with(card, linked, lock, self.join_at_start.overruled())
+                        .joined_with(member, linked, key, self.join_at_start.overruled())
                         .await;
                 }
             }
@@ -521,20 +512,26 @@ impl Server {
         Some(LinkedCard::whatever_stands_at(path, time_zone, &*self.effects.node.monotonic).await)
     }
 
-    /// The node of a join by the card whose lock is held, showing the others the linked one, started for the life of this session, or why the join was given up first.
+    /// The node of a join as the member whose key is taken, showing the others the linked card, started for the life of this session, or why the join was given up first.
     async fn joined_with<GivenUp>(
         &self,
-        card: MemberCard,
+        member: MemberToJoin<'_>,
         linked: Option<LinkedCard>,
-        lock: HeldSidecar,
+        key: TakenKey,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Arc<Node>, GivenUp>, JoinRefusal> {
-        let MemberCard { name, public, .. } = card;
+        let MemberToJoin { name, public, .. } = member;
         match self
-            .start_node(&lock, name.clone().into(), public, linked, given_up)
+            .start_node(
+                key.secret_key(),
+                name.clone().into(),
+                public,
+                linked,
+                given_up,
+            )
             .await?
         {
-            Ok(node) => Ok(Ok(self.session.claim(name, node, lock)?)),
+            Ok(node) => Ok(Ok(self.session.claim(name, node, key)?)),
             Err(given_up) => Ok(Err(given_up)),
         }
     }
@@ -563,15 +560,6 @@ impl Server {
             }
             _ => Ok(()),
         }
-    }
-
-    /// The name's card, made first where a new one is asked for, and all that a join is refused for before it takes anything.
-    fn card_to_join_with(&self, name: &Handle, asked: CardAsked) -> Result<MemberCard, ErrorCode> {
-        match asked {
-            CardAsked::New => self.start.keys.make_card(name)?,
-            CardAsked::Standing => {}
-        }
-        self.start.keys.kept_card(name)
     }
 
     /// What is unusual about a join under the name: that the others know this member by another, and what keeps it from meeting them.
@@ -604,7 +592,7 @@ impl Server {
     /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned, or, where the node does not start or the join is given up first, once the endpoint is let go for the next join.
     async fn start_node<GivenUp>(
         &self,
-        lock: &HeldSidecar,
+        key: &SecretKey,
         requested_handle: AnnouncedHandle,
         public: PublicMapping,
         linked: Option<LinkedCard>,
@@ -615,7 +603,7 @@ impl Server {
             .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
         let is_own_port_held = self.is_letting_an_endpoint_go.load(Ordering::SeqCst);
         let endpoint = (self.effects.bind_endpoint)(
-            lock.secret_key().clone(),
+            key.clone(),
             *network.keys().gate_key(),
             known_host_relays(config),
             Arc::clone(&self.effects.node.monotonic),
@@ -628,7 +616,7 @@ impl Server {
             unbound => ClaimFailure::EndpointUnbound(self.doctor_command(), unbound),
         })?;
         let identity = Identity {
-            card_key: lock.secret_key().clone(),
+            card_key: key.clone(),
             requested_handle,
             public,
         };
@@ -874,11 +862,33 @@ fn name_argument(value: &str) -> Result<Handle, ErrorCode> {
     })
 }
 
-/// Which card a join asks for: one that stands, or a new one to be made.
-#[derive(Clone, Copy)]
-enum CardAsked {
-    Standing,
-    New,
+/// The member of the name with the key asked for, its card made first where a new one is, and all that a join is refused for before it takes anything.
+fn member_to_join_as<'keys>(
+    name: &Handle,
+    asked: KeyAsked<'keys>,
+) -> Result<MemberToJoin<'keys>, ErrorCode> {
+    let (public, key) = match asked {
+        KeyAsked::OfAStandingCard(files) => kept_in_card_files(files, name)?,
+        KeyAsked::OfANewCard(files) => {
+            files.make_card(name)?;
+            kept_in_card_files(files, name)?
+        }
+        KeyAsked::Handed(key) => (PublicMapping::default(), KeyToTake::Handed(key)),
+    };
+    Ok(MemberToJoin {
+        name: name.clone(),
+        public,
+        key,
+    })
+}
+
+/// What the name's card shows of its member, and the key kept beside it.
+fn kept_in_card_files<'keys>(
+    files: &'keys CardFiles,
+    name: &Handle,
+) -> Result<(PublicMapping, KeyToTake<'keys>), ErrorCode> {
+    let MemberCard { public_key, public } = files.kept_card(name)?;
+    Ok((public, KeyToTake::InCardFiles { files, public_key }))
 }
 
 /// The arguments of `join`, claiming a card that stands when `new` is absent.
@@ -1700,7 +1710,7 @@ mod tests {
     use super::*;
     use crate::card::Card;
     use crate::card::tests::description_lines;
-    use crate::card_files::{CardFiles, registry_keys};
+    use crate::card_files::registry_keys;
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
@@ -1722,6 +1732,8 @@ mod tests {
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
+    use crate::session_keys::SessionKeys;
+    use crate::session_keys::tests::handed_key;
     use crate::shown_card::CardFault;
     use crate::sidecar;
     use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
@@ -2121,6 +2133,8 @@ mod tests {
         clock: Clock,
         name: Option<&'static str>,
         card: Option<PathBuf>,
+        /// The seed of the key the server is handed, none where it has the machine's card files.
+        handed_key_seed: Option<u8>,
     }
 
     impl ServerPlan {
@@ -2134,6 +2148,7 @@ mod tests {
                 clock: Arc::new(wall_clock_ms),
                 name: None,
                 card: None,
+                handed_key_seed: None,
             }
         }
 
@@ -2154,6 +2169,7 @@ mod tests {
                 clock: Arc::new(wall_clock_ms),
                 name: None,
                 card: None,
+                handed_key_seed: None,
             }
         }
     }
@@ -2281,11 +2297,16 @@ mod tests {
         );
         let random_draws = Mutex::new(Draws::seeded(u64::from(plan.process_id)));
         let start = SessionStart {
-            keys: CardFiles::new(
-                directories,
-                NETWORK.parse().unwrap(),
-                OperatingSystemFilesystem::of_this_process().unwrap(),
-                Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
+            keys: plan.handed_key_seed.map_or_else(
+                || {
+                    SessionKeys::CardFiles(CardFiles::new(
+                        directories,
+                        NETWORK.parse().unwrap(),
+                        OperatingSystemFilesystem::of_this_process().unwrap(),
+                        Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
+                    ))
+                },
+                |seed| SessionKeys::Handed(handed_key(seed)),
             ),
             network: SessionNetwork {
                 config: plan.config,
@@ -3808,6 +3829,99 @@ mod tests {
             "{NOTE_ON_THE_UNATTACHED}; another amy is here, so the others know you as amy-2; join again as amy"
         ));
         assert_eq!([told, told_again], [of_the_first_listing, of_a_listing]);
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1_a_server_handed_a_key_is_met_as_its_member_with_the_card_given_and_keeps_no_card_file()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("key-handed");
+        machine.create_card("amy", AMY_SEED);
+        let meeting = Meeting::of(2);
+        let mut amy = start_server(
+            &machine,
+            ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting),
+        );
+        let mut bob = start_server(
+            &machine,
+            ServerPlan {
+                handed_key_seed: Some(BOB_SEED),
+                ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
+            },
+        );
+        amy.initialize().await;
+        bob.initialize().await;
+        let blank = write_linkable_card(&machine, "blank", "\n");
+        let card = write_linkable_card(&machine, "bob", FIRST_LINE_OF_BENS_CARD);
+
+        let refused = bob
+            .answer("join", json!({ "name": "bob", "card": blank }))
+            .await;
+        let (amy_joined, bob_joined) = tokio::join!(
+            amy.answer("join", json!({ "name": "amy" })),
+            bob.answer("join", json!({ "name": "bob", "card": card })),
+        );
+        let met = amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
+        let sent = amy
+            .answer("send", json!({ "to": "bob", "message": MESSAGE_BODY }))
+            .await;
+
+        assert_eq!(
+            refused,
+            serde_json::to_value(ErrorCode::CardRefused(refusal_of_a_blank_card(blank))).unwrap()
+        );
+        assert!(call_succeeded(&amy_joined), "{amy_joined}");
+        assert_eq!(bob_joined["joined"], json!("bob"), "{bob_joined}");
+        assert_eq!(met["card"], json!(FIRST_LINE_OF_BENS_CARD), "{met}");
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
+        assert!(!machine.card_path("bob").exists());
+        assert!(!machine.sidecar_path("bob").exists());
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_point_1_a_server_handed_a_key_gets_another_name_where_a_member_has_the_one_it_joins_under()
+     {
+        const OBSERVER_WAIT: Duration = Duration::from_millis(3000);
+        let _slot = node_slot().await;
+        let machine = Machine::new("key-renamed");
+        machine.create_card("amy", AMY_SEED);
+        let meeting = Meeting::of(2);
+        let clock = StandingClockTellingAsks::standing_now();
+        let (record, mut recorded) = recorded_events();
+        let mut renamed = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                handed_key_seed: Some(ZED_SEED),
+                monotonic: clock.monotonic(),
+                report: record,
+                ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
+            },
+        );
+        let mut first = start_server(
+            &machine,
+            ServerPlan::meeting(FIRST_PROCESS_ID, ZED_SEED, &meeting),
+        );
+        renamed.initialize().await;
+        first.initialize().await;
+        let joined = first.answer("join", json!({ "name": "amy" })).await;
+        recorded_until(&mut recorded, ENTRY_CREATED, |_fields| true, RESPONSE_WAIT)
+            .await
+            .or_fail_the_test();
+        clock
+            .moved_to_the_wake_asked_a_span_past_a_reading("the observer wait", OBSERVER_WAIT)
+            .await;
+
+        let told = renamed.answer("join", json!({ "name": "amy" })).await;
+
+        assert_eq!(joined["joined"], json!("amy"), "{joined}");
+        assert_eq!(
+            told,
+            json!({
+                "joined": "amy-2",
+                "note": "another amy is here, so the others know you as amy-2; join again as amy"
+            })
+        );
     }
 
     #[tokio::test]

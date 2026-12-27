@@ -23,6 +23,9 @@ const NOTHING_JOINED: &str = "Nothing was joined.";
 /// What a refused card left undone in a session that has joined.
 const NOTHING_CHANGED: &str = "Nothing was changed.";
 
+/// What a session that was handed its key does in place of making a new one.
+const JOIN_BY_THE_HANDED_KEY: &str = "This session was handed its key; join without new.";
+
 /// The chosen UDP port that an endpoint of this server's own earlier join still holds, its close not ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortNotLetGo(pub NonZeroU16);
@@ -179,6 +182,8 @@ pub enum ErrorCode {
     CardRefused(CardRefused),
     /// The file given as the card of a member that has joined is none, so what the others see stays.
     CardNotReplaced(CardRefused),
+    /// This session was handed the key of its member, beside which it makes no new one.
+    KeyWasHanded,
     ArgumentNotAName {
         argument: &'static str,
         value: String,
@@ -210,7 +215,8 @@ pub struct DoctorCommand {
 
 impl DoctorCommand {
     /// The command for the network and the cards directory of this run.
-    pub(crate) fn of(network: &Handle, directories: &Directories) -> Self {
+    #[must_use]
+    pub fn of(network: &Handle, directories: &Directories) -> Self {
         Self {
             network: network.clone(),
             cards_directory_option: directories.cards_directory_option(),
@@ -287,6 +293,7 @@ impl ErrorCode {
             | Self::SentToOneself
             | Self::NobodyNamed
             | Self::AlreadyJoined { .. }
+            | Self::KeyWasHanded
             | Self::ArgumentNotAName { .. } => "bad_request",
         }
     }
@@ -385,6 +392,7 @@ impl ErrorCode {
             Self::AlreadyJoined { name } => Cow::Owned(already_joined_message(name)),
             Self::CardRefused(refusal) => Cow::Owned(format!("{refusal} {NOTHING_JOINED}")),
             Self::CardNotReplaced(refusal) => Cow::Owned(format!("{refusal} {NOTHING_CHANGED}")),
+            Self::KeyWasHanded => Cow::Borrowed(JOIN_BY_THE_HANDED_KEY),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
                 "{} If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 not_joined_over(network, held),
@@ -718,6 +726,10 @@ pub mod tests {
                     name: "amy".parse().unwrap(),
                 },
                 "This server has joined as amy and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
+            ),
+            (
+                ErrorCode::KeyWasHanded,
+                "This session was handed its key; join without new.",
             ),
             (
                 ErrorCode::ArgumentNotAName {

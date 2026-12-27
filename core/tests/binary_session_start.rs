@@ -69,6 +69,7 @@ mod a_session_that_names_no_network {
     mod given_its_card_at_the_start;
     mod given_its_name_at_the_start;
     mod handed_an_invitation;
+    mod handed_its_key;
     mod on_a_disk_that_cannot_be_written;
 
     /// The option that gives a session its name.

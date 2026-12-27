@@ -166,7 +166,7 @@ impl Home {
     }
 
     /// The text of every trace file, none when no trace was written.
-    fn trace_texts(&self) -> Vec<String> {
+    pub fn trace_texts(&self) -> Vec<String> {
         fs::read_dir(self.root.join(".local/share/estafette/traces"))
             .into_iter()
             .flatten()
@@ -181,14 +181,19 @@ impl Home {
         let mut texts = self.trace_texts();
         texts.push(String::from_utf8_lossy(&output.stdout).into_owned());
         texts.push(String::from_utf8_lossy(&output.stderr).into_owned());
-        for form in text_forms_of(secret) {
-            for part in form.as_bytes().windows(LEAKED_PART_LENGTH) {
-                let part = std::str::from_utf8(part).unwrap();
-                assert!(
-                    texts.iter().all(|text| !text.contains(part)),
-                    "{context}: a part of the secret was told"
-                );
-            }
+        assert_no_text_holds_the_secret(secret, &texts, context);
+    }
+}
+
+/// Requires that none of the texts holds a part of the secret in any of its text forms.
+pub fn assert_no_text_holds_the_secret(secret: &[u8; 32], texts: &[String], context: &str) {
+    for form in text_forms_of(secret) {
+        for part in form.as_bytes().windows(LEAKED_PART_LENGTH) {
+            let part = std::str::from_utf8(part).unwrap();
+            assert!(
+                texts.iter().all(|text| !text.contains(part)),
+                "{context}: a part of the secret was told"
+            );
         }
     }
 }
@@ -1390,6 +1395,8 @@ fn lines_put_where_a_path_belongs() -> Vec<String> {
     ]
 }
 
+/// The variable that holds the key of a session's member.
+const KEY_VARIABLE: &str = "ESTAFETTE_KEY";
 /// The variable that holds the token of the harness's session.
 const TOKEN_VARIABLE: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
 /// The variables that are not refused for a line in them: the three that hand one over, and those of a web proxy, which have a rule of their own.
@@ -1409,6 +1416,7 @@ const VARIABLES_WITH_ANOTHER_RULE: [&str; 9] = [
 fn belongs_in(variable: &str) -> Option<&'static str> {
     match variable {
         TOKEN_VARIABLE => Some("the session's token"),
+        KEY_VARIABLE => Some("a member's key"),
         other => (!VARIABLES_WITH_ANOTHER_RULE.contains(&other)).then_some("a path"),
     }
 }
@@ -1422,10 +1430,10 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
             let mut home = Home::empty("line-as-value");
             home.variables = vec![(variable, text.clone())];
             let refused_for = belongs_in(variable);
-            let commands: &[&[&str]] = if refused_for.is_some() {
-                &[&["mcp"], &["list-cards", LOCAL], &["doctor"]]
-            } else {
-                &[&["mcp"], &["list-cards", LOCAL]]
+            let commands: &[&[&str]] = match (variable, refused_for) {
+                (KEY_VARIABLE, _) => &[&["list-cards", LOCAL], &["doctor"]],
+                (_, Some(_)) => &[&["mcp"], &["list-cards", LOCAL], &["doctor"]],
+                (_, None) => &[&["mcp"], &["list-cards", LOCAL]],
             };
             for arguments in commands {
                 let context = format!("{variable}, text {case}, {arguments:?}");
