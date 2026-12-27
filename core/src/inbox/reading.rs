@@ -34,7 +34,7 @@ pub struct InboxReading {
 struct MessageRead {
     from: String,
     at: String,
-    body: String,
+    message: String,
 }
 
 impl MessageRead {
@@ -43,7 +43,7 @@ impl MessageRead {
         Self {
             from: frame.from,
             at: local_time_text(frame.received_at, zone.clone()),
-            body: frame.body,
+            message: frame.body,
         }
     }
 
@@ -183,12 +183,12 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|message| message["body"].as_str().unwrap().to_owned())
+            .map(|message| message["message"].as_str().unwrap().to_owned())
             .collect()
     }
 
     fn characters_of_a_message(body: &str) -> usize {
-        json!({ "from": "ben", "at": "2026-12-27T00:39:49+02:00", "body": body })
+        json!({ "from": "ben", "at": "2026-12-27T00:39:49+02:00", "message": body })
             .to_string()
             .chars()
             .count()
@@ -219,7 +219,7 @@ mod tests {
 
         assert_eq!(
             read(&ReadingPlace::default(), &inbox, None),
-            r#"{"messages":[{"from":"ben","at":"2026-12-27T00:39:49+02:00","body":"hello"}]}"#
+            r#"{"messages":[{"from":"ben","at":"2026-12-27T00:39:49+02:00","message":"hello"}]}"#
         );
     }
 

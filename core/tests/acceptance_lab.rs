@@ -1196,7 +1196,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let messages = read["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["from"], json!(amy.handle));
-        assert_eq!(messages[0]["body"], json!(BODY));
+        assert_eq!(messages[0]["message"], json!(BODY));
     }
 
     #[test]
@@ -1489,7 +1489,7 @@ mod spec_3_15_two_members_through_the_live_host {
         assert_eq!(not_delivered[0]["to"], json!([unknown]));
         assert_eq!(not_delivered[0]["code"], json!("name_unknown"));
         for read in [at_bob, at_cid] {
-            assert_eq!(read["messages"][0]["body"], json!(BODY), "{read}");
+            assert_eq!(read["messages"][0]["message"], json!(BODY), "{read}");
         }
     }
 

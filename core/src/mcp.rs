@@ -4575,7 +4575,7 @@ mod tests {
         );
         assert_eq!(read["messages"].as_array().unwrap().len(), 1, "{read}");
         assert_eq!(read["messages"][0]["from"], json!("amy"));
-        assert_eq!(read["messages"][0]["body"], json!(MESSAGE_BODY));
+        assert_eq!(read["messages"][0]["message"], json!(MESSAGE_BODY));
     }
 
     #[tokio::test]
@@ -4590,8 +4590,7 @@ mod tests {
             Arc::new(|| FROZEN_MILLISECOND),
         )
         .await;
-        let told =
-            |body: &str| json!({ "from": "bob", "at": "2023-11-15T03:43:20+05:30", "body": body });
+        let told = |text: &str| json!({ "from": "bob", "at": "2023-11-15T03:43:20+05:30", "message": text });
         let mut sent_by_bob = async |body: &str| {
             let sent = bob
                 .answer("send", json!({ "to": "amy", "body": body }))

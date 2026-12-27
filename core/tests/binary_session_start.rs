@@ -397,7 +397,7 @@ mod a_session_that_names_no_network {
                 read["messages"].as_array().is_some_and(|messages| {
                     messages
                         .iter()
-                        .any(|message| message["body"] == json!(body))
+                        .any(|message| message["message"] == json!(body))
                 })
             });
         }
