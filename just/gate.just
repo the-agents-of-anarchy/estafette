@@ -12,9 +12,9 @@ built_binary := "target/debug/estafette"
 claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
 
 [default]
-[doc("The whole gate: the light gate, then the installer's test, then the pi extension's gate, then the heavy gate, then the tests of bridges/peers/ on the program that the heavy gate built; CI runs it")]
+[doc("The whole gate: the light gate, then the installer's test, then the heavy gate, then the tests of bridges/peers/ and the pi extension's gate on the program that the heavy gate built; CI runs it")]
 [group('verify')]
-check: check-light check-installer check-pi check-heavy (check-peers built_binary)
+check: check-light check-installer check-heavy (check-peers built_binary) (check-pi built_binary)
 
 [doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list; stops at the first failure")]
 [group('verify')]
@@ -25,12 +25,12 @@ check-light: fmt-check no-test-sleeps clippy clippy-relay clippy-environment
 check-installer:
     sh install.test.sh
 
-[doc("The gate of the pi extension, run by the commit hook on every commit that changes bridges/pi/ or the root's package.json: installs what bridges/pi/package-lock.json pins into bridges/pi/node_modules, running no script of any package, then checks the types against the pinned pi, then runs every test: the extension with a stand-in for pi's API, a stand-in server and real Unix sockets, then the pinned pi itself without a terminal, with a stand-in model and two members of the installed estafette, which it needs in ~/.local/bin or PATH; builds nothing and leaves the person's own pi and estafette alone")]
+[doc("The gate of the pi extension, run by the commit hook on every commit that changes bridges/pi/ or the root's package.json: installs what bridges/pi/package-lock.json pins into bridges/pi/node_modules, running no script of any package, then checks the types against the pinned pi, then runs every test: the extension with a stand-in for pi's API, a stand-in server and real Unix sockets, then the pinned pi itself without a terminal, with a stand-in model and members on the estafette program given, by name or path, else the one ESTAFETTE_PROGRAM names, else the one in PATH; builds nothing and leaves the person's own pi and estafette alone")]
 [group('verify')]
-check-pi:
+check-pi program=env("ESTAFETTE_PROGRAM", "estafette"):
     npm --prefix bridges/pi ci --ignore-scripts --no-audit --no-fund --prefer-offline
     bridges/pi/node_modules/.bin/tsc --project bridges/pi
-    node --test 'bridges/pi/tests/*.test.ts'
+    ESTAFETTE_PROGRAM="$(command -v {{ quote(program) }})" node --test 'bridges/pi/tests/*.test.ts'
 
 [doc("The heavy gate, run once at a head: takes the machine-wide heavy gate lock first, printing the holder and waiting while another heavy gate holds it, then every test of the workspace, then the pinned advisory audit, both always run; writes one evidence file (commit, tree, worktree status, seconds waited for the lock, times, each exit code, every test result line with its binary, ignored tests, the full log's path) under target/heavy-evidence/ or at evidence_path, whatever the outcome, prints its absolute path as the last line of standard output and exits nonzero when either command failed")]
 [group('verify')]

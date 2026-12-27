@@ -24,9 +24,6 @@ jobs:
             - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 22.19.0
-            - run: sh install.sh
-              env:
-                  ESTAFETTE_VERSION: 0.2.1
             - run: rustup toolchain install
             - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
             - run: just gate::install-audit

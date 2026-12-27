@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 
-import { findProgram } from "../program.ts";
 import { Member, RealPi } from "./real-pi.ts";
 import { HANDLES_THE_END } from "./slow-extension.ts";
 import { HELD_ANSWER, StandInModel } from "./stand-in-model.ts";
@@ -20,16 +19,19 @@ const SETTINGS = {
 };
 
 test("the real pi shows the messages of a real member: idle, during a tool, at Escape, and with the server gone", async (t) => {
-  const program = findProgram(process.env);
-  assert.ok(program !== undefined, "this test runs the installed estafette: install it by `sh install.sh`");
+  const named = process.env["ESTAFETTE_PROGRAM"];
+  assert.ok(named, "ESTAFETTE_PROGRAM names no program for this test to run: give `just gate::check-pi` one that stands");
+  const program = resolve(named);
   const home = await mkdtemp("/tmp/estafette-pi-");
   t.after(() => rm(home, { recursive: true }));
   const environment = {
     HOME: home,
     XDG_RUNTIME_DIR: home,
-    PATH: [dirname(program), dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
+    PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
     PI_OFFLINE: "1",
   };
+  await mkdir(`${home}/.local/bin`, { recursive: true });
+  await symlink(program, `${home}/.local/bin/estafette`);
   const model = await StandInModel.started();
   t.after(() => model.end());
   await mkdir(`${home}/.pi/agent`, { recursive: true });
@@ -43,8 +45,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     return after;
   };
 
-  await (await prompt('call mcp__estafette__create_card {"card":"ben","handle":"ben"}'))("agent_settled");
-  await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
+  await (await prompt('call mcp__estafette__join {"name":"ben","new":true}'))("agent_settled");
   const system = model.requests[0]!.messages.filter(({ role }) => role !== "user").map(({ text }) => text).join("\n");
   assert.match(system, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
   const anna = await Member.joined("anna", program, environment, home);
@@ -237,7 +238,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await compacted;
     await pi.command("prompt", { message: "/reload-now" });
     await shownOnce("before the reload");
-    await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
+    await (await prompt('call mcp__estafette__join {"name":"ben"}'))("agent_settled");
   });
 
   await t.test("a message during a compaction as a new session starts is kept in the one left behind", async () => {
@@ -248,7 +249,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await compacted;
     assert.equal(model.requests.length, asked);
     assert.equal(await timesKept(file, "before the new session"), 1);
-    await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
+    await (await prompt('call mcp__estafette__join {"name":"ben"}'))("agent_settled");
   });
 
   await t.test("/estafette says that all is well, and once the server is gone it says so and what to do", async () => {
@@ -266,7 +267,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
 
   await t.test("a new server, whose numbers begin again, brings the messages back", async () => {
     await pi.command("prompt", { message: "/mcp reconnect estafette" });
-    await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
+    await (await prompt('call mcp__estafette__join {"name":"ben"}'))("agent_settled");
     const after = pi.mark();
     await anna.send("ben", "five");
     await after("agent_settled");

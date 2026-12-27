@@ -114,23 +114,24 @@ export class Member {
     const client = { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name, version: "0" } };
     await member.#ask("initialize", client);
     member.#server.write({ jsonrpc: "2.0", method: "notifications/initialized" });
-    await member.#call("create_card", { card: name, handle: name });
-    await member.#call("init", { card: name });
+    await member.#call("join", { name, new: true });
     return member;
   }
 
   /** Sends a message and waits until the other session's server has it. */
   async send(to: string, body: string): Promise<void> {
-    await this.#call("send", { to, body });
+    const answer = await this.#call("send", { to, body });
+    if (answer["delivered"] !== true) throw new Error(`send did not deliver: ${JSON.stringify(answer)}`);
   }
 
   end(): Promise<void> {
     return this.#server.end();
   }
 
-  async #call(name: string, parameters: JsonRecord): Promise<void> {
-    const { result } = (await this.#ask("tools/call", { name, arguments: parameters })) as { result: { isError?: boolean } };
+  async #call(name: string, parameters: JsonRecord): Promise<JsonRecord> {
+    const { result } = (await this.#ask("tools/call", { name, arguments: parameters })) as { result: { isError?: boolean; content: [{ text: string }] } };
     if (result.isError) throw new Error(`${name} was refused: ${JSON.stringify(result)}`);
+    return JSON.parse(result.content[0].text) as JsonRecord;
   }
 
   async #ask(method: string, params: JsonRecord): Promise<JsonRecord> {
