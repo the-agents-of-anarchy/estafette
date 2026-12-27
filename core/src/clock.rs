@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nix::sys::time::TimeSpec;
 use nix::time::ClockId;
 use tokio::time::{Instant, sleep_until};
 
@@ -88,8 +89,11 @@ impl MonotonicTime for RuntimeClock {
 
 /// How long the machine has slept since it booted, none on a system that does not tell.
 fn slept_since_boot() -> Duration {
-    let runs_on = RUNS_ON_ASLEEP.now();
-    let stands = STANDS_ASLEEP.now();
+    slept_by(RUNS_ON_ASLEEP.now(), STANDS_ASLEEP.now())
+}
+
+/// How long the machine has slept by a reading of the clock that runs on asleep and one of the clock that stands then, none where either is not told.
+fn slept_by(runs_on: nix::Result<TimeSpec>, stands: nix::Result<TimeSpec>) -> Duration {
     match (runs_on, stands) {
         (Ok(runs_on), Ok(stands)) => Duration::from(runs_on).saturating_sub(Duration::from(stands)),
         (Err(_), _) | (_, Err(_)) => Duration::ZERO,
@@ -150,8 +154,11 @@ mod tests {
     use std::num::NonZeroU64;
     use std::sync::Mutex;
 
+    use nix::errno::Errno;
+
     use super::*;
     use crate::seeded_draws::Draws;
+    use crate::test_waits::{OrFailTheTest, answered_within};
 
     const PAUSE_CASES: u64 = 64;
     const PAUSE_SPAN_STEP_MS: u64 = 7;
@@ -195,6 +202,46 @@ mod tests {
                 reached - due
             );
         }
+    }
+
+    /// What the clock that stands asleep reads in a pair of readings.
+    const AWAKE: Duration = Duration::from_secs(100);
+    /// By how much a sleep has parted a pair of readings.
+    const SLEPT: Duration = Duration::from_secs(30);
+    /// The most by which two readings of the world's time taken one after the other may differ.
+    const READ_TOGETHER_WITHIN: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn d46_a_sleep_is_what_the_clock_that_runs_on_is_ahead_and_none_when_it_is_behind_or_unread() {
+        let stands = Ok(TimeSpec::from(AWAKE));
+        let runs_on = Ok(TimeSpec::from(AWAKE + SLEPT));
+
+        assert_eq!(slept_by(runs_on, stands), SLEPT);
+        assert_eq!(slept_by(stands, runs_on), Duration::ZERO);
+        assert_eq!(slept_by(Err(Errno::EINVAL), stands), Duration::ZERO);
+        assert_eq!(slept_by(runs_on, Err(Errno::EINVAL)), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn d46_the_programs_own_clock_counts_every_sleep_this_machine_has_had_since_it_booted() {
+        let stands = STANDS_ASLEEP.now();
+        let runs_on = RUNS_ON_ASLEEP.now();
+        assert!(runs_on.unwrap() >= stands.unwrap());
+        let expected = WorldInstant::at(Instant::now(), slept_by(runs_on, stands));
+
+        let told = RuntimeClock.world_now();
+        assert!(
+            told <= expected.later_by(READ_TOGETHER_WITHIN)
+                && expected <= told.later_by(READ_TOGETHER_WITHIN),
+            "the clock told {told:?} where the system's clocks give {expected:?}"
+        );
+        answered_within(
+            READ_TOGETHER_WITHIN,
+            "end of the wait for an instant the world's time has reached",
+            RuntimeClock.world_reached(expected),
+        )
+        .await
+        .or_fail_the_test();
     }
 
     /// A clock frozen at one instant that records the deadline it was asked to wake at and wakes at once.
