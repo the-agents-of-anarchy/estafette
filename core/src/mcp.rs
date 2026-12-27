@@ -547,7 +547,7 @@ impl Server {
         }
     }
 
-    /// The name of the card a join asks for, which is this session's own where it is asked for by the name the others know it by.
+    /// The name of the card a join asks for, which is this session's own where it is asked for by its own name.
     fn name_to_join_under(&self, name: &str) -> Result<Handle, ErrorCode> {
         match self.session.claimed_card() {
             Some(claimed) if claimed.handle.as_str() == name => Ok(claimed.card),
@@ -1417,7 +1417,7 @@ fn has_left(node: &Node, name: &str) -> bool {
     })
 }
 
-/// Whether the name is the one the others know this session by.
+/// Whether the name is this session's own.
 fn is_ones_own_name(node: &Node, name: &str) -> bool {
     node.own_handle().as_str() == name
 }
