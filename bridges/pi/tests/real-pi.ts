@@ -63,6 +63,11 @@ export class RealPi {
     return this.#pi.process.pid;
   }
 
+  /** What pi told of extensions that failed. */
+  get failures(): string[] {
+    return this.#pi.records.filter(({ type }) => type === "extension_error").map(({ error }) => String(error));
+  }
+
   /** Sends one RPC command and waits for its answer. */
   async command(type: string, fields: JsonRecord = {}): Promise<JsonRecord> {
     this.#asked += 1;

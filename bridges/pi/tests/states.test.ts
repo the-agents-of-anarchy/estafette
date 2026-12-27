@@ -32,12 +32,12 @@ async function arrive({ scene, server }: Meeting, ...bodies: string[]): Promise<
 }
 
 /** Wants these messages once each, in their order and on the branch the session goes on with, after this many requests, with nothing left to come. */
-async function wantShown({ scene }: Meeting, bodies: string[], requests: number, errors: string[] = []): Promise<void> {
+async function wantShown({ scene }: Meeting, bodies: string[], requests: number, refusals: string[] = []): Promise<void> {
   await scene.lookTimes(MANY_LOOKS);
   assert.deepEqual(scene.bodies(), bodies);
   for (const message of scene.pi.shown) assert.equal(scene.pi.timesInFile(textOf(message)), 1);
   assert.equal(scene.pi.requests.length, requests);
-  assert.deepEqual(scene.pi.errors, errors);
+  assert.deepEqual(scene.pi.refusals, refusals);
 }
 
 /** Has another extension take its time over the next such event of pi. */
@@ -604,7 +604,7 @@ for (const reason of ["new", "resume", "fork"] as const) {
       ending!.finish();
       await finished;
 
-      assert.deepEqual(left.errors, []);
+      assert.deepEqual(left.failures, []);
       assert.equal(left.requests.length, 1);
       assert.equal(left.shown.length, bodies.length);
     });

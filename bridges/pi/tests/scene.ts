@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
@@ -98,10 +99,10 @@ export class Scene {
   readonly #patiences: AbortController[] = [];
   readonly #looks = new Set<() => Promise<void>>();
   readonly #underWay = new Set<() => Promise<void>>();
-  readonly #test: TestContext;
+  readonly #left: StandInPi[] = [];
+  readonly #endings: (() => unknown)[] = [];
 
-  private constructor(test: TestContext, home: string, machine: Partial<Machine>) {
-    this.#test = test;
+  private constructor(home: string, machine: Partial<Machine>) {
     this.home = home;
     this.machine = {
       piVersion: "1.12.0",
@@ -139,10 +140,18 @@ export class Scene {
     }: Partial<Machine> & { installedIn?: string | undefined; showsProcessesAsFiles?: boolean } = {},
   ): Promise<Scene> {
     const home = await mkdtemp("/tmp/estafette-pi-");
-    test.after(() => rm(home, { recursive: true }));
     await mkdir(`${home}/${installedIn}`, { recursive: true });
     await symlink(STAND_IN_ESTAFETTE, `${home}/${installedIn}/estafette`);
-    return new Scene(test, home, showsProcessesAsFiles ? { ...machine, processTree: `${home}/proc` } : machine);
+    const scene = new Scene(home, showsProcessesAsFiles ? { ...machine, processTree: `${home}/proc` } : machine);
+    test.after(() => scene.#end());
+    return scene;
+  }
+
+  /** Ends what the scene started, and wants no extension to have failed in any of its sessions. */
+  async #end(): Promise<void> {
+    for (const ending of this.#endings) await ending();
+    await rm(this.home, { recursive: true });
+    assert.deepEqual([...this.#left, this.pi].flatMap(({ failures }) => failures), []);
   }
 
   /** Loads the extension and starts a session, as pi does. */
@@ -154,6 +163,7 @@ export class Scene {
   /** Ends the session and starts the one that follows it in the same process, as pi does with a fresh extension. */
   async replaceSession(reason: "new" | "resume" | "fork"): Promise<void> {
     await this.pi.unload(reason);
+    this.#left.push(this.pi);
     this.pi = new StandInPi();
     await this.startSession();
   }
@@ -178,9 +188,9 @@ export class Scene {
     await rename(path, `${path}.of-the-server`);
     const stranger = createServer((client) => {
       client.resume();
-      this.#test.after(() => client.destroy());
+      this.#endings.push(() => client.destroy());
     });
-    this.#test.after(() => stranger.close());
+    this.#endings.push(() => stranger.close());
     const client = once(stranger, "connection").then(([socket]) => socket as Socket);
     stranger.listen(path);
     await once(stranger, "listening");
@@ -200,7 +210,7 @@ export class Scene {
     const start = `${directory}/start`;
     execFileSync("mkfifo", [answer, start]);
     await this.psDoes(`echo $$ > "${start}"; cat "${answer}"; exit 1`);
-    this.#test.after(async () => {
+    this.#endings.push(async () => {
       const endOfAnswer = await open(answer, constants.O_WRONLY | constants.O_NONBLOCK).catch(() => undefined);
       await endOfAnswer?.close();
       await rm(directory, { recursive: true });
@@ -233,7 +243,7 @@ export class Scene {
 
   async #started(command: readonly [string, ...string[]]): Promise<StandInServer> {
     const server = new StandInServer(command, { ...this.machine.environment, STAND_IN_UID: String(this.machine.uid) });
-    this.#test.after(() => server.end());
+    this.#endings.push(() => server.end());
     await server.tells("listening");
     return server;
   }

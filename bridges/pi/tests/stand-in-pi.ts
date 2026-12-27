@@ -42,12 +42,17 @@ interface Loading {
 }
 type PlacedEntry = Entry & { readonly id: string; readonly parentId: string | null };
 
+/** A prompt that pi takes from nobody at this time, through no fault of an extension. */
+class Refusal extends Error {}
+
 /** Stands in for one pi session in every state a message can meet: its branch, what each request holds, and what a person is told. */
 export class StandInPi {
   readonly requests: string[][] = [];
   readonly notices: Notice[] = [];
-  /** What pi prints of an extension that asked for what it cannot do, and of a prompt it refuses. */
-  readonly errors: string[] = [];
+  /** What pi prints of the prompts it refuses. */
+  readonly refusals: string[] = [];
+  /** What pi prints of an extension that failed or asked for what it cannot do. */
+  readonly failures: string[] = [];
   readonly mcpServers = new Map<string, McpServerConfig>();
   #handlers = new Map<string, Handler[]>();
   readonly #commands = new Map<string, Omit<RegisteredCommand, "name" | "sourceInfo">>();
@@ -135,13 +140,21 @@ export class StandInPi {
   /** Fires one of pi's events at the extensions loaded by now, one after another, and prints what one fails with. */
   async fire(name: string, event: object = {}): Promise<void> {
     const context = this.#context;
-    for (const handler of this.#handlers.get(name) ?? []) {
-      try {
-        await handler({ type: name, ...event }, context);
-      } catch (failure) {
-        this.errors.push((failure as Error).message);
-      }
+    for (const handler of this.#handlers.get(name) ?? []) await this.#ask(handler, { type: name, ...event }, context);
+  }
+
+  /** Asks one extension, whose failure pi prints and takes for no answer. */
+  async #ask(handler: Handler, event: object, context: ExtensionContext): Promise<unknown> {
+    try {
+      return await handler(event, context);
+    } catch (failure) {
+      this.#print(failure);
+      return undefined;
     }
+  }
+
+  #print(failure: unknown): void {
+    (failure instanceof Refusal ? this.refusals : this.failures).push((failure as Error).message);
   }
 
   /** Tells the extensions that their session ends or that they are loaded afresh, and lets go of them, though what is under way in one goes on. */
@@ -175,7 +188,7 @@ export class StandInPi {
       this.#putOff.push(() => this.#prepare(text));
       return;
     }
-    await this.#prepare(text).catch((refusal: Error) => this.errors.push(refusal.message));
+    await this.#prepare(text).catch((failure) => this.#print(failure));
   }
 
   /** Keeps the output of a command a person runs with `!` in an idle session. */
@@ -245,8 +258,8 @@ export class StandInPi {
         await start();
         await this.until("the end of a run put off", () => !this.#isRunning && this.#endsUnderWay === endsAround + 1);
       }
-    } catch (refusal) {
-      this.errors.push((refusal as Error).message);
+    } catch (failure) {
+      this.#print(failure);
     }
     this.#endsUnderWay = endsAround;
     this.#changes.emit("change");
@@ -299,15 +312,15 @@ export class StandInPi {
   }
 
   async #prepare(text: string): Promise<void> {
-    if (this.#isMovingBranch) throw new Error("pi takes no prompt during a compaction");
+    if (this.#isMovingBranch) throw new Refusal("pi takes no prompt during a compaction");
     let input = text;
     const context = this.#context;
     for (const handler of this.#handlers.get("input") ?? []) {
-      const answer = (await handler({ type: "input", text: input, source: "interactive" } satisfies InputEvent, context)) as InputEventResult | undefined;
+      const answer = (await this.#ask(handler, { type: "input", text: input, source: "interactive" } satisfies InputEvent, context)) as InputEventResult | undefined;
       if (answer?.action === "handled") return;
       if (answer?.action === "transform") input = answer.text;
     }
-    if (this.#isRunning) throw new Error("pi takes no prompt that it prepared while another run began");
+    if (this.#isRunning) throw new Refusal("pi takes no prompt that it prepared while another run began");
     await this.#startRun({ type: "message", message: { role: "user", content: input } });
   }
 
@@ -344,14 +357,14 @@ export class StandInPi {
     let goesOn = false;
     const context = this.#context;
     for (const handler of this.#handlers.get(name) ?? []) {
-      const answer = (await handler({ type: name, outcome, entries: [], continue: goesOn }, context)) as TurnEndEventResult | undefined;
+      const answer = (await this.#ask(handler, { type: name, outcome, entries: [], continue: goesOn }, context)) as TurnEndEventResult | undefined;
       goesOn = answer?.continue ?? goesOn;
     }
     this.#keepShownDuringRun();
     const last = this.#branch().findLast(({ type }) => type === "message" || type === "custom_message");
     const canGoOn = last?.type === "custom_message" || last === undefined;
     const heedsExtensions = outcome === "completed" || name === "agent_before_settle";
-    if (goesOn && !canGoOn && heedsExtensions) this.errors.push(`${name} requested continuation without runnable model context`);
+    if (goesOn && !canGoOn && heedsExtensions) this.failures.push(`${name} requested continuation without runnable model context`);
     return goesOn && canGoOn && heedsExtensions;
   }
 
