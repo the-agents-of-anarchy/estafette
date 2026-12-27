@@ -942,10 +942,7 @@ impl MemberHere {
     fn of(peer: &Peer) -> Self {
         Self {
             name: peer.effective_handle.as_str().to_owned(),
-            description: public_mapping_of(peer)
-                .get(DESCRIPTION_FIELD)
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            description: description_in(&public_mapping_of(peer)),
         }
     }
 }
@@ -959,12 +956,18 @@ struct KnownMember {
     path: Option<&'static str>,
     last_heard: String,
     attached: bool,
+    #[serde(flatten)]
+    said_of_itself: JsonObject,
+    #[serde(skip_serializing_if = "JsonObject::is_empty")]
     public: JsonObject,
 }
 
 impl KnownMember {
     /// The peer as this session knows it now, heard at a time told in the zone.
     fn of(peer: &Peer, path_kind: Option<LocationKind>, zone: TimeZone) -> Self {
+        let mut public = public_mapping_of(peer);
+        let said_of_itself = said_by(description_in(&public));
+        public.retain(|field, _shown| !said_of_itself.contains_key(field));
         Self {
             name: peer.effective_handle.as_str().to_owned(),
             status: match peer.status {
@@ -977,9 +980,26 @@ impl KnownMember {
             }),
             last_heard: local_time_text(peer.last_seen, zone),
             attached: peer.attached,
-            public: public_mapping_of(peer),
+            said_of_itself,
+            public,
         }
     }
+}
+
+/// The fields of an answer that hold what a member says of itself, each left out where it says none.
+fn said_by(description: Option<String>) -> JsonObject {
+    description
+        .map(|description| (DESCRIPTION_FIELD.to_owned(), Value::from(description)))
+        .into_iter()
+        .collect()
+}
+
+/// The description that a public mapping shows, none where it shows no text.
+fn description_in(public: &JsonObject) -> Option<String> {
+    public
+        .get(DESCRIPTION_FIELD)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 /// What the peer's card shows, nothing until a valid mapping arrives.
@@ -3220,7 +3240,7 @@ mod tests {
         assert_eq!(again, json!({ "joined": "bob" }));
         assert_eq!(silent, again);
         amy.peer_meeting("bob", PEER_LISTED_WITHIN, |peer| {
-            peer["public"] == json!({ "description": "retired" })
+            peer["description"] == json!("retired")
         })
         .await;
     }
@@ -3243,7 +3263,7 @@ mod tests {
 
         assert_eq!(again, json!({ "joined": "bob" }));
         amy.peer_meeting("bob", PEER_LISTED_WITHIN, |peer| {
-            peer["public"] == json!({ "description": "retired" })
+            peer["description"] == json!("retired")
         })
         .await;
     }
@@ -3305,7 +3325,7 @@ mod tests {
         let met = bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
 
         assert_eq!(met["status"], json!("here"));
-        assert_eq!(met["public"], json!({ "description": BOB_DESCRIPTION }));
+        assert_eq!(met["description"], json!(BOB_DESCRIPTION));
         assert_eq!(amy.answer("peers", json!({})).await["you"], json!("amy"));
         assert_eq!(
             amy.answer("join", json!({ "name": "amy" })).await["joined"],
@@ -4510,9 +4530,40 @@ mod tests {
                 "path": "direct",
                 "last_heard": last_heard,
                 "attached": false,
-                "public": { "description": BOB_DESCRIPTION }
+                "description": BOB_DESCRIPTION
             })
         );
+    }
+
+    #[tokio::test]
+    async fn peers_shows_cards_what_else_a_member_shows_stands_in_public_and_its_description_beside_it_alone()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("public-beside");
+        create_described_card(&machine, "amy", AMY_SEED, BOB_DESCRIPTION);
+        let own = fs::read_to_string(machine.card_path("amy")).unwrap();
+        machine.write_card_text("amy", &format!("{own}  role: builder\n"));
+        machine.create_card("bob", BOB_SEED);
+        let meeting = Meeting::of(2);
+        let mut amy = start_server(
+            &machine,
+            ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting),
+        );
+        let mut bob = start_server(
+            &machine,
+            ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting),
+        );
+        amy.initialize().await;
+        bob.initialize().await;
+        tokio::join!(
+            amy.answer("join", json!({ "name": "amy" })),
+            bob.answer("join", json!({ "name": "bob" })),
+        );
+
+        let told = bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
+
+        assert_eq!(told["description"], json!(BOB_DESCRIPTION), "{told}");
+        assert_eq!(told["public"], json!({ "role": "builder" }), "{told}");
     }
 
     #[tokio::test]
@@ -4531,7 +4582,7 @@ mod tests {
         let listed = amy.answer("peers", json!({})).await;
 
         assert_eq!(told["name"], json!("bob"));
-        assert_eq!(told["public"], json!({ "description": BOB_DESCRIPTION }));
+        assert_eq!(told["description"], json!(BOB_DESCRIPTION));
         assert_eq!(listed, json!({ "you": "amy", "here": [] }));
     }
 
