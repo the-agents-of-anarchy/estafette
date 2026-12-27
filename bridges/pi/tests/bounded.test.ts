@@ -7,7 +7,9 @@ import { endProcess, failuresOfEndings, Happening, killProcess, makePipe, run, u
 
 const SOON_MS = 300;
 const LONG_ENOUGH_MS = 10_000;
-const MORE_THAN_A_PIPE_HOLDS = "x".repeat(1_000_000);
+const LONG_TEXT = "x".repeat(1_000_000);
+const LARGEST_PIPE_OF_LINUX_BYTES = 1_048_576;
+const MORE_THAN_A_PIPE_HOLDS = "x".repeat(4 * LARGEST_PIPE_OF_LINUX_BYTES);
 const IGNORES_THE_END_OF_ITS_INPUT = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log(process.pid)";
 
 /** Makes a named pipe in a scratch directory that goes with the test. */
@@ -75,13 +77,13 @@ test("a pipe whose reader holds it and never reads is given up, however long the
   await assert.rejects(writeIntoPipe(SOON_MS, "ben reads", pipe, MORE_THAN_A_PIPE_HOLDS), { message: `not within ${SOON_MS} ms: ben reads` });
 });
 
-test("a text of any length goes through a pipe whole", async (t) => {
+test("a long text goes through a pipe whole", async (t) => {
   const pipe = await pipeOf(t);
   const read = run(LONG_ENOUGH_MS, "the long word", ["cat", pipe]);
 
-  await writeIntoPipe(LONG_ENOUGH_MS, "ben reads", pipe, MORE_THAN_A_PIPE_HOLDS);
+  await writeIntoPipe(LONG_ENOUGH_MS, "ben reads", pipe, LONG_TEXT);
 
-  assert.equal(await read, MORE_THAN_A_PIPE_HOLDS);
+  assert.equal(await read, LONG_TEXT);
 });
 
 test("a process that outlives the end of its input is killed, and the failure names its command line", async () => {
