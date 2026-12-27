@@ -24,13 +24,14 @@ pub fn dial_of(datagram: &[u8]) -> Option<Vec<u8>> {
     if datagram.first()? & LONG_HEADER == 0 {
         return None;
     }
-    let (_destination, after_the_destination) = first_connection_id(&datagram[CONNECTION_IDS_AT..]);
-    let (source, _rest) = first_connection_id(after_the_destination);
+    let (_destination, after_the_destination) =
+        leading_connection_id(&datagram[CONNECTION_IDS_AT..]);
+    let (source, _rest) = leading_connection_id(after_the_destination);
     Some(source.to_vec())
 }
 
 /// The connection id at the start of the bytes, after the byte that counts its own, and what follows it.
-fn first_connection_id(bytes: &[u8]) -> (&[u8], &[u8]) {
+fn leading_connection_id(bytes: &[u8]) -> (&[u8], &[u8]) {
     let (length, id_first) = bytes.split_first().unwrap();
     id_first.split_at(usize::from(*length))
 }
@@ -143,13 +144,13 @@ impl Front {
     }
 }
 
-/// Passes on what reaches either port, but to the session nothing of a dial that reached the stranger too: the session hears a dial from its second flight on, a second after the first, when the stranger has long heard every dial that goes to both.
+/// Passes on what reaches either port, but to the session nothing of a dial that reached the stranger too: the session hears a dial from its second datagram on, a second after the first, when the stranger has long heard every dial that goes to both.
 async fn pass_on(
     mut to_the_stranger: Front,
     mut to_the_session: Front,
     heard_by_the_stranger: watch::Sender<BTreeSet<Vec<u8>>>,
 ) {
-    let mut dials_in_their_first_flight = BTreeSet::new();
+    let mut dials_whose_first_datagram_was_held_back = BTreeSet::new();
     loop {
         tokio::select! {
             woken = to_the_stranger.wakes.readable() => woken.unwrap(),
@@ -162,7 +163,7 @@ async fn pass_on(
         while let Some((datagram, dialer)) = to_the_session.next_waiting() {
             let is_kept_from_the_session = dial_of(&datagram).is_some_and(|dial| {
                 heard_by_the_stranger.borrow().contains(&dial)
-                    || dials_in_their_first_flight.insert(dial)
+                    || dials_whose_first_datagram_was_held_back.insert(dial)
             });
             if !is_kept_from_the_session {
                 to_the_session.pass(&datagram, dialer);
