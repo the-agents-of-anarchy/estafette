@@ -14,6 +14,11 @@ use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key};
 use crate::sidecar::HeldSidecar;
 
+/// What `join` notes to a session with card files in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
+const REACH_OF_CARD_FILES_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
+/// What `join` notes to a session that was handed its key in a network that names no host.
+const REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST: &str = "this network names no host, and a session that was handed its key meets others through a host alone. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again";
+
 /// Where a session gets its member's key.
 pub enum SessionKeys {
     /// From the card files of this machine, by the name the session joins under.
@@ -36,6 +41,22 @@ impl SessionKeys {
         match self {
             Self::CardFiles(files) => Ok(KeyAsked::OfANewCard(files)),
             Self::Handed(_) => Err(ErrorCode::KeyWasHanded),
+        }
+    }
+
+    /// Whom the session can meet in a network that names no host, and what a person does about it.
+    pub(crate) const fn reach_without_a_host(&self) -> &'static str {
+        match self {
+            Self::CardFiles(_) => REACH_OF_CARD_FILES_WITHOUT_A_HOST,
+            Self::Handed(_) => REACH_OF_A_HANDED_KEY_WITHOUT_A_HOST,
+        }
+    }
+
+    /// What an agent that chose its name by itself is told to do beside giving that name to `join`, empty where that is all.
+    pub(crate) const fn also_asked_for_a_chosen_name(&self) -> &'static str {
+        match self {
+            Self::CardFiles(_) => ", and add `new: true`",
+            Self::Handed(_) => "",
         }
     }
 }

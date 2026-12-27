@@ -47,7 +47,7 @@ use crate::node::{
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::{MetMember, Peer, Status};
-use crate::session_keys::{KeyAsked, KeyToTake, MemberToJoin, TakenKey};
+use crate::session_keys::{KeyAsked, KeyToTake, MemberToJoin, SessionKeys, TakenKey};
 use crate::session_start::{SessionNetwork, SessionStart};
 use crate::shown_card::{
     CARD_FIELD, CardOfAMember, CardRefused, LinkedCard, TimeZoneNow, WRITTEN_FIELD,
@@ -97,9 +97,6 @@ const TO_ARGUMENT: &str = "to";
 const MESSAGE_ARGUMENT: &str = "message";
 /// The argument telling how many of the newest messages to give again, spec/five-tools.md decision 12.
 const LAST_ARGUMENT: &str = "last";
-
-/// What `join` notes in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
-const REACH_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
 
 /// The status of a member that is here.
 const STATUS_HERE: &str = "here";
@@ -665,7 +662,7 @@ impl Server {
     /// Whom the session can meet, told where its network names no host or none answers yet, and none where nothing keeps it from the others.
     fn reach_of(&self, node: &Node) -> Option<String> {
         if self.start.network.config.hosts.is_empty() {
-            return Some(REACH_WITHOUT_A_HOST.to_owned());
+            return Some(self.start.keys.reach_without_a_host().to_owned());
         }
         self.no_host_answers(node)
             .map(|no_host_answers| no_host_answers.to_string())
@@ -676,7 +673,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(instructions_to_a_session_with(&self.start.keys))
     }
 
     fn list_tools(
@@ -713,12 +710,15 @@ impl ServerHandler for Server {
     }
 }
 
-/// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it.
-const INSTRUCTIONS: &str = concat!(
-    "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\n\n",
-    "A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\n",
-    "Unless messages appear to you by themselves, read `inbox` whenever you pause."
-);
+/// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it, with what the keys of its session ask for a name it chose.
+fn instructions_to_a_session_with(keys: &SessionKeys) -> String {
+    format!(
+        "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do{}.\n\n\
+    A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\n\
+    Unless messages appear to you by themselves, read `inbox` whenever you pause.",
+        keys.also_asked_for_a_chosen_name()
+    )
+}
 
 /// The outcome, with the note beside its own where one is given, as text that holds JSON, told to be a failure or none by the protocol's own mark.
 fn tool_result(
@@ -1732,7 +1732,6 @@ mod tests {
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
-    use crate::session_keys::SessionKeys;
     use crate::session_keys::tests::handed_key;
     use crate::shown_card::CardFault;
     use crate::sidecar;
@@ -3876,6 +3875,35 @@ mod tests {
         assert_eq!(sent["delivered"], json!(true), "{sent}");
         assert!(!machine.card_path("bob").exists());
         assert!(!machine.sidecar_path("bob").exists());
+    }
+
+    #[tokio::test]
+    async fn a_key_is_handed_in_a_server_handed_a_key_tells_of_no_card_where_one_with_card_files_does()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("key-words");
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                handed_key_seed: Some(AMY_SEED),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+
+        let response = client.initialize().await;
+        let joined = client.answer("join", json!({ "name": "amy" })).await;
+
+        assert_eq!(
+            response["result"]["instructions"],
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
+        );
+        assert_eq!(
+            joined,
+            json!({
+                "joined": "amy",
+                "note": "this network names no host, and a session that was handed its key meets others through a host alone. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again"
+            })
+        );
     }
 
     #[tokio::test]
