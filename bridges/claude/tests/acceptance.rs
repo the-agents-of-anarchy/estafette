@@ -3228,7 +3228,7 @@ const ESTAFETTE_THAT_TAKES_A_CARD: &str = r#"#!/bin/sh
 [ "$*" != "help mcp" ] || exec printf '      --name <NAME>\n      --card <PATH>\n'
 printf '%s\0' "$@" >"$HOME/estafette-arguments"
 "#;
-const ANNAS_CARD: &str = "/work/anna.card.md";
+const ANNAS_CARD_PATH: &str = "/work/anna.card.md";
 
 impl PluginMachine {
     /// A machine whose `estafette` takes a card's path.
@@ -3243,10 +3243,10 @@ impl PluginMachine {
     }
 
     /// Tells the plugin that the session joined under the name with the card at the path.
-    fn joined_with_card(&self, session: &str, name: &str, card: &str) -> io::Result<String> {
+    fn joined_with_card(&self, session: &str, name: &str, card_path: &str) -> io::Result<String> {
         self.joined(
             session,
-            &json!({"name": name, "card": card}).to_string(),
+            &json!({"name": name, "card": card_path}).to_string(),
             &json!({"joined": name}).to_string(),
         )
     }
@@ -3262,10 +3262,10 @@ impl PluginMachine {
 }
 
 /// The arguments of a server that is started under the name and, where one is given, with the card.
-fn server_words(name: &str, card: Option<&str>) -> Vec<String> {
+fn server_words(name: &str, card_path: Option<&str>) -> Vec<String> {
     ["mcp", "--name", name]
         .into_iter()
-        .chain(card.into_iter().flat_map(|card| ["--card", card]))
+        .chain(card_path.into_iter().flat_map(|path| ["--card", path]))
         .map(str::to_owned)
         .collect()
 }
@@ -3276,12 +3276,12 @@ fn a_member_shows_a_card_1_a_resumed_session_has_its_server_started_with_the_car
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
 
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
         .unwrap();
 
     assert_eq!(
         machine.words_of_the_server_of(SESSION).unwrap(),
-        server_words("anna", Some(ANNAS_CARD))
+        server_words("anna", Some(ANNAS_CARD_PATH))
     );
 }
 
@@ -3296,7 +3296,7 @@ printf '%s\0' "$@" >"$HOME/estafette-arguments"
 fn a_member_shows_a_card_1_a_program_without_the_card_option_is_started_as_before() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
         .unwrap();
     install_program(
         &machine.fixture,
@@ -3337,7 +3337,7 @@ fn a_member_shows_a_card_1_a_card_path_of_any_characters_reaches_the_server_byte
     }
 }
 
-const ANNAS_NEWER_CARD: &str = "/work/anna-anew.card.md";
+const ANNAS_NEWER_CARD_PATH: &str = "/work/anna-anew.card.md";
 /// The answer of a `join` whose card's file the server refused.
 const CARD_REFUSED: &str = r#"{"code":"card_refused","message":"The card /work/.env cannot be read. Nothing was joined."}"#;
 
@@ -3346,13 +3346,13 @@ const CARD_REFUSED: &str = r#"{"code":"card_refused","message":"The card /work/.
 fn a_member_shows_a_card_1_a_kept_card_is_replaced_by_a_newer_one_alone() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
         .unwrap();
 
     machine.joined_as(SESSION, "anna").unwrap();
     assert_eq!(
         machine.words_of_the_server_of(SESSION).unwrap(),
-        server_words("anna", Some(ANNAS_CARD)),
+        server_words("anna", Some(ANNAS_CARD_PATH)),
         "a join without a card"
     );
 
@@ -3365,16 +3365,16 @@ fn a_member_shows_a_card_1_a_kept_card_is_replaced_by_a_newer_one_alone() {
         .unwrap();
     assert_eq!(
         machine.words_of_the_server_of(SESSION).unwrap(),
-        server_words("anna", Some(ANNAS_CARD)),
+        server_words("anna", Some(ANNAS_CARD_PATH)),
         "a refused join"
     );
 
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_NEWER_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_NEWER_CARD_PATH)
         .unwrap();
     assert_eq!(
         machine.words_of_the_server_of(SESSION).unwrap(),
-        server_words("anna", Some(ANNAS_NEWER_CARD)),
+        server_words("anna", Some(ANNAS_NEWER_CARD_PATH)),
         "a join with another card"
     );
 }
@@ -3384,7 +3384,7 @@ fn a_member_shows_a_card_1_a_kept_card_is_replaced_by_a_newer_one_alone() {
 fn a_member_shows_a_card_3_a_kept_card_belongs_to_the_member_and_not_to_a_session() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
         .unwrap();
     machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
 
@@ -3392,7 +3392,7 @@ fn a_member_shows_a_card_3_a_kept_card_belongs_to_the_member_and_not_to_a_sessio
 
     assert_eq!(
         machine.words_of_the_server_of(OTHER_SESSION).unwrap(),
-        server_words("anna", Some(ANNAS_CARD))
+        server_words("anna", Some(ANNAS_CARD_PATH))
     );
 }
 
@@ -3402,7 +3402,7 @@ fn a_member_shows_a_card_3_a_session_that_takes_another_name_leaves_the_older_ca
  {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
         .unwrap();
     machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
 
@@ -3419,7 +3419,7 @@ fn a_member_shows_a_card_3_a_session_that_takes_another_name_leaves_the_older_ca
 fn a_member_shows_a_card_1_a_cleared_session_keeps_the_card_and_a_forked_one_gets_none() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
         .unwrap();
 
     machine
@@ -3431,7 +3431,7 @@ fn a_member_shows_a_card_1_a_cleared_session_keeps_the_card_and_a_forked_one_get
 
     assert_eq!(
         machine.words_of_the_server_of(CLEARED_SESSION).unwrap(),
-        server_words("anna", Some(ANNAS_CARD))
+        server_words("anna", Some(ANNAS_CARD_PATH))
     );
     assert_eq!(
         machine.words_of_the_server_of(FOURTH_SESSION).unwrap(),
@@ -3458,7 +3458,7 @@ impl PluginMachine {
 #[test]
 fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so_beside_its_join() {
     let machine =
-        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
 
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
@@ -3467,7 +3467,7 @@ fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so
         beside_an_answered_join(&[
             TOLD_THAT_MESSAGES_APPEAR,
             TOLD_HOW_TO_ANSWER,
-            &told_that_the_card_is_not_shown(ANNAS_CARD),
+            &told_that_the_card_is_not_shown(ANNAS_CARD_PATH),
         ])
     );
 }
@@ -3476,7 +3476,7 @@ fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so
 #[test]
 fn a_member_shows_a_card_1_a_session_is_told_once_that_its_card_is_not_shown() {
     let machine =
-        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
@@ -3511,7 +3511,7 @@ fn a_member_shows_a_card_1_the_path_told_beside_a_join_reads_as_the_path_that_wa
 fn a_member_shows_a_card_1_a_session_whose_server_has_the_card_is_not_told_that_it_is_not_shown() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
     let giving_it = machine
-        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
         .unwrap();
     let given_at_a_join = machine.joined_as(SESSION, "anna").unwrap();
     machine.arguments_of_the_server_of(SESSION).unwrap();
@@ -3538,7 +3538,7 @@ fn a_member_shows_a_card_1_a_session_whose_server_has_the_card_is_not_told_that_
 fn a_member_shows_a_card_1_a_session_with_a_program_without_the_card_option_is_not_told_to_show_one()
  {
     let machine =
-        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     install_program(
         &machine.fixture,
         ESTAFETTE_PROGRAM,
@@ -3555,7 +3555,7 @@ fn a_member_shows_a_card_1_a_session_with_a_program_without_the_card_option_is_n
 #[test]
 fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_nothing_of_its_card() {
     let mut machine =
-        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.has_a_messaging_socket = false;
 
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
@@ -3570,7 +3570,7 @@ fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_nothing_
 #[test]
 fn a_member_shows_a_card_1_a_session_beside_anothers_server_is_told_nothing_of_its_card() {
     let machine =
-        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.joined_as(OTHER_SESSION, "ben").unwrap();
     machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
     machine.joined_as(FOURTH_SESSION, "anna").unwrap();
@@ -3591,7 +3591,7 @@ fn a_member_shows_a_card_1_a_session_beside_anothers_server_is_told_nothing_of_i
 fn a_member_shows_a_card_1_that_a_session_was_told_is_forgotten_once_claude_code_has_long_deleted_it()
  {
     let machine =
-        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
     let record = machine
         .plugin_data()

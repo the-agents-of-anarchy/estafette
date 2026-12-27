@@ -59,23 +59,23 @@ keep_name_of_this_session() {
   [ -z "$1" ] || keep_whole_or_not_at_all "$names_directory/$CLAUDE_CODE_SESSION_ID" "$1"
 }
 
-kept_card_path_of() {
+kept_card_path_in_json_of() {
   cat "$card_paths_directory/$1" 2>/dev/null
 }
 
-card_path_given_to_a_join() {
+card_path_in_json_given_to_a_join() {
   asked=${1#*'"tool_input":{'}
   case "$asked" in
   *'"card":"'*) printf '%s' "${asked#*'"card":"'}" | LC_ALL=C sed -E 's/^(([^"\\]|\\.)*)".*/\1/' ;;
   esac
 }
 
-kept_card_path_the_program_takes() {
-  kept=$(kept_card_path_of "$1")
+kept_card_path_in_json_the_program_takes() {
+  kept=$(kept_card_path_in_json_of "$1")
   if [ -n "$kept" ] && estafette_takes_a_card; then printf '%s' "$kept"; fi
 }
 
-keep_card_path_of() {
+keep_card_path_in_json_of() {
   keep_whole_or_not_at_all "$card_paths_directory/$1" "$2"
 }
 
@@ -244,9 +244,9 @@ text_of_a_json_string_then_a_full_stop() {
 }
 
 start_the_server() {
-  card=$(text_of_a_json_string_then_a_full_stop "${2:-}")
-  card=${card%.}
-  exec estafette mcp ${1:+$option_that_names_a_session "$1"} ${card:+$option_that_links_a_card "$card"}
+  card_path=$(text_of_a_json_string_then_a_full_stop "${2:-}")
+  card_path=${card_path%.}
+  exec estafette mcp ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
 }
 
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
@@ -265,23 +265,23 @@ fi
 case "$1" in
 server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
-  card=$(kept_card_path_the_program_takes "$name")
+  card_path_in_json=$(kept_card_path_in_json_the_program_takes "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
-  keep_card_of_the_server_of_claude_code "$PPID" "$card"
+  keep_card_of_the_server_of_claude_code "$PPID" "$card_path_in_json"
   forget_claude_codes_that_are_gone
-  start_the_server "$name" "$card"
+  start_the_server "$name" "$card_path_in_json"
   ;;
 keep-the-name-of-a-join)
   input=$(cat)
   name=$(name_of_a_successful_join "$input")
   if [ -n "$name" ]; then
-    card_given=$(card_path_given_to_a_join "$input")
-    card_not_shown=
-    if [ -n "$card_given" ]; then
-      keep_card_path_of "$name" "$card_given"
-      keep_card_of_the_server_of_claude_code "$2" "$card_given"
+    card_path_in_json_given=$(card_path_in_json_given_to_a_join "$input")
+    card_path_in_json_not_shown=
+    if [ -n "$card_path_in_json_given" ]; then
+      keep_card_path_in_json_of "$name" "$card_path_in_json_given"
+      keep_card_of_the_server_of_claude_code "$2" "$card_path_in_json_given"
     elif [ ! -e "$(server_card_file_of_claude_code "$2")" ]; then
-      card_not_shown=$(kept_card_path_the_program_takes "$name")
+      card_path_in_json_not_shown=$(kept_card_path_in_json_the_program_takes "$name")
     fi
     name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
     name_of_the_server=$(name_of_the_server_of_claude_code "$2")
@@ -290,7 +290,7 @@ keep-the-name-of-a-join)
       keep_name_of_the_server_of_claude_code "$2" "$name"
       name_of_the_session=$name name_of_the_server=$name
     fi
-    tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server" "$card_not_shown"
+    tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server" "$card_path_in_json_not_shown"
   fi
   forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
   ;;
