@@ -268,8 +268,8 @@ network-from-input:
 
 [doc("Create a card on the server's lab network as lab with the server's release binary, printing its public key; refuses when the server lacks the binary")]
 [group('lab')]
-card-on-server name handle: lab-context-exists server-binary-built
-    ssh {{ ssh_opts }} lab@$({{ lab_hcloud }} server ip {{ server }}) 'cd {{ remote_tree }} && LAB_BINARY={{ server_binary }} just remote::estafette create-card {{ lab_network }} {{ name }} {{ handle }}'
+card-on-server name: lab-context-exists server-binary-built
+    ssh {{ ssh_opts }} lab@$({{ lab_hcloud }} server ip {{ server }}) 'cd {{ remote_tree }} && LAB_BINARY={{ server_binary }} just remote::estafette create-card {{ lab_network }} {{ name }}'
 
 [doc("Call one tool of the lab member serving the card on the server, its arguments as JSON on stdin; prints the answer stamped with the server's clock")]
 [group('lab')]

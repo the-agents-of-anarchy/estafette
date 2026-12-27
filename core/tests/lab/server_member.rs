@@ -64,12 +64,7 @@ impl<'server> ServerMember<'server> {
             configuration.as_bytes(),
             secrets.as_ref().ok(),
         );
-        server.run(
-            CARD_ON_SERVER_RECIPE,
-            &[handle, handle],
-            &[],
-            secrets.as_ref().ok(),
-        );
+        server.run(CARD_ON_SERVER_RECIPE, &[handle], &[], secrets.as_ref().ok());
         let member = Self {
             server,
             card: handle.to_owned(),
