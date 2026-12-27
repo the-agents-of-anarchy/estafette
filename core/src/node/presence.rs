@@ -8318,13 +8318,18 @@ pub(super) mod tests {
         let node = &joined.first.node;
         let earlier_given_up_at = later_by(clock.now(), BUILT_PATH_ANSWERED_WITHIN);
         let later_given_up_at = later_by(earlier_given_up_at, CALLED_LATER_BY);
+        let earlier_answered = tokio::sync::Notify::new();
 
         let (earlier, later, ()) = answered_within(
             ANY_DIRECT_ANSWER_WITHIN,
             "answers to two Messages on a connection without a path",
             Box::pin(async {
                 tokio::join!(
-                    node.send(SECOND_HANDLE, MESSAGE_BODY),
+                    async {
+                        let answer = node.send(SECOND_HANDLE, MESSAGE_BODY).await;
+                        earlier_answered.notify_one();
+                        answer
+                    },
                     async {
                         clock
                             .asked_to_wake(
@@ -8343,10 +8348,10 @@ pub(super) mod tests {
                         clock.move_forward(
                             earlier_given_up_at.saturating_duration_since(clock.now()),
                         );
-                        found_within(
+                        answered_within(
                             ANY_DIRECT_ANSWER_WITHIN,
-                            "earlier Message at the second",
-                            async || (joined.second.bodies() == [MESSAGE_BODY]).then_some(()),
+                            "answer to the earlier Message",
+                            earlier_answered.notified(),
                         )
                         .await
                         .or_fail_the_test();
