@@ -63,7 +63,7 @@ super::event_names! {
 
 /// What a process records of its endpoint, its rebinds and the connections its gate closes.
 pub enum TransportEvent {
-    /// The node rebinds its endpoint: no gossip payload was heard for the deaf timeout, or the join gained no neighbor; the command checks its network.
+    /// The node rebinds its endpoint: no gossip payload but reports of unreachable cards was heard for the deaf timeout, or the join gained no neighbor; the command checks its network.
     Rebinding {
         cause: RebindCause,
         doctor: DoctorCommand,
@@ -182,7 +182,7 @@ impl AreaEvent for TransportEvent {
             | Self::RelayMapEdited { .. }
             | Self::KnownHostSkipped(_) => return None,
             Self::Rebinding { doctor, .. } => format!(
-                "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, {doctor} tells whether the host answers"
+                "connecting anew: no host has been heard for a while. If this repeats, {doctor} tells whether the host answers"
             ),
             Self::OwnRelayUnreached { relay, answer, .. } => {
                 own_relay_unreached_line(relay, answer.as_ref())
@@ -501,7 +501,7 @@ mod tests {
     /// What the library may say of a connection that failed, with an address in it.
     const PLANTED_ADDRESS: &str = "no route to 192.0.2.7:443";
 
-    const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: nobody has been heard for a while, neither a host nor a member. If this repeats, `estafette doctor garden` tells whether the host answers\n";
+    const REBINDING_RUN_RECORD_LINE: &str = "connecting anew: no host has been heard for a while. If this repeats, `estafette doctor garden` tells whether the host answers\n";
     const ROUTER_SHUTDOWN_FAILED_PREFIX: &str =
         "the old endpoint's listeners did not shut down cleanly before the rebind: ";
     const REBIND_FAILED_PREFIX: &str =
