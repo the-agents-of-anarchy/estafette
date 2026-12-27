@@ -27,6 +27,9 @@ pub mod node;
 pub mod payload;
 mod peers;
 #[cfg(test)]
+#[path = "../tests/common/port_for_one_test.rs"]
+mod port_for_one_test;
+#[cfg(test)]
 #[path = "../tests/common/remove_scratch.rs"]
 mod remove_scratch;
 #[cfg(test)]
@@ -52,9 +55,6 @@ mod test_waits;
 #[path = "../tests/common/this_process_directory.rs"]
 mod this_process_directory;
 pub mod trace;
-#[cfg(test)]
-#[path = "../tests/common/udp_port_for_one_test.rs"]
-mod udp_port_for_one_test;
 #[cfg(test)]
 #[path = "../tests/common/wall_clock.rs"]
 mod wall_clock;

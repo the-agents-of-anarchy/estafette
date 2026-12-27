@@ -1,11 +1,9 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 use std::sync::mpsc::Receiver;
-use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use estafette::cli::infra::RUN_INFRASTRUCTURE_COMMAND;
@@ -22,6 +20,7 @@ use crate::member::{
 use crate::member_events::MemberEvents;
 use crate::message_body::BODY;
 use crate::payload_placeholders::wall_clock_reading;
+use crate::port_for_one_test::port_for_one_test;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
 use crate::scratch_machine::owned_process::OwnedProcess;
 use crate::scratch_machine::{KeptFilesPolicy, ScratchMachine};
@@ -56,12 +55,6 @@ const SPEC_QUIC_ADDRESS_DISCOVERY_PORT: u16 = 7842;
 const HOST_ENDS_WITHIN: Duration = Duration::from_secs(30);
 /// How long a host serves with no proxy answering at its domain before a test calls it unended: one interval of its counters snapshots (spec/observability.md decision 9).
 const SERVED_WITHOUT_A_PROXY: Duration = Duration::from_secs(60);
-/// The lowest port a test gives a host.
-const LOWEST_PORT_GIVEN: u16 = 20_000;
-/// The lowest port a system hands to an outgoing connection: Linux from here, macOS from 49152.
-const FIRST_PORT_OF_OUTGOING_CONNECTIONS: u16 = 32_768;
-/// How many ports the first ports of test processes are spread over.
-const FIRST_PORTS_SPREAD_OVER: u32 = 10_000;
 /// How a failing test names the host's process.
 pub const HOST_LABEL: &str = "host";
 /// The status line of a request the relay answers.
@@ -200,20 +193,10 @@ fn host_arguments(bind_address: IpAddr) -> [String; 4] {
     ]
 }
 
-/// The ports still to be given to a host by this test process, from one its process id picks, so two test processes seldom ask for the same.
-static PORTS_TO_GIVE: LazyLock<Mutex<Range<u16>>> = LazyLock::new(|| {
-    let offset = u16::try_from(std::process::id() % FIRST_PORTS_SPREAD_OVER).unwrap();
-    Mutex::new(LOWEST_PORT_GIVEN.saturating_add(offset)..FIRST_PORT_OF_OUTGOING_CONNECTIONS)
-});
-
-/// A TCP port nothing listens on, given to no other test of this process and to no outgoing connection by the system.
+/// The TCP port a test gives a host, which no other test is given.
 #[track_caller]
 pub fn free_tcp_port() -> u16 {
-    PORTS_TO_GIVE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .find(|port| TcpListener::bind((LOOPBACK, *port)).is_ok())
-        .expect("a port left to give a host")
+    port_for_one_test().get()
 }
 
 /// The connection the relay takes at the port once it listens, failing naming the port and the bound when it does not listen by then.

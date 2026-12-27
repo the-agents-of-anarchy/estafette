@@ -832,6 +832,7 @@ pub(super) mod tests {
     use crate::node::presence::{LoopEvent, Node, NodeState, RunningLoop, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::{Effect, Status};
+    use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::{
@@ -844,7 +845,6 @@ pub(super) mod tests {
         answered_within, events_kept, found_within, next_recorded, recorded_events, recorded_until,
         secret_key, wall_clock_ms,
     };
-    use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{
         Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
         PresenceRequest, Version,
@@ -1942,7 +1942,7 @@ pub(super) mod tests {
     async fn rebound_once_its_port_was_held_for(scratch: &Scratch, tries: u32) -> ReboundOnItsPort {
         let clock = StandingClock::standing_now();
         let (report, kept) = events_kept();
-        let port = udp_port_for_one_test();
+        let port = port_for_one_test();
         let presence_loop = idle_presence_loop(
             scratch,
             MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
@@ -3386,7 +3386,7 @@ pub(super) mod tests {
             &answering_only(DEAD_RELAY),
             &WayOut::default(),
             &EndpointPlacement::OnEveryAddress(ChosenPlacement {
-                udp_port: Some(udp_port_for_one_test()),
+                udp_port: Some(port_for_one_test()),
                 ..ChosenPlacement::default()
             }),
         )
@@ -5160,7 +5160,7 @@ pub(super) mod tests {
         } = LoopListingAPeer::placed(
             &scratch,
             EndpointPlacement::OnEveryAddress(ChosenPlacement {
-                udp_port: Some(udp_port_for_one_test()),
+                udp_port: Some(port_for_one_test()),
                 ..ChosenPlacement::default()
             }),
             peer.introduction.clone(),

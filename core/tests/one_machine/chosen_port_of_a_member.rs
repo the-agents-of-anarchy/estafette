@@ -9,9 +9,9 @@ use crate::mcp_server::{
     JOIN_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, here, join_arguments,
 };
 use crate::member::Member;
+use crate::port_for_one_test::port_for_one_test;
 use crate::scratch_machine::KeptFilesPolicy;
 use crate::scratch_machine::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
-use crate::udp_port_for_one_test::udp_port_for_one_test;
 
 /// The flag of `estafette mcp` that names the UDP port the member's endpoint binds.
 const UDP_PORT_FLAG: &str = "--udp-port";
@@ -52,7 +52,7 @@ fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_w
     network.add_host_that_never_answers();
     let card = network.create_card(AMY);
     let host = network.stand_in_host();
-    let port = udp_port_for_one_test();
+    let port = port_for_one_test();
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
 
     amy.join_through(&card, &host);
@@ -71,7 +71,7 @@ fn member_wishes_decision_7_a_join_on_a_port_another_process_holds_on_either_fam
         machine_has_ipv6().then_some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
     ];
     for address in families.into_iter().flatten() {
-        let port = udp_port_for_one_test();
+        let port = port_for_one_test();
         let _held_by_this_process = UdpSocket::bind((address, port.get())).unwrap();
         let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
 
@@ -118,7 +118,7 @@ fn member_wishes_decision_8_a_member_whose_join_gains_no_neighbor_rebinds_on_the
     let network = LocalNetwork::create("p8", &KeptFilesPolicy::from_environment());
     let card = network.create_card(AMY);
     network.add_host_that_never_answers();
-    let port = udp_port_for_one_test();
+    let port = port_for_one_test();
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
     let claim = amy
         .server_mut()
@@ -139,7 +139,7 @@ fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_i
     let host = network.stand_in_host();
     let mut amy = network.start_member();
     amy.join_through(&amy_card, &host);
-    let port = udp_port_for_one_test();
+    let port = port_for_one_test();
     let mut bob = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
     bob.join_through(&bob_card, &host);
     amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);

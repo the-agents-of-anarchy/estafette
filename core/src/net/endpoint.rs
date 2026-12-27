@@ -1051,12 +1051,12 @@ pub(crate) mod tests {
     use crate::net::direct::tests::dropping_transport;
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{AnnouncedAddress, HeldPort, bind_on_loopback_socket};
+    use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
         LOOPBACK_ANY_PORT, OrFailTheTest, answered_within, found_within, unexpectedly_found_within,
     };
-    use crate::udp_port_for_one_test::udp_port_for_one_test;
 
     impl NodeEndpoint {
         /// The relay map the endpoint dials through, shared, so a test reads each relay it gains or loses without editing it.
@@ -2166,11 +2166,9 @@ pub(crate) mod tests {
         sockets
     }
 
-    /// A socket of the address on a port nobody holds now, no operating system hands out by itself and no other test of this process takes.
+    /// A socket of the address on a port no other test is given and no operating system hands out by itself.
     fn socket_of_its_own_on(address: IpAddr) -> SocketAddr {
-        std::iter::repeat_with(|| SocketAddr::from((address, udp_port_for_one_test().get())))
-            .find(|socket| UdpSocket::bind(socket).is_ok())
-            .unwrap()
+        SocketAddr::from((address, port_for_one_test().get()))
     }
 
     /// A node bound on ports of its own, so whoever takes one of them while it is let go is the test.

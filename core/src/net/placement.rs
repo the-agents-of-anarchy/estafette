@@ -346,11 +346,10 @@ pub mod tests {
     use crate::net::direct::tests::unrecorded_register;
     use crate::net::endpoint::NodeEndpoint;
     use crate::net::loopback::PORTS_OF_A_CARD;
-    use crate::net::ports_of_a_run::given_to_this_process;
+    use crate::port_for_one_test::{port_for_one_test, ports_claimed_for_one_test};
     use crate::seeded_draws::Draws;
-    use crate::udp_port_for_one_test::udp_port_for_one_test;
 
-    /// The lowest port the test's cards derive, above every port `udp_port_for_one_test` gives another test.
+    /// The lowest port the test's cards derive, above every port `port_for_one_test` gives another test.
     const LOWEST_PORT_OF_A_TEST_CARD: u16 = 30_000;
 
     /// The start of the variable that has a run draw the card of a seed again, the seed ending it: it holds the id of the process that drew the card and which of its draws the card was, counted from 0.
@@ -429,11 +428,7 @@ pub mod tests {
             .into();
         ports.len() == PORTS_OF_A_CARD
             && ports.first() >= Some(&LOWEST_PORT_OF_A_TEST_CARD)
-            && given_to_this_process(&ports, || {
-                ports
-                    .iter()
-                    .all(|port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, *port)).is_ok())
-            })
+            && ports_claimed_for_one_test(&ports)
     }
 
     /// An endpoint of the card bound as in a network without a host.
@@ -504,7 +499,7 @@ pub mod tests {
     #[tokio::test]
     async fn member_wishes_decision_6_a_machine_without_ipv6_binds_the_port_on_ipv4_alone() {
         for number in IPV6_ABSENT_ERRORS {
-            let port = udp_port_for_one_test();
+            let port = port_for_one_test();
 
             let endpoint = placement_on(port)
                 .place(Endpoint::builder(presets::Minimal), || {
@@ -531,7 +526,7 @@ pub mod tests {
     #[test]
     fn member_wishes_decision_6_a_probe_error_that_does_not_say_ipv6_is_absent_refuses_the_bind() {
         for number in ERROR_NUMBERS.filter(|number| !IPV6_ABSENT_ERRORS.contains(number)) {
-            let placed = placement_on(udp_port_for_one_test())
+            let placed = placement_on(port_for_one_test())
                 .place(Endpoint::builder(presets::Minimal), || {
                     Err(io::Error::from_raw_os_error(number))
                 });

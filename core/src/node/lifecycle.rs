@@ -362,6 +362,7 @@ mod tests {
     };
     use crate::node::{Delivery, Undelivered};
     use crate::peers::{Peer, Status};
+    use crate::port_for_one_test::port_for_one_test;
     use crate::sidecar;
     use crate::stream_items::join_all;
     use crate::test_clocks::{CLAIM_LOOK_WAITER, StandingClock};
@@ -373,7 +374,6 @@ mod tests {
         wall_clock_ms,
     };
     use crate::trace::Clock;
-    use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{Introduce, Payload, Version};
 
     const FIRST_CARD: &str = "first-card";
@@ -1747,7 +1747,7 @@ mod tests {
     /// A place for a member's endpoint on a chosen port, which its rebind waits for while the old endpoint's sockets still hold it.
     fn placed_on_a_chosen_port() -> EndpointPlacement {
         EndpointPlacement::OnEveryAddress(ChosenPlacement {
-            udp_port: Some(udp_port_for_one_test()),
+            udp_port: Some(port_for_one_test()),
             ..ChosenPlacement::default()
         })
     }

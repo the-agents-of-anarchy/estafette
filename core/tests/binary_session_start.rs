@@ -5,13 +5,13 @@ mod bounded_command;
 #[path = "common/fresh_directory.rs"]
 mod fresh_directory;
 #[cfg(test)]
+#[path = "common/port_for_one_test.rs"]
+mod port_for_one_test;
+#[cfg(test)]
 #[path = "common/remove_scratch.rs"]
 mod remove_scratch;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
-#[cfg(test)]
-#[path = "common/udp_port_for_one_test.rs"]
-mod udp_port_for_one_test;
 
 /// The start of a session that names no network, decisions 8 and 9 of spec/network-on-one-machine.md, through the shipped binary.
 #[cfg(test)]
@@ -28,9 +28,9 @@ mod a_session_that_names_no_network {
     use serde_json::{Value, json};
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use super::port_for_one_test::port_for_one_test;
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
-    use super::udp_port_for_one_test::udp_port_for_one_test;
     use estafette::config::NetworkConfig;
     use estafette::invite::render_host_line;
     use estafette::keys::{parse_secret_key, render_public_key};
@@ -997,7 +997,7 @@ mod a_session_that_names_no_network {
         let home = Home::empty("chosen-port");
         home.create_network_told_by_its_card("garden");
         home.add_host_nobody_runs("garden");
-        let port = udp_port_for_one_test();
+        let port = port_for_one_test();
         let _held_by_this_process = UdpSocket::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap();
         let mut session = home.start_session(
             "session",
@@ -1378,7 +1378,7 @@ mod a_session_that_names_no_network {
     fn refused_a_port_on_an_empty_home_starts_with_it_once_the_commands_of_the_refusal_are_typed_decision_6()
      {
         let home = Home::empty("flags-advice");
-        let port = udp_port_for_one_test().to_string();
+        let port = port_for_one_test().to_string();
         let refused = home.run(&["mcp", NO_DEBUG, "--udp-port", &port]);
         let refusal = String::from_utf8(refused.stderr).unwrap();
         let commands: Vec<&str> = refusal

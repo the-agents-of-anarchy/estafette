@@ -74,6 +74,9 @@ mod payload_placeholders;
 #[path = "support/payloads.rs"]
 mod payloads;
 #[cfg(test)]
+#[path = "common/port_for_one_test.rs"]
+mod port_for_one_test;
+#[cfg(test)]
 #[path = "support/scratch_machine.rs"]
 mod scratch_machine;
 #[cfg(test)]
@@ -94,9 +97,6 @@ mod timed_step;
 #[cfg(test)]
 #[path = "one_machine/trace_events.rs"]
 mod trace_events;
-#[cfg(test)]
-#[path = "common/udp_port_for_one_test.rs"]
-mod udp_port_for_one_test;
 #[cfg(test)]
 #[cfg(feature = "relay")]
 #[path = "one_machine/way_out_through_a_web_proxy.rs"]

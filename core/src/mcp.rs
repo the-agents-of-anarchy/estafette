@@ -1486,6 +1486,7 @@ mod tests {
     use crate::net::gossip::tests::SPEC_JOIN_TIMEOUT;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
+    use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
     use crate::sidecar;
     use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
@@ -1495,7 +1496,6 @@ mod tests {
         record_dropping_every_event, recorded_events, recorded_until, wall_clock_ms,
     };
     use crate::trace::Clock;
-    use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{self, Request, Response, WIRE_LIMIT_BYTES};
 
     const NETWORK: &str = "acme";
@@ -1824,7 +1824,7 @@ mod tests {
 
     /// The placement on every address at a port its user chose.
     fn on_a_port_chosen_for_one_test() -> EndpointPlacement {
-        on_every_address_at(udp_port_for_one_test())
+        on_every_address_at(port_for_one_test())
     }
 
     /// The placement on every address at the port.
@@ -3958,7 +3958,7 @@ mod tests {
         machine.create_card("bob", BOB_SEED);
         let clock = StandingClockTellingAsks::standing_now();
         let lines = LinesTold::default();
-        let port = udp_port_for_one_test();
+        let port = port_for_one_test();
         let mut client = start_server(
             &machine,
             ServerPlan {
