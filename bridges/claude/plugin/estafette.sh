@@ -2,6 +2,8 @@
 # Starts estafette for Claude Code, from ~/.local/bin, where the installer puts it, or else from PATH.
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
 
+days_claude_code_keeps_a_transcript=30
+
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
     "$1" 'curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh'
@@ -28,9 +30,75 @@ estafette_requires_a_network_name() {
   estafette help mcp 2>/dev/null | grep -qF '<NETWORK>'
 }
 
+kept_name_of() {
+  cat "$CLAUDE_PLUGIN_DATA/names/$1" 2>/dev/null
+}
+
+keep_whole_or_not_at_all() (
+  [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || exit 0
+  umask 077
+  mkdir -p "${1%/*}" && printf '%s\n' "$2" >"$1.$$" && mv -f "$1.$$" "$1" || rm -f "$1.$$" || :
+) 2>/dev/null
+
+keep_name_of_this_session() {
+  [ -z "$1" ] || keep_whole_or_not_at_all "$CLAUDE_PLUGIN_DATA/names/$CLAUDE_CODE_SESSION_ID" "$1"
+}
+
+claude_code_has_a_transcript() {
+  set -- "$1"/*/"$2.jsonl"
+  [ -e "$1" ]
+}
+
+forget_sessions_claude_code_has_deleted() {
+  projects=${1#*'"transcript_path":"'}
+  projects=${projects%%'"'*}
+  projects=${projects%/*/*}
+  claude_code_has_a_transcript "$projects" "$2" || return 0
+  find "$CLAUDE_PLUGIN_DATA/names" -type f -mtime "+$days_claude_code_keeps_a_transcript" |
+    while read -r kept; do
+      claude_code_has_a_transcript "$projects" "${kept##*/}" || rm -f "$kept" || :
+    done
+} 2>/dev/null
+
+session_left_file_of_claude_code() {
+  printf '%s' "$CLAUDE_PLUGIN_DATA/sessions-left/$(uname -n)-$1"
+}
+
+take_the_session_left_by_claude_code() {
+  left=$(session_left_file_of_claude_code "$1")
+  id=$(cat "$left") && rm -f "$left" && printf '%s' "$id"
+} 2>/dev/null
+
+card_name_of_a_successful_join() {
+  asked=${1#*'"tool_input":{'}
+  asked=${asked#*'"name":"'}
+  answer=${1#*'"tool_response":'}
+  case "$answer" in
+  *'join again as '*)
+    card=${answer#*'join again as '}
+    printf '%s' "${card%%[!a-z0-9-]*}"
+    ;;
+  *'\"joined\":'*) printf '%s' "${asked%%'"'*}" ;;
+  esac
+}
+
 case "$1" in
 server)
-  exec estafette mcp
+  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  exec estafette mcp ${name:+--name "$name"}
+  ;;
+keep-the-name-of-a-join)
+  input=$(cat)
+  keep_name_of_this_session "$(card_name_of_a_successful_join "$input")"
+  forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
+  ;;
+note-the-session-left)
+  keep_whole_or_not_at_all "$(session_left_file_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
+  ;;
+keep-the-name-after-a-clear)
+  left=$(take_the_session_left_by_claude_code "$2")
+  keep_name_of_this_session "$(kept_name_of "$left")"
+  forget_sessions_claude_code_has_deleted "$(cat)" "$left"
   ;;
 bridge)
   missing=$(missing_programs)

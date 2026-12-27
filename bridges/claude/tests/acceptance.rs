@@ -1,4 +1,5 @@
-use std::fs;
+use std::ffi::OsString;
+use std::fs::{self, FileTimes};
 use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
@@ -1802,6 +1803,541 @@ fn plugin_server(fixture: &Fixture) -> io::Result<Command> {
     };
     let words = [word("command")?, word("args/0")?, word("args/1")?];
     Ok(plugin_command(fixture, &words.join(" ")))
+}
+
+const SESSION_ID: &str = "CLAUDE_CODE_SESSION_ID";
+const PLUGIN_DATA: &str = "CLAUDE_PLUGIN_DATA";
+const TOOL_SUCCEEDED: &str = "PostToolUse";
+const JOIN_TOOL: &str = "mcp__plugin_estafette_estafette__join";
+const HOOK_INPUT_FILE: &str = "hook-input";
+
+/// Which Claude Code runs the hooks.
+#[derive(Clone, Copy, Debug)]
+enum ClaudeCode {
+    ThisProcess,
+    AnotherProcess,
+    /// One of this process's id in a container that shares the plugin's data directory.
+    InAContainerOfItsOwn,
+}
+
+impl ClaudeCode {
+    const HOST_NAME: &str = "HOST_NAME";
+    const TELL_THE_HOST_NAME: &str = "#!/bin/sh\nprintf '%s\\n' \"$HOST_NAME\"\n";
+
+    /// The command as this Claude Code runs it.
+    fn running(self, command: &Command) -> Command {
+        let mut run = Command::new(SHELL);
+        match self {
+            Self::ThisProcess | Self::InAContainerOfItsOwn => run.args(["-c", r#"exec "$@""#]),
+            Self::AnotherProcess => run.args(["-c", r#""$@"; exit $?"#]),
+        };
+        run.arg(SHELL)
+            .arg(command.get_program())
+            .args(command.get_args())
+            .env_clear()
+            .envs(
+                command
+                    .get_envs()
+                    .filter_map(|(name, held)| Some((name, held?))),
+            )
+            .env(
+                Self::HOST_NAME,
+                match self {
+                    Self::ThisProcess | Self::AnotherProcess => "a-mac",
+                    Self::InAContainerOfItsOwn => "a-container",
+                },
+            )
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        run
+    }
+}
+
+/// A machine whose Claude Code has the plugin, with an `estafette` that tells its arguments.
+struct PluginMachine {
+    fixture: Fixture,
+    claude_code: ClaudeCode,
+    data_directory_told: bool,
+}
+
+impl PluginMachine {
+    fn new() -> io::Result<Self> {
+        let fixture = Fixture::new()?;
+        install_program(
+            &fixture,
+            ESTAFETTE_PROGRAM,
+            ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
+        )?;
+        install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS)?;
+        install_program(&fixture, "uname", ClaudeCode::TELL_THE_HOST_NAME)?;
+        Ok(Self {
+            fixture,
+            claude_code: ClaudeCode::ThisProcess,
+            data_directory_told: true,
+        })
+    }
+
+    fn plugin_data(&self) -> PathBuf {
+        self.fixture.root.join("plugin-data")
+    }
+
+    /// The variables by which Claude Code tells what it starts for the session of that session and of the plugin's data directory.
+    fn variables_of(&self, session: &str) -> Vec<(&'static str, OsString)> {
+        std::iter::once((SESSION_ID, session.into()))
+            .chain(
+                self.data_directory_told
+                    .then(|| (PLUGIN_DATA, self.plugin_data().into_os_string())),
+            )
+            .collect()
+    }
+
+    /// Claude Code's transcript of the session, in the folder of the project it began in.
+    fn transcript_of(&self, session: &str) -> PathBuf {
+        self.fixture
+            .root
+            .join("projects/-work")
+            .join(session)
+            .with_extension("jsonl")
+    }
+
+    /// What the plugin's hooks tell the session on the event, given the event's input as Claude Code 2.1.358 writes it, its own fields after the common ones.
+    fn told_on(
+        &self,
+        session: &str,
+        (event, told): (&str, &str),
+        own_fields: &str,
+    ) -> io::Result<String> {
+        let input = self.fixture.root.join(HOOK_INPUT_FILE);
+        fs::write(
+            &input,
+            format!(
+                r#"{{"session_id":"{session}","transcript_path":"{}","cwd":"/work","hook_event_name":"{event}",{own_fields}}}"#,
+                self.transcript_of(session).display()
+            ),
+        )?;
+        let mut hooks = plugin_hooks(&self.fixture, event, told)?;
+        for hook in &mut hooks {
+            hook.command.envs(self.variables_of(session));
+            hook.command = self.claude_code.running(&hook.command);
+            hook.command.stdin(fs::File::open(&input)?);
+        }
+        told_by(hooks)
+    }
+
+    /// Tells the plugin that the tool `join` answered the session's agent, both as JSON texts.
+    fn joined(&self, session: &str, asked: &str, answer: &str) -> io::Result<String> {
+        self.told_on(
+            session,
+            (TOOL_SUCCEEDED, JOIN_TOOL),
+            &format!(
+                r#""tool_name":"{JOIN_TOOL}","tool_input":{asked},"tool_response":[{{"type":"text","text":{}}}],"tool_use_id":"toolu_1","duration_ms":5075,"mcp_server":{{"name":"plugin:estafette:estafette","source":"plugin"}}"#,
+                json!(answer)
+            ),
+        )
+    }
+
+    /// The arguments the plugin gives `estafette` as Claude Code starts the session's server.
+    fn arguments_of_the_server_of(&self, session: &str) -> io::Result<String> {
+        let arguments = self
+            .fixture
+            .root
+            .join(common::HOME_DIRECTORY)
+            .join(ESTAFETTE_ARGUMENTS_FILE);
+        fs::write(&arguments, "")?;
+        let ended = plugin_server(&self.fixture)?
+            .envs(self.variables_of(session))
+            .output_within(COMMAND_ENDS_WITHIN)?;
+        if !ended.status.success() || !ended.stderr.is_empty() {
+            return Err(io::Error::other(format!("the server failed: {ended:?}")));
+        }
+        fs::read_to_string(arguments)
+    }
+}
+
+const SESSION: &str = "9beb6038-7a9b-4b63-bba5-36473adcbe54";
+
+#[test]
+fn one_plugin_a_harness_18_a_resumed_session_has_its_server_started_under_the_name_it_joined_with()
+{
+    let machine = PluginMachine::new().unwrap();
+
+    let told = machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+
+    assert_eq!(told, "");
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp --name anna\n"
+    );
+}
+
+/// Where the server writes the note of a join whose name another member has already.
+const SERVER_SOURCE: &str = include_str!("../../../core/src/mcp.rs");
+
+#[test]
+fn one_plugin_a_harness_18_the_name_kept_is_the_one_asked_for_whatever_the_others_know_the_session_by()
+ {
+    let note_of_a_name_held_elsewhere = |name: &str, own: &str| {
+        format!("another {name} is here, so the others know you as {own}; join again as {name}")
+    };
+    assert!(SERVER_SOURCE.contains(&note_of_a_name_held_elsewhere(
+        &format!("{{{}}}", "name"),
+        &format!("{{{}}}", "own")
+    )));
+    let known_as_anna_2 = json!({
+        "joined": "anna-2",
+        "note": note_of_a_name_held_elsewhere("anna", "anna-2"),
+    })
+    .to_string();
+    let machine = PluginMachine::new().unwrap();
+
+    for (asked, answer, name) in [
+        (r#"{"name":"anna"}"#, known_as_anna_2.as_str(), "anna"),
+        (r#"{"name":"anna-2"}"#, known_as_anna_2.as_str(), "anna"),
+        (r#"{"name":"anna-2"}"#, r#"{"joined":"anna-2"}"#, "anna-2"),
+        (
+            r#"{"description":"says },\"tool_input\":{\"name\":\"eva\"","new":true,"name":"ben"}"#,
+            r#"{"joined":"ben","note":"no host answers"}"#,
+            "ben",
+        ),
+    ] {
+        machine.joined(SESSION, asked, answer).unwrap();
+
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            format!("mcp --name {name}\n"),
+            "{asked} {answer}"
+        );
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_join_that_failed_keeps_no_name_and_leaves_the_one_kept_before() {
+    let machine = PluginMachine::new().unwrap();
+    let refusal = r#"{"code":"name_in_use","message":"eva is in use by another session here."}"#;
+
+    machine
+        .joined(SESSION, r#"{"name":"eva"}"#, refusal)
+        .unwrap();
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp\n"
+    );
+
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+    machine
+        .joined(SESSION, r#"{"name":"eva"}"#, refusal)
+        .unwrap();
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp --name anna\n"
+    );
+}
+
+const CLEARED_SESSION: &str = "bb02506b-7850-4464-b9b7-f573277b88cf";
+const OTHER_SESSION: &str = "e3187759-bd67-410c-a643-3989032be741";
+
+impl PluginMachine {
+    /// What the plugin tells as Claude Code ends the session for the reason, and goes on as another that starts so.
+    fn switched(
+        &self,
+        (left, reason): (&str, &str),
+        (entered, source): (&str, &str),
+    ) -> io::Result<String> {
+        Ok(self.told_at_the_end_of(left, reason)? + &self.told_at_the_start_of(entered, source)?)
+    }
+
+    fn told_at_the_end_of(&self, session: &str, reason: &str) -> io::Result<String> {
+        self.told_on(
+            session,
+            ("SessionEnd", reason),
+            &format!(r#""reason":"{reason}""#),
+        )
+    }
+
+    fn told_at_the_start_of(&self, session: &str, source: &str) -> io::Result<String> {
+        self.told_on(
+            session,
+            (SESSION_START, source),
+            &format!(r#""source":"{source}""#),
+        )
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
+    let machine = PluginMachine::new().unwrap();
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+
+    let told =
+        [(SESSION, CLEARED_SESSION), (CLEARED_SESSION, OTHER_SESSION)].map(|(left, entered)| {
+            machine
+                .switched((left, "clear"), (entered, "clear"))
+                .unwrap()
+        });
+
+    assert_eq!(told, ["", ""]);
+    for session in [CLEARED_SESSION, OTHER_SESSION] {
+        assert_eq!(
+            machine.arguments_of_the_server_of(session).unwrap(),
+            "mcp --name anna\n",
+            "{session}"
+        );
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_sessions_that_were_never_named_get_no_name_from_another() {
+    let machine = PluginMachine::new().unwrap();
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+    machine
+        .told_at_the_start_of(CLEARED_SESSION, "fork")
+        .unwrap();
+
+    machine
+        .switched((CLEARED_SESSION, "clear"), (OTHER_SESSION, "clear"))
+        .unwrap();
+
+    for unnamed in [CLEARED_SESSION, OTHER_SESSION] {
+        assert_eq!(
+            machine.arguments_of_the_server_of(unnamed).unwrap(),
+            "mcp\n",
+            "{unnamed}"
+        );
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_two_sessions_cleared_at_once_each_keep_their_own_name() {
+    for other_claude_code in [ClaudeCode::AnotherProcess, ClaudeCode::InAContainerOfItsOwn] {
+        let mut machine = PluginMachine::new().unwrap();
+        for (session, name) in [(SESSION, "anna"), (OTHER_SESSION, "ben")] {
+            machine
+                .joined(
+                    session,
+                    &json!({"name": name}).to_string(),
+                    &json!({"joined": name}).to_string(),
+                )
+                .unwrap();
+        }
+
+        machine.told_at_the_end_of(SESSION, "clear").unwrap();
+        machine.claude_code = other_claude_code;
+        machine.told_at_the_end_of(OTHER_SESSION, "clear").unwrap();
+        machine.claude_code = ClaudeCode::ThisProcess;
+        machine
+            .told_at_the_start_of(CLEARED_SESSION, "clear")
+            .unwrap();
+
+        assert_eq!(
+            machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap(),
+            "mcp --name anna\n",
+            "{other_claude_code:?}"
+        );
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on_unnamed_with_nothing_told()
+ {
+    for data_directory_told in [true, false] {
+        let mut machine = PluginMachine::new().unwrap();
+        machine.data_directory_told = data_directory_told;
+        fs::write(machine.plugin_data(), "").unwrap();
+
+        let told = [
+            machine.joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#),
+            machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
+        ]
+        .map(Result::unwrap);
+
+        assert_eq!(told, ["", ""], "{data_directory_told}");
+        assert_eq!(
+            machine.arguments_of_the_server_of(SESSION).unwrap(),
+            "mcp\n",
+            "{data_directory_told}"
+        );
+    }
+}
+
+impl PluginMachine {
+    /// Every file the plugin keeps, with its mode, and every directory it made for them.
+    fn kept(&self) -> io::Result<Vec<(PathBuf, u32)>> {
+        let mut found = Vec::new();
+        let mut unread = vec![self.plugin_data()];
+        while let Some(directory) = unread.pop() {
+            for entry in fs::read_dir(&directory)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    unread.push(path.clone());
+                }
+                found.push((path.clone(), mode_of(&path)?));
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_what_is_kept_is_one_file_a_named_session_that_the_person_alone_can_read()
+{
+    let machine = PluginMachine::new().unwrap();
+    fs::create_dir_all(machine.plugin_data()).unwrap();
+
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+    machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    let names = machine.plugin_data().join("names");
+    assert_eq!(
+        machine.kept().unwrap(),
+        [
+            (names.clone(), PRIVATE_DIRECTORY_MODE),
+            (names.join(SESSION), OWNER_ONLY_FILE_MODE),
+            (names.join(CLEARED_SESSION), OWNER_ONLY_FILE_MODE),
+            (
+                machine.plugin_data().join("sessions-left"),
+                PRIVATE_DIRECTORY_MODE
+            ),
+        ]
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_name_that_cannot_be_written_whole_leaves_the_one_kept_before_and_nothing_else()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+    let kept = machine.kept().unwrap();
+    install_program(&machine.fixture, "mv", "#!/bin/sh\nexit 1\n").unwrap();
+
+    let told = machine
+        .joined(SESSION, r#"{"name":"ben"}"#, r#"{"joined":"ben"}"#)
+        .unwrap();
+
+    assert_eq!(told, "");
+    assert_eq!(machine.kept().unwrap(), kept);
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp --name anna\n"
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_session_whose_id_is_not_told_keeps_nothing() {
+    let machine = PluginMachine::new().unwrap();
+    fs::create_dir_all(machine.plugin_data()).unwrap();
+
+    machine
+        .joined("", r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+    machine.switched(("", "clear"), ("", "clear")).unwrap();
+
+    assert_eq!(machine.kept().unwrap(), []);
+}
+
+impl PluginMachine {
+    fn write_transcript_of(&self, session: &str) -> io::Result<()> {
+        let transcript = self.transcript_of(session);
+        fs::create_dir_all(transcript.with_file_name(""))?;
+        fs::write(transcript, "")
+    }
+
+    fn date_back_the_name_of(&self, session: &str) -> io::Result<()> {
+        fs::File::open(self.plugin_data().join("names").join(session))?
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_name_is_forgotten_only_once_claude_code_has_long_deleted_its_session()
+{
+    let (deleted_long_ago, not_written_yet, resumable) = (
+        CLEARED_SESSION,
+        OTHER_SESSION,
+        "f54d6ac0-7c1d-4ec5-88b3-8176b4ba33b3",
+    );
+    let sessions = [deleted_long_ago, not_written_yet, resumable, SESSION];
+    let join_as_anna = |machine: &PluginMachine, session: &str| {
+        machine.joined(session, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+    };
+
+    for act in ["join", "clear"] {
+        let keep_a_name = |machine: &PluginMachine| {
+            if act == "clear" {
+                machine.switched((SESSION, "clear"), ("a-new-session", "clear"))
+            } else {
+                join_as_anna(machine, SESSION)
+            }
+        };
+        let machine = PluginMachine::new().unwrap();
+        for session in sessions {
+            join_as_anna(&machine, session).unwrap();
+        }
+        for session in [deleted_long_ago, resumable] {
+            machine.date_back_the_name_of(session).unwrap();
+        }
+        machine.write_transcript_of(resumable).unwrap();
+        let named = || {
+            sessions.map(|session| machine.arguments_of_the_server_of(session).unwrap() != "mcp\n")
+        };
+
+        keep_a_name(&machine).unwrap();
+        assert_eq!(
+            named(),
+            [true, true, true, true],
+            "a {act} of a session whose own transcript is not found"
+        );
+
+        machine.write_transcript_of(SESSION).unwrap();
+        keep_a_name(&machine).unwrap();
+        assert_eq!(named(), [false, true, true, true], "a {act}");
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere() {
+    let machine = PluginMachine::new().unwrap();
+    for session in [SESSION, OTHER_SESSION] {
+        machine
+            .joined(session, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+            .unwrap();
+    }
+    machine.date_back_the_name_of(OTHER_SESSION).unwrap();
+    machine.write_transcript_of(SESSION).unwrap();
+    machine.told_at_the_end_of(SESSION, "clear").unwrap();
+    let _read_only = KeptFromWriting::at_mode(
+        READ_SEARCH_ONLY_DIRECTORY_MODE,
+        ["names", "sessions-left"]
+            .map(|directory| machine.plugin_data().join(directory))
+            .to_vec(),
+    )
+    .unwrap();
+
+    let told = [
+        machine.joined(SESSION, r#"{"name":"ben"}"#, r#"{"joined":"ben"}"#),
+        machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
+    ]
+    .map(Result::unwrap);
+
+    assert_eq!(told, ["", ""]);
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp --name anna\n"
+    );
 }
 
 /// Answers nothing for as long as the standard input it was given stays open.
