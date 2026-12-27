@@ -41,7 +41,7 @@ The plugin chooses by the moment and by the server beside the session. One colum
 | moment | its own server, joined | a server without a name, a name kept | another session's server | no messaging socket |
 |---|---|---|---|---|
 | a new session | nothing | nothing | cannot be: its server is its own | why nothing appears |
-| a forked session | nothing | nothing | reconnect | why nothing appears |
+| a forked session | reconnect: a fork has no name, so its source's server is another's | nothing | reconnect | why nothing appears |
 | a resumed session | nothing | join | reconnect | why nothing appears |
 | an answered `join` | answering | | reconnect | answering `inbox` |
 | a refused `join` | nothing | nothing | nothing | nothing |

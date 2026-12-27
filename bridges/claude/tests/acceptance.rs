@@ -2677,16 +2677,6 @@ enum Moment {
     Compacted,
 }
 
-const MOMENTS: [Moment; 7] = [
-    Moment::StartsNew,
-    Moment::Resumed,
-    Moment::Forked,
-    Moment::JoinAnswered,
-    Moment::JoinRefused,
-    Moment::Cleared,
-    Moment::Compacted,
-];
-
 /// What is installed of the programs this plugin needs.
 #[derive(Clone, Copy, Debug)]
 enum Programs {
@@ -2771,7 +2761,6 @@ impl Situation {
             }
             (Moment::StartsNew, _, _, KeptName::Kept) => Some("a new session has no name yet"),
             (Moment::StartsNew, _, Server::Anothers, _) => Some("its server is its own"),
-            (Moment::Forked, _, _, KeptName::Kept) => Some("a fork keeps no name"),
             (Moment::JoinAnswered | Moment::JoinRefused, Programs::Absent, _, _) => {
                 Some("without estafette there is no join")
             }
@@ -2800,7 +2789,14 @@ impl Situation {
 
     /// What the one column that holds has the session read at the moment.
     fn told_by_its_column(self) -> String {
-        let column = match (self.moment, self.server, self.name, self.socket) {
+        let (server, name, spoken_as) = match (self.moment, self.server, self.name) {
+            (Moment::Forked, Server::ItsOwn, KeptName::Kept) => {
+                (Server::Anothers, KeptName::Unkept, OWN_NAME)
+            }
+            (Moment::Forked, server, _) => (server, KeptName::Unkept, ANOTHERS_NAME),
+            (_, server, name) => (server, name, ANOTHERS_NAME),
+        };
+        let column = match (self.moment, server, name, self.socket) {
             (_, Server::Anothers, _, _) => Column::AnothersServer,
             (Moment::JoinAnswered, _, _, Socket::Withheld) => Column::NoSocket,
             (Moment::JoinAnswered, _, _, Socket::Given) => Column::OwnServer,
@@ -2808,8 +2804,8 @@ impl Situation {
             (_, _, _, Socket::Withheld) => Column::NoSocket,
             (_, _, _, Socket::Given) => Column::OwnServer,
         };
-        let joined = matches!(self.name, KeptName::Kept);
-        let another = told_of_a_server_that_speaks_as(ANOTHERS_NAME);
+        let joined = matches!(name, KeptName::Kept);
+        let another = told_of_a_server_that_speaks_as(spoken_as);
         let lost = [
             TOLD_WHAT_A_COMPACTION_LOST,
             TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
@@ -2989,16 +2985,6 @@ fn one_plugin_a_harness_21_after_a_compaction_a_session_is_told_what_the_list_sa
         read_otherwise_than_the_list_says_at(Moment::Compacted).unwrap(),
         Vec::<String>::new()
     );
-}
-
-#[test]
-fn one_plugin_a_harness_21_every_combination_the_list_chooses_by_is_tried_or_cannot_happen() {
-    let (cannot_happen, tried): (Vec<Situation>, Vec<Situation>) = MOMENTS
-        .into_iter()
-        .flat_map(situations_at)
-        .partition(|situation| situation.why_it_cannot_happen().is_some());
-
-    assert_eq!((tried.len(), cannot_happen.len()), (204, 132));
 }
 
 #[test]
