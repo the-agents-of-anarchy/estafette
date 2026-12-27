@@ -670,6 +670,7 @@ mod tests {
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::crypto::{KEY_LEN, MAC_LEN};
     use crate::seeded_draws::Draws;
+    use crate::shown_card::tests::largest_card_as_it_travels;
 
     const GOSSIP_FRAME_BYTES: usize = 4096;
     const GOSSIP_LAYER_OVERHEAD_BYTES: usize = 38;
@@ -724,11 +725,16 @@ mod tests {
     }
 
     fn largest_presence() -> Payload {
+        largest_presence_showing(vec![0xCD; SPEC_PUBLIC_CAP_BYTES])
+    }
+
+    /// The largest Presence that shows the public mapping.
+    fn largest_presence_showing(public: Vec<u8>) -> Payload {
         Payload::Presence(Presence {
             v: Version::CURRENT,
             card: key_of(0xAB),
             handle: "h".repeat(HANDLE_CAP_CHARACTERS),
-            public: vec![0xCD; SPEC_PUBLIC_CAP_BYTES],
+            public,
             attached: true,
             addr: Addr::from_endpoint_report(
                 (0..MAX_RELAY_URLS_PER_ADDR).map(|_| relay_of_bytes(MAX_RELAY_URL_BYTES)),
@@ -743,6 +749,15 @@ mod tests {
     #[test]
     fn test_17_largest_presence_encodes_to_3951_bytes_within_the_gossip_frame() {
         let encoded = encode(&largest_presence()).unwrap();
+
+        assert_eq!(encoded.len(), SPEC_LARGEST_PRESENCE_BYTES);
+        assert!(encoded.len() <= GOSSIP_FRAME_BYTES - GOSSIP_LAYER_OVERHEAD_BYTES);
+    }
+
+    #[test]
+    fn test_17_the_largest_presence_that_shows_a_card_encodes_to_3951_bytes_within_the_gossip_frame()
+     {
+        let encoded = encode(&largest_presence_showing(largest_card_as_it_travels())).unwrap();
 
         assert_eq!(encoded.len(), SPEC_LARGEST_PRESENCE_BYTES);
         assert!(encoded.len() <= GOSSIP_FRAME_BYTES - GOSSIP_LAYER_OVERHEAD_BYTES);

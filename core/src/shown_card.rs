@@ -568,6 +568,18 @@ pub(crate) mod tests {
         )
     }
 
+    /// The public mapping of the largest card, as the member that links it sends it.
+    pub fn largest_card_as_it_travels() -> Vec<u8> {
+        let directory = CardDirectory::new("largest");
+        let room = SPEC_PUBLIC_CAP_BYTES
+            .checked_sub(JSON_AROUND_THE_REST.len())
+            .unwrap();
+        let text = format!("Anna\n{}", text_of_bytes(room, ('語', 3)));
+        let path = directory.file(CARD_NAME, text, CHANGED_AT);
+        let linked = LinkedCard::good_at(path, test_zone()).unwrap();
+        linked.last_good().unwrap().json().to_vec()
+    }
+
     #[test]
     fn the_largest_card_fills_the_public_mapping_whole_and_one_byte_more_is_refused() {
         let directory = CardDirectory::new("room");

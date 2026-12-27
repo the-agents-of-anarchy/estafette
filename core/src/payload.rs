@@ -660,9 +660,11 @@ pub fn open_response(keys: &NetworkKeys, bytes: &[u8]) -> Result<Response, OpenE
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::card::DESCRIPTION_FIELD;
     use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
     use crate::crypto::{KEY_LEN, NetworkSecret, sign_host_certificate};
     use crate::seeded_draws::Draws;
+    use crate::shown_card::tests::largest_card_as_it_travels;
     use crate::test_waits::secret_key;
     use crate::wire::{
         Addr, Departure, Infrastructure, Introduce, IntroduceAck, Message, MessageAck, Presence,
@@ -1107,6 +1109,19 @@ pub(crate) mod tests {
             opened(&sealed_presence_with_public(one_past)),
             Err(PayloadDropRule::PublicNotAdmitted)
         );
+    }
+
+    #[test]
+    fn a_presence_that_shows_the_largest_card_is_taken_as_it_was_sent_its_first_line_under_description()
+     {
+        let public = largest_card_as_it_travels();
+        let shown: serde_json::Value = serde_json::from_slice(&public).unwrap();
+
+        assert_eq!(
+            opened(&sealed_presence_with_public(public.clone())),
+            Ok(presence_with_public(public))
+        );
+        assert_eq!(shown[DESCRIPTION_FIELD], "Anna");
     }
 
     /// Spec 3.5 and 3.7: a Presence whose `public` is not a JSON mapping, as a card's `public` always is, is dropped.
