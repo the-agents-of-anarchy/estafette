@@ -675,6 +675,7 @@ mod tests {
     const GOSSIP_FRAME_BYTES: usize = 4096;
     const GOSSIP_LAYER_OVERHEAD_BYTES: usize = 38;
     const SPEC_LARGEST_PRESENCE_BYTES: usize = 3951;
+    const SPEC_LARGEST_PRESENCE_OF_A_CARD_BYTES: usize = 3928;
     const HANDLE_CAP_CHARACTERS: usize = 53;
     const HIGH_PORT: u16 = 65535;
     const ROUND_TRIP_CASES: u64 = 200;
@@ -755,11 +756,11 @@ mod tests {
     }
 
     #[test]
-    fn test_17_the_largest_presence_that_shows_a_card_encodes_to_3951_bytes_within_the_gossip_frame()
+    fn test_17_the_largest_presence_that_shows_a_card_encodes_to_3928_bytes_within_the_gossip_frame()
      {
         let encoded = encode(&largest_presence_showing(largest_card_as_it_travels())).unwrap();
 
-        assert_eq!(encoded.len(), SPEC_LARGEST_PRESENCE_BYTES);
+        assert_eq!(encoded.len(), SPEC_LARGEST_PRESENCE_OF_A_CARD_BYTES);
         assert!(encoded.len() <= GOSSIP_FRAME_BYTES - GOSSIP_LAYER_OVERHEAD_BYTES);
     }
 

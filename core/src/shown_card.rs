@@ -27,6 +27,8 @@ const CARD_FILE_NAME_ENDING: &str = "card.md";
 const LOOK_ENDS_WITHIN: Duration = Duration::from_secs(5);
 /// The most bytes read of a card's file, a larger one being refused by its size, since any card has room for far fewer.
 const MOST_BYTES_READ: u64 = 1024 * 1024;
+/// The most bytes the JSON of a card takes, what the public mapping holds less the time of joining that the next version adds to it.
+const CARD_MAX_BYTES: usize = PUBLIC_MAX_BYTES - r#","joined":1798324789000"#.len();
 /// The cause told of a file that no longer stood at its path once it was open.
 const ANOTHER_FILE_TOOK_ITS_PLACE: &str = "another file took its place while it was read";
 /// The cause told of a path at which something other than a file stands.
@@ -57,7 +59,7 @@ impl CardText {
         }
         public.insert(WRITTEN_FIELD.to_owned(), written.into());
         let json = Value::Object(public).to_string().into_bytes();
-        match json.len().saturating_sub(PUBLIC_MAX_BYTES) {
+        match json.len().saturating_sub(CARD_MAX_BYTES) {
             0 => Ok(Self(json)),
             excess => Err(CardFault::TooLong {
                 bytes: bytes_counted_against_the_room(first_line, rest, excess),
@@ -419,12 +421,12 @@ fn bytes_of(open_file: File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The fault of a file too large to be read, whose size is the least it takes on its way and the whole public mapping the most room there is.
+/// The fault of a file too large to be read, whose size is the least it takes on its way and all that a card's JSON may take the most room there is.
 fn too_large_to_read(size: u64) -> CardFault {
     let bytes = usize::try_from(size).unwrap_or(usize::MAX);
     CardFault::TooLong {
         bytes,
-        excess: bytes.saturating_sub(PUBLIC_MAX_BYTES),
+        excess: bytes.saturating_sub(CARD_MAX_BYTES),
     }
 }
 
@@ -545,6 +547,8 @@ pub(crate) mod tests {
     pub const CHANGED_AT_AS_TOLD_HERE: &str = "2026-12-27T00:39:49+02:00";
     const TEST_ZONE_OFFSET_SECONDS: i32 = 7_200;
     pub const CARD_NAME: &str = "anna.card.md";
+    /// The 3072 bytes of the public mapping less the 23 that the time of joining takes in the next version.
+    const SPEC_CARD_CAP_BYTES: usize = 3049;
 
     /// The zone every card of a test is told in.
     pub fn test_zone() -> TimeZoneNow {
@@ -792,7 +796,7 @@ pub(crate) mod tests {
     /// The public mapping of the largest card, as the member that links it sends it.
     pub fn largest_card_as_it_travels() -> Vec<u8> {
         let directory = CardDirectory::new("largest");
-        let room = SPEC_PUBLIC_CAP_BYTES
+        let room = SPEC_CARD_CAP_BYTES
             .checked_sub(JSON_AROUND_THE_REST.len())
             .unwrap();
         let text = format!("Anna\n{}", text_of_bytes(room, ('語', 3)));
@@ -802,15 +806,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_largest_card_fills_the_public_mapping_whole_and_one_byte_more_is_refused() {
+    fn the_largest_card_leaves_room_for_the_time_of_joining_alone_and_one_byte_more_is_refused() {
+        const A_TIME_OF_JOINING_MS: u64 = 1_798_324_789_000;
         let directory = CardDirectory::new("room");
-        let room = SPEC_PUBLIC_CAP_BYTES - JSON_AROUND_THE_REST.len();
+        let room = SPEC_CARD_CAP_BYTES - JSON_AROUND_THE_REST.len();
 
         for filler in FILLERS {
             let largest = text_of_bytes(room, filler);
             let path = directory.file(CARD_NAME, format!("Anna\n{largest}"), CHANGED_AT);
             let linked = good_card_at(&path).unwrap();
-            assert_eq!(json_of(&linked).len(), SPEC_PUBLIC_CAP_BYTES, "{filler:?}");
+            let mut public: Value = serde_json::from_slice(&json_of(&linked)).unwrap();
+            public["joined"] = json!(A_TIME_OF_JOINING_MS);
+            assert_eq!(
+                public.to_string().len(),
+                SPEC_PUBLIC_CAP_BYTES,
+                "{filler:?}"
+            );
             assert_eq!(travelling(&path)["card"], largest, "{filler:?}");
 
             for excess in [1, 700] {
@@ -831,7 +842,7 @@ pub(crate) mod tests {
     #[test]
     fn a_first_line_past_the_room_is_counted_with_what_follows_it() {
         let directory = CardDirectory::new("long-first-line");
-        let room = SPEC_PUBLIC_CAP_BYTES - JSON_AROUND_ONE_LINE.len();
+        let room = SPEC_CARD_CAP_BYTES - JSON_AROUND_ONE_LINE.len();
         let at_the_room = directory.file(CARD_NAME, "語".repeat(room / 3), CHANGED_AT);
         assert_eq!(
             travelling(&at_the_room)["description"],
@@ -841,7 +852,7 @@ pub(crate) mod tests {
         let path = directory.file(CARD_NAME, "a".repeat(room + 5), CHANGED_AT);
         assert_eq!(refusal_of(&path), too_long(&path, room + 5, room, 5));
 
-        let room = SPEC_PUBLIC_CAP_BYTES - JSON_AROUND_THE_REST.len() + "Anna".len();
+        let room = SPEC_CARD_CAP_BYTES - JSON_AROUND_THE_REST.len() + "Anna".len();
         let bytes = room + 1 + "steel".len();
         let path = directory.file(
             CARD_NAME,
@@ -1146,19 +1157,14 @@ pub(crate) mod tests {
 
         zeros(SPEC_MOST_BYTES_READ);
         let read = SPEC_MOST_BYTES_READ * BYTES_OF_A_ZERO_IN_JSON;
-        let room = SPEC_PUBLIC_CAP_BYTES - JSON_AROUND_ONE_LINE.len();
+        let room = SPEC_CARD_CAP_BYTES - JSON_AROUND_ONE_LINE.len();
         assert_eq!(refusal_of(&path), too_long(&path, read, room, read - room));
 
         zeros(SPEC_MOST_BYTES_READ + 1);
         let size = SPEC_MOST_BYTES_READ + 1;
         assert_eq!(
             refusal_of(&path),
-            too_long(
-                &path,
-                size,
-                SPEC_PUBLIC_CAP_BYTES,
-                size - SPEC_PUBLIC_CAP_BYTES
-            )
+            too_long(&path, size, SPEC_CARD_CAP_BYTES, size - SPEC_CARD_CAP_BYTES)
         );
     }
 
