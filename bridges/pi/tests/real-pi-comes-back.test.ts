@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { RealHome } from "./real-home.ts";
@@ -142,4 +142,31 @@ test("ben is known to the others under his name however pi starts his session ag
     await pi.prompt("answer me");
     assert.match(commandOf(await serverOf(pi)), / mcp$/);
   });
+});
+
+test("a second anna, whom the others know as anna-2, comes back after /reload with her own card", async (t) => {
+  const home = await RealHome.of(t);
+  const first = await home.member("anna");
+  const cards = `${home.path}/cards-of-the-second`;
+  await mkdir(`${cards}/local`, { recursive: true, mode: 0o700 });
+  await copyFile(`${home.path}/.local/share/estafette/cards/local/anna.yaml`, `${cards}/local/first-anna.yaml`);
+  const pi = home.withCardsIn(cards).startPi();
+  assert.match(await pi.call("mcp__estafette__join", { name: "anna", new: true }), /^{"joined":"anna-2","note":"another anna is here/);
+  await until("the first sees the second", async () => (await first.here())[0]);
+  const asked = home.model.requests.length;
+
+  const left = await serverOf(pi);
+  await pi.command("prompt", { message: "/reload-now" });
+  await endOf(left);
+
+  const after = pi.mark();
+  await until("the second is here again and has a message", async () => {
+    const [name] = await first.here();
+    return name === undefined ? undefined : first.send(name, "welcome back").then(() => true, () => undefined);
+  });
+  await after("message_end", ({ message }) => JSON.stringify(message).includes("welcome back"));
+  await after("agent_settled");
+  assert.equal(home.model.requests.length, asked + 1);
+  assert.match(commandOf(await serverOf(pi)), / mcp --name anna$/);
+  assert.deepEqual((await readdir(`${cards}/local`)).sort(), ["anna.key", "anna.yaml", "first-anna.yaml"]);
 });

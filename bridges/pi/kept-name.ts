@@ -44,10 +44,9 @@ export class KeptName {
     if (name !== undefined && (reason === "new" || reason === "fork")) this.#left.set(targetSessionFile, name);
   }
 
-  /** Keeps the name that an answer of `join` gives, if it gives one. */
-  keep({ content }: Pick<ToolResultEvent, "content">, session: Session): void {
-    const name = nameIn(content);
-    if (name !== undefined) this.#append(name, session);
+  /** Keeps the name that a call of `join` asked for, if the answer says that it joined: the card's name, where the others may know the session by another. */
+  keep({ input, content }: Pick<ToolResultEvent, "input" | "content">, session: Session): void {
+    if (saysJoined(content)) this.#append(input["name"] as string, session);
   }
 
   #append(name: string, session: Session): void {
@@ -61,12 +60,12 @@ function nameOf(session: Session): string | undefined {
   return session.getEntries().filter(isName).findLast(({ data }) => data.session === id)?.data.name;
 }
 
-/** Reads the name in an answer of `join`, giving nothing for a refusal or a text that is no answer. */
-function nameIn([answer]: ToolResultEvent["content"]): string | undefined {
+/** Tells whether an answer of `join` says that the session joined, which a refusal and a text that is no answer do not. */
+function saysJoined([answer]: ToolResultEvent["content"]): boolean {
   try {
-    return (JSON.parse(answer?.type === "text" ? answer.text : "") as { joined?: string }).joined;
+    return (JSON.parse(answer?.type === "text" ? answer.text : "") as { joined?: string }).joined !== undefined;
   } catch {
-    return undefined;
+    return false;
   }
 }
 

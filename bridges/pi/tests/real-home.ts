@@ -22,7 +22,7 @@ export class RealHome {
   readonly #test: TestContext;
   readonly #environment: Record<string, string>;
 
-  private constructor(test: TestContext, path: string, program: string, model: StandInModel) {
+  private constructor(test: TestContext, path: string, program: string, model: StandInModel, variables: Record<string, string> = {}) {
     this.#test = test;
     this.path = path;
     this.program = program;
@@ -32,6 +32,7 @@ export class RealHome {
       XDG_RUNTIME_DIR: path,
       PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
       PI_OFFLINE: "1",
+      ...variables,
     };
   }
 
@@ -51,6 +52,11 @@ export class RealHome {
     await writeFile(`${path}/.pi/agent/settings.json`, JSON.stringify(SETTINGS));
     await RealPi.install(REPOSITORY, home.#environment, path);
     return home;
+  }
+
+  /** Gives the same home to whoever has the cards in a directory of their own. */
+  withCardsIn(directory: string): RealHome {
+    return new RealHome(this.#test, this.path, this.program, this.model, { ESTAFETTE_CARDS_DIR: directory });
   }
 
   /** Starts pi with parameters of its command line, and ends it with the test. */

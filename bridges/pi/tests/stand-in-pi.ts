@@ -183,8 +183,8 @@ export class StandInPi {
   }
 
   /** Has a tool answer a call of the model. */
-  async answerCall(toolName: string, answer: string, { isError = false }: { isError?: boolean } = {}): Promise<void> {
-    await this.fire("tool_result", { toolName, input: {}, content: [{ type: "text", text: answer }], isError });
+  async answerCall(toolName: string, input: object, answer: string, { isError = false }: { isError?: boolean } = {}): Promise<void> {
+    await this.fire("tool_result", { toolName, input, content: [{ type: "text", text: answer }], isError });
   }
 
   /** Runs a command as a person types it. */
