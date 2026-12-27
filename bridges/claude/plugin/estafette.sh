@@ -146,9 +146,9 @@ state_beside_the_session() {
 
 what_a_session_is_told() {
   [ -z "$(missing_programs)" ] || return 0
-  [ "$1" = start ] || ! estafette_is_older_than_this_plugin || return 0
+  ! estafette_is_older_than_this_plugin || return 0
   case "$1 $(state_beside_the_session "$2" "$3")" in
-  'start no-socket' | 'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
+  'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
@@ -226,7 +226,7 @@ bridge)
   if [ -n "$missing" ]; then
     give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
   elif ! session_has_a_messaging_socket_for_the_bridge; then
-    what_a_session_is_told start
+    print_as_one_line "$why_no_message_appears_by_itself"
   else
     nohup estafette-bridge-claude run "$2" >/dev/null 2>&1 </dev/null &
   fi
