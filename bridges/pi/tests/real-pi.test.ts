@@ -127,7 +127,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await after("message_end", ({ message }) => String((message as { content: unknown }).content).split("\n")[1] === body);
   };
 
-  await t.test("a message during an answer that ends in an error wakes the session once it has settled", async () => {
+  await t.test("a message during an answer that ends in an error starts no turn, and the next one brings it to the model", async () => {
     const held = model.holdNext();
     const after = await prompt("answer me");
     await held.asked;
@@ -137,10 +137,12 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     held.refuse();
     await after("agent_settled");
     const woken = pi.mark();
+    await anna.send("ben", "after the error");
     await woken("agent_settled");
 
     assert.equal(model.requests.length, asked + 1);
-    assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nduring the error\n/);
+    assert.match(model.requests[asked]!.messages.at(-3)!.text, /\nduring the error\n/);
+    assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nafter the error\n/);
     await shownOnce("during the error");
   });
 

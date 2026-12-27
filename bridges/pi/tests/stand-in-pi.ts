@@ -33,8 +33,10 @@ export interface Notice {
 type Entry =
   | ({ readonly type: "custom_message" } & SentMessage)
   | { readonly type: "message"; readonly message: { readonly role: "user" | "assistant" | "bashExecution"; readonly content: string; readonly stopReason?: Answer } }
-  | { readonly type: "compaction" | "branch_summary" };
+  | { readonly type: "compaction" | "branch_summary" | "context_edit" };
 type Answer = "stop" | "toolUse" | "error" | "aborted";
+/** What pi does about an answer that failed for good, where a person stops with Escape what it does to try again. */
+type AfterFailure = "gives up" | "waits to try again" | "compacts to try again";
 type PlacedEntry = Entry & { readonly id: string; readonly parentId: string | null };
 
 /** Stands in for one pi session in every state a message can meet: its branch, what each request holds, and what a person is told. */
@@ -182,9 +184,13 @@ export class StandInPi {
     else await this.settle(false);
   }
 
-  /** Ends the turn with an error of the model, after which pi settles. */
-  async failAnswer(): Promise<void> {
+  /** Ends the turn with an error of the model, after which pi settles, and does not say that a person stopped what it did to try again. */
+  async failAnswer(then: AfterFailure = "gives up"): Promise<void> {
     await this.#endTurn("error", "error");
+    if (then !== "gives up") this.#place({ type: "context_edit" });
+    if (then === "compacts to try again") await this.fire("session_before_compact");
+    await this.betweenTurns();
+    if (then === "compacts to try again") await this.fire("session_compact_failed", { aborted: true });
     if (await this.#boundary("agent_before_settle", "error")) this.#request();
     else await this.settle(false);
   }

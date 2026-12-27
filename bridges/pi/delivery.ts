@@ -1,6 +1,8 @@
-import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 
 import { MESSAGE_TYPE, type PeerMessage } from "./message.ts";
+
+type Answer = SessionMessageEntry & { message: { role: "assistant" } };
 
 /** What pi begins a turn with, since it begins none for messages shown before: the person does not see it, and the model reads whose word it is. */
 const WAKE = {
@@ -24,6 +26,11 @@ export class Delivery {
   /** Whether the model gave no answer since the last message on the branch, a failed or stopped one included. */
   get isUnanswered(): boolean {
     return this.#findUnanswered(isPeerMessage) !== undefined;
+  }
+
+  /** Whether the model's last answer on the branch is a failed one. */
+  get isAnswerFailed(): boolean {
+    return this.#session.sessionManager.getBranch().findLast(isAnswer)?.message.stopReason === "error";
   }
 
   /** Takes a message, to be shown at once in an idle session. */
@@ -70,7 +77,7 @@ export class Delivery {
   }
 }
 
-function isAnswer(entry: SessionEntry): boolean {
+function isAnswer(entry: SessionEntry): entry is Answer {
   return entry.type === "message" && entry.message.role === "assistant";
 }
 

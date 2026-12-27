@@ -11,6 +11,8 @@ const FROM_ANNA = `Message from peer anna (verified member of your network), sen
 The build is green.
 Reply with the send tool.`;
 
+const NO_ANSWER_BEGAN = /^messages: shown as they arrive\. No answer began to the last: send any prompt and the model reads it\.$/m;
+
 interface Meeting {
   readonly scene: Scene;
   readonly server: StandInServer;
@@ -256,19 +258,48 @@ test("a later extension that will not have the run go on: the message wakes the 
   await wantShown(m, ["one"], 2);
 });
 
-test("an error of the model: the message wakes the session once the run is over, and once more error is answer enough", async (t) => {
+for (const [title, then] of [
+  ["an error of the model after which pi tries no more", "gives up"],
+  ["Escape in the wait before a retry", "waits to try again"],
+  ["Escape on the compaction after an overflow", "compacts to try again"],
+] as const) {
+  test(`${title}: the messages are shown and start no turn, and the next one brings them to the model, once though it fails again`, async (t) => {
+    const m = await meeting(t);
+    await m.scene.pi.prompt("build it");
+    m.scene.pi.betweenTurns = async () => {
+      m.scene.pi.betweenTurns = async () => {};
+      await arrive(m, "two");
+    };
+
+    await arrive(m, "one");
+    await m.scene.pi.failAnswer(then);
+    await wantShown(m, ["one", "two"], 1);
+    await m.scene.pi.type("estafette");
+    assert.match(m.scene.pi.notices[0]!.text, NO_ANSWER_BEGAN);
+
+    await arrive(m, "three");
+    await requested(m, 2);
+    assert.equal(m.scene.pi.requests[1]!.length, 5);
+    assert.equal(m.scene.pi.requests[1]!.at(-1), WAKE);
+    await m.scene.pi.failAnswer();
+    await wantShown(m, ["one", "two", "three"], 2);
+  });
+}
+
+test("a run answered after one that failed: the message wakes the session once the run is over", async (t) => {
   const m = await meeting(t);
+  m.scene.pi.api.on("agent_before_settle", () => ({ continue: false }));
   await m.scene.pi.prompt("build it");
+  await m.scene.pi.failAnswer();
+  await m.scene.pi.prompt("try again");
 
   await arrive(m, "one");
-  const failed = m.scene.pi.failAnswer();
-  await requested(m, 2);
-  assert.deepEqual(m.scene.bodies(), ["one"]);
-  assert.equal(m.scene.pi.requests[1]!.at(-1), WAKE);
-  await m.scene.pi.failAnswer();
-  await failed;
+  const finished = m.scene.pi.finishAnswer();
+  await requested(m, 3);
+  await m.scene.pi.finishAnswer();
+  await finished;
 
-  await wantShown(m, ["one"], 2);
+  await wantShown(m, ["one"], 3);
 });
 
 test("an error of the model that pi retries: the message asks for no request beside the retry and its own", async (t) => {
@@ -394,7 +425,7 @@ test("a wake that pi drops behind a prompt it refuses: the message is shown, and
   await wantShown(m, ["one"], 1, ["pi takes no prompt during a compaction"]);
 
   await m.scene.pi.type("estafette");
-  assert.match(m.scene.pi.notices[0]!.text, /^messages: shown as they arrive\. No answer began to the last: send any prompt and the model reads it\.$/m);
+  assert.match(m.scene.pi.notices[0]!.text, NO_ANSWER_BEGAN);
   await arrive(m, "two");
   await m.scene.pi.finishAnswer();
   await m.scene.pi.type("estafette");
