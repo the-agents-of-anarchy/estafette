@@ -294,8 +294,7 @@ impl Node {
 
     /// Shows the others the linked card from now on.
     pub fn show_card(&self, card: LinkedCard) {
-        self.state.own_public().link(card);
-        self.state.card_linked.notify_one();
+        self.state.show_card(card);
     }
 
     /// Looks at the file linked as this node's card, so that a new state of it goes out as soon as it may, and waits for the look's end within its bound.
@@ -663,6 +662,12 @@ impl NodeState {
         Ok(())
     }
 
+    /// Links the card in place of any linked before and wakes the loop to announce it.
+    fn show_card(&self, card: LinkedCard) {
+        self.own_public().link(card);
+        self.card_linked.notify_one();
+    }
+
     /// This node's introduction: the effective handle once assigned, the public mapping, the attached flag and the address.
     fn introduction(&self) -> Introduce {
         Introduce {
@@ -679,9 +684,35 @@ impl NodeState {
     }
 }
 
-/// The node's requester for the requests of one wake of its loop, handing each answer back to the loop but for a request the stop ended.
+/// The node's requester for the requests of one wake of its loop, handing each answer back to the loop but for a request the stop ended, and what the Introduce under way told of this node.
 struct LoopRequests {
     state: Arc<NodeState>,
+    told: Mutex<Option<Introduce>>,
+}
+
+impl LoopRequests {
+    /// The requester with no Introduce under way.
+    const fn of(state: Arc<NodeState>) -> Self {
+        Self {
+            state,
+            told: Mutex::new(None),
+        }
+    }
+
+    /// What the Introduce under way told of this node, locked for one operation.
+    fn told(&self) -> MutexGuard<'_, Option<Introduce>> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Owes a Presence where the Introduce that ended told what this node says no more, since its receiver may have taken it after the Presence that told the change.
+    fn owe_what_changed_since_the_introduce(&self) {
+        let told = self.told().take();
+        if told.is_some_and(|told| told != self.state.introduction()) {
+            self.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![Effect::AnnounceSelf],
+            });
+        }
+    }
 }
 
 impl DirectRequester for LoopRequests {
@@ -690,7 +721,9 @@ impl DirectRequester for LoopRequests {
     }
 
     fn introduction(&self) -> Introduce {
-        self.state.introduction()
+        let introduction = self.state.introduction();
+        *self.told() = Some(introduction.clone());
+        introduction
     }
 
     fn seq_held(&self, card: wire::WirePublicKey) -> SeqHeld {
@@ -698,6 +731,7 @@ impl DirectRequester for LoopRequests {
     }
 
     fn hand_answer(&self, answer: DirectAnswer) {
+        self.owe_what_changed_since_the_introduce();
         if !answer
             .failure()
             .is_some_and(|failure| self.state.is_unreachable_in_a_stop(failure))
@@ -1064,10 +1098,11 @@ impl PresenceLoop {
         self.state
             .rows
             .note_direct_exchanges(requests.iter().filter_map(DirectRequest::made));
-        let requester = LoopRequests {
-            state: Arc::clone(&self.state),
-        };
-        send_in_background(requester, &self.client, requests);
+        send_in_background(
+            LoopRequests::of(Arc::clone(&self.state)),
+            &self.client,
+            requests,
+        );
     }
 
     /// Assigns this node's effective handle against the table and hands it to init.
@@ -2718,10 +2753,14 @@ pub(super) mod tests {
         addr: Addr,
         probes_answered: Arc<std::sync::atomic::AtomicUsize>,
         introductions: Introductions,
+        before_the_next_ack: BeforeTheNextAck,
     }
 
     type Introductions =
         Arc<tokio::sync::watch::Sender<Vec<(crate::wire::WirePublicKey, Introduce)>>>;
+
+    /// What a witness does once it has taken an Introduce and before it acknowledges it, once.
+    type BeforeTheNextAck = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
     #[derive(Debug)]
     struct CountingConnections {
@@ -2768,6 +2807,10 @@ pub(super) mod tests {
         ) -> IntroduceAck {
             self.introductions
                 .send_modify(|taken| taken.push((sender, introduce)));
+            let before_this_ack = self.before_the_next_ack.lock().unwrap().take();
+            if let Some(act) = before_this_ack {
+                act();
+            }
             IntroduceAck {
                 v: Version::CURRENT,
                 handle: self.handle.lock().unwrap().map(str::to_owned),
@@ -2785,6 +2828,7 @@ pub(super) mod tests {
         handle: Arc<Mutex<Option<&'static str>>>,
         probes_answered: Arc<std::sync::atomic::AtomicUsize>,
         introductions: Introductions,
+        before_the_next_ack: BeforeTheNextAck,
         direct_connections: Arc<std::sync::atomic::AtomicUsize>,
         pub(in crate::node) accepted: Arc<std::sync::Mutex<Vec<iroh::endpoint::Connection>>>,
         node_endpoint: NodeEndpoint,
@@ -2840,12 +2884,14 @@ pub(super) mod tests {
             let gossip = node_endpoint.endpoint().spawn_gossip();
             let probes_answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let introductions = Introductions::default();
+            let before_the_next_ack = BeforeTheNextAck::default();
             let host = WitnessHost {
                 own_card: node_endpoint.endpoint().id().into(),
                 handle: Arc::clone(&handle),
                 addr: node_endpoint.endpoint().wire_addr(),
                 probes_answered: Arc::clone(&probes_answered),
                 introductions: Arc::clone(&introductions),
+                before_the_next_ack: Arc::clone(&before_the_next_ack),
             };
             let direct_connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let accepted = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2884,6 +2930,7 @@ pub(super) mod tests {
                 handle,
                 probes_answered,
                 introductions,
+                before_the_next_ack,
                 direct_connections,
                 accepted,
                 node_endpoint,
@@ -6979,6 +7026,146 @@ pub(super) mod tests {
             shown_next(&mut showing.witness).await,
             public_of_a_card("Anna", 0)
         );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_card_linked_while_an_introduce_tells_what_was_before_it_goes_out_again_after_that_introduce()
+     {
+        for (tag, started_with) in [("first", None), ("another", Some("Anna, before"))] {
+            let scratch = Scratch::new(&format!("card-crossed-{tag}")).await;
+            let before = started_with
+                .map(|first_line| ChangingCard::written(&format!("crossed-{tag}"), first_line));
+            let linked_before = match &before {
+                Some(card) => Some(card.linked().await),
+                None => None,
+            };
+            let mut showing = ShowingACard::started(&scratch, linked_before).await;
+            showing
+                .witness
+                .first_introduce_from(FIRST_SEED, INTRODUCED_WAIT)
+                .await
+                .or_fail_the_test();
+            showing.clock.move_forward(SPEC_CARD_INTERVAL);
+            let card = ChangingCard::written(&format!("crossing-{tag}"), "Anna");
+            let linked = card.linked().await;
+            let state = Arc::clone(&showing.member.node.state);
+            *showing.witness.before_the_next_ack.lock().unwrap() = Some(Box::new(move || {
+                state.show_card(linked);
+            }));
+
+            showing.member.node.state.hand_to_loop(LoopEvent::Effects {
+                effects: vec![Effect::SendIntroduce(crate::node::presence::tests::card(
+                    WITNESS_SEED,
+                ))],
+            });
+            let at_once = shown_next(&mut showing.witness).await;
+            showing
+                .clock
+                .moved_by_the_span_a_waiter_waits(
+                    "the Presence owed since the Introduce ended",
+                    SPEC_REANNOUNCE_INTERVAL,
+                )
+                .await;
+            let after_the_introduce = shown_next(&mut showing.witness).await;
+
+            assert_eq!(
+                [at_once, after_the_introduce],
+                [public_of_a_card("Anna", 0), public_of_a_card("Anna", 0)],
+                "{tag}"
+            );
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_address_changed_while_an_introduce_tells_the_one_before_it_is_announced_after_that_introduce()
+     {
+        let scratch = Scratch::new("address-crossed").await;
+        let mut showing = ShowingACard::started(&scratch, None).await;
+        showing
+            .witness
+            .first_introduce_from(FIRST_SEED, INTRODUCED_WAIT)
+            .await
+            .or_fail_the_test();
+        showing.clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+        let moved_to = bind(THIRD_SEED).await;
+        let endpoint = moved_to.endpoint().clone();
+        let state = Arc::clone(&showing.member.node.state);
+        *showing.witness.before_the_next_ack.lock().unwrap() =
+            Some(Box::new(move || state.client.follow(endpoint)));
+
+        showing.member.node.state.hand_to_loop(LoopEvent::Effects {
+            effects: vec![Effect::SendIntroduce(card(WITNESS_SEED))],
+        });
+
+        let announced = showing
+            .witness
+            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .await
+            .or_fail_the_test();
+        let Payload::Presence(announced) = announced else {
+            panic!("the witness picks a Presence alone");
+        };
+        assert_ne!(announced.addr, showing.member.endpoint.wire_addr());
+        assert_eq!(announced.addr, showing.member.node.state.own_addr());
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_card_linked_by_a_member_alone_reaches_its_first_neighbor() {
+        let scratch = Scratch::new("card-alone").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (endpoint, starting) = spawn_member(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_monotonic(clock.monotonic()),
+        )
+        .await;
+        clock
+            .moved_by_the_span_a_waiter_waits("the join timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+        let member = starting.await.unwrap();
+        let card = ChangingCard::written("alone", "Anna");
+
+        member.node.show_card(card.linked().await);
+        clock
+            .asked_to_wake(CARD_LOOK_WAITER, later_by(clock.now(), SPEC_CARD_INTERVAL))
+            .await;
+        let mut first_neighbor = Witness::joined_through(WITNESS_SEED, None, &endpoint).await;
+
+        assert_eq!(
+            shown_next(&mut first_neighbor).await,
+            public_of_a_card("Anna", 0)
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_card_changed_while_the_last_neighbor_is_gone_reaches_the_next_one() {
+        let scratch = Scratch::new("card-cut-off").await;
+        let card = ChangingCard::written("cut-off", "Anna");
+        let showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
+        let state = &showing.member.node.state;
+        showing.witness.close().await;
+        found_within(PAYLOAD_WAIT, "the end of the last neighbor", async || {
+            (!state.may_hold_a_neighbor.load(Ordering::SeqCst)).then_some(())
+        })
+        .await
+        .or_fail_the_test();
+
+        card.changes_to("Anna, moved", 1);
+        showing.next_look_comes().await;
+        let moved = public_of_a_card("Anna, moved", 1);
+        found_within(PAYLOAD_WAIT, "the changed card let out", async || {
+            (state.public() == moved.as_bytes()).then_some(())
+        })
+        .await
+        .or_fail_the_test();
+        let mut next_neighbor =
+            Witness::joined_through(MARKER_SEED, None, &showing.member.endpoint).await;
+
+        assert_eq!(shown_next(&mut next_neighbor).await, moved);
         drop(scratch);
     }
 
