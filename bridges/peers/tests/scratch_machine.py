@@ -16,6 +16,7 @@ BASE_PATH = "/usr/bin:/bin"
 RUN_LIMIT_SECONDS = 30
 SHORT_DIRECTORY = "/tmp"
 PROTOCOL_VERSION = "2025-06-18"
+SERVERS_REFUSAL_TO_CHOOSE = "there are several networks here and none is named local"
 GREETING = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -153,10 +154,10 @@ class Machine:
 
     def network_the_server_puts_a_card_in(self, name):
         """Return the network in which a server started here puts a card of this name, or None where it refuses to serve."""
-        with tempfile.TemporaryDirectory(dir=SHORT_DIRECTORY) as runtime:
+        with tempfile.TemporaryDirectory(dir=SHORT_DIRECTORY) as runtime, tempfile.TemporaryFile(mode="w+") as errors:
             server = subprocess.Popen(
                 [str(self.bin / "estafette"), "mcp"],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                 env=self.env(XDG_RUNTIME_DIR=runtime), bufsize=0,
             )
             try:
@@ -165,8 +166,11 @@ class Machine:
                 server.stdin.close()
                 server.wait(timeout=RUN_LIMIT_SECONDS)
                 server.stdout.close()
+                errors.seek(0)
+                said = errors.read()
+                print(f"the server said: {said}")
         if not made:
-            assert server.returncode != 0, "the server ended well and made no card"
+            assert SERVERS_REFUSAL_TO_CHOOSE in said, f"the server made no card and did not refuse to choose: {said}"
             return None
         (card,) = self.cards.glob(f"*/{name}.yaml")
         return card.parent.name
