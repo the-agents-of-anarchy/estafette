@@ -152,7 +152,7 @@ test("a message is drawn in a form of its own that names its sender and holds no
   assert.match(drawn, /red \[31mtext/);
   assert.match(drawn, /second   line/);
   assert.doesNotMatch(drawn, /[\u0000-\u0009\u000b-\u001f]/);
-  assert.doesNotMatch(drawn, /Reply with the send tool/);
+  assert.doesNotMatch(drawn, /Reply with/);
 });
 
 test("a session that ends lets go of its server and looks for none", async (t) => {
