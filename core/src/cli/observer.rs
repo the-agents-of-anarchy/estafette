@@ -1105,7 +1105,7 @@ impl Observation {
         }
     }
 
-    /// Performs the effects as a member does, but sends no Probe and no Unreachable report, since an observer sends Introduce alone and no payload (spec 3.13).
+    /// Performs the effects as a member does, but sends no Probe and no Unreachable report, announces nothing, and asks for no Presence beyond the request at its join.
     fn perform(&self, effects: Vec<Effect>) {
         let mut requests = Vec::new();
         for effect in effects {
