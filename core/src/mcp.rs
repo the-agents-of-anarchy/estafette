@@ -268,17 +268,15 @@ impl Server {
     }
 
     /// The result of the tool called with the arguments, or the error code it fails with, `bad_request` for a name no tool has.
-    async fn answer(
-        &self,
-        tool: Option<ToolName>,
-        arguments: JsonObject,
-    ) -> Result<ToolResult, ErrorCode> {
-        match tool.ok_or(ErrorCode::BadRequest)? {
-            ToolName::Join => self.join(input_of(arguments)?).await,
-            ToolName::Peers => self.peers(input_of(arguments)?),
-            ToolName::Send => self.send(input_of(arguments)?).await,
-            ToolName::Broadcast => self.broadcast(input_of(arguments)?).await,
-            ToolName::Inbox => self.inbox(input_of::<InboxInput>(arguments)?.last),
+    async fn answer(&self, request: CallToolRequestParams) -> Result<ToolResult, ErrorCode> {
+        let tool = ToolName::named(&request.name).ok_or_else(|| no_such_tool(&request.name))?;
+        let arguments = request.arguments.unwrap_or_default();
+        match tool {
+            ToolName::Join => self.join(input_of(tool, arguments)?).await,
+            ToolName::Peers => self.peers(input_of(tool, arguments)?),
+            ToolName::Send => self.send(input_of(tool, arguments)?).await,
+            ToolName::Broadcast => self.broadcast(input_of(tool, arguments)?).await,
+            ToolName::Inbox => self.inbox(input_of::<InboxInput>(tool, arguments)?.last),
         }
     }
 
@@ -288,7 +286,9 @@ impl Server {
         let Some(Recipient(name)) = input.name else {
             return Ok(members_here(node.own_handle(), &node.peers()));
         };
-        refuse_ones_own_name(&node, &name)?;
+        if is_ones_own_name(&node, &name) {
+            return Err(ErrorCode::OwnName);
+        }
         node.peers()
             .iter()
             .find(|peer| peer.effective_handle.as_str() == name)
@@ -306,7 +306,7 @@ impl Server {
     async fn send(&self, input: SendInput) -> Result<ToolResult, ErrorCode> {
         let node = self.session.node()?;
         let Recipient(to) = input.to;
-        refuse_ones_own_name(&node, &to)?;
+        refuse_to_send_to_oneself(&node, &to)?;
         let delivery = node.send(&to, &input.body).await;
         match self.ending_of(&node, &to, delivery) {
             SendEnding::Arrived { attached } => Ok(ToolResult::Arrived {
@@ -365,7 +365,7 @@ impl Server {
         let node = self.session.node()?;
         let mut names: Vec<String> = Vec::new();
         for Recipient(name) in input.to {
-            refuse_ones_own_name(&node, &name)?;
+            refuse_to_send_to_oneself(&node, &name)?;
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -675,9 +675,7 @@ impl ServerHandler for Server {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let tool = ToolName::named(&request.name);
-        let outcome = self
-            .answer(tool, request.arguments.unwrap_or_default())
-            .await;
+        let outcome = self.answer(request).await;
         let failure = match &outcome {
             Ok(result) => result.failure(),
             Err(failure) => Some(failure),
@@ -784,9 +782,77 @@ fn known_host_relays(config: &NetworkConfig) -> Vec<RelayUrl> {
         .collect()
 }
 
-/// The tool's arguments read as its input, `bad_request` when they do not match its schema.
-fn input_of<Input: DeserializeOwned>(arguments: JsonObject) -> Result<Input, ErrorCode> {
-    serde_json::from_value(Value::Object(arguments)).map_err(|_mismatch| ErrorCode::BadRequest)
+/// The tool's arguments read as its input, `bad_request` with the first fault when they do not match its schema.
+fn input_of<Input: DeserializeOwned>(
+    tool: ToolName,
+    arguments: JsonObject,
+) -> Result<Input, ErrorCode> {
+    let given = Value::Object(arguments);
+    Input::deserialize(&given).map_err(|_mismatch| ErrorCode::BadRequest {
+        fault: fault_told_by(tool, &fault_of(tool, &given)),
+    })
+}
+
+/// The refusal of a tool that is not there, with those that are.
+fn no_such_tool(name: &str) -> ErrorCode {
+    ErrorCode::BadRequest {
+        fault: format!(
+            "There is no tool `{}`. The tools are {}.",
+            shown_in_a_refusal(name),
+            quoted_and_joined(ToolName::ALL.map(ToolName::name))
+        ),
+    }
+}
+
+/// The fault as the tool tells it, first that nothing was sent where the tool sends.
+fn fault_told_by(tool: ToolName, fault: &str) -> String {
+    match tool {
+        ToolName::Send | ToolName::Broadcast => format!("Nothing was sent: {fault}."),
+        ToolName::Join | ToolName::Peers | ToolName::Inbox => format!("{fault}."),
+    }
+}
+
+/// The first fault of arguments that do not match the tool's inputs: one that is missing, one the tool does not take, or one of another kind.
+fn fault_of(tool: ToolName, given: &Value) -> String {
+    let inputs = tool.inputs();
+    let missing = inputs
+        .iter()
+        .find(|input| input.is_required && given.get(input.name).is_none())
+        .map(|input| format!("`{}` is missing; {} belongs there", input.name, input.kind));
+    let not_taken = || {
+        given
+            .as_object()?
+            .keys()
+            .find(|key| inputs.iter().all(|input| input.name != key.as_str()))
+            .map(|key| {
+                format!(
+                    "`{}` takes no `{}`; it takes {}",
+                    tool.name(),
+                    shown_in_a_refusal(key),
+                    quoted_and_joined(inputs.iter().map(|input| input.name))
+                )
+            })
+    };
+    let of_another_kind = || {
+        inputs.iter().find_map(|input| {
+            input
+                .kind
+                .fault_of(&format!("`{}`", input.name), given.get(input.name)?)
+        })
+    };
+    missing
+        .or_else(not_taken)
+        .or_else(of_another_kind)
+        .unwrap_or_else(|| format!("the input does not match the schema of `{}`", tool.name()))
+}
+
+/// The names, each in code marks, as a sentence lists them.
+fn quoted_and_joined(names: impl IntoIterator<Item = &'static str>) -> String {
+    let mut quoted: Vec<String> = names.into_iter().map(|name| format!("`{name}`")).collect();
+    match (quoted.pop(), quoted.is_empty()) {
+        (Some(last), false) => format!("{} and {last}", quoted.join(", ")),
+        (last, _) => last.unwrap_or_default(),
+    }
 }
 
 /// The name a session gives as its own, refused in the words of the command line when it is none, which show no value that may hold a secret.
@@ -1171,12 +1237,18 @@ fn has_left(node: &Node, name: &str) -> bool {
     })
 }
 
-/// Refuses this session's own name where another member's belongs.
-fn refuse_ones_own_name(node: &Node, name: &str) -> Result<(), ErrorCode> {
-    if node.own_handle().as_str() == name {
-        return Err(ErrorCode::OwnName);
+/// Whether the name is the one the others know this session by.
+fn is_ones_own_name(node: &Node, name: &str) -> bool {
+    node.own_handle().as_str() == name
+}
+
+/// Refuses this session's own name among those to send to.
+fn refuse_to_send_to_oneself(node: &Node, name: &str) -> Result<(), ErrorCode> {
+    if is_ones_own_name(node, name) {
+        Err(ErrorCode::SentToOneself)
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 /// Declares the tool enum and the list of every tool from one list of tool names.
@@ -1231,55 +1303,168 @@ impl ToolName {
         }
     }
 
-    /// The JSON schema of the tool's arguments, refusing every key it does not name.
-    fn input_schema(self) -> JsonObject {
-        let text = || typed(SCHEMA_STRING_TYPE, Vec::new());
-        let recipient = || {
-            typed(
-                SCHEMA_STRING_TYPE,
-                vec![(SCHEMA_MAX_LENGTH_KEY, Value::from(MAX_LOCAL_LENGTH))],
-            )
-        };
+    /// The inputs the tool takes.
+    const fn inputs(self) -> &'static [ToolInput] {
         match self {
-            Self::Peers => object_schema(vec![(NAME_ARGUMENT, recipient())], &[]),
-            Self::Join => object_schema(
-                vec![
-                    (NAME_ARGUMENT, text()),
-                    (NEW_ARGUMENT, typed(SCHEMA_BOOLEAN_TYPE, Vec::new())),
-                    (DESCRIPTION_ARGUMENT, text()),
-                ],
-                &[NAME_ARGUMENT],
-            ),
-            Self::Send => object_schema(
-                vec![(TO_ARGUMENT, recipient()), (BODY_ARGUMENT, text())],
-                &[TO_ARGUMENT, BODY_ARGUMENT],
-            ),
-            Self::Broadcast => object_schema(
-                vec![
-                    (
-                        TO_ARGUMENT,
-                        typed(SCHEMA_ARRAY_TYPE, vec![(SCHEMA_ITEMS_KEY, recipient())]),
-                    ),
-                    (BODY_ARGUMENT, text()),
-                ],
-                &[TO_ARGUMENT, BODY_ARGUMENT],
-            ),
-            Self::Inbox => object_schema(
-                vec![(
-                    LAST_ARGUMENT,
-                    typed(
-                        SCHEMA_INTEGER_TYPE,
-                        vec![(SCHEMA_MINIMUM_KEY, Value::from(1))],
-                    ),
-                )],
-                &[],
-            ),
+            Self::Join => {
+                const {
+                    &[
+                        ToolInput::required(NAME_ARGUMENT, InputKind::Text),
+                        ToolInput::optional(NEW_ARGUMENT, InputKind::Switch),
+                        ToolInput::optional(DESCRIPTION_ARGUMENT, InputKind::Text),
+                    ]
+                }
+            }
+            Self::Peers => const { &[ToolInput::optional(NAME_ARGUMENT, InputKind::MemberName)] },
+            Self::Send => {
+                const {
+                    &[
+                        ToolInput::required(TO_ARGUMENT, InputKind::MemberName),
+                        ToolInput::required(BODY_ARGUMENT, InputKind::Text),
+                    ]
+                }
+            }
+            Self::Broadcast => {
+                const {
+                    &[
+                        ToolInput::required(TO_ARGUMENT, InputKind::MemberNames),
+                        ToolInput::required(BODY_ARGUMENT, InputKind::Text),
+                    ]
+                }
+            }
+            Self::Inbox => const { &[ToolInput::optional(LAST_ARGUMENT, InputKind::CountFromOne)] },
         }
+    }
+
+    /// The schema of the tool's inputs, which takes no other key.
+    fn input_schema(self) -> JsonObject {
+        let inputs = self.inputs();
+        let required: Vec<&str> = inputs
+            .iter()
+            .filter(|input| input.is_required)
+            .map(|input| input.name)
+            .collect();
+        object_schema(
+            inputs
+                .iter()
+                .map(|input| (input.name, input.kind.schema()))
+                .collect(),
+            &required,
+        )
     }
 
     /// The tool as the tool list advertises it.
     fn tool(self) -> Tool {
         Tool::new(self.name(), self.description(), self.input_schema())
+    }
+}
+
+/// One input of a tool.
+struct ToolInput {
+    name: &'static str,
+    kind: InputKind,
+    is_required: bool,
+}
+
+impl ToolInput {
+    /// An input the tool is not called without.
+    const fn required(name: &'static str, kind: InputKind) -> Self {
+        Self {
+            name,
+            kind,
+            is_required: true,
+        }
+    }
+
+    /// An input the tool can be called without.
+    const fn optional(name: &'static str, kind: InputKind) -> Self {
+        Self {
+            name,
+            kind,
+            is_required: false,
+        }
+    }
+}
+
+/// What an input of a tool may be, shown as what belongs where it stands.
+#[derive(Clone, Copy)]
+enum InputKind {
+    Text,
+    MemberName,
+    MemberNames,
+    Switch,
+    CountFromOne,
+}
+
+impl fmt::Display for InputKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text => formatter.write_str("a text"),
+            Self::MemberName => {
+                write!(formatter, "a name of at most {MAX_LOCAL_LENGTH} characters")
+            }
+            Self::MemberNames => write!(
+                formatter,
+                "a list of names of at most {MAX_LOCAL_LENGTH} characters"
+            ),
+            Self::Switch => formatter.write_str("`true` or `false`"),
+            Self::CountFromOne => formatter.write_str("a whole number from 1 up"),
+        }
+    }
+}
+
+impl InputKind {
+    /// The schema of a value of this kind.
+    fn schema(self) -> Value {
+        match self {
+            Self::Text => typed(SCHEMA_STRING_TYPE, Vec::new()),
+            Self::MemberName => typed(
+                SCHEMA_STRING_TYPE,
+                vec![(SCHEMA_MAX_LENGTH_KEY, Value::from(MAX_LOCAL_LENGTH))],
+            ),
+            Self::MemberNames => typed(
+                SCHEMA_ARRAY_TYPE,
+                vec![(SCHEMA_ITEMS_KEY, Self::MemberName.schema())],
+            ),
+            Self::Switch => typed(SCHEMA_BOOLEAN_TYPE, Vec::new()),
+            Self::CountFromOne => typed(
+                SCHEMA_INTEGER_TYPE,
+                vec![(SCHEMA_MINIMUM_KEY, Value::from(1))],
+            ),
+        }
+    }
+
+    /// What is wrong with the value where one of this kind belongs, none where it is one.
+    fn fault_of(self, place: &str, value: &Value) -> Option<String> {
+        let is_of_the_kind = match (self, value) {
+            (Self::Text, Value::String(_)) | (Self::Switch, Value::Bool(_)) => true,
+            (Self::MemberName, Value::String(name)) => name.chars().count() <= MAX_LOCAL_LENGTH,
+            (Self::CountFromOne, Value::Number(count)) => {
+                count.as_u64().is_some_and(|count| count > 0)
+            }
+            (Self::MemberNames, Value::Array(names)) => {
+                return names.iter().find_map(|name| {
+                    Self::MemberName.fault_of(&format!("an item of {place}"), name)
+                });
+            }
+            _ => false,
+        };
+        (!is_of_the_kind).then(|| format!("{place} is {}; {self} belongs there", self.found(value)))
+    }
+
+    /// What a value that is not of this kind is, its text never shown.
+    fn found(self, value: &Value) -> String {
+        match (self, value) {
+            (Self::MemberName, Value::String(name)) => {
+                format!("a text of {} characters", name.chars().count())
+            }
+            (_, Value::String(_)) => "a text".to_owned(),
+            (_, Value::Array(_)) => "a list".to_owned(),
+            (_, Value::Object(_)) => "an object".to_owned(),
+            (_, Value::Null | Value::Bool(_) | Value::Number(_)) => {
+                shown_in_a_refusal(&value.to_string()).to_owned()
+            }
+        }
     }
 }
 
@@ -2359,19 +2544,85 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn five_tools_decision_12_asking_for_the_last_none_is_bad_request() {
-        let machine = Machine::new("last-none");
+    async fn five_tools_decision_16_an_input_off_the_schema_is_refused_by_its_name_and_what_belongs_there()
+     {
+        let machine = Machine::new("bad-input");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
+        let too_long = "a".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS + 1);
 
-        let refused = client.answer("inbox", json!({ "last": 0 })).await;
-
-        assert!(!call_succeeded(&refused), "{refused}");
-        assert_eq!(refused["code"], "bad_request");
+        for (tool, arguments, told) in [
+            (
+                "send",
+                json!({ "to": ["ben"], "body": "hi" }),
+                "Nothing was sent: `to` is a list; a name of at most 74 characters belongs there.",
+            ),
+            (
+                "send",
+                json!({ "to": too_long, "body": "hi" }),
+                "Nothing was sent: `to` is a text of 75 characters; a name of at most 74 characters belongs there.",
+            ),
+            (
+                "send",
+                json!({ "to": "ben" }),
+                "Nothing was sent: `body` is missing; a text belongs there.",
+            ),
+            (
+                "send",
+                json!({ "to": "ben", "body": "hi", "urgent": true }),
+                "Nothing was sent: `send` takes no `urgent`; it takes `to` and `body`.",
+            ),
+            (
+                "broadcast",
+                json!({ "to": "ben", "body": "hi" }),
+                "Nothing was sent: `to` is a text; a list of names of at most 74 characters belongs there.",
+            ),
+            (
+                "broadcast",
+                json!({ "to": ["ben", { "name": "cleo" }], "body": "hi" }),
+                "Nothing was sent: an item of `to` is an object; a name of at most 74 characters belongs there.",
+            ),
+            (
+                "inbox",
+                json!({ "last": 0 }),
+                "`last` is 0; a whole number from 1 up belongs there.",
+            ),
+            (
+                "inbox",
+                json!({ "last": 1.5 }),
+                "`last` is 1.5; a whole number from 1 up belongs there.",
+            ),
+            (
+                "join",
+                json!({ "name": "amy", "new": "yes" }),
+                "`new` is a text; `true` or `false` belongs there.",
+            ),
+            (
+                "join",
+                json!({ "name": null }),
+                "`name` is null; a text belongs there.",
+            ),
+            (
+                "join",
+                json!({ "card": "amy" }),
+                "`name` is missing; a text belongs there.",
+            ),
+            (
+                "peers",
+                json!({ "0123456789abcdef": true }),
+                "`peers` takes no `<an argument which may hold a secret, not shown>`; it takes `name`.",
+            ),
+        ] {
+            assert_eq!(
+                client.answer(tool, arguments).await,
+                json!({ "code": "bad_request", "message": told })
+            );
+        }
     }
 
     #[tokio::test]
-    async fn spec_3_10_an_unknown_tool_gets_the_bad_request_envelope_with_you() {
+    async fn five_tools_decision_16_a_tool_that_is_not_there_is_refused_by_its_name_with_those_that_are()
+     {
         let machine = Machine::new("unknown-tool");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
@@ -2380,7 +2631,10 @@ mod tests {
 
         assert_eq!(
             json_of(&result),
-            json!({ "code": "bad_request", "message": "The input did not match the tool schema." })
+            json!({
+                "code": "bad_request",
+                "message": "There is no tool `delete_everything`. The tools are `join`, `peers`, `send`, `broadcast` and `inbox`."
+            })
         );
         assert_eq!(result["isError"], json!(true));
     }
@@ -3632,7 +3886,7 @@ mod tests {
         let (mut amy, mut bob) = claimed_pair(&machine).await;
         let own_name = json!({
             "code": "bad_request",
-            "message": "That is your own name. Give the name of another member; `peers` without a name tells who is here."
+            "message": "Nothing was sent, since your own name is in `to`. Name other members alone; `peers` tells who is here."
         });
 
         for (tool, to, told) in [

@@ -99,6 +99,8 @@ pub enum ErrorCode {
     MemberUnknown,
     /// The name is this session's own, where another member's belongs.
     OwnName,
+    /// This session's own name stands among those to send to.
+    SentToOneself,
     /// The handle is not listed, as none is in a session that has met no member while no host answers.
     NoHostAnswers(NoHostAnswers),
     AmbiguousHandle,
@@ -124,7 +126,9 @@ pub enum ErrorCode {
     /// This session is stopping, so it does nothing more and claims no card.
     SessionEnding,
     TooLarge,
-    BadRequest,
+    BadRequest {
+        fault: String,
+    },
     /// This session has joined under the name, the only one of its life.
     AlreadyJoined {
         name: Handle,
@@ -216,7 +220,7 @@ impl ErrorCode {
             Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
             Self::SidecarInvalid { .. } => "sidecar_invalid",
-            Self::AmbiguousHandle => "ambiguous_handle",
+            Self::AmbiguousHandle => "name_ambiguous",
             Self::MemberLeft
             | Self::Unreachable
             | Self::AnswerLost
@@ -225,8 +229,9 @@ impl ErrorCode {
             Self::Timeout => "timeout",
             Self::Refused | Self::SessionEnding | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
-            Self::BadRequest
+            Self::BadRequest { .. }
             | Self::OwnName
+            | Self::SentToOneself
             | Self::NobodyNamed
             | Self::AlreadyJoined { .. }
             | Self::DescriptionTooLong
@@ -268,6 +273,9 @@ impl ErrorCode {
             Self::OwnName => Cow::Borrowed(
                 "That is your own name. Give the name of another member; `peers` without a name tells who is here.",
             ),
+            Self::SentToOneself => Cow::Borrowed(
+                "Nothing was sent, since your own name is in `to`. Name other members alone; `peers` tells who is here.",
+            ),
             Self::NoHostAnswers(no_host_answers) => {
                 Cow::Owned(format!("Nothing was sent: {no_host_answers}."))
             }
@@ -305,7 +313,7 @@ impl ErrorCode {
             Self::TooLarge => Cow::Owned(format!(
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
             )),
-            Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
+            Self::BadRequest { fault } => Cow::Owned(fault.clone()),
             Self::AlreadyJoined { name } => Cow::Owned(format!(
                 "This session has joined as {} and keeps that name for its life. Go on with `peers`, `send` and `inbox`.",
                 name.as_str()
@@ -507,7 +515,7 @@ pub mod tests {
             ),
             (
                 ErrorCode::AmbiguousHandle,
-                "ambiguous_handle",
+                "name_ambiguous",
                 "More than one member has that name, so nothing was sent. Send it again shortly.",
             ),
             (
@@ -597,8 +605,10 @@ pub mod tests {
     fn every_refusal_of_an_input_is_bad_request_and_tells_what_is_wrong_with_it() {
         let expected = [
             (
-                ErrorCode::BadRequest,
-                "The input did not match the tool schema.",
+                ErrorCode::BadRequest {
+                    fault: "`body` is missing; a text belongs there.".to_owned(),
+                },
+                "`body` is missing; a text belongs there.",
             ),
             (
                 ErrorCode::AlreadyJoined {

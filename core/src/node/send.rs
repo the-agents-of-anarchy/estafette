@@ -153,7 +153,7 @@ fn cards_named(peers: &[Peer], to: &str) -> Vec<wire::WirePublicKey> {
         .collect()
 }
 
-/// The one card of the matches, or `name_unknown` for none and `ambiguous_handle` for several.
+/// The one card of the matches, or `name_unknown` for none and `name_ambiguous` for several.
 const fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKey, ErrorCode> {
     match matches {
         [] => Err(ErrorCode::UnknownHandle),
@@ -1207,7 +1207,7 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_10_several_matches_are_ambiguous_handle() {
+    fn spec_3_10_several_matches_are_name_ambiguous() {
         for count in 2..=MOST_MATCHES {
             let matches = cards_seeded_by_index(count);
 
@@ -1291,7 +1291,9 @@ mod tests {
             ErrorCode::AnswerUnreadable,
             ErrorCode::Timeout,
             ErrorCode::Refused,
-            ErrorCode::BadRequest,
+            ErrorCode::BadRequest {
+                fault: String::new(),
+            },
             ErrorCode::AlreadyJoined {
                 name: "amy".parse().unwrap(),
             },
