@@ -11,7 +11,7 @@ import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 import { estafetteInPi } from "../extension.ts";
 import type { Machine } from "../machine.ts";
-import { endByClosingInput } from "./bounded.ts";
+import { endByClosingInput, failuresOfEvery } from "./bounded.ts";
 import { StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
@@ -149,11 +149,11 @@ export class Scene {
     return scene;
   }
 
-  /** Ends what the scene started, and wants no extension to have failed in any of its sessions. */
+  /** Ends what the scene started, whichever ending fails, and only then wants no ending and no extension in any of its sessions to have failed. */
   async #end(): Promise<void> {
-    for (const ending of this.#endings) await ending();
-    await rm(this.home, { recursive: true });
-    assert.deepEqual([...this.#left, this.pi].flatMap(({ failures }) => failures), []);
+    this.#endings.push(() => rm(this.home, { recursive: true }));
+    const failures = await failuresOfEvery(this.#endings);
+    assert.deepEqual([...failures, ...[...this.#left, this.pi].flatMap((pi) => pi.failures)], []);
   }
 
   /** Loads the extension and starts a session, as pi does. */

@@ -1,6 +1,19 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
 
+/** Runs every ending in turn, whichever of them fails, and gives what each failed with. */
+export async function failuresOfEvery(endings: readonly (() => unknown)[]): Promise<string[]> {
+  const failures: string[] = [];
+  for (const ending of endings) {
+    try {
+      await ending();
+    } catch (failure) {
+      failures.push(String(failure));
+    }
+  }
+  return failures;
+}
+
 /** Waits for what is awaited, and fails naming it where it does not come in time. */
 export function within<Value>(milliseconds: number, description: string, awaited: Promise<Value>): Promise<Value> {
   const patience = AbortSignal.timeout(milliseconds);

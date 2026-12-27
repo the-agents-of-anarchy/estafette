@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
+import { failuresOfEvery } from "./bounded.ts";
 import { Member, RealPi } from "./real-pi.ts";
 import { StandInModel } from "./stand-in-model.ts";
 
@@ -88,13 +89,6 @@ export class RealHome {
 
 /** Ends all that was started, whichever ending fails, and only then wants no ending and no extension in any pi to have failed. */
 async function endAll({ endings, pis }: Started): Promise<void> {
-  const failures: string[] = [];
-  for (const ending of endings) {
-    try {
-      await ending();
-    } catch (failure) {
-      failures.push(String(failure));
-    }
-  }
+  const failures = await failuresOfEvery(endings);
   assert.deepEqual([...failures, ...pis.flatMap((pi) => pi.failures)], []);
 }
