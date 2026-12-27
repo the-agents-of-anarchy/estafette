@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { Instructions } from "./instructions.ts";
-import { KeptName, type Member } from "./kept-name.ts";
+import { KeptMember, type Member } from "./kept-member.ts";
 import type { Machine } from "./machine.ts";
 import { MESSAGE_TYPE } from "./message.ts";
 import { findProgram, NOT_INSTALLED } from "./program.ts";
@@ -49,23 +49,23 @@ function tellFault(pi: ExtensionAPI, fault: string): void {
 function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   let session: Session | undefined;
   const instructions = new Instructions(pi, SERVER_NAME, machine);
-  const keptName = new KeptName(pi, machine.leftMembers);
+  const keptMember = new KeptMember(pi, machine.leftMembers);
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   pi.on("session_start", (_, context) => {
-    const args = ["mcp", ...optionsOf(keptName.take(context.sessionManager))];
+    const args = ["mcp", ...optionsOf(keptMember.take(context.sessionManager))];
     pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
     session?.close();
     session = new Session(pi, context, machine, SEND_TOOL);
   });
   pi.on("tool_result", (result, { sessionManager }) => {
-    if (result.toolName === JOIN_TOOL) keptName.keep(result, sessionManager);
+    if (result.toolName === JOIN_TOOL) keptMember.keep(result, sessionManager);
   });
   pi.on("session_shutdown", async (end, context) => {
     session?.close();
     session?.delivery.show();
     if (end.reason !== "reload") session?.delivery.leave();
     session = undefined;
-    keptName.leave(end, context.sessionManager);
+    keptMember.leave(end, context.sessionManager);
     if (end.reason === "quit") await endRun(context, machine);
   });
   pi.on("before_agent_start", async (run) => {

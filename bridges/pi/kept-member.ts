@@ -7,7 +7,7 @@ import type {
   ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
 
-const NAME_TYPE = "estafette-name";
+const ENTRY_TYPE = "estafette-name";
 
 /** Whom a session comes back as: the name it has joined under, and the path of the card it linked, if it did. */
 export interface Member {
@@ -26,7 +26,7 @@ type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSe
 export type LeftMembers = Map<string | undefined, Member>;
 
 /** Keeps the member a session has joined as in pi's own file of that session, which the model never sees. */
-export class KeptName {
+export class KeptMember {
   readonly #pi: Pick<ExtensionAPI, "appendEntry">;
   readonly #left: LeftMembers;
 
@@ -59,7 +59,7 @@ export class KeptName {
 
   /** Writes the member into pi's file of the session. */
   #append({ name, card }: Member, session: SessionRecord): void {
-    this.#pi.appendEntry(NAME_TYPE, { name, card, session: session.getSessionId() } satisfies MemberEntry["data"]);
+    this.#pi.appendEntry(ENTRY_TYPE, { name, card, session: session.getSessionId() } satisfies MemberEntry["data"]);
   }
 }
 
@@ -80,5 +80,5 @@ function saysJoined([answer]: ToolResultEvent["content"]): boolean {
 
 /** Tells whether an entry of the session is a kept member. */
 function isMember(entry: SessionEntry): entry is MemberEntry {
-  return entry.type === "custom" && entry.customType === NAME_TYPE;
+  return entry.type === "custom" && entry.customType === ENTRY_TYPE;
 }

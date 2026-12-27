@@ -1,4 +1,4 @@
-import type { LeftMembers } from "./kept-name.ts";
+import type { LeftMembers } from "./kept-member.ts";
 
 /** What the extension takes from the machine it runs on. */
 export interface Machine {

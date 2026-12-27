@@ -3,7 +3,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { type ExtensionAPI, VERSION } from "@earendil-works/pi-coding-agent";
 
 import { estafetteInPi } from "./extension.ts";
-import type { LeftMembers } from "./kept-name.ts";
+import type { LeftMembers } from "./kept-member.ts";
 
 const LEFT_MEMBERS = Symbol.for("estafette: members left by sessions");
 
