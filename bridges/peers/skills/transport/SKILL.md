@@ -1,0 +1,48 @@
+---
+name: transport
+description: >
+  Let a member of the society reach peers over estafette: open it, see whom it reaches, deliver to them, read the messages it kept, and carry its keys on a card.
+  "open the estafette transport", "link my card", "join the estafette network", "deliver by estafette", "whom does estafette reach", "what did estafette keep for me", or a peers skill calling for the skill `transport` of a transport you loaded.
+---
+
+<take-the-terms>
+Take `session`, `skill`, `plugin`, `member`, `society`, `member id`, `card`, `state`, `delivery`, `transport`, `message`, `kept message`, and `peer` as the skill `peers:ontology` defines them; never take them in another sense.
+</take-the-terms>
+
+<open-it>
+Run the script `scripts/link-card` in this skill's folder, which you learn by loading the skill, on your member card each time you join the society, which makes your identity once and changes nothing after; never make an identity by hand, nor by the tool `join` with `new: true`.
+
+Pass `--adopt` when the estafette card of your member id is your own; never pass it for one you did not make.
+
+Call the tool `join` with your member id as the name after that; never join under another name.
+</open-it>
+
+<know-whom-it-reaches>
+Count a member as reached while the tool `peers` lists it under `here`, by the `handle_in_use` on its card where it carries one and by its member id otherwise, and does not name it under `not_attached`; never count another as reached.
+
+Read from `peers` whom this transport reaches; never read a member's state from it.
+</know-whom-it-reaches>
+
+<deliver-by-it>
+Deliver to one member by the tool `send`, and one text to several by one `broadcast`; never send one text by a `send` for each.
+
+Count as delivery an answer that gives the member as `delivered` and does not name it under `not_attached`; never count any other.
+
+Say of a message you send again after an answer `unknown` that it is a copy; never take that answer for proof that the first was lost.
+</deliver-by-it>
+
+<read-what-it-keeps>
+Take as kept messages what the tool `inbox` returns; never count one from before your session last joined among them.
+
+Call it with `last`, as far back as the last message you know you handled, for the read the skill `peers:resume` orders; never call it for another reason while messages are shown to you as they come.
+</read-what-it-keeps>
+
+<add-its-keys>
+Carry `public_key`, as `link-card` writes it; never edit it while you keep that member id, and never carry it to another.
+
+Carry `handle_in_use`, the name the others know you by, while the answer of `join` or `peers` shows one that is not your member id; never leave there a name they no longer show.
+
+Leave the keys `network` and `public` off your card, which this transport reads as its own; never write either.
+
+Leave the private key where estafette keeps it; never read, copy, or move it, since two sessions with one key are one member twice.
+</add-its-keys>
