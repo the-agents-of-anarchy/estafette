@@ -1531,7 +1531,7 @@ pub(crate) mod tests {
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),
                 read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
-                bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, _placement| {
+                bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, placement| {
                     Box::pin(async move {
                         let endpoint = NodeEndpoint::bind(
                             key,
@@ -1543,7 +1543,7 @@ pub(crate) mod tests {
                             |nonce: &mut [u8; KEY_LEN]| *nonce = [OBSERVER_SEED; KEY_LEN],
                             |_ignored| {},
                             crate::net::direct::HeldConnections::new(monotonic, transport),
-                            crate::net::placement::EndpointPlacement::default(),
+                            placement,
                         )
                         .await?;
                         for address in member_addresses {
@@ -2496,20 +2496,6 @@ pub(crate) mod tests {
         let (effects, operator_effects) = lab.effects(Vec::new(), never_interrupted());
         let effects = ObserverEffects {
             read_registry_keys: Arc::new(move |_network| Ok(vec![sought])),
-            bind_endpoint: Box::new(|key, gate_key, _relays, monotonic, placement| {
-                Box::pin(NodeEndpoint::bind(
-                    key,
-                    gate_key,
-                    crate::net::way_to_relays::WayOut::default(),
-                    |nonce: &mut [u8; KEY_LEN]| *nonce = [OBSERVER_SEED; KEY_LEN],
-                    |_ignored| {},
-                    crate::net::direct::HeldConnections::new(
-                        monotonic,
-                        crate::net::direct::tests::dropping_transport(),
-                    ),
-                    placement,
-                ))
-            }),
             ..effects
         };
         let mut output = Vec::new();
