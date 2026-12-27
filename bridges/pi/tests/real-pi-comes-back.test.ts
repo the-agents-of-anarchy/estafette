@@ -126,9 +126,14 @@ test("ben is known to the others under his name however pi starts his session ag
     assert.match(tools.get("mcp__estafette__inbox") ?? "", /If you lost your memory of them, `last: 20` gives the last twenty again; those from before a restart are gone\./);
   });
 
-  await t.test("but a server that he registered himself is started as he wrote it", async () => {
+  await t.test("but a server that he registered himself is started as he wrote it, without the name and the card that are kept", async () => {
     assert.match(commandOf(await serverOf(pi)), / mcp --name ben$/);
+    const session = await pi.sessionFile();
     await pi.end();
+    const kept = await readFile(session, "utf8");
+    const keptWithACard = kept.replaceAll('"data":{"name":"ben",', '"data":{"name":"ben","card":"/cards/ben.card.md",');
+    assert.notEqual(keptWithACard, kept);
+    await writeFile(session, keptWithACard);
     const own = { mcpServers: { estafette: { command: home.installedProgram, args: ["mcp"], exposure: "direct" } } };
     await writeFile(`${home.path}/.pi/agent/mcp.json`, JSON.stringify(own));
     pi = home.startPi("--continue");
