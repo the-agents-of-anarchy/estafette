@@ -47,7 +47,7 @@ use crate::node::{
 };
 use crate::peers::{MetMember, Peer, Status};
 use crate::session_start::{SessionNetwork, SessionStart};
-use crate::shown_card::CardOfAMember;
+use crate::shown_card::{CardOfAMember, CardRefused};
 use crate::sidecar::HeldSidecar;
 
 /// The server name of spec 3.10, given to the harness in the server info.
@@ -113,8 +113,10 @@ const CARD_FIELD: &str = "card";
 const WRITTEN_FIELD: &str = "written";
 /// What stands between the first line of a card and what follows it.
 const LINE_BREAK: &str = "\n";
-/// What stands between two notes of one answer.
+/// What stands between two notes of one answer, the first of which is no whole sentence.
 const NOTES_SEPARATOR: &str = "; ";
+/// What a note that is a whole sentence ends in.
+const SENTENCE_END: char = '.';
 
 /// Binds the node's endpoint under the card key, the gate key and the relays of the known hosts, as the composition root binds it.
 pub type BindEndpoint =
@@ -263,6 +265,7 @@ impl Server {
                 node.own_handle(),
                 &node.peers(),
                 node.members_away().len(),
+                node.card_refusal(),
             )),
             PeersAsked::WhoIsAway => Ok(members_away(node.own_handle(), node.members_away())),
             PeersAsked::OneMember(MemberName(name)) => {
@@ -564,8 +567,7 @@ impl Server {
                 name = name.as_str()
             )
         });
-        let notes: Vec<String> = renamed.into_iter().chain(self.reach_of(node)).collect();
-        (!notes.is_empty()).then(|| notes.join(NOTES_SEPARATOR))
+        in_one_note(renamed.into_iter().chain(self.reach_of(node)))
     }
 
     /// What the join at the start notes now, for the first answer that can tell the agent.
@@ -730,12 +732,26 @@ fn tool_result(
 fn with_note(answer: &ToolResult, note: &str) -> Result<Value, serde_json::Error> {
     let mut told = serde_json::to_value(answer)?;
     if let Some(fields) = told.as_object_mut() {
-        let own = fields.get(NOTE_FIELD).and_then(Value::as_str);
-        let notes: Vec<&str> = own.into_iter().chain([note]).collect();
-        let notes = notes.join(NOTES_SEPARATOR);
+        let own = fields
+            .get(NOTE_FIELD)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let notes = in_one_note(own.into_iter().chain([note.to_owned()]));
         fields.insert(NOTE_FIELD.to_owned(), Value::from(notes));
     }
     Ok(told)
+}
+
+/// The notes as the one an answer holds, in the order given, none where there are none.
+fn in_one_note(notes: impl IntoIterator<Item = String>) -> Option<String> {
+    notes.into_iter().reduce(|told, next| {
+        let between = if told.ends_with(SENTENCE_END) {
+            " "
+        } else {
+            NOTES_SEPARATOR
+        };
+        format!("{told}{between}{next}")
+    })
 }
 
 /// The answer as the one block of text a tool result holds.
@@ -945,8 +961,10 @@ enum ToolResult {
         here: Vec<MemberInBrief>,
         #[serde(skip_serializing_if = "Option::is_none")]
         away: Option<NonZeroUsize>,
-        #[serde(flatten)]
-        unattached: Unattached,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        not_attached: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     Away {
         you: String,
@@ -1277,19 +1295,28 @@ fn shown_recipient(recipient: String) -> String {
     }
 }
 
-/// This member's name and every other one that is here, naming those at whose end nothing picks up messages, with how many met are away.
-fn members_here(you: &LocalHandle, peers: &[Peer], away: usize) -> ToolResult {
+/// This member's name and every other one that is here, naming those at whose end nothing picks up messages, with how many met are away and why this member's own card is refused, where it is.
+fn members_here(
+    you: &LocalHandle,
+    peers: &[Peer],
+    away: usize,
+    own_card: Option<CardRefused>,
+) -> ToolResult {
     let here = || peers.iter().filter(|peer| peer.status == Status::Online);
+    let Unattached { not_attached, note } = Unattached::of(
+        here()
+            .filter(|peer| !peer.attached)
+            .map(|peer| peer.effective_handle.as_str().to_owned())
+            .collect(),
+    );
+    let on_the_unattached = note.map(str::to_owned);
+    let on_ones_own_card = own_card.map(|refusal| refusal.to_string());
     ToolResult::Here {
         you: you.as_str().to_owned(),
         here: here().map(MemberInBrief::here).collect(),
         away: NonZeroUsize::new(away),
-        unattached: Unattached::of(
-            here()
-                .filter(|peer| !peer.attached)
-                .map(|peer| peer.effective_handle.as_str().to_owned())
-                .collect(),
-        ),
+        not_attached,
+        note: in_one_note(on_the_unattached.into_iter().chain(on_ones_own_card)),
     }
 }
 
@@ -1634,6 +1661,7 @@ mod tests {
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
+    use crate::shown_card::CardFault;
     use crate::sidecar;
     use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_relays::every_relay_answers;
@@ -4854,8 +4882,8 @@ mod tests {
             anna,
         ];
 
-        let here = members_here(&you, &[], away.len());
-        let nobody_away = members_here(&you, &[], 0);
+        let here = members_here(&you, &[], away.len(), None);
+        let nobody_away = members_here(&you, &[], 0, None);
         let named = members_away(&you, away);
 
         assert_eq!(
@@ -4875,6 +4903,37 @@ mod tests {
                     { "name": "anna" }
                 ]
             })
+        );
+    }
+
+    #[test]
+    fn peers_shows_cards_a_refused_card_of_ones_own_stands_in_the_note_in_its_sentence_beside_every_other_note()
+     {
+        const SENTENCE: &str = "The card /cards/amy.card.md is empty; its first line is what others see beside your name.";
+        let you: LocalHandle = "amy".parse().unwrap();
+        let mut ben_unattached = ben_listed_showing(&json!({}));
+        ben_unattached.attached = false;
+        let refusal = || CardRefused {
+            path: "/cards/amy.card.md".into(),
+            fault: CardFault::Blank,
+        };
+        let alone = members_here(&you, &[], 0, Some(refusal()));
+        let beside_others = members_here(&you, &[ben_unattached], 0, Some(refusal()));
+        let beside_others = tool_result(
+            &Ok(beside_others),
+            false,
+            Some(NOTE_WITHOUT_A_HOST.to_owned()),
+        );
+
+        assert_eq!(
+            read_by_an_agent(alone),
+            json!({ "you": "amy", "here": [], "note": SENTENCE })
+        );
+        assert_eq!(
+            json_of(&serde_json::to_value(beside_others.unwrap()).unwrap())["note"],
+            json!(format!(
+                "{NOTE_ON_THE_UNATTACHED}; {SENTENCE} {NOTE_WITHOUT_A_HOST}"
+            ))
         );
     }
 
