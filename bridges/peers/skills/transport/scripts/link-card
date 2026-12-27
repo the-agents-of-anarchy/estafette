@@ -21,6 +21,7 @@ readonly LOCAL_NETWORK="local"
 readonly KEY_PATTERN='^[0-9a-fA-F]{64}$'
 readonly EXIT_REFUSED=1
 readonly EXIT_USAGE=2
+readonly EXIT_OF_ESTAFETTE_0_2_2_GIVEN_ONE_NAME=2
 
 network="" card="" id=""
 entry="" key_file="" own_key=""
@@ -180,10 +181,9 @@ read_entry() {
   [ -L "$key_file" ] && [ ! -e "$key_file" ] && refuse "$key_file is a dangling link"
 }
 
-# Sets verdict and fails unless estafette, reading this file alone, lists the member id as handle with this key.
 # Alone, because estafette refuses a whole directory for one broken or dangling card of another member.
 estafette_reads() {
-  local file=$1 expected="$id	$id	$2" staged="$scratch/$network/$id.yaml" said
+  local file=$1 listed="$id	$2" listed_by_0_2_2="$id	$id	$2" staged="$scratch/$network/$id.yaml" said
   rm -f "$staged"
   ln -s "$file" "$staged" || { verdict="cannot stage $file"; return 1; }
   if ! estafette list-cards "$network" --cards-dir "$scratch" > "$scratch/said" 2>&1; then
@@ -192,7 +192,9 @@ estafette_reads() {
     return 1
   fi
   said=$(cat "$scratch/said")
-  [ "$(lower "$said")" = "$(lower "$expected")" ] && return 0
+  case $(lower "$said") in
+    "$(lower "$listed")" | "$(lower "$listed_by_0_2_2")") return 0 ;;
+  esac
   verdict="estafette lists $(one_line "$said")"
   return 1
 }
@@ -238,9 +240,14 @@ remove_new_identity() {
   return 0
 }
 
+create_card_given() {
+  estafette create-card "$network" "$@" --cards-dir "$cards_root" > "$scratch/said" 2>&1
+}
+
 make_identity() {
   [ -d "$cards_root/$network" ] || network_made=1
-  estafette create-card "$network" "$id" "$id" --cards-dir "$cards_root" > "$scratch/said" 2>&1 ||
+  create_card_given "$id" ||
+    { [ $? = $EXIT_OF_ESTAFETTE_0_2_2_GIVEN_ONE_NAME ] && create_card_given "$id" "$id"; } ||
     refuse "estafette made no identity, nothing changed: $(one_line "$(cat "$scratch/said")")"
   created=1
   entry_was=own

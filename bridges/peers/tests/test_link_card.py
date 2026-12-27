@@ -20,7 +20,7 @@ def assert_linked(machine, card, member="anna", network="lab"):
     assert entry.is_symlink()
     assert entry.resolve() == card.resolve()
     key = public_key_in(card)
-    assert machine.reads(card, member, network)[2] == key
+    assert machine.reads(card, member, network)[-1] == key
     assert stat.S_IMODE(machine.key(member, network).stat().st_mode) == 0o600
     return key
 
@@ -39,8 +39,8 @@ def test_a_first_link_makes_the_identity_and_links_the_card(machine):
     key = assert_linked(machine, card)
     assert card.read_text() == f"{CARD_TEXT}handle: anna\npublic_key: {key}\n"
     assert stat.S_IMODE(card.stat().st_mode) == 0o644
-    listed = machine.estafette("list-cards", "lab")
-    assert listed.stdout == f"anna\tanna\t{key}\n"
+    listed = machine.estafette("list-cards", "lab").stdout.split()
+    assert (listed[0], listed[-1]) == ("anna", key)
     assert_nothing_beside_the_cards(machine)
 
 
@@ -246,6 +246,43 @@ def test_a_linked_card_broken_later_is_reported_and_left(machine):
 def test_a_card_whose_keys_are_malformed_is_refused(machine, addition):
     machine.network()
     refused(machine, machine.card(text=CARD_TEXT + addition))
+
+
+def stand_in_for_a_program_that_wants_two_names(machine):
+    """Put in front of estafette a stub that takes a card's name twice and lists it twice, as 0.2.2 does."""
+    real = f'"{machine.bin}/estafette"'
+    stub = machine.stubs / "estafette"
+    stub.write_text(
+        "#!/bin/bash\n"
+        "set -o pipefail\n"
+        'if [ "$1" = create-card ]; then\n'
+        '  [ "$3" = "$4" ] || exit 2\n'
+        f'  {real} create-card "$2" "$3" "${{@:5}}" || {real} create-card "$2" "$3" "$3" "${{@:5}}"\n'
+        'elif [ "$1" = list-cards ]; then\n'
+        f"""  {real} "$@" | awk -F'\\t' -v OFS='\\t' 'NF == 2 {{ $0 = $1 OFS $1 OFS $2 }} {{ print }}'\n"""
+        "else\n"
+        f'  exec {real} "$@"\n'
+        "fi\n"
+    )
+    stub.chmod(0o755)
+
+
+def test_beside_a_program_that_wants_two_names_a_first_link_still_makes_the_identity(machine):
+    machine.network()
+    card = machine.card()
+    stand_in_for_a_program_that_wants_two_names(machine)
+    machine.link(card)
+    assert_linked(machine, card)
+
+
+def test_a_program_that_cannot_make_the_card_is_heard_in_its_own_words(machine):
+    directory = machine.network()
+    directory.chmod(0o500)
+    try:
+        said = refused(machine, machine.card())
+    finally:
+        directory.chmod(0o700)
+    assert "estafette made no identity" in said and "Permission denied" in said
 
 
 def fail_the_listing(machine, number):

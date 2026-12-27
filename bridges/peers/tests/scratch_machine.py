@@ -14,6 +14,7 @@ BASH = "/bin/bash"
 OUTPUT_LINE_LIMIT = 3
 BASE_PATH = "/usr/bin:/bin"
 RUN_LIMIT_SECONDS = 30
+PROGRAM_CANNOT_TAKE_THE_CALL = 2
 SHORT_DIRECTORY = "/tmp"
 PROTOCOL_VERSION = "2025-06-18"
 SERVERS_REFUSAL_TO_CHOOSE = "there are several networks here and none is named local"
@@ -109,8 +110,13 @@ class Machine:
 
     def create_identity(self, member="anna", network="lab", handle=None):
         self.configure(network)
-        created = self.estafette("create-card", network, member, handle or member)
+        created = self.estafette("create-card", network, member)
+        if created.returncode == PROGRAM_CANNOT_TAKE_THE_CALL:
+            created = self.estafette("create-card", network, member, member)
         assert created.returncode == 0, created.stderr
+        if handle:
+            card = self.entry(member, network)
+            card.write_text(card.read_text().replace(f"handle: {member}\n", f"handle: {handle}\n"))
         return created.stdout.strip()
 
     def configure(self, network="lab"):
