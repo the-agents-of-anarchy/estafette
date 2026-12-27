@@ -2980,6 +2980,7 @@ mod tests {
         for now_ms in [LATER_MS, WELL_PAST_THE_RETENTION_MS] {
             assert_eq!(names_away(&mut table, now_ms), names_held);
         }
+        assert_eq!(table.former.0.len(), SPEC_MOST_MEMBERS_AWAY);
         assert_eq!(
             table
                 .member_met(&member(LONGEST_SILENT).1, WELL_PAST_THE_RETENTION_MS)
