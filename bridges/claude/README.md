@@ -36,7 +36,7 @@ A name is forgotten once Claude Code has deleted the transcript of its session, 
 
 ## What a session is told
 
-The plugin chooses by the moment and by the server beside the session. Where the session has no messaging socket the last column holds, unless the server is another session's: then that column holds, and at a start, resume or fork why nothing appears is said besides.
+The plugin chooses by the moment and by the server beside the session. One column holds at a time, the first that fits: another session's server, a server without a name beside a kept name, no messaging socket, the session's own server. Where the session has no socket, why nothing appears is said at a start, resume or fork whichever column holds.
 
 | moment | its own server, joined | a server without a name, a name kept | another session's server | no messaging socket |
 |---|---|---|---|---|

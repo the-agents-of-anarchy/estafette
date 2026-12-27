@@ -2695,6 +2695,7 @@ enum Beside {
     AnothersServer,
     NoSocket,
     AnothersServerWithoutASocket,
+    AServerWithoutANameWithoutASocket,
 }
 
 const OWN_NAME: &str = "anna";
@@ -2710,7 +2711,7 @@ impl PluginMachine {
         }
         match beside {
             Beside::ItsOwnServer | Beside::NoSocket => {}
-            Beside::AServerWithoutAName => {
+            Beside::AServerWithoutAName | Beside::AServerWithoutANameWithoutASocket => {
                 machine.arguments_of_the_server_of(FOURTH_SESSION)?;
             }
             Beside::AnothersServer | Beside::AnothersServerWithoutASocket => {
@@ -2719,7 +2720,9 @@ impl PluginMachine {
         }
         machine.has_a_messaging_socket = !matches!(
             beside,
-            Beside::NoSocket | Beside::AnothersServerWithoutASocket
+            Beside::NoSocket
+                | Beside::AnothersServerWithoutASocket
+                | Beside::AServerWithoutANameWithoutASocket
         );
         Ok(machine)
     }
@@ -2733,9 +2736,10 @@ impl PluginMachine {
             Moment::JoinAnswered => {
                 let name = match beside {
                     Beside::AnothersServer | Beside::AnothersServerWithoutASocket => ANOTHERS_NAME,
-                    Beside::ItsOwnServer | Beside::AServerWithoutAName | Beside::NoSocket => {
-                        OWN_NAME
-                    }
+                    Beside::ItsOwnServer
+                    | Beside::AServerWithoutAName
+                    | Beside::NoSocket
+                    | Beside::AServerWithoutANameWithoutASocket => OWN_NAME,
                 };
                 self.joined_as(SESSION, name)
             }
@@ -2766,6 +2770,7 @@ enum Told {
     WhyNoneAppears,
     WhyNoneAppearsAndHowInboxIsAnswered,
     WhyNoneAppearsAndToReconnect,
+    WhyNoneAppearsAndToJoin,
     HowToReadAgain,
     HowToReadAgainAndAnswer,
 }
@@ -2786,6 +2791,9 @@ impl Told {
             Self::WhyNoneAppearsAndToReconnect => {
                 one_line(&[TOLD_WHY_NONE_APPEARS]) + &told_of_a_server_that_speaks_as(ANOTHERS_NAME)
             }
+            Self::WhyNoneAppearsAndToJoin => {
+                one_line(&[TOLD_WHY_NONE_APPEARS]) + &told_to_join_as(OWN_NAME)
+            }
             Self::HowToReadAgain => one_line(&LOST_AND_INBOX_IS_ANSWERED),
             Self::HowToReadAgainAndAnswer => {
                 one_line(&[LOST_AND_INBOX_IS_ANSWERED, SHOWN_AND_ANSWERED].concat())
@@ -2804,16 +2812,17 @@ impl Told {
 }
 
 /// The list of what a session is told, a case for each moment and situation.
-const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 43] = {
+const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 47] = {
     use Beside::{
-        AServerWithoutAName, AnothersServer, AnothersServerWithoutASocket, ItsOwnServer, NoSocket,
+        AServerWithoutAName, AServerWithoutANameWithoutASocket, AnothersServer,
+        AnothersServerWithoutASocket, ItsOwnServer, NoSocket,
     };
     use Moment::{Cleared, Compacted, Forked, JoinAnswered, JoinRefused, Resumed, StartsNew};
     use Session::{HasJoined, NeverJoined};
     use Told::{
         HowInboxIsAnswered, HowShownIsAnswered, HowToReadAgain, HowToReadAgainAndAnswer, Nothing,
         ToJoin, ToReconnect, WhyNoneAppears, WhyNoneAppearsAndHowInboxIsAnswered,
-        WhyNoneAppearsAndToReconnect,
+        WhyNoneAppearsAndToJoin, WhyNoneAppearsAndToReconnect,
     };
     [
         (StartsNew, NeverJoined, AServerWithoutAName, Nothing),
@@ -2829,6 +2838,30 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 43] = {
             HasJoined,
             AnothersServerWithoutASocket,
             WhyNoneAppearsAndToReconnect,
+        ),
+        (
+            Resumed,
+            HasJoined,
+            AServerWithoutANameWithoutASocket,
+            WhyNoneAppearsAndToJoin,
+        ),
+        (
+            JoinAnswered,
+            HasJoined,
+            AServerWithoutANameWithoutASocket,
+            HowInboxIsAnswered,
+        ),
+        (
+            Cleared,
+            HasJoined,
+            AServerWithoutANameWithoutASocket,
+            ToJoin,
+        ),
+        (
+            Compacted,
+            HasJoined,
+            AServerWithoutANameWithoutASocket,
+            ToJoin,
         ),
         (Forked, NeverJoined, ItsOwnServer, Nothing),
         (Forked, HasJoined, AServerWithoutAName, Nothing),

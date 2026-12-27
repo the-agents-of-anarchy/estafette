@@ -135,12 +135,12 @@ print_as_one_line() {
 state_beside_the_session() {
   if [ -n "$2" ] && [ "$1" != "$2" ]; then
     printf 'another'
+  elif [ -n "$1" ] && [ -z "$2" ]; then
+    printf 'nameless'
   elif ! session_has_a_messaging_socket_for_the_bridge; then
     printf 'no-socket%s' "${1:+-joined}"
-  elif [ "$1" = "$2" ]; then
-    printf '%s' "${1:+own}"
   else
-    printf 'nameless'
+    printf '%s' "${1:+own}"
   fi
 }
 
