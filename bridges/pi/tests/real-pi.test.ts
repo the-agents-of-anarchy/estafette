@@ -1,44 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { Member, RealPi } from "./real-pi.ts";
+import { RealHome } from "./real-home.ts";
+import type { Member } from "./real-pi.ts";
 import { HANDLES_THE_END } from "./slow-extension.ts";
-import { HELD_ANSWER, StandInModel } from "./stand-in-model.ts";
+import { HELD_ANSWER } from "./stand-in-model.ts";
 
-const REPOSITORY = resolve(import.meta.dirname, "../../..");
 const WAKE =
   "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.";
-const SETTINGS = {
-  defaultProvider: "stand-in",
-  defaultModel: "stand-in",
-  compaction: { keepRecentTokens: 1 },
-  extensions: [`${import.meta.dirname}/slow-extension.ts`],
-};
 
 test("the real pi shows the messages of a real member: idle, during a tool, at Escape, and with the server gone", async (t) => {
-  const named = process.env["ESTAFETTE_PROGRAM"];
-  assert.ok(named, "ESTAFETTE_PROGRAM names no program for this test to run: give `just gate::check-pi` one that stands");
-  const program = resolve(named);
-  const home = await mkdtemp("/tmp/estafette-pi-");
-  t.after(() => rm(home, { recursive: true }));
-  const environment = {
-    HOME: home,
-    XDG_RUNTIME_DIR: home,
-    PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
-    PI_OFFLINE: "1",
-  };
-  await mkdir(`${home}/.local/bin`, { recursive: true });
-  await symlink(program, `${home}/.local/bin/estafette`);
-  const model = await StandInModel.started();
-  t.after(() => model.end());
-  await mkdir(`${home}/.pi/agent`, { recursive: true });
-  await writeFile(`${home}/.pi/agent/models.json`, JSON.stringify(model.configuration));
-  await writeFile(`${home}/.pi/agent/settings.json`, JSON.stringify(SETTINGS));
-  const pi = await RealPi.withPackage(REPOSITORY, environment, home);
-  t.after(() => pi.end());
+  const machine = await RealHome.of(t);
+  const { path: home, model } = machine;
+  const pi = machine.startPi();
   const prompt = async (message: string) => {
     const after = pi.mark();
     await pi.command("prompt", { message });
@@ -48,10 +24,8 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await (await prompt('call mcp__estafette__join {"name":"ben","new":true}'))("agent_settled");
   const system = model.requests[0]!.messages.filter(({ role }) => role !== "user").map(({ text }) => text).join("\n");
   assert.match(system, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
-  const anna = await Member.joined("anna", program, environment, home);
-  t.after(() => anna.end());
-  const carol = await Member.joined("carol", program, environment, home);
-  t.after(() => carol.end());
+  const anna = await machine.member("anna");
+  const carol = await machine.member("carol");
 
   await t.test("one install brings the doctor and the skill, and no other command", async () => {
     const { data } = (await pi.command("get_commands")) as { data: { commands: { name: string; source: string; sourceInfo: { origin: string } }[] } };
@@ -195,12 +169,11 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     return { held, compacted: compacted.catch(() => undefined) };
   };
 
-  const sessionFile = async () => ((await pi.command("get_state")) as { data: { sessionFile: string } }).data.sessionFile;
   const timesKept = async (file: string, body: string) =>
     (await readFile(file, "utf8")).split("\n").filter((line) => line.includes(`\\n${body}\\n`)).length;
 
   await t.test("messages whose wake pi drops behind a prompt it refuses are shown once, in their order, and the next prompt brings them", async () => {
-    const file = await sessionFile();
+    const file = await pi.sessionFile();
     const finish = await endARunSlowly();
     void pi.command("prompt", { message: "refused by pi" }).catch(() => undefined);
     await sendShown(carol, "first behind it");
@@ -248,7 +221,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   });
 
   await t.test("a message during a compaction as a new session starts is kept in the one left behind", async () => {
-    const file = await sessionFile();
+    const file = await pi.sessionFile();
     const { compacted } = await duringACompaction("before the new session");
     const asked = model.requests.length;
     await pi.command("new_session");
@@ -283,7 +256,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   });
 
   await t.test("a message during a compaction as pi ends is kept in its session", async () => {
-    const file = await sessionFile();
+    const file = await pi.sessionFile();
     await duringACompaction("before the end");
     await pi.end();
     assert.equal(await timesKept(file, "before the end"), 1);

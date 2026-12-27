@@ -49,14 +49,13 @@ export class RealPi {
   readonly #pi: JsonLines;
   #asked = 0;
 
-  private constructor(environment: Environment, directory: string) {
-    this.#pi = new JsonLines(PI, ["--mode", "rpc"], environment, directory);
+  constructor(parameters: readonly string[], environment: Environment, directory: string) {
+    this.#pi = new JsonLines(PI, ["--mode", "rpc", ...parameters], environment, directory);
   }
 
-  /** Installs a package with pi's own command and starts pi. */
-  static async withPackage(source: string, environment: Environment, directory: string): Promise<RealPi> {
+  /** Installs a package with pi's own command. */
+  static async install(source: string, environment: Environment, directory: string): Promise<void> {
     await promisify(execFile)(PI, ["install", source], { env: environment, cwd: directory });
-    return new RealPi(environment, directory);
   }
 
   get pid(): number | undefined {
@@ -83,6 +82,19 @@ export class RealPi {
       this.#pi.next(`pi's event ${type}`, from, (record) => record["type"] === type && holds(record));
   }
 
+  /** Has the model answer a prompt, and waits until the run is over. */
+  async prompt(message: string): Promise<void> {
+    const after = this.mark();
+    await this.command("prompt", { message });
+    await after("agent_settled");
+  }
+
+  /** The file pi keeps the session in. */
+  async sessionFile(): Promise<string> {
+    const { data } = (await this.command("get_state")) as { data: { sessionFile: string } };
+    return data.sessionFile;
+  }
+
   /** Types `/estafette` and gives what it says. */
   async askDoctor(): Promise<{ message: string; notifyType: string }> {
     const after = this.mark();
@@ -101,6 +113,13 @@ export class RealPi {
 
   end(): Promise<void> {
     return this.#pi.end();
+  }
+
+  /** Kills pi as a crash does, leaving it no time to end anything. */
+  async kill(): Promise<void> {
+    const ended = once(this.#pi.process, "exit", { signal: AbortSignal.timeout(EVENT_WITHIN_MS) });
+    this.#pi.process.kill("SIGKILL");
+    await ended;
   }
 }
 
@@ -127,6 +146,12 @@ export class Member {
   async send(to: string, body: string): Promise<void> {
     const answer = await this.#call("send", { to, body });
     if (answer["delivered"] !== true) throw new Error(`send did not deliver: ${JSON.stringify(answer)}`);
+  }
+
+  /** The names of the members that are here now. */
+  async here(): Promise<string[]> {
+    const { here } = (await this.#call("peers", {})) as { here: { name: string }[] };
+    return here.map(({ name }) => name);
   }
 
   end(): Promise<void> {
