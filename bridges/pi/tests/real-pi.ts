@@ -174,7 +174,7 @@ export class Member {
 
   /** Sends a message and waits until the other session's server has it. */
   async send(to: string, body: string): Promise<void> {
-    const answer = await this.#call("send", { to, body });
+    const answer = await this.#call("send", { to, message: body });
     if (answer["delivered"] !== true) throw new Error(`send did not deliver: ${JSON.stringify(answer)}`);
   }
 

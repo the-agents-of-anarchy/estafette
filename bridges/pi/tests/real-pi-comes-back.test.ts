@@ -54,7 +54,7 @@ test("ben is known to the others under his name however pi starts his session ag
     await shown(body);
     await after("agent_settled");
     assert.equal(model.requests.length, asked + 1);
-    assert.match(await pi.call("mcp__estafette__send", { to: "anna", body: `ben has ${body}` }), /^{"delivered":true[,}]/);
+    assert.match(await pi.call("mcp__estafette__send", { to: "anna", message: `ben has ${body}` }), /^{"delivered":true[,}]/);
   };
   const wantBenGone = () => until(HAPPENS_WITHIN_MS, "ben is gone", async () => ((await anna.here()).includes("ben") ? undefined : true));
 
@@ -123,7 +123,7 @@ test("ben is known to the others under his name however pi starts his session ag
     assert.ok(!holdsTheMessage());
     const { messages, tools } = model.requests.at(-1)!;
     assert.match(messages.map(({ role, text }) => (role === "user" ? "" : text)).join("\n"), /estafette carries text messages .* read `inbox` whenever you pause\./s);
-    assert.match(tools.get("mcp__estafette__inbox") ?? "", /If you lost your memory of them, `last: 20` gives the last twenty again\./);
+    assert.match(tools.get("mcp__estafette__inbox") ?? "", /If you lost your memory of them, `last: 20` gives the last twenty again; those from before a restart are gone\./);
   });
 
   await t.test("but a server that he registered himself is started as he wrote it", async () => {
