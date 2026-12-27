@@ -3,24 +3,15 @@ import { execFile, execFileSync } from "node:child_process";
 import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
+import { until } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import type { RealPi } from "./real-pi.ts";
 
 const HAPPENS_WITHIN_MS = 30_000;
 
-/** Asks again and again until there is an answer, and fails naming what was asked for. */
-async function until<Answer>(description: string, ask: () => Promise<Answer | undefined>): Promise<Answer> {
-  const patience = AbortSignal.timeout(HAPPENS_WITHIN_MS);
-  for (;;) {
-    const answer = await ask();
-    if (answer !== undefined) return answer;
-    if (patience.aborted) throw new Error(`not within ${HAPPENS_WITHIN_MS} ms: ${description}`);
-  }
-}
-
 /** Waits for the server that `/estafette` names, and gives its process id. */
 function serverOf(pi: RealPi): Promise<number> {
-  return until("/estafette names the server", async () => (await pi.askDoctor()).server);
+  return until(HAPPENS_WITHIN_MS, "/estafette names the server", async () => (await pi.askDoctor()).server);
 }
 
 /** Waits until a process that is no child of this one has ended. */
@@ -30,7 +21,7 @@ function endOf(pid: number): Promise<true> {
       const bound = { timeout: HAPPENS_WITHIN_MS };
       execFile("/bin/ps", ["-p", String(pid)], bound, (failure) => resolve(failure === null || failure.killed ? undefined : true));
     });
-  return until(`process ${pid} has ended`, look);
+  return until(HAPPENS_WITHIN_MS, `process ${pid} has ended`, look);
 }
 
 /** The command line of a process. */
@@ -55,7 +46,7 @@ test("ben is known to the others under his name however pi starts his session ag
     const asked = model.requests.length;
     const after = pi.mark();
     const shown = pi.markShown();
-    await until("ben is here and has the message", async () => {
+    await until(HAPPENS_WITHIN_MS, "ben is here and has the message", async () => {
       if (!(await anna.here()).includes("ben")) return undefined;
       return anna.send("ben", body).then(() => true, () => undefined);
     });
@@ -64,7 +55,7 @@ test("ben is known to the others under his name however pi starts his session ag
     assert.equal(model.requests.length, asked + 1);
     assert.match(await pi.call("mcp__estafette__send", { to: "anna", body: `ben has ${body}` }), /^{"delivered":true[,}]/);
   };
-  const wantBenGone = () => until("ben is gone", async () => ((await anna.here()).includes("ben") ? undefined : true));
+  const wantBenGone = () => until(HAPPENS_WITHIN_MS, "ben is gone", async () => ((await anna.here()).includes("ben") ? undefined : true));
 
   await t.test("after /reload", async () => {
     await pi.command("prompt", { message: "/reload-now" });
@@ -153,7 +144,7 @@ test("a second anna, whom the others know as anna-2, comes back after /reload wi
   await copyFile(`${home.path}/.local/share/estafette/cards/local/anna.yaml`, `${cards}/local/first-anna.yaml`);
   const pi = home.withCardsIn(cards).startPi();
   assert.match(await pi.call("mcp__estafette__join", { name: "anna", new: true }), /^{"joined":"anna-2","note":"another anna is here/);
-  await until("the first sees the second", async () => (await first.here())[0]);
+  await until(HAPPENS_WITHIN_MS, "the first sees the second", async () => (await first.here())[0]);
   const asked = home.model.requests.length;
 
   const left = await serverOf(pi);
@@ -162,7 +153,7 @@ test("a second anna, whom the others know as anna-2, comes back after /reload wi
 
   const after = pi.mark();
   const shown = pi.markShown();
-  await until("the second is here again and has a message", async () => {
+  await until(HAPPENS_WITHIN_MS, "the second is here again and has a message", async () => {
     const [name] = await first.here();
     return name === undefined ? undefined : first.send(name, "welcome back").then(() => true, () => undefined);
   });

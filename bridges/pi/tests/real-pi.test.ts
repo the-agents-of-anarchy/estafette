@@ -159,6 +159,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   });
 
   const duringACompaction = async (body: string) => {
+    await pi.askDoctorUntilWell();
     const held = model.holdNext();
     const compacted = pi.command("compact");
     await within(EVENT_WITHIN_MS, "the model is asked for the compaction's summary", held.asked);
@@ -231,8 +232,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   });
 
   await t.test("/estafette says that all is well, and once the server is gone it says so and what to do", async () => {
-    const well = await pi.askDoctor();
-    assert.equal(well.notifyType, "info");
+    const well = await pi.askDoctorUntilWell();
     assert.match(well.message, /^program: estafette \S+, at .*\nserver: runs as process \d+\nmessages: shown as they arrive\n/);
 
     const told = pi.mark();

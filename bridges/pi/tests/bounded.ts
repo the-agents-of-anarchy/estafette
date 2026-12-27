@@ -25,6 +25,16 @@ export function within<Value>(milliseconds: number, description: string, awaited
   return Promise.race([awaited, givenUp]);
 }
 
+/** Asks again and again until there is an answer, and fails naming what was asked for. */
+export async function until<Answer>(milliseconds: number, description: string, ask: () => Promise<Answer | undefined>): Promise<Answer> {
+  const patience = AbortSignal.timeout(milliseconds);
+  for (;;) {
+    const answer = await ask();
+    if (answer !== undefined) return answer;
+    if (patience.aborted) throw new Error(`not within ${milliseconds} ms: ${description}`);
+  }
+}
+
 /** Reads all that a named pipe gives, and fails naming the wait where nothing writes into it in time. */
 export function readFromPipe(milliseconds: number, description: string, pipe: string): Promise<string> {
   const read = readFile(pipe, "utf8");

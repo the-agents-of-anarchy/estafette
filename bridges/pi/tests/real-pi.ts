@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createInterface, type Interface } from "node:readline";
 import { promisify } from "node:util";
 
-import { endProcess } from "./bounded.ts";
+import { endProcess, until } from "./bounded.ts";
 
 export const EVENT_WITHIN_MS = 30_000;
 const PI = `${import.meta.dirname}/../node_modules/.bin/pi`;
@@ -124,6 +124,14 @@ export class RealPi {
     const message = String(notice["message"]);
     const [, pid] = NAMED_SERVER.exec(message) ?? [];
     return { message, notifyType: String(notice["notifyType"]), server: pid === undefined ? undefined : Number(pid) };
+  }
+
+  /** Types `/estafette` until it says that all is well, which it does once the extension follows the session's server. */
+  askDoctorUntilWell(): ReturnType<RealPi["askDoctor"]> {
+    return until(EVENT_WITHIN_MS, "/estafette says that all is well", async () => {
+      const said = await this.askDoctor();
+      return said.notifyType === "info" ? said : undefined;
+    });
   }
 
   /** The bodies of the messages of other agents that the session keeps, in their order. */
