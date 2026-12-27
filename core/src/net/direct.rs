@@ -37,8 +37,8 @@ use crate::wire::{
 
 const SERVER_READ_TIMEOUT: Duration = Duration::from_millis(10_000);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(5000);
-/// How long the first flight of a dial, or of the next path of a connection that lost its last one, may go unanswered before the path it went to is doubted, less than the 999 ms after which QUIC repeats the flight.
-const FIRST_FLIGHT_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
+/// How long a path may go unanswered before it is doubted, the one a dial's first flight went to or the next one of a connection that lost its last, less than the 999 ms after which QUIC repeats a dial's flight.
+const PATH_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
 const ACK_TIMEOUT: Duration = Duration::from_millis(10_000);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
 const RESET_CODE_OVER_WIRE_LIMIT: u32 = 1;
@@ -1566,7 +1566,7 @@ impl DirectClient {
             open_paths = if open.is_empty() {
                 let next_path = self
                     .register
-                    .ended_within(FIRST_FLIGHT_ANSWERED_WITHIN, changes.next())
+                    .ended_within(PATH_ANSWERED_WITHIN, changes.next())
                     .await;
                 let Some(open) = next_path else { return };
                 open
@@ -1714,7 +1714,7 @@ impl DirectClient {
                 Some(connection) => Some(connection),
                 None => session_here.await,
             },
-            () = paused_for(&**clock, FIRST_FLIGHT_ANSWERED_WITHIN) => {
+            () = paused_for(&**clock, PATH_ANSWERED_WITHIN) => {
                 self.register
                     .give_up_unanswered_path_of(wire::WirePublicKey::from(to))
                     .await;
@@ -5613,7 +5613,7 @@ pub(crate) mod tests {
             sender.send(moved_key),
             clock.moved_by_the_span_a_waiter_waits(
                 "the first flight unanswered",
-                BUILT_FIRST_FLIGHT_ANSWERED_WITHIN,
+                BUILT_PATH_ANSWERED_WITHIN,
             )
         );
 
@@ -7017,8 +7017,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// How long the first flight of a dial may go unanswered as built, which spec:450 leaves to the implementer.
-    const BUILT_FIRST_FLIGHT_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
+    /// How long a path may go unanswered as built, which spec:450 leaves to the implementer.
+    pub const BUILT_PATH_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
 
     #[tokio::test]
     async fn spec_3_8_a_dial_a_living_peer_is_slow_to_accept_closes_no_connection_on_the_path_iroh_selected()
@@ -7054,7 +7054,7 @@ pub(crate) mod tests {
             clock
                 .moved_by_the_span_a_waiter_waits(
                     "the first answer to a dial",
-                    BUILT_FIRST_FLIGHT_ANSWERED_WITHIN,
+                    BUILT_PATH_ANSWERED_WITHIN,
                 )
                 .await;
             let dialed = slow_peer.endpoint().accept().await.unwrap();

@@ -1304,10 +1304,10 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     use crate::net::direct::tests::local_relay;
     use crate::net::direct::tests::{
-        INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT,
-        SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        ScriptedServer, closed_within_the_documented_latency, connections_open_with,
-        recorded_until_introduce_sent_to, streams_taken_by, was_taken_at,
+        BUILT_PATH_ANSWERED_WITHIN, INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED,
+        SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL,
+        STATE_COUNTERS, ScriptedServer, closed_within_the_documented_latency,
+        connections_open_with, recorded_until_introduce_sent_to, streams_taken_by, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
     use crate::net::endpoint::{NodeEndpoint, TransportRecord};
@@ -8251,9 +8251,6 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// How long a connection may go without a path before what is under way on it is sent over a fresh dial, as built.
-    const BUILT_NEXT_PATH_FOUND_WITHIN: Duration = Duration::from_millis(900);
-
     #[tokio::test]
     async fn spec_3_10_a_message_whose_held_connection_finds_its_next_path_in_time_is_answered_over_it_and_not_sent_again()
      {
@@ -8273,7 +8270,7 @@ pub(super) mod tests {
             clock
                 .asked_to_wake(
                     "the next path of the held connection",
-                    later_by(clock.now(), BUILT_NEXT_PATH_FOUND_WITHIN),
+                    later_by(clock.now(), BUILT_PATH_ANSWERED_WITHIN),
                 )
                 .await;
             joined.way.mend();
@@ -8333,7 +8330,7 @@ pub(super) mod tests {
         let lost = joined.cut_until_the_held_connection_has_no_path().await;
         clock.move_forward(APART_FROM_EVERY_EARLIER_DEADLINE);
         let node = &joined.first.node;
-        let earlier_given_up_at = later_by(clock.now(), BUILT_NEXT_PATH_FOUND_WITHIN);
+        let earlier_given_up_at = later_by(clock.now(), BUILT_PATH_ANSWERED_WITHIN);
         let later_given_up_at = later_by(earlier_given_up_at, CALLED_LATER_BY);
 
         let (earlier, later, ()) = answered_within(
@@ -8424,7 +8421,7 @@ pub(super) mod tests {
                     for (waiter, span) in [
                         (
                             "the next path of the held connection",
-                            BUILT_NEXT_PATH_FOUND_WITHIN,
+                            BUILT_PATH_ANSWERED_WITHIN,
                         ),
                         ("the second dial", ClientTimeouts::SPEC.connect),
                     ] {
@@ -8463,7 +8460,7 @@ pub(super) mod tests {
             for (waiter, span) in [
                 (
                     "the next path of the held connection",
-                    BUILT_NEXT_PATH_FOUND_WITHIN,
+                    BUILT_PATH_ANSWERED_WITHIN,
                 ),
                 ("the second dial", ClientTimeouts::SPEC.connect),
             ] {
