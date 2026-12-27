@@ -3221,7 +3221,7 @@ pub(super) mod tests {
     const SHORT_SLEEP: Duration = SPEC_DEAF_TIMEOUT.saturating_sub(LEFT_AFTER_A_SHORT_SLEEP);
 
     #[tokio::test]
-    async fn d46_a_member_whose_machine_slept_less_than_the_deaf_timeout_waits_the_rest_and_one_whose_sleep_ran_past_it_rebinds()
+    async fn d46_a_member_whose_machine_slept_less_than_the_deaf_timeout_waits_the_rest_and_once_its_sleeps_pass_it_rebinds_and_waits_the_whole_rebind_interval()
      {
         let scratch = Scratch::new("machine-slept").await;
         let (mut first, _second) =
@@ -3241,6 +3241,40 @@ pub(super) mod tests {
         first.clock.sleep_through(LEFT_AFTER_A_SHORT_SLEEP);
 
         first.rebinds_deaf().await;
+        first
+            .waits_for("the next rebind", SPEC_REBIND_INTERVAL)
+            .await;
+        drop(scratch);
+    }
+
+    /// A sleep of the machine, far longer than every span of the rebind.
+    const LONG_SLEEP: Duration = Duration::from_secs(3600);
+
+    #[tokio::test]
+    async fn d46_a_member_that_hears_a_payload_after_its_machine_slept_waits_the_whole_deaf_timeout_from_it()
+     {
+        let scratch = Scratch::new("machine-woke").await;
+        let (mut first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+        let witness = Witness::joined_through(WITNESS_SEED, None, &first.member.endpoint).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_UP, WITNESS_SEED).await;
+        first.clock.sleep_through(LONG_SLEEP);
+        first
+            .waits_for("the next look at the rebind held back", SPEC_LOOK_INTERVAL)
+            .await;
+
+        first.clock.move_forward(HEARD_INTO_THE_HOLD);
+        witness
+            .broadcast_as(
+                WITNESS_SEED,
+                presence_request(card(WITNESS_SEED), wall_clock_ms()),
+            )
+            .await;
+        recorded_until_about(&mut first.events, PAYLOAD_ACCEPTED, WITNESS_SEED).await;
+        first
+            .waits_for("the deaf timeout after the payload", SPEC_DEAF_TIMEOUT)
+            .await;
+
         drop(scratch);
     }
 
