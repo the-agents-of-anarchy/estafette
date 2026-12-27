@@ -3035,8 +3035,10 @@ mod observability_decision_6_on_one_machine {
             .zip(life_of_each_line)
             .filter(|(line, _)| is_path_event(line))
         {
-            let life =
-                life.unwrap_or_else(|| refuse_path_event_field(line, "connection", "has no"));
+            let life = life.unwrap_or_else(|| {
+                path_event_field(line, CONNECTION_FIELD);
+                refuse_path_event_field(line, CONNECTION_FIELD, "has a non-number")
+            });
             by_path
                 .entry((life, path_event_text(line, "path")))
                 .or_default()
@@ -3388,6 +3390,18 @@ mod observability_decision_6_on_one_machine {
      {
         let lines =
             [json!({"event": "transport.path_closed", "path": "path-a", "location": "hash-a"})];
+
+        location_hashes_by_path(&lines);
+    }
+
+    /// Proves that a connection field holding text is not refused as a missing one.
+    #[test]
+    #[should_panic(expected = "transport.path_closed line has a non-number connection")]
+    fn observability_decision_6_a_path_line_whose_connection_is_not_a_number_is_refused_as_holding_a_non_number()
+     {
+        let lines = [
+            json!({"event": "transport.path_closed", "connection": "7", "path": "path-a", "location": "hash-a"}),
+        ];
 
         location_hashes_by_path(&lines);
     }
