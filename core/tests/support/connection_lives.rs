@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 use estafette_trace::DROPPED_LINE_NAME;
 use serde_json::Value;
@@ -19,18 +18,18 @@ const EVENT_FIELD: &str = "event";
 /// The field of an events line naming a connection.
 pub const CONNECTION_FIELD: &str = "connection";
 
-/// One connection of an events file: the id its lines name, and how many connections had that id before it.
+/// One connection of the lines given, in their order: the id its lines name, and how many connections had that id before it.
 pub type ConnectionLife = (u64, usize);
 
 /// What the lines read so far tell of the connections that had one id.
 #[derive(Default)]
-struct UnderOneId {
+struct IdHistory {
     earlier_connections: usize,
     closed: bool,
     lines_lost_at_its_last_line: u64,
 }
 
-impl UnderOneId {
+impl IdHistory {
     /// Whether a line of the event is of a later connection than the last line of this id.
     fn begins_another_connection(&self, event: &str, lines_lost: u64) -> bool {
         let lost_since_its_last_line = lines_lost.saturating_sub(self.lines_lost_at_its_last_line);
@@ -41,12 +40,12 @@ impl UnderOneId {
     }
 }
 
-/// The connection each line of an events file names, in the file's order, none for a line that names no connection.
+/// The connection each of the lines given names, in their order, none for a line that names no connection.
 pub fn connection_lives<Line>(
     lines: &[Line],
     value_of: for<'line> fn(&'line Line, &str) -> Option<&'line Value>,
 ) -> Vec<Option<ConnectionLife>> {
-    let mut under_each_id: BTreeMap<u64, UnderOneId> = BTreeMap::new();
+    let mut history_of_each_id: BTreeMap<u64, IdHistory> = BTreeMap::new();
     let mut lines_lost: u64 = 0;
     lines
         .iter()
@@ -61,20 +60,18 @@ pub fn connection_lives<Line>(
                 lines_lost = lines_lost.saturating_add(lost_here);
             }
             let connection = value_of(line, CONNECTION_FIELD)?.as_u64()?;
-            let under = match under_each_id.entry(connection) {
-                Entry::Vacant(first) => first.insert(UnderOneId::default()),
-                Entry::Occupied(known) => {
-                    let under = known.into_mut();
-                    if under.begins_another_connection(event, lines_lost) {
-                        under.earlier_connections = under.earlier_connections.saturating_add(1);
-                        under.closed = false;
+            let history = history_of_each_id
+                .entry(connection)
+                .and_modify(|history| {
+                    if history.begins_another_connection(event, lines_lost) {
+                        history.earlier_connections = history.earlier_connections.saturating_add(1);
+                        history.closed = false;
                     }
-                    under
-                }
-            };
-            under.closed |= event == CONNECTION_CLOSED_EVENT;
-            under.lines_lost_at_its_last_line = lines_lost;
-            Some((connection, under.earlier_connections))
+                })
+                .or_default();
+            history.closed |= event == CONNECTION_CLOSED_EVENT;
+            history.lines_lost_at_its_last_line = lines_lost;
+            Some((connection, history.earlier_connections))
         })
         .collect()
 }
