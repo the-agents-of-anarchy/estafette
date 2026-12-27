@@ -535,6 +535,43 @@ def test_several_networks_without_local_are_refused_by_name_until_one_is_named(m
     assert not machine.entry(network="lab").exists()
 
 
+INVITATION_SECRET = "5ec5e7" * 8
+AN_INVITATION = f"estafette-invite-1:{INVITATION_SECRET}"
+
+
+@pytest.mark.parametrize("networks", [("field", "local"), ("field", "lab")])
+def test_a_session_with_an_invitation_names_which_of_several_networks_gets_the_card(machine, networks):
+    for network in networks:
+        machine.configure(network)
+    card = machine.card()
+    before = machine.snapshot()
+    completed = machine.link(card, returncode=1, ESTAFETTE_INVITATION=AN_INVITATION)
+    said = completed.stdout + completed.stderr
+    assert "this session may serve the network of its invitation" in said
+    assert f"{', '.join(networks)}; name that one with --network" in said
+    assert INVITATION_SECRET not in said
+    assert machine.snapshot() == before
+    named = machine.link("--network", "field", card, ESTAFETTE_INVITATION=AN_INVITATION)
+    assert INVITATION_SECRET not in named.stdout + named.stderr
+    assert_linked(machine, card, network="field")
+
+
+@pytest.mark.parametrize("networks, invitation", [(("field",), AN_INVITATION), (("field", "local"), "")])
+def test_one_network_or_an_empty_invitation_asks_for_no_name(machine, networks, invitation):
+    for network in networks:
+        machine.configure(network)
+    card = machine.card()
+    completed = machine.link(card, ESTAFETTE_INVITATION=invitation)
+    assert INVITATION_SECRET not in completed.stdout + completed.stderr
+    assert_linked(machine, card, network=networks[-1])
+
+
+def test_a_session_with_an_invitation_and_no_network_is_told_who_makes_one(machine):
+    said = refused(machine, machine.card(), ESTAFETTE_INVITATION=AN_INVITATION)
+    assert "no network is configured here yet" in said
+    assert INVITATION_SECRET not in said
+
+
 def test_a_named_network_unknown_to_estafette_is_refused(machine):
     assert "knows no network" in refused(machine, "--network", "typo", machine.card())
 
