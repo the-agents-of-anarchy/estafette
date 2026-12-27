@@ -2160,7 +2160,7 @@ mod spec_3_16_absences_on_one_machine {
     const ADDRESS_SETTLE: Duration = Duration::from_secs(5);
     /// Time after a failed send in which a retry would reach the receiver.
     const RETRY_WATCH: Duration = Duration::from_secs(5);
-    /// Thrice the ten sends per sixty seconds the Claude Code bridge allows itself, so any limit of that order in the binary refuses some.
+    /// Thrice the ten sends per sixty seconds a bridge allows itself, so any limit of that order in the binary refuses some.
     const SENDS_IN_A_ROW: usize = 30;
     /// Time for a message held for an absent member to reach it once it returns.
     const REDELIVERY_WATCH: Duration = Duration::from_secs(5);

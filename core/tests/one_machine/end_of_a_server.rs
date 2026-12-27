@@ -56,7 +56,7 @@ mod a_server_that_never_joined {
     use crate::member_events::MemberEvents;
     use crate::scratch_machine::KeptFilesPolicy;
 
-    /// How long a server that never joined may run on after what ends it, less than Claude Code waits before it kills the server of a closed session.
+    /// How long a server that never joined may run on after what ends it, less than a harness waits before it kills the server of a closed session.
     const ENDS_WITHIN: Duration = Duration::from_millis(300);
     /// The event a server records for each signal it receives (spec 3.9).
     const SIGNAL_RECEIVED_EVENT: &str = "process.signal_received";
