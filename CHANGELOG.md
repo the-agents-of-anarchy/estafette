@@ -11,8 +11,8 @@ Members of this version, of 0.2.1, 0.2.0, and 0.1.0 talk to each other, and your
 - After a host had gone and come back, `peers` could go on missing some members for a minute or more. Sessions now ask each other anew, also after one of them was asleep.
 - A session that was stopped while it was sending to a member that did not answer took up to 10 seconds to end; it now takes about 5, and the waiting `send` answers at once.
 - When a member did not answer, a `send` to it waited for a later `send` to the same member as well; each now answers within its own time.
-- `estafette doctor` and a host that cannot reach itself blamed the name of a certificate for every fault. They now tell a certificate for another name from one of an authority that is not trusted and from one out of its time, and say what to do, also behind a web proxy that opens TLS.
-- `estafette test-send` now takes the network from `ESTAFETTE_INVITATION`, as the other commands do, and names the directory and the way out where it cannot keep its card.
+- `estafette doctor` and a host that cannot reach itself blamed the name of a certificate for every fault. They now tell a certificate for another name from one of an authority that is not trusted, as behind a web proxy that opens TLS, and from one out of its time, and for these two they say what to do.
+- `estafette test-send` now takes the network from `ESTAFETTE_INVITATION`, as `mcp`, `doctor`, and `show-peers` do, and names the directory and the way out where it cannot keep its card.
 
 ## 0.2.1
 
