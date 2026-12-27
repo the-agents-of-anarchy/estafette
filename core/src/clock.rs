@@ -96,15 +96,15 @@ fn slept_since_boot() -> Duration {
     }
 }
 
-/// Waits on the runtime's timer, which a sleep of the machine stops, until the world's time is at the deadline, reading every look interval how long the machine has slept.
+/// Waits on the runtime's timer, for a deadline already past as well, until the world's time is at the deadline, reading every look interval how long the machine has slept, since a sleep stops the timer.
 async fn reached_over_sleeps(deadline: WorldInstant, slept: impl Fn() -> Duration) {
     loop {
         let due = deadline.reading_after(slept());
-        let now = Instant::now();
-        if due <= now {
+        let next_look = later_by(Instant::now(), SLEEP_LOOK_INTERVAL);
+        sleep_until(due.min(next_look)).await;
+        if due <= next_look {
             return;
         }
-        sleep_until(due.min(later_by(now, SLEEP_LOOK_INTERVAL))).await;
     }
 }
 
