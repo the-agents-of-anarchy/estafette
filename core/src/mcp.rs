@@ -454,7 +454,7 @@ impl Server {
                 self.refuse_a_second_name(&name)?;
                 let linked = match linked {
                     Some(linked) => Some(linked),
-                    None => self.card_of_the_start().await,
+                    None => self.card_of_the_start(&name).await,
                 };
                 let Ok(node) = self
                     .joined_with(card, linked, lock, pending::<Infallible>())
@@ -503,7 +503,7 @@ impl Server {
                     return self
                         .joined_with(
                             card,
-                            self.card_of_the_start().await,
+                            self.card_of_the_start(name).await,
                             taken?,
                             self.join_at_start.overruled(),
                         )
@@ -530,9 +530,10 @@ impl Server {
         })
     }
 
-    /// The card this server was started with, whatever stands at its path, none where it was started with none.
-    async fn card_of_the_start(&self) -> Option<LinkedCard> {
-        let path = self.start.card.clone()?;
+    /// The card this server was started with, whatever stands at its path, for a session under the name of that start, or under any where the start gave none.
+    async fn card_of_the_start(&self, name: &Handle) -> Option<LinkedCard> {
+        let is_of_the_name = self.start.name.as_ref().is_none_or(|own| own == name);
+        let path = self.start.card.clone().filter(|_path| is_of_the_name)?;
         let time_zone = Arc::clone(&self.effects.time_zone);
         Some(LinkedCard::whatever_stands_at(path, time_zone, &*self.effects.node.monotonic).await)
     }
@@ -2094,6 +2095,7 @@ mod tests {
         monotonic: MonotonicClock,
         clock: Clock,
         name: Option<&'static str>,
+        card: Option<PathBuf>,
     }
 
     impl ServerPlan {
@@ -2106,6 +2108,7 @@ mod tests {
                 monotonic: Arc::new(RuntimeClock),
                 clock: Arc::new(wall_clock_ms),
                 name: None,
+                card: None,
             }
         }
 
@@ -2125,6 +2128,7 @@ mod tests {
                 monotonic: Arc::new(RuntimeClock),
                 clock: Arc::new(wall_clock_ms),
                 name: None,
+                card: None,
             }
         }
     }
@@ -2269,7 +2273,7 @@ mod tests {
                     .into(),
             },
             name: plan.name.map(|name| name.parse().unwrap()),
-            card: None,
+            card: plan.card,
         };
         let effects = ServerEffects {
             node: NodeEffects {
@@ -4133,6 +4137,59 @@ mod tests {
             client.answer("peers", json!({})).await,
             json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST })
         );
+    }
+
+    /// A server started as ben with a file that is no card, once it has shaken hands, on a machine that keeps anna's identity.
+    async fn started_as_ben_with_no_good_card(machine: &Machine) -> Client {
+        machine.create_card("anna", AMY_SEED);
+        let mut client = start_server(
+            machine,
+            ServerPlan {
+                name: Some("ben"),
+                card: Some(machine.root.join("no-such-file.card.md")),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        client
+    }
+
+    #[tokio::test]
+    async fn peers_shows_cards_the_card_of_a_start_whose_join_was_refused_is_not_that_of_another_name_joined_after()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("start-card-refused");
+        let mut client = started_as_ben_with_no_good_card(&machine).await;
+        let refused = client.answer("peers", json!({})).await;
+
+        let joined = client.answer("join", json!({ "name": "anna" })).await;
+        let told = client.answer("peers", json!({})).await;
+
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("This session was started to join as ben and did not"),
+            "{refused}"
+        );
+        assert_eq!(joined["joined"], json!("anna"), "{joined}");
+        assert_eq!(told, json!({ "you": "anna", "here": [] }));
+    }
+
+    #[tokio::test]
+    async fn peers_shows_cards_the_card_of_a_start_whose_join_was_overtaken_is_not_that_of_the_name_that_overtook_it()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("start-card-overtaken");
+        machine.create_card("ben", BOB_SEED);
+        let _held = machine.hold_card("ben", BOB_SEED).await;
+        let mut client = started_as_ben_with_no_good_card(&machine).await;
+
+        let joined = client.answer("join", json!({ "name": "anna" })).await;
+        let told = client.answer("peers", json!({})).await;
+
+        assert_eq!(joined["joined"], json!("anna"), "{joined}");
+        assert_eq!(told, json!({ "you": "anna", "here": [] }));
     }
 
     #[tokio::test]
