@@ -32,7 +32,9 @@ mod a_port_for_one_test {
 
     use super::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
     use super::bounded_lines::first_lines_within;
-    use super::port_for_one_test::{port_for_one_test, ports_claimed_in};
+    use super::port_for_one_test::{
+        PORTS_NOBODY_ELSE_HANDS_OUT, port_for_one_test, ports_claimed_in,
+    };
     use super::remove_scratch::remove_scratch;
     use super::this_process_directory::fresh_directory_of_this_process_in;
 
@@ -42,10 +44,6 @@ mod a_port_for_one_test {
     const PROCESSES_AT_ONCE: usize = 16;
     /// How many ports each of them takes, more than lie between the first ports of processes whose ids follow each other in any arithmetic on the id.
     const PORTS_EACH_TAKES: usize = 128;
-    /// The lowest port a test may be given, above the ports of common services.
-    const LOWEST_PORT_A_TEST_IS_GIVEN: NonZeroU16 = NonZeroU16::new(10_000).unwrap();
-    /// The lowest port of a card, below which every port a test is given lies.
-    const LOWEST_PORT_OF_A_CARD: NonZeroU16 = NonZeroU16::new(20_000).unwrap();
     /// The variable that names the directory a child keeps its claim in.
     const CLAIM_DIRECTORY: &str = "ESTAFETTE_TEST_CLAIM_DIRECTORY";
     /// The variable that names the port a child claims.
@@ -469,8 +467,11 @@ mod a_port_for_one_test {
             0,
             "ports given to more than one taker"
         );
-        assert!(distinct.first() >= Some(&LOWEST_PORT_A_TEST_IS_GIVEN));
-        assert!(distinct.last() < Some(&LOWEST_PORT_OF_A_CARD));
+        assert!(
+            distinct
+                .iter()
+                .all(|port| PORTS_NOBODY_ELSE_HANDS_OUT.contains(&port.get()))
+        );
         for port in &distinct {
             UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.get())).unwrap();
             TcpListener::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap();

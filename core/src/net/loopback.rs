@@ -61,7 +61,10 @@ mod tests {
 
     use super::*;
     use crate::crypto::KEY_LEN;
+    use crate::port_for_one_test::PORTS_NOBODY_ELSE_HANDS_OUT;
     use crate::seeded_draws::Draws;
+
+    const _: () = assert!(PORTS_NOBODY_ELSE_HANDS_OUT.end <= LOWEST_PORT);
 
     /// Two public keys of RFC 8032, section 7.1, each with the ports a BLAKE3 written apart from the `blake3` crate, and checked against the published BLAKE3 vectors, works out for it.
     const PORTS_WORKED_OUT_APART: [(&str, [u16; 3]); 2] = [

@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 
 use estafette_private_entry::{create_private_directory, process_user_id};
 
-/// The ports the tests are given: below 20000, where the ports of cards begin, and below 32768 and 49152, from which Linux and macOS hand ports out by themselves.
-const PORTS_NOBODY_ELSE_HANDS_OUT: Range<u16> = 10_000..20_000;
+/// The ports the tests are given: from 10000, above the ports of common services, to below 20000, where the ports a card's key gives begin, and so below 32768 and 49152, from which Linux and macOS hand ports out by themselves.
+pub const PORTS_NOBODY_ELSE_HANDS_OUT: Range<u16> = 10_000..20_000;
 /// The temporary directory every run on one machine sees, whatever its `TMPDIR` names.
 const TEMPORARY_DIRECTORY_OF_EVERY_RUN: &str = "/tmp";
 
