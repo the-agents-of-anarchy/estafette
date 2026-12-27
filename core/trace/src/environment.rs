@@ -44,6 +44,7 @@ listed_variables! {
     CertificateAuthoritiesFile = "SSL_CERT_FILE" holds Path,
     CertificateAuthoritiesDirectories = "SSL_CERT_DIR" holds Path,
     ClaudeConfigDirectory = "CLAUDE_CONFIG_DIR" holds Path,
+    InsideClaudeCode = "CLAUDECODE" holds Path,
     MessagingSocket = "CLAUDE_CODE_MESSAGING_SOCKET" holds Path,
     MessagingToken = "CLAUDE_CODE_MESSAGING_TOKEN" holds SessionToken,
     Invitation = "ESTAFETTE_INVITATION" holds SecretLine,
@@ -76,6 +77,8 @@ pub const OWNER_KEY_VARIABLE: Variable = Variable::OwnerKey;
 /// The variable a new host takes its setup line from.
 pub const HOST_SETUP_VARIABLE: Variable = Variable::HostSetup;
 pub const CLAUDE_CONFIG_DIRECTORY_VARIABLE: Variable = Variable::ClaudeConfigDirectory;
+/// The variable that Claude Code sets in what it starts, and an editor's extension of it in that editor's terminal.
+pub const INSIDE_CLAUDE_CODE_VARIABLE: Variable = Variable::InsideClaudeCode;
 pub const MESSAGING_SOCKET_VARIABLE: Variable = Variable::MessagingSocket;
 pub const MESSAGING_TOKEN_VARIABLE: Variable = Variable::MessagingToken;
 /// The variables that name the web proxy, the first that names one of the web proxy scheme deciding.
@@ -233,6 +236,7 @@ mod tests {
                 ("SSL_CERT_FILE", VariableContent::Path),
                 ("SSL_CERT_DIR", VariableContent::Path),
                 ("CLAUDE_CONFIG_DIR", VariableContent::Path),
+                ("CLAUDECODE", VariableContent::Path),
                 ("CLAUDE_CODE_MESSAGING_SOCKET", VariableContent::Path),
                 ("CLAUDE_CODE_MESSAGING_TOKEN", VariableContent::SessionToken),
                 ("ESTAFETTE_INVITATION", VariableContent::SecretLine),
