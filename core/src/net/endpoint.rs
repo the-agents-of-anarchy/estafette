@@ -124,6 +124,18 @@ impl NodeEndpoint {
         }
     }
 
+    /// The longest the close of this endpoint is awaited before its process binds one for another node: long enough for an unanswered dial to end where its user chose the port, which the next one needs too, and no longer than any endpoint's last close where the next one takes any port.
+    pub(crate) const fn close_wait_before_another(&self) -> Duration {
+        match &self.binding.placement {
+            EndpointPlacement::OnEveryAddress(chosen) if chosen.udp_port.is_some() => {
+                SHUTDOWN_BOUND
+            }
+            EndpointPlacement::OnEveryAddress(_) | EndpointPlacement::OnLoopbackAlone => {
+                LAST_CLOSE_WAIT
+            }
+        }
+    }
+
     /// The register holding every connection this endpoint and each endpoint it rebinds to lets through, of any protocol, dialed or accepted.
     #[must_use]
     pub(crate) fn held_connections(&self) -> HeldConnections {
@@ -353,9 +365,10 @@ impl BoundEndpoint {
         .await;
     }
 
-    /// Closes the endpoint and lets its sockets go, so its ports are free for the next one once nobody else holds it.
-    pub(crate) async fn let_go(self) {
-        ending_the_look(self.session_finder.as_ref(), let_go(self.iroh)).await;
+    /// Closes the endpoint, giving the close up once the clock reads the bound past its reading now, and lets its sockets go, so its ports are free for the next one once the close has ended and nobody else holds it.
+    pub(crate) async fn let_go_within(self, bound: Duration, clock: &dyn MonotonicTime) {
+        self.close_within(bound, clock).await;
+        dropped_off_the_runtime(self.iroh).await;
     }
 
     /// Spawns a gossip instance that runs on this endpoint.

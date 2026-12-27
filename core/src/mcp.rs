@@ -715,7 +715,7 @@ impl Server {
         .map_err(|refusal| JoinRefusal::Refused(claim_refusal(self.doctor_command(), &refusal)))
     }
 
-    /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned, or, once the agent overrules the join at the start, when the endpoint is let go.
+    /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned, or, where the node does not start or the agent overrules the join at the start, once the endpoint is let go for the next join.
     async fn start_node(
         &self,
         lock: &HeldSidecar,
@@ -738,18 +738,22 @@ impl Server {
             public,
         };
         let bound = endpoint.endpoint().clone();
-        tokio::select! {
+        let close_wait = endpoint.close_wait_before_another();
+        let started = tokio::select! {
             biased;
-            () = self.join_at_start.overruled() => {
-                bound.let_go().await;
-                Err(ErrorCode::NotJoined.into())
-            }
+            () = self.join_at_start.overruled() => Err(ErrorCode::NotJoined.into()),
             started = Node::start(endpoint, identity, network, self.effects.node.clone()) => {
                 started.map_err(|not_started| {
                     ClaimFailure::NodeNotStarted(self.doctor_command(), not_started).into()
                 })
             }
+        };
+        if started.is_err() {
+            bound
+                .let_go_within(close_wait, &*self.effects.node.monotonic)
+                .await;
         }
+        started
     }
 
     /// Writes the refusal to the run record and returns the error code the join answers with.
@@ -1961,6 +1965,15 @@ mod tests {
         }
     }
 
+    /// A host whose id is no key, beside which a node does not start though its endpoint is bound.
+    fn host_no_node_starts_beside() -> Host {
+        let not_a_curve_point = std::array::from_fn(|byte| if byte == 0 { 2 } else { 0 });
+        Host {
+            id: crate::wire::WirePublicKey::from_bytes(not_a_curve_point),
+            ..host_with_relay(FIRST_HOST_SEED, UNREACHABLE_RELAY)
+        }
+    }
+
     fn network_config(hosts: Vec<Host>) -> NetworkConfig {
         NetworkConfig {
             secret: data_encoding::HEXLOWER.encode(&[NETWORK_SECRET_BYTE; KEY_BYTES]),
@@ -2008,6 +2021,14 @@ mod tests {
                 ),
                 placement.clone(),
             ))
+        })
+    }
+
+    /// The placement on every address at a port its user chose.
+    fn on_a_port_chosen_for_one_test() -> EndpointPlacement {
+        EndpointPlacement::OnEveryAddress(ChosenPlacement {
+            udp_port: Some(udp_port_for_one_test()),
+            ..ChosenPlacement::default()
         })
     }
 
@@ -4072,7 +4093,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_plugin_a_harness_decision_18_a_join_of_another_name_ends_a_join_under_way_whose_name_the_others_never_hear()
+    async fn one_plugin_a_harness_decision_18_a_join_of_another_name_takes_the_chosen_port_of_a_join_under_way_whose_host_is_away_and_whose_name_the_others_never_hear()
      {
         const OWN_HANDLE_ASSIGNED: &str = "peers.own_handle_assigned";
         let _slot = node_slot().await;
@@ -4086,13 +4107,11 @@ mod tests {
             &machine,
             ServerPlan {
                 name: Some("amy"),
+                config: network_config(vec![host_with_relay(FIRST_HOST_SEED, UNREACHABLE_RELAY)]),
                 report: lines.recorded_before(record),
                 bind_endpoint: bind_handing_a_second_holder_to(
                     holders,
-                    bind_alone_placed(EndpointPlacement::OnEveryAddress(ChosenPlacement {
-                        udp_port: Some(udp_port_for_one_test()),
-                        ..ChosenPlacement::default()
-                    })),
+                    bind_alone_placed(on_a_port_chosen_for_one_test()),
                 ),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
@@ -4120,6 +4139,45 @@ mod tests {
         );
         assert_eq!(lines.so_far(), Vec::<String>::new());
         drop(machine.hold_card("amy", AMY_SEED).await);
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_join_of_another_name_on_any_port_waits_half_a_second_at_most_for_the_one_it_ends()
+     {
+        const CLOSE_WAIT_WITHOUT_A_CHOSEN_PORT: Duration = Duration::from_millis(500);
+        const JOIN_TIMEOUTS_OF_THE_TWO_JOINS: usize = 2;
+        let _slot = node_slot().await;
+        let machine = Machine::new("name-other-soon");
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("bob", BOB_SEED);
+        let clock = StandingClockTellingAsks::standing_now();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                config: network_config(vec![host_with_relay(FIRST_HOST_SEED, UNREACHABLE_RELAY)]),
+                monotonic: clock.monotonic(),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        clock
+            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+
+        let (joined, ()) = tokio::join!(client.answer("join", json!({ "name": "bob" })), async {
+            clock
+                .moved_to_the_wake_asked_a_span_past_a_reading(
+                    "the close of the endpoint given up",
+                    CLOSE_WAIT_WITHOUT_A_CHOSEN_PORT,
+                )
+                .await;
+            for _join in 0..JOIN_TIMEOUTS_OF_THE_TWO_JOINS {
+                moved_through_the_join_timeout(&clock).await;
+            }
+        });
+
+        assert_eq!(joined["joined"], json!("bob"), "{joined}");
     }
 
     #[tokio::test]
@@ -5197,7 +5255,6 @@ mod tests {
     #[tokio::test]
     async fn member_wishes_decision_2_a_join_that_fails_says_how_to_see_why() {
         const CLAIM_EVENTS: &str = "process.claim";
-        let not_a_curve_point = std::array::from_fn(|byte| if byte == 0 { 2 } else { 0 });
         let machine = Machine::new("join-failed");
         machine.create_card("amy", AMY_SEED);
         let (recorded, mut received) = mpsc::unbounded_channel();
@@ -5210,12 +5267,7 @@ mod tests {
             &machine,
             ServerPlan {
                 report: record,
-                config: network_config(vec![Host {
-                    id: crate::wire::WirePublicKey::from_bytes(not_a_curve_point),
-                    relay: UNREACHABLE_RELAY.to_owned(),
-                    ts: None,
-                    origin: HostOrigin::Configured,
-                }]),
+                config: network_config(vec![host_no_node_starts_beside()]),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
         );
@@ -5240,6 +5292,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn member_wishes_decision_7_a_join_after_one_whose_node_did_not_start_finds_its_chosen_port_free()
+     {
+        const JOINS_THAT_FAIL: usize = 600;
+        let machine = Machine::new("join-refailed");
+        machine.create_card("amy", AMY_SEED);
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                config: network_config(vec![host_no_node_starts_beside()]),
+                bind_endpoint: bind_alone_placed(on_a_port_chosen_for_one_test()),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        for _join in 0..JOINS_THAT_FAIL {
+            let failed = client.answer("join", json!({ "name": "amy" })).await;
+            assert_eq!(
+                failed["message"],
+                json!(
+                    "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn member_wishes_decision_7_a_join_whose_node_did_not_start_answers_once_its_endpoint_is_closed()
+     {
+        let machine = Machine::new("join-failed-closed");
+        machine.create_card("amy", AMY_SEED);
+        let (holders, mut bound) = mpsc::unbounded_channel();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                config: network_config(vec![host_no_node_starts_beside()]),
+                bind_endpoint: bind_handing_a_second_holder_to(holders, bind_alone()),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let failed = client.answer("join", json!({ "name": "amy" })).await;
+
+        assert_eq!(failed["code"], json!("unreachable"), "{failed}");
+        assert!(bound.try_recv().unwrap().is_closed());
+    }
+
+    #[tokio::test]
     async fn member_wishes_decision_8_a_member_waiting_for_its_port_takes_every_stopping_step_at_once_and_exits_after_the_departure_wait()
      {
         const PORT_AWAITED: &str = "transport.port_awaited";
@@ -5251,17 +5352,13 @@ mod tests {
         machine.create_card("amy", AMY_SEED);
         let (record, mut recorded) = recorded_events();
         let (holders, mut held) = mpsc::unbounded_channel();
-        let placement = EndpointPlacement::OnEveryAddress(ChosenPlacement {
-            udp_port: Some(udp_port_for_one_test()),
-            ..ChosenPlacement::default()
-        });
         let mut client = start_server(
             &machine,
             ServerPlan {
                 report: record,
                 bind_endpoint: bind_handing_a_second_holder_to(
                     holders,
-                    bind_alone_placed(placement),
+                    bind_alone_placed(on_a_port_chosen_for_one_test()),
                 ),
                 ..ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &Meeting::of(1))
             },
