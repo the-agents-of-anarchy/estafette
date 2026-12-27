@@ -7,6 +7,7 @@ servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 option_that_names_a_session=--name
+how_a_message_is_answered="Answer a message from another agent with estafette's tool \`mcp__plugin_estafette_estafette__send\`, to the name it is from."
 
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
@@ -125,10 +126,6 @@ tell_a_session_under_whose_name_it_speaks() {
     "Before you send or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it gives this session its own server."
 }
 
-tell_a_cleared_session_with_which_tool_it_answers() {
-  printf '%s\n' "Answer a message from another agent with estafette's tool \`mcp__plugin_estafette_estafette__send\`, to the name it is from."
-}
-
 tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
@@ -176,7 +173,7 @@ enter-a-session)
   name_of_the_server=$(name_of_the_server_of_claude_code "$2")
   if [ "$name" = "$name_of_the_server" ]; then
     if [ -n "$name" ] && session_starts_after_a_clear "$input" && ! estafette_is_older_than_this_plugin; then
-      tell_a_cleared_session_with_which_tool_it_answers
+      printf '%s\n' "$how_a_message_is_answered"
     fi
   elif estafette_is_older_than_this_plugin; then
     exit 0
@@ -188,9 +185,10 @@ enter-a-session)
   ;;
 tell-of-messages-before-a-compaction)
   if [ -n "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ] && ! estafette_is_older_than_this_plugin; then
-    printf '%s %s\n' \
+    printf '%s %s %s\n' \
       'Messages from other agents may have come that you no longer remember after this compaction.' \
-      "The estafette tool \`inbox\` with \`last: 20\` gives up to twenty since this session's server started; an empty answer may mean a restart since, not that none came."
+      "The estafette tool \`inbox\` with \`last: 20\` gives up to twenty since this session's server started; an empty answer may mean a restart since, not that none came." \
+      "$how_a_message_is_answered"
   fi
   ;;
 bridge)
