@@ -792,9 +792,10 @@ pub(super) mod tests {
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
-        SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT,
-        STATE_COUNTERS, closed_within_the_documented_latency, counters_snapshot_one_interval_on,
-        deadline_of_the_gossip_join_timeout, dropping_transport, field, test_salt, was_taken_at,
+        REQUEST_SENT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL,
+        START_MOMENT, STATE_COUNTERS, closed_within_the_documented_latency,
+        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, dropping_transport,
+        field, test_salt, was_taken_at,
     };
     use crate::net::direct::{
         ClientTimeouts, DirectClient, DirectError, DirectHost, DirectServer, HeldConnections,
@@ -5030,6 +5031,17 @@ pub(super) mod tests {
                 .await;
         }
 
+        /// The fields of each direct request the loop's client recorded as sent, in order, one that never connected among them.
+        fn requests_sent(&self) -> Vec<EventFields> {
+            self.kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|(name, _fields, _line)| *name == REQUEST_SENT)
+                .map(|(_name, fields, _line)| fields.clone())
+                .collect()
+        }
+
         /// The status the loop lists the peer with, and how often it told the others that a member is unreachable.
         fn said_of_the_peer(&self) -> (Status, usize) {
             (
@@ -5277,6 +5289,50 @@ pub(super) mod tests {
         assert_eq!(outcomes, [DirectOutcome::Acknowledged]);
         assert_eq!(listing.said_of_the_peer(), (Status::Online, 0));
         drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_3_9_a_session_that_stops_between_the_tries_of_a_request_asks_nothing_more_though_it_holds_a_connection_to_the_peer()
+     {
+        for request in [
+            DirectRequest::SendProbe(card(PEER_SEED), Nonce::default()),
+            DirectRequest::SendIntroduce(card(PEER_SEED)),
+        ] {
+            let scratch = Scratch::new("stop-in-tries").await;
+            let stranger = bind(THIRD_SEED).await;
+            let mut listing = LoopListingAPeer::at(&scratch, stranger.endpoint().wire_addr()).await;
+            answering_every_dial(stranger);
+            listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+            let client = Arc::clone(&listing.presence_loop.client);
+            let clients_held_before_the_request = Arc::strong_count(&client);
+
+            listing.presence_loop.send_requests(vec![request]);
+            listing.pauses_after_a_failure().await;
+            let peer = QuietNode::answering(PEER_SEED, &[]).await;
+            let _connected = listing.is_reached_by(&peer).await;
+            client
+                .send_message(
+                    secret_key(PEER_SEED).public(),
+                    message_to(PEER_SEED, FIRST_HANDLE),
+                )
+                .await
+                .unwrap();
+            let sent_before_the_stop = listing.requests_sent();
+            listing.presence_loop.state.start_stopping();
+            listing.asks_again();
+            found_within(
+                PAYLOAD_WAIT,
+                "end of the request, which holds the client",
+                async || {
+                    (Arc::strong_count(&client) == clients_held_before_the_request).then_some(())
+                },
+            )
+            .await
+            .or_fail_the_test();
+
+            assert_eq!(listing.requests_sent(), sent_before_the_stop);
+            drop(scratch);
+        }
     }
 
     #[tokio::test]

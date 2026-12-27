@@ -169,31 +169,40 @@ async fn run_requests<R: DirectRequester>(
             }
             DirectRequest::SendIntroduce(_) | DirectRequest::SendProbe(..)
                 if requester.is_stopping() => {}
-            DirectRequest::SendIntroduce(card) => requester.hand_answer(
-                answer_that_tells_of(card, &client, || introduced(&requester, &client, card)).await,
-            ),
-            DirectRequest::SendProbe(card, nonce) => requester.hand_answer(
-                answer_that_tells_of(card, &client, || probed(&client, card, nonce)).await,
-            ),
+            DirectRequest::SendIntroduce(card) => {
+                if let Some(answer) =
+                    answer_that_tells_of(card, &client, || introduced(&requester, &client, card))
+                        .await
+                {
+                    requester.hand_answer(answer);
+                }
+            }
+            DirectRequest::SendProbe(card, nonce) => {
+                if let Some(answer) =
+                    answer_that_tells_of(card, &client, || probed(&client, card, nonce)).await
+                {
+                    requester.hand_answer(answer);
+                }
+            }
         }
     }
 }
 
-/// What the request asked of the card's session ends with, asked again after a growing pause as long as its failure tells of a rebind and not of that session, until the client winds down.
+/// What the request asked of the card's session ends with, asked again after a growing pause as long as its failure tells of a rebind and not of that session, none once the client winds down before such an answer.
 async fn answer_that_tells_of<Asked: Future<Output = DirectAnswer>>(
     card: wire::WirePublicKey,
     client: &DirectClient,
     ask: impl Fn() -> Asked,
-) -> DirectAnswer {
+) -> Option<DirectAnswer> {
     let mut pauses = DialPauses::default();
     while let Some(endpoint) = client.watched_endpoint_once_bound().await {
         let answer = ask().await;
         if answer.failure().is_none() || client.tells_of(card, &endpoint) {
-            return answer;
+            return Some(answer);
         }
         client.paused_for(pauses.next()).await;
     }
-    ask().await
+    None
 }
 
 /// What the requester's Introduce to the card ends with.
