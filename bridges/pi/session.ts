@@ -52,7 +52,7 @@ export class Session {
     this.#closing.abort();
     const notTaken = this.delivery.joinEndingSession({ reloads: reason === "reload" });
     if (reason !== "quit") this.#machine.carried.push(...notTaken);
-    else for (const { details } of notTaken) this.#machine.sayAfterPi(lostAtTheEnd(details.from));
+    else for (const { message } of notTaken) this.#machine.sayAfterPi(lostAtTheEnd(message.details.from));
   }
 
   #take(frame: Frame): void {

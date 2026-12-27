@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 
@@ -133,16 +133,25 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await shownOnce("during the error");
   });
 
-  await t.test("messages while another extension handles a run's end are shown once and wake the session, as do later ones", async () => {
+  /** Has another extension handle a run's end until the returned function is called. */
+  const endARunSlowly = async () => {
     execFileSync("mkfifo", [`${home}/run-end`]);
     const ending = await prompt("end a run");
     await ending("extension_ui_request", ({ message }) => message === HANDLES_THE_END);
     await rename(`${home}/run-end`, `${home}/run-ended`);
+    return async () => {
+      await writeFile(`${home}/run-ended`, "");
+      await unlink(`${home}/run-ended`);
+    };
+  };
+
+  await t.test("messages while another extension handles a run's end are shown once and wake the session, as do later ones", async () => {
+    const finish = await endARunSlowly();
     const asked = model.requests.length;
     await anna.send("ben", "as the run ended");
     await shownNever("as the run ended");
     const woken = pi.mark();
-    await writeFile(`${home}/run-ended`, "");
+    await finish();
     await woken("agent_start");
     await woken("agent_end");
     await pi.command("get_state");
@@ -164,6 +173,28 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await shownNever(body);
     return { held, compacted: compacted.catch(() => undefined) };
   };
+
+  await t.test("messages behind a run pi put off and then dropped are shown once, in their order, and wake the session", async () => {
+    const finish = await endARunSlowly();
+    void pi.command("prompt", { message: "refused by pi" }).catch(() => undefined);
+    await anna.send("ben", "first behind it");
+    await anna.send("ben", "second behind it");
+    await shownNever("second behind it");
+    const held = model.holdNext();
+    const compacted = pi.command("compact");
+    await held.asked;
+    await finish();
+    held.answer();
+    await compacted;
+    const asked = model.requests.length;
+    const woken = pi.mark();
+    await woken("agent_settled");
+
+    const bodies = (await pi.messagesOfPeers()).map((text) => text.split("\n")[1]);
+    assert.deepEqual(bodies.filter((body) => body?.endsWith("behind it")), ["first behind it", "second behind it"]);
+    assert.equal(model.requests.length, asked + 1);
+    assert.ok(model.requests.every(({ messages }) => messages.every(({ text }) => text !== "refused by pi")));
+  });
 
   const sessionFile = async () => ((await pi.command("get_state")) as { data: { sessionFile: string } }).data.sessionFile;
   const timesKept = async (file: string, body: string) =>

@@ -2,11 +2,11 @@ import { setTimeout as pause } from "node:timers/promises";
 
 import { type ExtensionAPI, VERSION } from "@earendil-works/pi-coding-agent";
 
+import type { LeftMessage } from "./delivery.ts";
 import { estafetteInPi } from "./extension.ts";
-import type { PeerMessage } from "./message.ts";
 
 const CARRIED_BETWEEN_SESSIONS = Symbol.for("estafette.carried-between-sessions");
-const wholeProcess = globalThis as { [CARRIED_BETWEEN_SESSIONS]?: PeerMessage[] };
+const wholeProcess = globalThis as { [CARRIED_BETWEEN_SESSIONS]?: LeftMessage[] };
 
 /** Hands the extension the machine pi runs on. */
 export default function (pi: ExtensionAPI): void {

@@ -8,6 +8,8 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  InputEvent,
+  InputEventResult,
   MessageRenderer,
   RegisteredCommand,
   SessionBoundaryDraft,
@@ -16,6 +18,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 const EVENT_WITHIN_MS = 10_000;
+const REFUSED_WHILE_COMPACTING = new Error("pi takes no prompt during a compaction");
 
 type Handler = (event: unknown, context: ExtensionContext) => unknown;
 type McpServerConfig = Parameters<ExtensionAPI["registerMcpServer"]>[1];
@@ -40,7 +43,8 @@ export class StandInPi {
   #steering: SentMessage[] = [];
   #state: "idle" | "running" | "compacting" = "idle";
   #settling = false;
-  #putOff: (() => void)[] = [];
+  #endsUnderWay = 0;
+  #putOff: (() => void | Promise<void>)[] = [];
   serverInstructions: string | undefined = "Take a card.";
   /** What an extension that pi asked before hands over at each turn's end. */
   entriesOfAnotherExtension: SentMessage[] = [];
@@ -57,6 +61,7 @@ export class StandInPi {
       this.#commands.set(name, command),
     registerMessageRenderer: (type: string, renderer: MessageRenderer<unknown>) => this.#renderers.set(type, renderer),
     sendMessage: (message: SentMessage, options?: SendOptions) => this.#take(message, options),
+    sendUserMessage: (text: string) => void this.#prompt(text, "extension"),
     exec: (command: string, args: string[]) =>
       promisify(execFile)(command, args).then(
         (output) => ({ ...output, code: 0, killed: false }),
@@ -96,6 +101,11 @@ export class StandInPi {
     return answer;
   }
 
+  /** Lets go of every extension, as a reload does before it loads them afresh. */
+  unload(): void {
+    this.#handlers.clear();
+  }
+
   /** Runs a command as a person types it. */
   async type(command: string): Promise<void> {
     await this.#commands.get(command)?.handler("", this.#context);
@@ -116,7 +126,7 @@ export class StandInPi {
   /** Starts a turn as a person's prompt does. */
   startTurn(prompt: string): void {
     if (this.#settling) {
-      this.#putOff.push(() => this.startTurn(prompt));
+      this.#putOff.push(() => this.#prompt(prompt, "interactive"));
       return;
     }
     this.#state = "running";
@@ -155,17 +165,25 @@ export class StandInPi {
     this.#request([]);
   }
 
-  /** Ends the run without a further turn's end, and once every extension took the end, starts one after another the runs put off meanwhile. */
+  /** Ends the run without a further turn's end, and once every extension took the end, starts one after another the runs put off meanwhile, of which one that is refused takes those behind it along. */
   async settle(aborted: boolean): Promise<void> {
+    const endsAround = this.#endsUnderWay;
+    this.#endsUnderWay += 1;
     this.#state = "idle";
     this.#settling = true;
     await this.fire("agent_settled", { aborted } satisfies Partial<AgentSettledEvent>);
     this.#settling = false;
     this.#changes.emit("change");
-    for (const start of this.#putOff.splice(0)) {
-      start();
-      await this.until("the end of a run put off", () => this.#state === "idle");
+    try {
+      for (const start of this.#putOff.splice(0)) {
+        await start();
+        await this.until("the end of a run put off", () => this.#state === "idle" && this.#endsUnderWay === endsAround + 1);
+      }
+    } catch (refusal) {
+      if (refusal !== REFUSED_WHILE_COMPACTING) throw refusal;
     }
+    this.#endsUnderWay = endsAround;
+    this.#changes.emit("change");
   }
 
   /** Begins or ends a compaction outside a run. */
@@ -189,6 +207,16 @@ export class StandInPi {
         throw new Error(`not within ${EVENT_WITHIN_MS} ms: ${description}`);
       });
     }
+  }
+
+  async #prompt(text: string, source: InputEvent["source"]): Promise<void> {
+    if (this.#settling) {
+      this.#putOff.push(() => this.#prompt(text, source));
+      return;
+    }
+    if (this.#state === "compacting") throw REFUSED_WHILE_COMPACTING;
+    const answer = (await this.fire("input", { text, source } satisfies Partial<InputEvent>)) as InputEventResult | undefined;
+    if (answer?.action !== "handled") this.startTurn(text);
   }
 
   #take(message: SentMessage, options: SendOptions): void {

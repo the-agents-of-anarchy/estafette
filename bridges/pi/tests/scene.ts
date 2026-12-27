@@ -11,6 +11,7 @@ import { StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
 const EVENT_WITHIN_MS = 10_000;
+const MOST_LOOKS = 100;
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 
 type ServerEvent = { listening: true } | { clientSince: number } | { clientLeft: true } | { stoppedListening: true };
@@ -146,6 +147,14 @@ export class Scene {
     await this.startSession();
   }
 
+  /** Reloads the extension within its session, as pi does with a fresh one. */
+  async reload(): Promise<void> {
+    await this.pi.fire("session_shutdown", { reason: "reload" });
+    this.pi.unload();
+    estafetteInPi(this.pi.api, this.machine);
+    await this.pi.fire("session_start", { reason: "reload" });
+  }
+
   /** Starts the server the extension registered with pi, and waits until it listens. */
   async startServer(): Promise<StandInServer> {
     const config = this.pi.mcpServers.get("estafette");
@@ -193,6 +202,19 @@ export class Scene {
   /** Lets the extension look for its server once more. */
   async look(): Promise<void> {
     await Promise.all([...this.#looks].map((look) => look()));
+  }
+
+  /** Lets the extension look a number of times. */
+  async lookTimes(times: number): Promise<void> {
+    for (let looks = 0; looks < times; looks += 1) await this.look();
+  }
+
+  /** Lets the extension look again and again until the session is as described, and fails naming the description. */
+  async lookUntil(description: string, holds: () => boolean): Promise<void> {
+    for (let looks = 0; !holds(); looks += 1) {
+      if (looks === MOST_LOOKS) throw new Error(`not within ${MOST_LOOKS} looks: ${description}`);
+      await this.look();
+    }
   }
 
   /** The bodies of the messages the session keeps, in their order. */

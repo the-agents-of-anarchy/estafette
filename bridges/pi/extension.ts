@@ -5,6 +5,7 @@ import { Instructions } from "./instructions.ts";
 import type { Machine } from "./machine.ts";
 import { MESSAGE_TYPE } from "./message.ts";
 import { findProgram } from "./program.ts";
+import { QUESTION } from "./put-off-run.ts";
 import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
 
@@ -48,6 +49,11 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
     session?.delivery.runStarts(run.messageType === "custom" ? run.message.details : undefined);
     const section = await instructions.section();
     if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
+  });
+  pi.on("input", ({ text }) => {
+    if (text !== QUESTION) return { action: "continue" };
+    session?.delivery.hearAnswer();
+    return { action: "handled" };
   });
   pi.on("turn_end", (turn) => session?.delivery.joinTurnEnd(turn));
   pi.on("agent_settled", ({ aborted }) => {
