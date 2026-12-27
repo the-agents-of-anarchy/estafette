@@ -65,6 +65,7 @@ kept_card_path_in_json_of() {
 
 card_path_in_json_given_to_a_join() {
   asked=${1#*'"tool_input":{'}
+  asked=${asked%%'"tool_response":'*}
   case "$asked" in
   *'"card":"'*) printf '%s' "${asked#*'"card":"'}" | LC_ALL=C sed -E 's/^(([^"\\]|\\.)*)".*/\1/' ;;
   esac

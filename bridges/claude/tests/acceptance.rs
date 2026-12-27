@@ -1994,12 +1994,25 @@ impl PluginMachine {
         install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS)?;
         install_program(&fixture, "uname", ClaudeCode::TELL_THE_HOST_NAME)?;
         install_program(&fixture, "readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE)?;
+        fs::create_dir(Self::working_directory_under(&fixture.root))?;
         Ok(Self {
             data_directory_told: Some(Self::plugin_data_under(&fixture.root)),
             fixture,
             claude_code: ClaudeCode::ThisProcess,
             has_a_messaging_socket: true,
         })
+    }
+
+    /// The directory in which the hooks and the server of a machine under the root are run.
+    fn working_directory_under(root: &Path) -> PathBuf {
+        root.join("session-directory")
+    }
+
+    /// What stands in the directory the hooks and the server are run in.
+    fn files_in_the_working_directory(&self) -> io::Result<Vec<OsString>> {
+        fs::read_dir(Self::working_directory_under(&self.fixture.root))?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
     }
 
     /// The data directory of the plugin on a machine whose files stand under the root.
@@ -2053,7 +2066,9 @@ impl PluginMachine {
                 hook.command.env_remove(MESSAGING_SOCKET);
             }
             hook.command = self.claude_code.running(&hook.command);
-            hook.command.stdin(fs::File::open(&input)?);
+            hook.command
+                .current_dir(Self::working_directory_under(&self.fixture.root))
+                .stdin(fs::File::open(&input)?);
         }
         told_by(hooks)
     }
@@ -2092,6 +2107,7 @@ impl PluginMachine {
         let ended = self
             .claude_code
             .running(&server)
+            .current_dir(Self::working_directory_under(&self.fixture.root))
             .output_within(COMMAND_ENDS_WITHIN)?;
         if !ended.status.success() || !ended.stderr.is_empty() {
             return Err(io::Error::other(format!("the server failed: {ended:?}")));
@@ -3334,6 +3350,11 @@ fn a_member_shows_a_card_1_a_card_path_of_any_characters_reaches_the_server_byte
             server_words("anna", Some(path)),
             "{path:?}"
         );
+        assert_eq!(
+            machine.files_in_the_working_directory().unwrap(),
+            Vec::<OsString>::new(),
+            "a command of {path:?} ran"
+        );
     }
 }
 
@@ -3412,6 +3433,12 @@ fn a_member_shows_a_card_3_a_session_that_takes_another_name_leaves_the_older_ca
         machine.words_of_the_server_of(SESSION).unwrap(),
         server_words("ben", None)
     );
+    machine.joined_as(OTHER_SESSION, "anna").unwrap();
+    assert_eq!(
+        machine.words_of_the_server_of(OTHER_SESSION).unwrap(),
+        server_words("anna", Some(ANNAS_CARD_PATH)),
+        "the older name keeps its path"
+    );
 }
 
 /// A card follows the name over a `/clear` and not into a fork.
@@ -3480,8 +3507,14 @@ fn a_member_shows_a_card_1_a_session_is_told_once_that_its_card_is_not_shown() {
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+    machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+    let another_session = machine.joined_as(FOURTH_SESSION, "anna").unwrap();
 
     assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+    assert_eq!(
+        another_session,
+        beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+    );
 }
 
 /// The hook answers valid JSON whose text holds the path as it was given.
@@ -3502,6 +3535,11 @@ fn a_member_shows_a_card_1_the_path_told_beside_a_join_reads_as_the_path_that_wa
                 told_that_the_card_is_not_shown(path)
             ))),
             "{path:?}"
+        );
+        assert_eq!(
+            machine.files_in_the_working_directory().unwrap(),
+            Vec::<OsString>::new(),
+            "a command of {path:?} ran"
         );
     }
 }
@@ -3733,6 +3771,91 @@ fn a_member_shows_a_card_1_a_card_given_at_a_join_silences_that_member_alone() {
         machine.joined_as(SESSION, "ben").unwrap(),
         beside_a_join_whose_card_is_not_shown(BENS_CARD_PATH),
         "then ben joins"
+    );
+}
+
+/// A member that never gave a card has none, neither at a start nor beside a `join`.
+#[test]
+fn a_member_shows_a_card_1_a_member_that_gave_no_card_gets_none() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+
+    let told = machine.joined_as(SESSION, "anna").unwrap();
+
+    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", None)
+    );
+}
+
+/// A refused `join` leaves no path kept and does not count as having given the server one.
+#[test]
+fn a_member_shows_a_card_1_nothing_is_taken_from_a_refused_join() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let refused = json!({"name": "anna", "card": ANNAS_CARD_PATH}).to_string();
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    machine.joined(SESSION, &refused, CARD_REFUSED).unwrap();
+
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", None)
+    );
+
+    let machine =
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
+    machine
+        .joined(OTHER_SESSION, &refused, CARD_REFUSED)
+        .unwrap();
+
+    assert_eq!(
+        machine.joined_as(OTHER_SESSION, "anna").unwrap(),
+        beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+    );
+}
+
+/// The path kept is the one in the call's own input, whatever stands before or after it.
+#[test]
+fn a_member_shows_a_card_1_a_path_that_this_call_did_not_give_is_not_kept() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+
+    machine
+        .told_on(
+            SESSION,
+            (TOOL_SUCCEEDED, JOIN_TOOL),
+            &format!(
+                r#""before":{{"card":"/work/before.card.md"}},"tool_input":{{"name":"anna"}},"tool_response":[{{"type":"text","text":{}}}],"after":{{"card":"/work/after.card.md"}}"#,
+                json!(json!({"joined": "anna"}).to_string())
+            ),
+        )
+        .unwrap();
+
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", None)
+    );
+}
+
+/// A kept path reaches the server whether or not its file still stands.
+#[test]
+fn a_member_shows_a_card_1_a_kept_path_whose_file_is_gone_is_given_all_the_same() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let card = machine.fixture.root.join("anna.card.md");
+    let card_path = card.to_str().unwrap();
+    fs::write(&card, "anna").unwrap();
+    machine
+        .joined_with_card(SESSION, "anna", card_path)
+        .unwrap();
+    let while_it_stands = machine.words_of_the_server_of(SESSION).unwrap();
+
+    fs::remove_file(&card).unwrap();
+
+    assert_eq!(
+        [
+            while_it_stands,
+            machine.words_of_the_server_of(SESSION).unwrap()
+        ],
+        std::array::from_fn(|_| server_words("anna", Some(card_path)))
     );
 }
 
