@@ -492,9 +492,9 @@ fn session_from_what_it_is_handed_decision_6_a_secret_line_in_any_variable_is_to
 
 #[cfg(target_os = "macos")]
 const OWNER_EXECUTABLE_MODE: u32 = 0o700;
-/// What the stand-in for `ps` notes where it was given no member key.
+/// What the stand-in for `ps` notes where it was given a member key, whose value it writes nowhere.
 #[cfg(target_os = "macos")]
-const NO_KEY_GIVEN: &str = "no key";
+const MARK_OF_A_GIVEN_KEY: &str = "key given";
 /// A program that runs until its standard input closes, standing for the harness.
 #[cfg(target_os = "macos")]
 const STAND_IN_HARNESS: &str = "cat";
@@ -509,7 +509,7 @@ const SYSTEM_PROCESS_LISTER: &str = "/bin/ps";
 #[cfg(target_os = "macos")]
 const NOTE_EXTENSION: &str = "given";
 
-/// Writes a stand-in for `ps` that notes beside itself the member key it was given, and gives its directory and that note.
+/// Writes a stand-in for `ps` that notes beside itself whether it was given a member key, and gives its directory and that note.
 #[cfg(target_os = "macos")]
 fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, PathBuf)> {
     let directory = fixture.root.join(STAND_INS_DIRECTORY);
@@ -519,7 +519,7 @@ fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, 
     fs::write(
         &program,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"${{{}-{NO_KEY_GIVEN}}}\" >>\"$0.{NOTE_EXTENSION}\"\nexec {SYSTEM_PROCESS_LISTER} \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"${{{}+{MARK_OF_A_GIVEN_KEY}}}\" >>\"$0.{NOTE_EXTENSION}\"\nexec {SYSTEM_PROCESS_LISTER} \"$@\"\n",
             Variable::MemberKey.name()
         ),
     )?;
@@ -574,10 +574,7 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
         .unwrap();
 
     let keys_given = fs::read_to_string(&note).unwrap();
-    assert!(
-        keys_given.lines().all(|given| given == NO_KEY_GIVEN),
-        "{keys_given}"
-    );
+    assert!(!keys_given.contains(MARK_OF_A_GIVEN_KEY), "{keys_given}");
     assert_eq!(served.status.code(), Some(0));
     assert_no_part_of_the_secret_is_told(&served, "run");
     assert_no_part_of_the_secret_is_told(&doctor, "doctor");
