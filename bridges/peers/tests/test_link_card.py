@@ -577,7 +577,7 @@ def test_a_session_with_an_invitation_names_which_of_several_networks_gets_the_c
     said = completed.stdout + completed.stderr
     assert "this session may serve the network of its invitation" in said
     assert f"{', '.join(networks)}; name that one with --network" in said
-    assert "'estafette doctor' names it in its first line" in said
+    assert "'estafette doctor' names it in its line 'config'" in said
     assert INVITATION_SECRET not in said
     traced = machine.trace(card, ESTAFETTE_INVITATION=AN_INVITATION)
     assert "choose_configured_network" in traced
