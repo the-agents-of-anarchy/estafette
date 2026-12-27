@@ -8337,31 +8337,44 @@ pub(super) mod tests {
         let earlier_given_up_at = later_by(clock.now(), BUILT_NEXT_PATH_FOUND_WITHIN);
         let later_given_up_at = later_by(earlier_given_up_at, CALLED_LATER_BY);
 
-        let (earlier, later, ()) = tokio::join!(
-            node.send(SECOND_HANDLE, MESSAGE_BODY),
-            async {
-                clock
-                    .asked_to_wake("the next path of the earlier Message", earlier_given_up_at)
-                    .await;
-                clock.move_forward(CALLED_LATER_BY);
-                node.send(SECOND_HANDLE, BODY_CALLED_LATER).await
-            },
-            async {
-                clock
-                    .asked_to_wake("the next path of the later Message", later_given_up_at)
-                    .await;
-                joined.second_forgets_what_the_first_dialed().await;
-                clock.move_forward(earlier_given_up_at.saturating_duration_since(clock.now()));
-                found_within(
-                    ANY_DIRECT_ANSWER_WITHIN,
-                    "earlier Message at the second",
-                    async || (joined.second.bodies() == [MESSAGE_BODY]).then_some(()),
+        let (earlier, later, ()) = answered_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "answers to two Messages on a connection without a path",
+            Box::pin(async {
+                tokio::join!(
+                    node.send(SECOND_HANDLE, MESSAGE_BODY),
+                    async {
+                        clock
+                            .asked_to_wake(
+                                "the next path of the earlier Message",
+                                earlier_given_up_at,
+                            )
+                            .await;
+                        clock.move_forward(CALLED_LATER_BY);
+                        node.send(SECOND_HANDLE, BODY_CALLED_LATER).await
+                    },
+                    async {
+                        clock
+                            .asked_to_wake("the next path of the later Message", later_given_up_at)
+                            .await;
+                        joined.second_forgets_what_the_first_dialed().await;
+                        clock.move_forward(
+                            earlier_given_up_at.saturating_duration_since(clock.now()),
+                        );
+                        found_within(
+                            ANY_DIRECT_ANSWER_WITHIN,
+                            "earlier Message at the second",
+                            async || (joined.second.bodies() == [MESSAGE_BODY]).then_some(()),
+                        )
+                        .await
+                        .or_fail_the_test();
+                        clock.move_forward(CALLED_LATER_BY);
+                    }
                 )
-                .await
-                .or_fail_the_test();
-                clock.move_forward(CALLED_LATER_BY);
-            }
-        );
+            }),
+        )
+        .await
+        .or_fail_the_test();
 
         assert!(earlier.is_ok(), "{earlier:?}");
         assert!(later.is_ok(), "{later:?}");
