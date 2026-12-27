@@ -464,6 +464,13 @@ impl NodeState {
         self.hand_to_loop(LoopEvent::Effects { effects });
     }
 
+    /// Has the presence loop probe the peer from the endpoint that stands once any rebind under way has ended, for a send that this node's rebind may have failed.
+    pub(super) fn probe_after_own_rebind(&self, card: wire::WirePublicKey) {
+        self.hand_to_loop(LoopEvent::Effects {
+            effects: vec![Effect::SendProbe(card)],
+        });
+    }
+
     /// Sets the peer Online after a send to it was acknowledged.
     pub(super) fn contact_succeeded(&self, card: wire::WirePublicKey) {
         let now_ms = self.now_ms();

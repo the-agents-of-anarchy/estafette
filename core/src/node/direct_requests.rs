@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::addresses::endpoint_id;
 use crate::event::{DirectEvent, Event};
 use crate::net::direct::{DirectClient, DirectError};
+use crate::net::endpoint::DialPauses;
 use crate::peers::SeqHeld;
 use crate::wire::{self, Introduce, IntroduceAck, Nonce};
 
@@ -163,29 +164,60 @@ async fn run_requests<R: DirectRequester>(
             }
             DirectRequest::SendIntroduce(_) | DirectRequest::SendProbe(..)
                 if requester.is_stopping() => {}
-            DirectRequest::SendIntroduce(card) => {
-                let seq_held_at_send = requester.seq_held(card);
-                let answer = match endpoint_id(&card) {
-                    Some(id) => {
-                        client
-                            .introduce_once_connected(id, || requester.introduction())
-                            .await
-                    }
-                    None => Err(DirectError::Unreachable),
-                };
-                requester.hand_answer(DirectAnswer::Introduce {
-                    card,
-                    seq_held_at_send,
-                    answer,
-                });
-            }
-            DirectRequest::SendProbe(card, nonce) => {
-                let answer = match endpoint_id(&card) {
-                    Some(id) => client.probe(id, nonce).await.map(|_acknowledged| ()),
-                    None => Err(DirectError::Unreachable),
-                };
-                requester.hand_answer(DirectAnswer::Probe { card, answer });
-            }
+            DirectRequest::SendIntroduce(card) => requester.hand_answer(
+                answer_that_tells_of(card, &client, || introduced(&requester, &client, card)).await,
+            ),
+            DirectRequest::SendProbe(card, nonce) => requester.hand_answer(
+                answer_that_tells_of(card, &client, || probed(&client, card, nonce)).await,
+            ),
         }
     }
+}
+
+/// What the request asked of the card's session ends with, asked again after a growing pause as long as its failure tells of a rebind and not of that session, until the client winds down.
+async fn answer_that_tells_of<Asked: Future<Output = DirectAnswer>>(
+    card: wire::WirePublicKey,
+    client: &DirectClient,
+    ask: impl Fn() -> Asked,
+) -> DirectAnswer {
+    let mut pauses = DialPauses::default();
+    while let Some(endpoint) = client.watched_endpoint_once_bound().await {
+        let answer = ask().await;
+        if answer.failure().is_none() || client.tells_of(card, &endpoint) {
+            return answer;
+        }
+        client.paused_for(pauses.next()).await;
+    }
+    ask().await
+}
+
+/// What the requester's Introduce to the card ends with.
+async fn introduced(
+    requester: &impl DirectRequester,
+    client: &DirectClient,
+    card: wire::WirePublicKey,
+) -> DirectAnswer {
+    let seq_held_at_send = requester.seq_held(card);
+    let answer = match endpoint_id(&card) {
+        Some(id) => {
+            client
+                .introduce_once_connected(id, || requester.introduction())
+                .await
+        }
+        None => Err(DirectError::Unreachable),
+    };
+    DirectAnswer::Introduce {
+        card,
+        seq_held_at_send,
+        answer,
+    }
+}
+
+/// What a Probe of the card with the nonce ends with.
+async fn probed(client: &DirectClient, card: wire::WirePublicKey, nonce: Nonce) -> DirectAnswer {
+    let answer = match endpoint_id(&card) {
+        Some(id) => client.probe(id, nonce).await.map(|_acknowledged| ()),
+        None => Err(DirectError::Unreachable),
+    };
+    DirectAnswer::Probe { card, answer }
 }

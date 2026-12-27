@@ -135,6 +135,16 @@ impl HeldConnections {
         before_deadline(&*self.monotonic, Some(deadline), work).await
     }
 
+    /// Whether a connection of the card has heard its peer at the instant or later.
+    fn has_heard(&self, card: wire::WirePublicKey, since: Instant) -> bool {
+        self.held().get(&card).is_some_and(|of_card| {
+            of_card
+                .connections
+                .iter()
+                .any(|connection| connection.last_heard >= since)
+        })
+    }
+
     /// Closes every connection to or from the card, of any protocol, whose process no longer runs, and keeps each one that is heard (spec 3.8, address lookup).
     pub(crate) fn close_silent_of(&self, card: wire::WirePublicKey) {
         self.close_silent_of_sparing(card, None);
@@ -1169,19 +1179,31 @@ impl CarriedRequest {
 
 /// The endpoint a client dials from: bound, closing under a rebind, or let go by that rebind until it binds a fresh one, with the address the old one was reached at.
 enum ClientEndpoint {
-    Bound(BoundEndpoint),
+    Bound {
+        endpoint: BoundEndpoint,
+        rebound_at: Option<Instant>,
+    },
     Closing(BoundEndpoint),
-    Released { last_address: wire::Addr },
+    Released {
+        last_address: wire::Addr,
+    },
 }
 
 impl ClientEndpoint {
     /// Whether no rebind stands between the client and its next dial.
     const fn is_bound(&self) -> bool {
         match self {
-            Self::Bound(_) => true,
+            Self::Bound { .. } => true,
             Self::Closing(_) | Self::Released { .. } => false,
         }
     }
+}
+
+/// A client's own endpoint watched from the moment a request is made, with when it settles: at once for the first one, and for one a rebind bound after the probe timeout, in which peers that rebind beside this node come back; none while a rebind has bound none.
+pub(crate) struct WatchedEndpoint {
+    since: Instant,
+    settles_at: Option<Instant>,
+    endpoint: watch::Receiver<ClientEndpoint>,
 }
 
 /// The client half of the direct protocol, holding one connection per peer in that peer's slot, which a dial fills under that slot's lock, over the node's current endpoint.
@@ -1205,7 +1227,10 @@ impl DirectClient {
         register: HeldConnections,
     ) -> Self {
         Self {
-            endpoint: watch::Sender::new(ClientEndpoint::Bound(endpoint)),
+            endpoint: watch::Sender::new(ClientEndpoint::Bound {
+                endpoint,
+                rebound_at: None,
+            }),
             winding_down: SetOnce::new(),
             turn_to_dial: AsyncMutex::new(()),
             keys,
@@ -1219,7 +1244,7 @@ impl DirectClient {
     #[must_use]
     pub(crate) fn endpoint(&self) -> Option<BoundEndpoint> {
         match &*self.endpoint.borrow() {
-            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closing(endpoint) => {
+            ClientEndpoint::Bound { endpoint, .. } | ClientEndpoint::Closing(endpoint) => {
                 Some(endpoint.clone())
             }
             ClientEndpoint::Released { .. } => None,
@@ -1230,7 +1255,7 @@ impl DirectClient {
     #[must_use]
     pub(crate) fn own_address(&self) -> wire::Addr {
         match &*self.endpoint.borrow() {
-            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closing(endpoint) => {
+            ClientEndpoint::Bound { endpoint, .. } | ClientEndpoint::Closing(endpoint) => {
                 endpoint.wire_addr()
             }
             ClientEndpoint::Released { last_address } => last_address.clone(),
@@ -1240,7 +1265,7 @@ impl DirectClient {
     /// Has every Message wait for the endpoint the rebind that begins now will bind, before that rebind closes the one held (spec 3.8, Rebind).
     pub(crate) fn begin_rebind(&self) {
         self.endpoint.send_if_modified(|held| {
-            let ClientEndpoint::Bound(endpoint) = held else {
+            let ClientEndpoint::Bound { endpoint, .. } = held else {
                 return false;
             };
             *held = ClientEndpoint::Closing(endpoint.clone());
@@ -1263,7 +1288,60 @@ impl DirectClient {
 
     /// Dials from the endpoint a rebind bound from here on (spec 3.8, Rebind).
     pub(crate) fn follow(&self, endpoint: BoundEndpoint) {
-        self.endpoint.send_replace(ClientEndpoint::Bound(endpoint));
+        self.endpoint.send_replace(ClientEndpoint::Bound {
+            endpoint,
+            rebound_at: Some(self.register.monotonic.now()),
+        });
+    }
+
+    /// Watches from now on whether a rebind takes the client's endpoint.
+    pub(crate) fn watched_endpoint(&self) -> WatchedEndpoint {
+        let since = self.register.monotonic.now();
+        let mut endpoint = self.endpoint.subscribe();
+        let settles_at = match &*endpoint.borrow_and_update() {
+            ClientEndpoint::Bound {
+                rebound_at: None, ..
+            } => Some(since),
+            ClientEndpoint::Bound {
+                rebound_at: Some(rebound_at),
+                ..
+            } => Some(later_by(*rebound_at, self.timeouts.probe)),
+            ClientEndpoint::Closing(_) | ClientEndpoint::Released { .. } => None,
+        };
+        WatchedEndpoint {
+            since,
+            settles_at,
+            endpoint,
+        }
+    }
+
+    /// Whether a request to the card that failed under the watch tells of the card's session: no rebind took the endpoint, which had settled when the request was made, or has by now with nothing heard of the card in between.
+    pub(crate) fn tells_of(&self, card: wire::WirePublicKey, watched: &WatchedEndpoint) -> bool {
+        let Some(settles_at) = watched.settles_at else {
+            return false;
+        };
+        let settled_when_asked = settles_at <= watched.since;
+        let settled_by_now = settles_at <= self.register.monotonic.now();
+        !has_a_rebind_begun(&watched.endpoint)
+            && (settled_when_asked
+                || (settled_by_now && !self.register.has_heard(card, watched.since)))
+    }
+
+    /// Waits for the pause on the clock the client's requests are timed by.
+    pub(crate) async fn paused_for(&self, pause: Duration) {
+        paused_for(&*self.register.monotonic, pause).await;
+    }
+
+    /// Watches the client's endpoint from when it is bound, at once or by the rebind under way, none once the client winds down.
+    pub(crate) async fn watched_endpoint_once_bound(&self) -> Option<WatchedEndpoint> {
+        let mut endpoint = self.endpoint.subscribe();
+        tokio::select! {
+            biased;
+            _begun = self.winding_down.wait() => None,
+            () = async { drop(endpoint.wait_for(ClientEndpoint::is_bound).await) } => {
+                Some(self.watched_endpoint())
+            }
+        }
     }
 
     /// Sends the message to the peer and returns its acknowledgement of that message id, accepted or not.

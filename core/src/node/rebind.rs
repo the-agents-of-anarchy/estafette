@@ -763,11 +763,12 @@ pub(super) mod tests {
     };
     use crate::config::{Host, HostOrigin};
     use crate::dirs::scratch::private_directory_creator_of_this_process;
+    use crate::errors::ErrorCode;
     use crate::event::{Event, EventFields, RunRecord, TransportEvent};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, IROH_DOCUMENTED_CLOSE_LATENCY, PAYLOAD_ACCEPTED,
-        SPEC_DEAF_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT, STATE_COUNTERS,
-        closed_within_the_documented_latency, counters_snapshot_one_interval_on,
+        SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, START_MOMENT,
+        STATE_COUNTERS, closed_within_the_documented_latency, counters_snapshot_one_interval_on,
         deadline_of_the_gossip_join_timeout, dropping_transport, field, test_salt, was_taken_at,
     };
     use crate::net::direct::{
@@ -786,22 +787,23 @@ pub(super) mod tests {
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
     use crate::net::relay_check::{RelayCheck, relay_check_as_a_member};
     use crate::net::way_to_relays::{WayOut, WayToRelays};
-    use crate::node::direct_requests::DirectAnswer;
+    use crate::node::direct_requests::{DirectAnswer, DirectContact, DirectOutcome, DirectRequest};
     use crate::node::known_hosts::KnownHosts;
+    use crate::node::peer_rows::PeerRows;
     use crate::node::presence::tests::{
         BUILT_FIRST_PAUSE_BETWEEN_DIALS, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND,
         LOOKUP_REPLACED, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED,
         PAYLOAD_BROADCAST, PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE,
         SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, Scratch,
-        THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UnansweredDial,
-        WITNESS_HANDLE, WITNESS_SEED, Witness, answering_every_dial, bind, card, config_with_hosts,
-        entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
-        infrastructure_of, joined_and_asked_for_presence, keys, lookup_entry,
-        member_that_learned_a_host, message_to, presence_from, presence_request_by, relay_url,
-        short_peer_id, spawn_member, start_members, start_members_reaching, status_within,
-        unreachable_about,
+        THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UNREACHABLE_KIND,
+        UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, answering_every_dial, bind, card,
+        config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
+        idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
+        lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
+        relay_url, short_peer_id, spawn_member, start_members, start_members_reaching,
+        status_within, unreachable_about,
     };
-    use crate::node::presence::{LoopEvent, Node, presence_request};
+    use crate::node::presence::{LoopEvent, Node, RunningLoop, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::{Effect, Status};
     use crate::seeded_draws::Draws;
@@ -818,8 +820,8 @@ pub(super) mod tests {
     };
     use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{
-        Addr, Departure, Introduce, IntroduceAck, Message, Payload, Presence, PresenceRequest,
-        Version,
+        Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
+        PresenceRequest, Version,
     };
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
@@ -4816,18 +4818,28 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// Makes the peer an Online member of the loop's table, reached through the live relay, and its gossip neighbor.
-    async fn member_neighbor_of(presence_loop: &mut PresenceLoop) -> EndpointId {
-        drop(presence_loop.state.receive_introduce(
-            card(PEER_SEED),
-            peer_introduction(Addr::from_endpoint_report(
-                [LIVE_RELAY.to_owned()],
-                [LOOPBACK_ANY_PORT.parse().unwrap()],
-            )),
-        ));
+    /// Makes the peer an Online member of the loop's table, reached at the address.
+    async fn list_the_peer_at(presence_loop: &mut PresenceLoop, addr: Addr) {
+        drop(
+            presence_loop
+                .state
+                .receive_introduce(card(PEER_SEED), peer_introduction(addr)),
+        );
         while let Ok(event) = presence_loop.from_hosts.try_recv() {
             presence_loop.take_loop_event(event).await;
         }
+    }
+
+    /// Makes the peer an Online member of the loop's table, reached through the live relay, and its gossip neighbor.
+    async fn member_neighbor_of(presence_loop: &mut PresenceLoop) -> EndpointId {
+        list_the_peer_at(
+            presence_loop,
+            Addr::from_endpoint_report(
+                [LIVE_RELAY.to_owned()],
+                [LOOPBACK_ANY_PORT.parse().unwrap()],
+            ),
+        )
+        .await;
         let neighbor = secret_key(PEER_SEED).public();
         presence_loop.neighbors.up(neighbor);
         neighbor
@@ -4884,6 +4896,384 @@ pub(super) mod tests {
         member_neighbor_of(&mut presence_loop).await;
         clock.move_forward(SPEC_DEAF_TIMEOUT);
         (rebind_called_on(presence_loop).await, kept)
+    }
+
+    /// How far a test moves the clock between a probe and the one that takes its place, short of the probe timeout.
+    const BETWEEN_THE_TWO_PROBES: Duration = Duration::from_millis(700);
+
+    /// A member's presence loop that lists the peer Online, its rebinds and its direct requests timed by one clock that stands, and the events it keeps.
+    struct LoopListingAPeer {
+        presence_loop: Box<PresenceLoop>,
+        clock: StandingClock,
+        kept: Arc<std::sync::Mutex<Vec<KeptEvent>>>,
+    }
+
+    impl LoopListingAPeer {
+        /// The loop, not yet running, that lists the peer at the address.
+        async fn at(scratch: &Scratch, addr: Addr) -> Self {
+            Self::placed(scratch, EndpointPlacement::default(), addr).await
+        }
+
+        /// The loop, not yet running, on an endpoint placed as given, that lists the peer at the address.
+        async fn placed(scratch: &Scratch, placement: EndpointPlacement, addr: Addr) -> Self {
+            let clock = StandingClock::standing_now();
+            let (report, kept) = events_kept();
+            let mut presence_loop = idle_presence_loop(
+                scratch,
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_monotonic(clock.monotonic())
+                    .with_register(HeldConnections::new(
+                        clock.monotonic(),
+                        TransportRecord::new(Arc::clone(&report), test_salt()),
+                    ))
+                    .placed(placement)
+                    .with_report(report),
+            )
+            .await;
+            list_the_peer_at(&mut presence_loop, addr).await;
+            Self {
+                presence_loop,
+                clock,
+                kept,
+            }
+        }
+
+        /// Has the loop take each event that reaches it until it has applied the answer of the request of the kind it made to the peer, and returns what that request ended with.
+        async fn answer_applied(&mut self, kind: DirectContact) -> Vec<DirectOutcome> {
+            answered_within(
+                PAYLOAD_WAIT,
+                "answer of the peer applied by the loop",
+                async {
+                    loop {
+                        let (_made, outcomes) = self
+                            .presence_loop
+                            .state
+                            .rows
+                            .exchanges_with(card(PEER_SEED), kind);
+                        if !outcomes.is_empty() {
+                            return outcomes;
+                        }
+                        let event = self.presence_loop.from_hosts.recv().await.unwrap();
+                        self.presence_loop.take_loop_event(event).await;
+                    }
+                },
+            )
+            .await
+            .or_fail_the_test()
+        }
+
+        /// Waits until a request that failed for the first time pauses before it is made again.
+        async fn pauses_after_a_failure(&self) {
+            self.clock
+                .asked_to_wake(
+                    "the first pause before a request is made again",
+                    later_by(self.clock.now(), BUILT_FIRST_PAUSE_BETWEEN_DIALS),
+                )
+                .await;
+        }
+
+        /// Ends the first pause of a request that failed.
+        fn asks_again(&self) {
+            self.clock.move_forward(BUILT_FIRST_PAUSE_BETWEEN_DIALS);
+        }
+
+        /// Has the peer connect to the loop's endpoint, which knows the peer's address from then on, and returns the client that keeps the connection.
+        async fn is_reached_by(&self, peer: &QuietNode) -> DirectClient {
+            let connected = peer
+                .introduce_to(self.presence_loop.endpoint.endpoint())
+                .await;
+            self.presence_loop.endpoint.replace_address(peer.addr());
+            connected
+        }
+
+        /// Has the loop probe the peer.
+        fn probes_the_peer(&self) {
+            self.presence_loop
+                .send_requests(vec![DirectRequest::SendProbe(
+                    card(PEER_SEED),
+                    Nonce::default(),
+                )]);
+        }
+
+        /// Waits until a probe made at the clock's reading waits for its answer.
+        async fn awaits_the_answer_of_a_probe(&self) {
+            self.clock
+                .asked_to_wake(
+                    "the timeout of the probe",
+                    later_by(self.clock.now(), SPEC_PROBE_TIMEOUT),
+                )
+                .await;
+        }
+
+        /// The status the loop lists the peer with.
+        fn status_of_the_peer(&self) -> Status {
+            status_listed(&self.presence_loop.state.rows)
+        }
+
+        /// How many times the loop has told the others that a member is unreachable.
+        fn unreachable_told(&self) -> usize {
+            unreachable_told(&self.kept)
+        }
+    }
+
+    /// The status the table lists the peer with.
+    fn status_listed(rows: &PeerRows) -> Status {
+        rows.read(|table| {
+            table
+                .peers(wall_clock_ms())
+                .find(|peer| peer.card == card(PEER_SEED))
+                .unwrap()
+                .status
+        })
+    }
+
+    /// How many reports that a member is unreachable were broadcast among the events kept.
+    fn unreachable_told(kept: &std::sync::Mutex<Vec<KeptEvent>>) -> usize {
+        kept.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(name, fields, _line)| {
+                *name == PAYLOAD_BROADCAST && fields.contains(&(KIND, UNREACHABLE_KIND.into()))
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn d20_a_living_member_asked_while_this_members_rebind_closes_its_endpoint_stays_online_told_of_to_nobody_and_answers_the_fresh_one()
+     {
+        for (request, kind) in [
+            (
+                DirectRequest::SendProbe(card(PEER_SEED), Nonce::default()),
+                DirectContact::Probe,
+            ),
+            (
+                DirectRequest::SendIntroduce(card(PEER_SEED)),
+                DirectContact::Introduce,
+            ),
+        ] {
+            let scratch = Scratch::new("asked-in-rebind").await;
+            let peer = QuietNode::answering(PEER_SEED, &[]).await;
+            let mut listing = LoopListingAPeer::at(&scratch, peer.introduction.clone()).await;
+
+            listing.presence_loop.send_requests(vec![request]);
+            listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+            let outcomes = listing.answer_applied(kind).await;
+
+            assert_eq!(outcomes, [DirectOutcome::Acknowledged], "{kind:?}");
+            assert_eq!(listing.status_of_the_peer(), Status::Online, "{kind:?}");
+            assert_eq!(listing.unreachable_told(), 0, "{kind:?}");
+            drop(scratch);
+        }
+    }
+
+    #[tokio::test]
+    async fn d20_a_member_that_is_away_is_told_of_once_the_probe_timeout_runs_out_on_the_fresh_endpoint_and_not_when_the_rebind_cuts_its_first_probe_off()
+     {
+        let scratch = Scratch::new("away-in-rebind").await;
+        let answers_nothing = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+            .await
+            .unwrap();
+        let silent_address = answers_nothing.local_addr().unwrap();
+        let mut listing =
+            LoopListingAPeer::at(&scratch, Addr::from_endpoint_report([], [silent_address])).await;
+        listing.probes_the_peer();
+        listing.awaits_the_answer_of_a_probe().await;
+        listing.clock.move_forward(BETWEEN_THE_TWO_PROBES);
+
+        listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+        listing.pauses_after_a_failure().await;
+        listing.asks_again();
+        listing.awaits_the_answer_of_a_probe().await;
+        assert_eq!(
+            (listing.status_of_the_peer(), listing.unreachable_told()),
+            (Status::Online, 0)
+        );
+        listing.clock.move_forward(SPEC_PROBE_TIMEOUT);
+        let outcomes = listing.answer_applied(DirectContact::Probe).await;
+
+        assert_eq!(outcomes, [DirectOutcome::Failed]);
+        assert_eq!(
+            (listing.status_of_the_peer(), listing.unreachable_told()),
+            (Status::Unreachable, 1)
+        );
+        drop(answers_nothing);
+        drop(scratch);
+    }
+
+    /// The node of the loop, which rebinds at once and runs on after that.
+    fn node_rebinding(presence_loop: Box<PresenceLoop>) -> Node {
+        Node {
+            state: Arc::clone(&presence_loop.state),
+            client: Arc::clone(&presence_loop.client),
+            fill_random_bytes: Arc::clone(&presence_loop.fill_probe_nonce),
+            own_handle: FIRST_HANDLE.parse().unwrap(),
+            known_hosts: Arc::clone(&presence_loop.known_hosts),
+            report: Arc::clone(&presence_loop.report),
+            keeps_to_this_machine: false,
+            presence_loop: RunningLoop(tokio::spawn(async {
+                let ControlFlow::Continue(rebound) = presence_loop.rebind(RebindCause::Deaf).await
+                else {
+                    panic!("the rebind stopped the loop");
+                };
+                rebound.run().await;
+            })),
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_send_that_runs_out_while_its_own_session_has_no_endpoint_is_unreachable_and_its_receiver_is_judged_from_the_fresh_one_alone()
+     {
+        let scratch = Scratch::new("send-ran-out").await;
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        let LoopListingAPeer {
+            presence_loop,
+            clock,
+            kept,
+        } = LoopListingAPeer::placed(
+            &scratch,
+            EndpointPlacement::OnEveryAddress(ChosenPlacement {
+                udp_port: Some(udp_port_for_one_test()),
+                ..ChosenPlacement::default()
+            }),
+            peer.introduction.clone(),
+        )
+        .await;
+        let old_endpoint_holding_the_port = presence_loop.endpoint.endpoint().clone();
+        let node = node_rebinding(presence_loop);
+        clock
+            .asked_to_wake(
+                PORT_RETRY_WAITER,
+                later_by(clock.now(), WISHED_PORT_RETRY_INTERVAL),
+            )
+            .await;
+
+        let (sent, ()) = tokio::join!(
+            biased;
+            node.send(PEER_HANDLE, SENT_BODY),
+            async { clock.move_forward(ClientTimeouts::SPEC.connect) },
+        );
+        assert_eq!(sent.map_err(ErrorCode::from), Err(ErrorCode::Unreachable));
+        assert_eq!(status_listed(&node.state.rows), Status::Online);
+        let probed = called_until_the_port_is_free(
+            &clock,
+            old_endpoint_holding_the_port,
+            found_within(PAYLOAD_WAIT, "probe of the receiver", async || {
+                let (_made, outcomes) = node
+                    .state
+                    .rows
+                    .exchanges_with(card(PEER_SEED), DirectContact::Probe);
+                (!outcomes.is_empty()).then_some(outcomes)
+            }),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert_eq!(probed, [DirectOutcome::Acknowledged]);
+        assert_eq!(status_listed(&node.state.rows), Status::Online);
+        assert_eq!(unreachable_told(&kept), 0);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d20_a_member_that_turns_a_probe_from_a_fresh_endpoint_away_is_asked_again_and_told_of_to_nobody_once_it_answers()
+     {
+        let scratch = Scratch::new("turned-away").await;
+        let stranger = bind(THIRD_SEED).await;
+        let mut listing = LoopListingAPeer::at(&scratch, stranger.endpoint().wire_addr()).await;
+        answering_every_dial(stranger);
+        listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+
+        listing.probes_the_peer();
+        listing.pauses_after_a_failure().await;
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        let _connected = listing.is_reached_by(&peer).await;
+        listing.asks_again();
+        let outcomes = listing.answer_applied(DirectContact::Probe).await;
+
+        assert_eq!(outcomes, [DirectOutcome::Acknowledged]);
+        assert_eq!(listing.unreachable_told(), 0);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d20_a_member_that_turns_a_probe_away_is_told_of_at_once_when_the_fresh_endpoint_has_stood_for_the_probe_timeout()
+     {
+        let scratch = Scratch::new("turned-away-late").await;
+        let stranger = bind(THIRD_SEED).await;
+        let mut listing = LoopListingAPeer::at(&scratch, stranger.endpoint().wire_addr()).await;
+        answering_every_dial(stranger);
+        listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+        listing.clock.move_forward(SPEC_PROBE_TIMEOUT);
+
+        listing.probes_the_peer();
+        let outcomes = listing.answer_applied(DirectContact::Probe).await;
+
+        assert_eq!(outcomes, [DirectOutcome::Failed]);
+        assert_eq!(listing.unreachable_told(), 1);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d20_a_member_that_reaches_the_fresh_endpoint_while_a_probe_of_it_runs_out_is_asked_again_and_told_of_to_nobody()
+     {
+        let scratch = Scratch::new("heard-meanwhile").await;
+        let answers_nothing = tokio::net::UdpSocket::bind(LOOPBACK_ANY_PORT)
+            .await
+            .unwrap();
+        let silent_address = answers_nothing.local_addr().unwrap();
+        let mut listing =
+            LoopListingAPeer::at(&scratch, Addr::from_endpoint_report([], [silent_address])).await;
+        listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+        listing.probes_the_peer();
+        listing.awaits_the_answer_of_a_probe().await;
+
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        let _connected = listing.is_reached_by(&peer).await;
+        listing.clock.move_forward(SPEC_PROBE_TIMEOUT);
+        listing.pauses_after_a_failure().await;
+        listing.asks_again();
+        let outcomes = listing.answer_applied(DirectContact::Probe).await;
+
+        assert_eq!(outcomes, [DirectOutcome::Acknowledged]);
+        assert_eq!(listing.unreachable_told(), 0);
+        drop(answers_nothing);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d20_a_probe_that_waits_for_a_rebind_that_binds_no_endpoint_ends_with_it() {
+        let scratch = Scratch::new("probe-unbound").await;
+        let binds_refused = Arc::new(AtomicBool::new(false));
+        let presence_loop = idle_presence_loop(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .going_out(way_out_until_refused(Arc::clone(&binds_refused))),
+        )
+        .await;
+        let client = Arc::downgrade(&presence_loop.client);
+        binds_refused.store(true, Ordering::SeqCst);
+
+        presence_loop.send_requests(vec![DirectRequest::SendProbe(
+            card(PEER_SEED),
+            Nonce::default(),
+        )]);
+        let flow = answered_within(
+            REBIND_ENDS_WITHIN,
+            "end of the rebind",
+            Box::pin(presence_loop.rebind(RebindCause::Deaf)),
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(flow.is_break(), "the rebind bound an endpoint");
+        found_within(
+            PAYLOAD_WAIT,
+            "end of the probe, which holds the client",
+            async || (client.strong_count() == 0).then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+        drop(scratch);
     }
 
     /// The names of the events kept so far, in order.

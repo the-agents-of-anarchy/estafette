@@ -120,7 +120,7 @@ impl Node {
             .into_bytes()
     }
 
-    /// Writes the message to the recipient, waits for its ack, and records the contact, but none for a send the stop ended.
+    /// Writes the message to the recipient, waits for its ack, and records the contact, but none for a send the stop ended, and has the recipient probed after a failure that this node's own rebind may have brought about.
     async fn deliver(
         &self,
         recipient: wire::WirePublicKey,
@@ -128,13 +128,16 @@ impl Node {
     ) -> Result<Delivery, ErrorCode> {
         let target = endpoint_id(&recipient).ok_or(ErrorCode::Unreachable)?;
         let id = message.id;
+        let own_endpoint = self.client.watched_endpoint();
         match self.client.send_message(target, message).await {
             Ok(ack) => {
                 self.state.contact_succeeded(recipient);
                 delivery_of(&ack, id)
             }
             Err(failure) => {
-                if !self.state.is_unreachable_in_a_stop(&failure) {
+                if !self.client.tells_of(recipient, &own_endpoint) {
+                    self.state.probe_after_own_rebind(recipient);
+                } else if !self.state.is_unreachable_in_a_stop(&failure) {
                     self.state.contact_failed(recipient);
                 }
                 Err(failure_error(&failure))
