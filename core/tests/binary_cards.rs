@@ -118,9 +118,119 @@ fn binary_tells_its_version_with_no_environment_and_writes_nothing_of_release_de
 }
 
 #[test]
+fn binary_create_card_takes_one_name_and_the_card_holds_it_as_its_handle_of_five_tools_decision_19()
+{
+    let root = common::scratch_root(SCRATCH_PREFIX, "one_name").unwrap();
+    let created = run_binary(&root, &["create-card", NETWORK, "ana"]).unwrap();
+    assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
+    let printed_key = String::from_utf8(created.stdout).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cards_directory_of(&root).join("ana.yaml")).unwrap(),
+        format!("handle: ana\npublic_key: {printed_key}")
+    );
+}
+
+#[test]
+fn binary_create_card_refuses_a_second_name_in_one_sentence_that_shows_the_call_and_writes_nothing_of_five_tools_decision_19()
+ {
+    for (case, second_name) in ["reviewer", "ana"].into_iter().enumerate() {
+        let root = common::scratch_root(SCRATCH_PREFIX, &format!("second_name_{case}")).unwrap();
+
+        let refused = run_binary(&root, &["create-card", NETWORK, "ana", second_name]).unwrap();
+
+        assert_eq!(
+            refused.status.code(),
+            Some(USAGE_ERROR_CODE),
+            "{second_name}"
+        );
+        assert_eq!(refused.stdout, Vec::<u8>::new(), "{second_name}");
+        assert_eq!(
+            stderr_text(&refused),
+            "a member has one name, so give it once: `estafette create-card acme ana`\n",
+            "{second_name}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            0,
+            "{second_name}"
+        );
+    }
+}
+
+#[test]
+fn binary_create_card_refusing_a_second_name_shows_a_call_that_makes_the_card_in_the_directory_it_was_given_of_spec_3_3()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "second_name_flagged").unwrap();
+    let flagged = root.join("ana's cards");
+    let flag = flagged.to_str().unwrap();
+
+    let refused = run_binary(
+        &root,
+        &[
+            "create-card",
+            NETWORK,
+            "ana",
+            "reviewer",
+            "--cards-dir",
+            flag,
+        ],
+    )
+    .unwrap();
+
+    let told = stderr_text(&refused);
+    let shown = told.split('`').nth(1).unwrap();
+    let made = command_in_scratch_environment("sh", &root)
+        .args(["-c", &shown.replacen("estafette", BINARY, 1)])
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+    assert_eq!(
+        made.status.code(),
+        Some(0),
+        "{shown}: {}",
+        stderr_text(&made)
+    );
+    assert!(flagged.join("acme/ana.yaml").is_file(), "{shown}");
+}
+
+#[test]
+fn binary_help_of_create_card_speaks_of_one_name_and_of_join_long_and_short_of_five_tools_decision_19()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "one_name_help").unwrap();
+    let help_told = |arguments: &[&str]| {
+        String::from_utf8(run_binary(&root, arguments).unwrap().stdout).unwrap()
+    };
+
+    let listed_among_commands = help_told(&["--help"]);
+    let short = help_told(&["create-card", "-h"]);
+    let long = help_told(&["create-card", "--help"]);
+
+    let about = "Create the card and key file of a name, which a session passes to join";
+    assert!(
+        listed_among_commands.contains(about),
+        "{listed_among_commands}"
+    );
+    assert!(short.starts_with(about), "{short}");
+    assert!(
+        long.starts_with("Create the card of a name, which is a member's only one: a session passes it to `join`, and the others send to it. Its key is fresh unless its key file already stands.\n"),
+        "{long}"
+    );
+    for help in [&short, &long] {
+        assert!(help.contains("<NETWORK> <NAME>\n"), "{help}");
+        assert!(
+            help.contains(
+                "The member's one name, which a session joins under and the others send to"
+            ),
+            "{help}"
+        );
+        assert!(!help.to_lowercase().contains("handle"), "{help}");
+        assert!(!help.contains("SECOND_NAME"), "{help}");
+    }
+}
+
+#[test]
 fn binary_create_card_then_list_cards_round_trips_of_spec_3_13() {
     let root = common::scratch_root(SCRATCH_PREFIX, "round_trip").unwrap();
-    let created = run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"]).unwrap();
+    let created = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
     assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
     let printed_key = String::from_utf8(created.stdout).unwrap();
     assert_eq!(printed_key.len(), PUBLIC_KEY_HEX_LINE_LENGTH);
@@ -130,15 +240,15 @@ fn binary_create_card_then_list_cards_round_trips_of_spec_3_13() {
     assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
     assert_eq!(
         String::from_utf8(listed.stdout).unwrap(),
-        format!("ana-card\tana\t{printed_key}")
+        format!("ana-card\tana-card\t{printed_key}")
     );
 }
 
 #[test]
 fn binary_create_card_twice_exits_one_with_the_message_alone_of_spec_3_13() {
     let root = common::scratch_root(SCRATCH_PREFIX, "twice").unwrap();
-    run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"]).unwrap();
-    let second = run_binary(&root, &["create-card", NETWORK, "ana-card", "bob"]).unwrap();
+    run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
+    let second = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
     assert_eq!(second.status.code(), Some(1), "{}", stderr_text(&second));
     assert_eq!(second.stdout, Vec::<u8>::new());
     assert_eq!(
@@ -160,7 +270,6 @@ fn binary_cards_dir_flag_places_the_card_there_of_spec_3_3() {
             "create-card",
             NETWORK,
             "ana-card",
-            "ana",
             "--cards-dir",
             flagged.to_str().unwrap(),
         ],
@@ -193,11 +302,10 @@ fn binary_usage_error_exits_two_of_spec_3_13() {
 #[test]
 fn binary_names_outside_the_handle_grammar_are_usage_errors_before_any_write_of_spec_3_3() {
     let root = common::scratch_root(SCRATCH_PREFIX, "bad_names").unwrap();
-    let refused_arguments: [&[&str]; 5] = [
-        &["create-card", NETWORK, "Ana", "ana"],
-        &["create-card", NETWORK, "../up", "ana"],
-        &["create-card", NETWORK, "ana", "Ana"],
-        &["create-card", "Net", "ana", "ana"],
+    let refused_arguments: [&[&str]; 4] = [
+        &["create-card", NETWORK, "Ana"],
+        &["create-card", NETWORK, "../up"],
+        &["create-card", "Net", "ana"],
         &["list-cards", "Net"],
     ];
     for arguments in refused_arguments {
@@ -220,12 +328,12 @@ fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refus
         (
             "create-card",
             &[
-                "Create a card",
+                "Create the card of a name",
                 "Reads: ",
-                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <card>.yaml with mode 0644 and the key file <card>.key, readable by you alone",
+                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <name>.yaml with mode 0644 and the key file <name>.key, readable by you alone",
                 "a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced",
-                "Refuses: a network, a card or a handle",
-                "a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than 0600, holds 64 or more hexadecimal characters that are not a key alone, or is 4096 bytes long or longer, leaving it as it is.",
+                "Refuses: a network or a name that breaks this rule: ",
+                "; a second name; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than 0600, holds 64 or more hexadecimal characters that are not a key alone, or is 4096 bytes long or longer, leaving it as it is.",
             ],
         ),
         (
@@ -255,7 +363,7 @@ fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refus
 fn binary_create_card_creates_the_program_directories_and_two_files_with_the_modes_its_help_states()
 {
     let root = common::scratch_root(SCRATCH_PREFIX, "created").unwrap();
-    let created = run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"]).unwrap();
+    let created = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
     assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
     assert_eq!(
         mode_of(&root.join("config/estafette")).unwrap(),
@@ -304,7 +412,7 @@ fn binary_create_card_sets_exact_file_modes_under_a_restrictive_umask_of_spec_3_
     let created = run_binary_under_umask(
         &root,
         RESTRICTIVE_UMASK,
-        &["create-card", NETWORK, "ana-card", "ana"],
+        &["create-card", NETWORK, "ana-card"],
     )
     .unwrap();
     assert_eq!(created.status.code(), Some(0), "{}", stderr_text(&created));
@@ -321,7 +429,7 @@ fn binary_create_card_whose_key_cannot_be_written_leaves_no_file_of_session_hand
     let root = common::scratch_root(SCRATCH_PREFIX, "key_write_fails").unwrap();
     let refused = command_in_scratch_environment("sh", &root)
         .args(["-c", RUN_WITH_EVERY_FILE_WRITE_FAILING, BINARY])
-        .args(["create-card", NETWORK, "ana-card", "ana"])
+        .args(["create-card", NETWORK, "ana-card"])
         .output_within(COMMAND_ENDS_WITHIN)
         .unwrap();
     assert_eq!(refused.status.code(), Some(1), "{}", stderr_text(&refused));
@@ -331,7 +439,7 @@ fn binary_create_card_whose_key_cannot_be_written_leaves_no_file_of_session_hand
         .collect();
     assert_eq!(left, Vec::<PathBuf>::new());
 
-    let made = run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"]).unwrap();
+    let made = run_binary(&root, &["create-card", NETWORK, "ana-card"]).unwrap();
     assert_eq!(made.status.code(), Some(0), "{}", stderr_text(&made));
 }
 
@@ -666,7 +774,6 @@ fn create_network_and_card_in(root: &Path, cards_directory: &str) -> io::Result<
             "create-card",
             NETWORK,
             "ana",
-            "ana",
             "--cards-dir",
             cards_directory,
         ],
@@ -776,7 +883,7 @@ const BLOCK_MAPPING_DEPTHS: [usize; 2] = [3000, 10_000];
 /// A scratch root named for the test holding the card `ana-card` the binary created, its file extended by the YAML text.
 fn root_with_card_extended_by(name: &str, extra_yaml: &str) -> io::Result<PathBuf> {
     let root = common::scratch_root(SCRATCH_PREFIX, name)?;
-    let created = run_binary(&root, &["create-card", NETWORK, "ana-card", "ana"])?;
+    let created = run_binary(&root, &["create-card", NETWORK, "ana-card"])?;
     require_success(&created)?;
     let card_file = cards_directory_of(&root).join(CARD_FILE_NAME);
     let mut text = std::fs::read_to_string(&card_file)?;
@@ -1030,7 +1137,7 @@ fn binary_list_cards_lists_a_card_whose_ignored_key_nests_beyond_the_parser_boun
             stderr_text(&listed)
         );
         assert!(
-            String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\tana\t"),
+            String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\tana-card\t"),
             "depth {depth}"
         );
     }
@@ -1051,7 +1158,7 @@ fn binary_list_cards_lists_a_card_whose_public_aliases_a_container_anchored_beyo
     let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
 
     assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
-    assert!(String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\tana\t"));
+    assert!(String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\tana-card\t"));
 }
 
 const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;

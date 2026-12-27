@@ -21,9 +21,10 @@ use crate::cli::lines::tab_separated_line;
 use crate::dirs::{
     CARD_EXTENSION, CARDS_DIRECTORY_FLAG, CARDS_DIRECTORY_VARIABLE, CARDS_SUBDIRECTORY,
     CardsDirectoryOverride, Directories, DirectoriesError, DirectoryFilesystem, FileTextReader,
-    KEY_EXTENSION, OperatingSystemFilesystem,
+    KEY_EXTENSION, OperatingSystemFilesystem, option_naming_the_cards_directory,
 };
 use crate::errors::CardsKeptAway;
+use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{
@@ -31,7 +32,8 @@ use crate::sidecar::{
     SIDECAR_READ_LIMIT_BYTES, SidecarError, create_card,
 };
 
-const CREATE_CARD_ABOUT: &str = "Create a card and its key file";
+const CREATE_CARD_ABOUT: &str =
+    "Create the card and key file of a name, which a session passes to join";
 const LIST_CARDS_ABOUT: &str = "List the cards of a network";
 /// What the help says of the name of a network that is here.
 pub(super) const NETWORK_HELP: &str =
@@ -48,7 +50,7 @@ fn cards_directory_description() -> String {
 fn create_card_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
-        "Create a card for a network, with a fresh key unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <card>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <card>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network, a card or a handle that breaks this rule: {}; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds 64 or more hexadecimal characters that are not a key alone, or is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, leaving it as it is.",
+        "Create the card of a name, which is a member's only one: a session passes it to `join`, and the others send to it. Its key is fresh unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <name>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <name>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network or a name that breaks this rule: {}; a second name; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds 64 or more hexadecimal characters that are not a key alone, or is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, leaving it as it is.",
         HandleError::NotAHandle
     )
 }
@@ -94,10 +96,11 @@ pub enum CardCommand {
     CreateCard {
         #[command(flatten)]
         registry: RegistryArgs,
-        /// The name this card is stored under, which a session joins under
-        card: Handle,
-        /// Kept in the card's file, and passed over: the others know the card by its name
-        handle: Handle,
+        /// The member's one name, which a session joins under and the others send to
+        name: Handle,
+        /// A second name, which is refused, since a member has one
+        #[arg(hide = true)]
+        second_name: Option<String>,
     },
     #[command(about = LIST_CARDS_ABOUT, long_about = list_cards_long_about())]
     ListCards {
@@ -136,6 +139,9 @@ pub(crate) enum CardFailure {
         reason: CardUnusable,
     },
     OutputUnwritable(io::Error),
+    SecondName {
+        call: String,
+    },
 }
 
 impl CardFailure {
@@ -153,7 +159,8 @@ impl CardFailure {
             | Self::CardNameRefused { .. }
             | Self::CardInvalid { .. }
             | Self::CardUnusable { .. }
-            | Self::OutputUnwritable(_) => None,
+            | Self::OutputUnwritable(_)
+            | Self::SecondName { .. } => None,
         }
     }
 
@@ -227,6 +234,12 @@ impl fmt::Display for CardFailure {
             Self::OutputUnwritable(source) => {
                 write!(formatter, "cannot write the result: {source}")
             }
+            Self::SecondName { call } => {
+                write!(
+                    formatter,
+                    "a member has one name, so give it once: `{call}`"
+                )
+            }
         }
     }
 }
@@ -241,6 +254,25 @@ impl CardFailure {
 /// A card command that could not run, stated for whoever ran it.
 #[derive(Debug)]
 pub struct CardCommandError(CardFailure);
+
+impl CardCommandError {
+    /// How a process ends that this stops: as a usage error when the command line is at fault.
+    #[must_use]
+    pub const fn exit_status(&self) -> ExitStatus {
+        match self.0 {
+            CardFailure::SecondName { .. } => ExitStatus::UsageError,
+            CardFailure::Directories(_)
+            | CardFailure::Sidecar(_)
+            | CardFailure::CardsDirectoryUncreatable { .. }
+            | CardFailure::CardUnwritable { .. }
+            | CardFailure::Unreadable { .. }
+            | CardFailure::CardNameRefused { .. }
+            | CardFailure::CardInvalid { .. }
+            | CardFailure::CardUnusable { .. }
+            | CardFailure::OutputUnwritable(_) => ExitStatus::Failure,
+        }
+    }
+}
 
 impl fmt::Display for CardCommandError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -295,9 +327,10 @@ fn execute(
     let result = match command {
         CardCommand::CreateCard {
             registry,
-            card,
-            handle,
+            name,
+            second_name,
         } => {
+            refuse_a_second_name(second_name.as_deref(), &registry, &name)?;
             let directories =
                 establish_directories(environment, filesystem, registry.cards_directory.cards_dir)?;
             let public_key = create_card_in_registry(
@@ -305,8 +338,8 @@ fn execute(
                 filesystem,
                 &registry.network,
                 NewCard {
-                    file_name: &card,
-                    contents: (&handle).into(),
+                    file_name: &name,
+                    contents: (&name).into(),
                 },
                 fill_seed,
             )?;
@@ -321,6 +354,33 @@ fn execute(
     stdout
         .write_all(result.as_bytes())
         .map_err(CardFailure::OutputUnwritable)
+}
+
+/// Refuses a second name, showing the call that makes the card under the first.
+fn refuse_a_second_name(
+    second_name: Option<&str>,
+    registry: &RegistryArgs,
+    name: &Handle,
+) -> Result<(), CardFailure> {
+    second_name.map_or(Ok(()), |_| {
+        let cards_directory = registry.cards_directory.cards_dir.as_deref();
+        Err(CardFailure::SecondName {
+            call: create_card_call(
+                &registry.network,
+                name,
+                &cards_directory.map_or_else(String::new, option_naming_the_cards_directory),
+            ),
+        })
+    })
+}
+
+/// The command that makes the name's card in the network, followed by the option that names its cards directory.
+fn create_card_call(network: &Handle, name: &Handle, cards_directory_option: &str) -> String {
+    format!(
+        "estafette create-card {} {}{cards_directory_option}",
+        network.as_str(),
+        name.as_str()
+    )
 }
 
 /// Establishes the directories of this program, offering the cards directory override.
@@ -370,11 +430,8 @@ pub(super) fn key_file_refusal(
         ) => format!("`{}` and `{}`", card_file.display(), key_file.display()),
     };
     format!(
-        "{problem}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `estafette create-card {} {} {}{}`, which the others then see as a new member",
-        network.as_str(),
-        card.as_str(),
-        card.as_str(),
-        directories.cards_directory_option()
+        "{problem}: restore it from your backup, or move {files_in_the_way} to another place and make the card anew with `{}`, which the others then see as a new member",
+        create_card_call(network, card, &directories.cards_directory_option())
     )
 }
 

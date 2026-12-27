@@ -679,7 +679,7 @@ mod observability {
         let root = machine_with_network("no-endpoint");
 
         for (arguments, exit_code) in [
-            (&["create-card", NETWORK, CARD, CARD][..], 0),
+            (&["create-card", NETWORK, CARD][..], 0),
             (&["list-cards", NETWORK], 0),
             (&["network", "create", "other"], 0),
             (&["network", "show-invitation", NETWORK], 1),

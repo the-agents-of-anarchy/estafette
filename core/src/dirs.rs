@@ -308,6 +308,12 @@ pub struct UnwritableBases {
     pub data: UnwritableBase,
 }
 
+/// The option that gives a command the cards directory, as it is typed after that command.
+#[must_use]
+pub(crate) fn option_naming_the_cards_directory(cards_directory: &Path) -> String {
+    format!(" {CARDS_DIRECTORY_FLAG} {}", shell_word(cards_directory))
+}
+
 /// The three base directories and the cards directory of one run, and every path derived from them.
 #[derive(Debug, Clone)]
 pub struct Directories {
@@ -443,7 +449,7 @@ impl Directories {
         if self.cards == self.data.join(CARDS_SUBDIRECTORY) {
             return String::new();
         }
-        format!(" {CARDS_DIRECTORY_FLAG} {}", shell_word(&self.cards))
+        option_naming_the_cards_directory(&self.cards)
     }
 
     /// What a person does to have cards where their own directory takes none, by the option where this run was given it, since it overrides the variable.

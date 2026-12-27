@@ -211,13 +211,13 @@ impl CommandLineFailure {
             Self::NetworkToServe(source) => source.exit_status(),
             Self::Network(source) => source.exit_status(),
             Self::Observer(source) => source.exit_status(),
+            Self::Cards(source) => source.exit_status(),
             Self::FlagsWithoutAHost(_) => ExitStatus::UsageError,
             #[cfg(feature = "relay")]
             Self::Infrastructure(_) => ExitStatus::Failure,
             Self::Directories(_)
             | Self::ProcessUser(_)
             | Self::ClockBeforeUnixEpoch
-            | Self::Cards(_)
             | Self::NetworkConfig(_)
             | Self::NetworkRefused(_)
             | Self::Runtime(_)

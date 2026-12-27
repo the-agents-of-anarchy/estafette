@@ -17,10 +17,10 @@ One card serves one session at a time, so give each session that runs beside ano
 
 To have an agent join in every session, write into the project's `CLAUDE.md`, or for pi into its `AGENTS.md`: "First call the estafette tool `join` with a name that says what you do and `new: true`; if that name is in use, choose another."
 
-You can also make and list cards in a terminal. To make one, give the network and the card's name, twice; this prints the card's public key:
+You can also make and list cards in a terminal. To make one, give the network and the card's name; this prints the card's public key:
 
 ```sh
-estafette create-card local ben ben
+estafette create-card local ben
 ```
 
 To list them:
@@ -540,7 +540,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 These commands play the second agent, on one machine or on two. If no session has run here and you have joined no network here, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start:
 
 ```sh
-estafette create-card local ben ben
+estafette create-card local ben
 estafette mcp local
 ```
 

@@ -947,7 +947,7 @@ fn has_every_other_command_end_without_a_data_directory_as_before_decision_3() {
         &["tail", LOCAL, NO_DEBUG],
         &["test-send", LOCAL, LOCAL, "hello", NO_DEBUG],
         &["list-cards", LOCAL],
-        &["create-card", LOCAL, LOCAL, LOCAL],
+        &["create-card", LOCAL, LOCAL],
         &["network", "create", "garden"],
     ] {
         let refused = home.run(arguments);

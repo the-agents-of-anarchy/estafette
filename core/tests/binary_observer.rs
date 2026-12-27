@@ -461,7 +461,6 @@ fn binary_test_send_refuses_an_operator_card_of_another_network_as_the_cards_com
             "create-card",
             NETWORK,
             "operator",
-            "operator",
             "--cards-dir",
             &cards_directory_argument,
         ],

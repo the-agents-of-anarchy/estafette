@@ -174,7 +174,7 @@ mod a_session_that_names_no_network {
         fn create_network_told_by_its_card(&self, network: &str) {
             for arguments in [
                 &["network", "create", network][..],
-                &["create-card", network, network, network],
+                &["create-card", network, network],
             ] {
                 let made = self.run(arguments);
                 assert!(made.status.success(), "{made:?}");
@@ -850,9 +850,9 @@ mod a_session_that_names_no_network {
         for name in ["Mine", "../up", ""] {
             let refused = session.call("join", &json!({"name": name, "new": true}));
 
-            let told = first_line_told(&home.run(&["create-card", LOCAL, name, "ana"]))
+            let told = first_line_told(&home.run(&["create-card", LOCAL, name]))
                 .replace("error: ", "")
-                .replace("<CARD>", "name");
+                .replace("<NAME>", "name");
             assert_eq!(refused, json!({"code": "bad_request", "message": told}));
         }
     }
@@ -868,7 +868,7 @@ mod a_session_that_names_no_network {
 
         let refused = session.call("join", &json!({"name": "ana", "new": true}));
 
-        let told = first_line_told(&home.run(&["create-card", LOCAL, "ana", "ana"]));
+        let told = first_line_told(&home.run(&["create-card", LOCAL, "ana"]));
         assert!(told.starts_with("cannot create "), "{told}");
         assert_eq!(
             refused,
@@ -921,7 +921,7 @@ mod a_session_that_names_no_network {
         let home = Home::empty("unlisted-runner");
         let mut ana = home.start_session("ana", &[]);
         ana.take_part_as("ana");
-        let left = home.run(&["create-card", LOCAL, "ben", "ben"]);
+        let left = home.run(&["create-card", LOCAL, "ben"]);
         assert!(left.status.success(), "{left:?}");
         let cards = home.root.join(".local/share/estafette/cards").join(LOCAL);
         for card in ["ana.yaml", "ben.yaml"] {
@@ -996,7 +996,6 @@ mod a_session_that_names_no_network {
         home.run(&[
             "create-card",
             LOCAL,
-            "ben",
             "ben",
             "--cards-dir",
             cards.to_str().unwrap(),
@@ -1089,7 +1088,7 @@ mod a_session_that_names_no_network {
     fn make_card_among_ones_own(home: &Home, name: &str) -> PublicKey {
         let cards = home.root.join("ana's cards");
         let cards = cards.to_str().unwrap();
-        let made = home.run(&["create-card", LOCAL, name, name, "--cards-dir", cards]);
+        let made = home.run(&["create-card", LOCAL, name, "--cards-dir", cards]);
         let printed = String::from_utf8(made.stdout).unwrap();
         printed.trim_end().parse().unwrap()
     }
@@ -1155,7 +1154,7 @@ mod a_session_that_names_no_network {
     fn has_the_doctor_say_in_a_sentence_what_is_wrong_with_each_card() {
         let home = Home::empty("card-faults");
         home.run(&["network", "create", LOCAL]);
-        home.run(&["create-card", LOCAL, "sound", "sound"]);
+        home.run(&["create-card", LOCAL, "sound"]);
         let cards = home.root.join(".local/share/estafette/cards/local");
         let file_of = |name: &str| cards.join(name);
         for name in ["Bad.yaml", "closed.yaml", "damaged.yaml"] {
@@ -1206,14 +1205,7 @@ mod a_session_that_names_no_network {
                 .output_within(COMMAND_ENDS_WITHIN)
                 .unwrap()
         };
-        from_the_home(&[
-            "create-card",
-            LOCAL,
-            "operator",
-            "operator",
-            "--cards-dir",
-            "cards",
-        ]);
+        from_the_home(&["create-card", LOCAL, "operator", "--cards-dir", "cards"]);
         let key_file = cards.join("local/operator.key");
         fs::rename(&key_file, home.root.join("operator.key")).unwrap();
 
@@ -1245,7 +1237,7 @@ mod a_session_that_names_no_network {
     fn a_test_send_without_the_operator_s_key_file_goes_on_after_the_act_it_names() {
         let home = Home::empty("operator-key");
         home.run(&["network", "create", LOCAL]);
-        home.run(&["create-card", LOCAL, "operator", "operator"]);
+        home.run(&["create-card", LOCAL, "operator"]);
         let cards = home.root.join(".local/share/estafette/cards/local");
         fs::remove_file(cards.join("operator.key")).unwrap();
         let test_send = ["test-send", LOCAL, "ben", "hi", NO_DEBUG];
@@ -1258,7 +1250,7 @@ mod a_session_that_names_no_network {
         assert_eq!(
             refused,
             format!(
-                "{}: the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator operator`, which the others then see as a new member",
+                "{}: the card's key file is missing: restore it from your backup, or move `{}` to another place and make the card anew with `estafette create-card local operator`, which the others then see as a new member",
                 cards.join("operator.key").display(),
                 cards.join("operator.yaml").display()
             )
@@ -1274,7 +1266,7 @@ mod a_session_that_names_no_network {
     fn a_test_send_names_the_operator_s_key_file_once_whatever_is_wrong_with_it() {
         let home = Home::empty("operator-key-damaged");
         home.run(&["network", "create", LOCAL]);
-        home.run(&["create-card", LOCAL, "operator", "operator"]);
+        home.run(&["create-card", LOCAL, "operator"]);
         let key_file = home
             .root
             .join(".local/share/estafette/cards/local/operator.key");

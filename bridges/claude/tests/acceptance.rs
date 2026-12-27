@@ -75,7 +75,7 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
     fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])
+        .run_estafette_successfully(&["create-card", NETWORK, CARD])
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
@@ -106,7 +106,7 @@ fn spec_3_12_the_bridge_connects_to_the_inbox_of_a_member_its_session_started() 
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
     fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])
+        .run_estafette_successfully(&["create-card", NETWORK, CARD])
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
@@ -153,7 +153,7 @@ fn spec_3_12_doctor_passes_every_check_on_linux_where_no_program_can_be_found() 
         .run_estafette_successfully(&["network", "create", NETWORK])
         .unwrap();
     fixture
-        .run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])
+        .run_estafette_successfully(&["create-card", NETWORK, CARD])
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
@@ -1828,8 +1828,8 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     let mut fixture = Fixture::new().unwrap();
     for arguments in [
         &["network", "create", NETWORK][..],
-        &["create-card", NETWORK, CARD, CARD],
-        &["create-card", NETWORK, OTHER_CARD, OTHER_CARD],
+        &["create-card", NETWORK, CARD],
+        &["create-card", NETWORK, OTHER_CARD],
     ] {
         fixture.run_estafette_successfully(arguments).unwrap();
     }
@@ -1942,8 +1942,8 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
     let fixture = Fixture::new().unwrap();
     for arguments in [
         &["network", "create", NETWORK][..],
-        &["create-card", NETWORK, CARD, CARD],
-        &["create-card", NETWORK, OTHER_CARD, OTHER_CARD],
+        &["create-card", NETWORK, CARD],
+        &["create-card", NETWORK, OTHER_CARD],
     ] {
         fixture.run_estafette_successfully(arguments).unwrap();
     }
@@ -2043,7 +2043,7 @@ fn invitation_with_a_card_in(cards: &Path) -> io::Result<String> {
     for arguments in [
         &["network", "create", NETWORK][..],
         &["network", "prepare-host", NETWORK, DOMAIN_LEADING_NOWHERE],
-        &["create-card", NETWORK, CARD, CARD],
+        &["create-card", NETWORK, CARD],
     ] {
         owner.run_estafette_successfully(arguments)?;
     }

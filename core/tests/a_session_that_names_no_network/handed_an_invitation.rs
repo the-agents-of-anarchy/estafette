@@ -144,7 +144,7 @@ impl Home {
 
     /// Makes a card that carries the network's name, so a session that lists its cards tells which network it serves.
     fn make_card_told_by_its_network(&self, network: &str) {
-        let made = self.run(&["create-card", network, network, network]);
+        let made = self.run(&["create-card", network, network]);
         assert!(made.status.success(), "{made:?}");
     }
 
@@ -665,7 +665,7 @@ fn spares_the_config_directory_to_the_commands_that_read_it_and_to_no_other_deci
 
     for arguments in [
         &["list-cards", LOCAL][..],
-        &["create-card", LOCAL, LOCAL, LOCAL],
+        &["create-card", LOCAL, LOCAL],
         &["network", "create", LOCAL],
         &["network", "prepare-host", INVITED, NEW_HOST_DOMAIN],
         &["tail", LOCAL, NO_DEBUG],
@@ -1437,7 +1437,7 @@ fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_plac
         for arguments in [
             &["mcp", "--cards-dir", &text][..],
             &["doctor", LOCAL, "--cards-dir", &text],
-            &["create-card", LOCAL, LOCAL, LOCAL, "--cards-dir", &text],
+            &["create-card", LOCAL, LOCAL, "--cards-dir", &text],
         ] {
             let refused = home.run(arguments);
 
@@ -1453,8 +1453,11 @@ fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_plac
         }
         for (arguments, place) in [
             (&["mcp", &text][..], "NETWORK"),
-            (&["create-card", LOCAL, &text, LOCAL], "CARD"),
-            (&["create-card", LOCAL, LOCAL, &text], "HANDLE"),
+            (&["create-card", LOCAL, &text], "NAME"),
+            (
+                &["create-card", LOCAL, LOCAL, &text],
+                "a member has one name",
+            ),
         ] {
             let refused = home.run(arguments);
 
@@ -1484,7 +1487,7 @@ fn is_not_seen_in_the_home_nor_in_a_base_directory_under_the_name_of_a_digest_de
         fs::create_dir(&named_by_a_digest).unwrap();
         home.variables = vec![(variable, named_by_a_digest.display().to_string())];
 
-        let made = home.run(&["create-card", LOCAL, LOCAL, LOCAL]);
+        let made = home.run(&["create-card", LOCAL, LOCAL]);
 
         assert!(made.status.success(), "{variable}: {made:?}");
         assert_eq!(told_by(&made), "", "{variable}");
@@ -1505,7 +1508,7 @@ fn is_not_seen_in_a_path_that_holds_an_id_or_the_name_of_a_line_decision_6() {
         let cards = home.root.join(name);
 
         let made = home
-            .command(&["create-card", LOCAL, LOCAL, LOCAL])
+            .command(&["create-card", LOCAL, LOCAL])
             .env("ESTAFETTE_CARDS_DIR", &cards)
             .output_within(COMMAND_ENDS_WITHIN)
             .unwrap();
