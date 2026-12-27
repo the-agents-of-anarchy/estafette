@@ -1307,10 +1307,9 @@ pub(super) mod tests {
     #[cfg(feature = "relay")]
     use crate::net::direct::tests::local_relay;
     use crate::net::direct::tests::{
-        BUILT_FIRST_FLIGHT_ANSWERED_WITHIN, INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN,
-        PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT, SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT,
-        SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS, ScriptedServer,
-        closed_within_the_documented_latency, connections_open_with,
+        INTERVAL_MOMENT, INTERVAL_SNAPSHOT_WITHIN, PAYLOAD_ACCEPTED, SPEC_CONNECT_TIMEOUT,
+        SPEC_DEAF_TIMEOUT, SPEC_PROBE_TIMEOUT, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
+        ScriptedServer, closed_within_the_documented_latency, connections_open_with,
         recorded_until_introduce_sent_to, streams_taken_by, was_taken_at,
     };
     use crate::net::direct::{GONE_PROCESS_SILENCE, HEARING_SAMPLE_INTERVAL};
@@ -2078,15 +2077,14 @@ pub(super) mod tests {
 
     /// The first pause a dial takes after another key answered it, as built.
     const BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
-    /// The second such pause, as built.
-    const BUILT_SECOND_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(40);
 
-    /// A process of the second's card that takes each request of a member and answers none, told of as reached at the address of a stranger, which answers each dial under its own key, and the clock the test moves that times the member's direct requests.
+    /// A process of the second's card that takes each request of a member and answers none, reached by the member at one address alone, which a stranger that answers each dial under its own key has once the process ends, and the clock the test moves that times the member's direct requests.
     pub(in crate::node) struct ReplacedByAStranger {
         pub(in crate::node) clock: StandingClock,
         silent_process: StartedRouter,
         taken: ScriptedServer,
         members_register: HeldConnections,
+        way: WayToOneOfTwo,
         dials_answered: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -2098,20 +2096,32 @@ pub(super) mod tests {
         ) -> (Member, Self) {
             let clock = StandingClock::standing_now();
             let members_register = register_on(clock.monotonic(), record_dropping_every_event());
-            let member = start_members(
-                scratch,
-                vec![
-                    MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                        .with_register(members_register.clone())
-                        .with_report(report),
-                ],
+            let plan = MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_register(members_register.clone())
+                .with_report(report);
+            let members_endpoint =
+                on_loopback_of(std::net::Ipv4Addr::LOCALHOST, plan.bound().await).await;
+            let last = on_loopback_of(std::net::Ipv6Addr::LOCALHOST, bind(SECOND_SEED).await).await;
+            let stranger =
+                on_loopback_of(std::net::Ipv6Addr::LOCALHOST, bind(THIRD_SEED).await).await;
+            let way = WayToOneOfTwo::between(
+                members_endpoint.endpoint(),
+                last.endpoint(),
+                stranger.endpoint(),
             )
-            .await
-            .pop()
-            .unwrap();
-            let stranger = bind(THIRD_SEED).await;
-            let last = bind(SECOND_SEED).await;
-            last.replace_address(member.endpoint.addr());
+            .await;
+            let inbox_path = scratch.directories.inbox_socket_file(u32::from(FIRST_SEED));
+            let member = start_member(
+                plan,
+                members_endpoint,
+                (scratch.inbox(FIRST_SEED), inbox_path),
+                scratch.network_file(FIRST_SEED),
+            )
+            .await;
+            last.replace_address(
+                iroh::EndpointAddr::new(member.endpoint.id())
+                    .with_ip_addr(way.address_of_the_member),
+            );
             let taken = ScriptedServer::replying(None);
             let silent_process = last
                 .endpoint()
@@ -2124,7 +2134,10 @@ pub(super) mod tests {
             )
             .introduce(
                 member.endpoint.id(),
-                introduction_of_the_second(stranger.endpoint().wire_addr()),
+                introduction_of_the_second(Addr::from_endpoint_report(
+                    [],
+                    [way.address_of_the_card],
+                )),
             )
             .await
             .unwrap();
@@ -2135,6 +2148,7 @@ pub(super) mod tests {
                 silent_process,
                 taken,
                 members_register,
+                way,
                 dials_answered: answering_every_dial(stranger),
             };
             (member, replaced)
@@ -2145,8 +2159,9 @@ pub(super) mod tests {
             streams_taken_by(&self.taken, 2).await;
         }
 
-        /// Ends the silent process, and returns once the member knows its connections to it closed.
+        /// Gives the address to the stranger, then ends the silent process, which no dial of the member reaches any more, and returns once the member knows its connections to it closed.
         pub(in crate::node) async fn silent_process_gone(&self) {
+            self.way.hand_over();
             self.silent_process.shut_down_within_bound().await.unwrap();
             found_within(
                 ANY_DIRECT_ANSWER_WITHIN,
@@ -2162,38 +2177,76 @@ pub(super) mod tests {
             .or_fail_the_test();
         }
 
-        /// Moves the clock past the first flight of the dial that a Message has just begun, and returns once that dial pauses since the stranger answered it.
+        /// Returns once the dial that a Message has just begun pauses since the stranger answered it.
         pub(in crate::node) async fn dial_pausing_after_the_stranger(&self) {
             self.clock
-                .moved_by_the_span_a_waiter_waits(
-                    "the first flight of a Message's dial",
-                    BUILT_FIRST_FLIGHT_ANSWERED_WITHIN,
+                .asked_to_wake(
+                    "the pause of a Message's dial that the stranger answered",
+                    later_by(self.clock.now(), BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY),
                 )
                 .await;
-            let pauses_over = [
-                BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY,
-                BUILT_SECOND_PAUSE_AFTER_ANOTHER_KEY,
-            ]
-            .map(|pause| later_by(self.clock.now(), pause));
-            found_within(
-                ANY_DIRECT_ANSWER_WITHIN,
-                "pause of a Message's dial that the stranger answered",
-                async || {
-                    let asked = self.clock.asked_deadlines();
-                    pauses_over
-                        .iter()
-                        .any(|over| asked.contains(over))
-                        .then_some(())
-                },
-            )
-            .await
-            .or_fail_the_test();
         }
 
         /// How many dials the stranger has answered.
         pub(in crate::node) fn dials_the_stranger_answered(&self) -> usize {
             self.dials_answered
                 .load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// The node bound again on the loopback address of one family alone, so that a node on the other family reaches it by a way between them and no other.
+    async fn on_loopback_of(
+        address: impl Into<std::net::IpAddr>,
+        node: NodeEndpoint,
+    ) -> NodeEndpoint {
+        node.bound_again_on((address.into(), 0).into(), IROHS_PATH_GIVEN_UP_AFTER)
+            .await
+    }
+
+    /// The only way between a member, on IPv4, and the one of two nodes, both on IPv6, that the address the member dials belongs to: the first of them until it is handed over, the second from then on.
+    struct WayToOneOfTwo {
+        address_of_the_card: std::net::SocketAddr,
+        address_of_the_member: std::net::SocketAddr,
+        is_handed_over: Arc<AtomicBool>,
+    }
+
+    impl WayToOneOfTwo {
+        /// The way that leads to the first of the two, and brings what either sends to the member.
+        async fn between(
+            member: &BoundEndpoint,
+            first: &BoundEndpoint,
+            second: &BoundEndpoint,
+        ) -> Self {
+            let [members, firsts, seconds] = [
+                way_out_to(member).await,
+                way_out_to(first).await,
+                way_out_to(second).await,
+            ];
+            let way = Self {
+                address_of_the_card: members.local_addr().unwrap(),
+                address_of_the_member: firsts.local_addr().unwrap(),
+                is_handed_over: Arc::new(AtomicBool::new(false)),
+            };
+            let is_handed_over = Arc::clone(&way.is_handed_over);
+            tokio::spawn(async move {
+                tokio::join!(
+                    pass_on(&members, || {
+                        Some(if is_handed_over.load(Ordering::SeqCst) {
+                            &seconds
+                        } else {
+                            &firsts
+                        })
+                    }),
+                    pass_on(&firsts, || Some(&members)),
+                    pass_on(&seconds, || Some(&members)),
+                )
+            });
+            way
+        }
+
+        /// Brings what the member sends to the second of the two alone from now on.
+        fn hand_over(&self) {
+            self.is_handed_over.store(true, Ordering::SeqCst);
         }
     }
 
@@ -7892,9 +7945,10 @@ pub(super) mod tests {
             };
             let is_open = Arc::clone(&way.is_open);
             tokio::spawn(async move {
+                let is_open = || is_open.load(Ordering::SeqCst);
                 tokio::join!(
-                    pass_on_while_open(&from_the_first, &from_the_second, &is_open),
-                    pass_on_while_open(&from_the_second, &from_the_first, &is_open),
+                    pass_on(&from_the_first, || is_open().then_some(&from_the_second)),
+                    pass_on(&from_the_second, || is_open().then_some(&from_the_first)),
                 )
             });
             way
@@ -7919,16 +7973,15 @@ pub(super) mod tests {
         own
     }
 
-    /// Passes each datagram that comes from the one side on to the other, but for those that come while the way is cut.
-    async fn pass_on_while_open(
+    /// Passes each datagram that comes from the one side on to the side the way leads to as it comes, and loses it while the way leads to none.
+    async fn pass_on<'way>(
         from: &tokio::net::UdpSocket,
-        to: &tokio::net::UdpSocket,
-        is_open: &AtomicBool,
+        leads_to: impl Fn() -> Option<&'way tokio::net::UdpSocket>,
     ) {
         let mut datagram = [0; LARGEST_DATAGRAM_BYTES];
         loop {
             let length = from.recv(&mut datagram).await.unwrap();
-            if is_open.load(Ordering::SeqCst) {
+            if let Some(to) = leads_to() {
                 to.send(&datagram[..length]).await.unwrap();
             }
         }
@@ -8092,58 +8145,32 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// Waits for the next dial that reaches the endpoint, which its dialer refuses, since the endpoint answers under a key that it did not dial.
-    async fn hear_a_dial_it_is_refused_on(stranger: &BoundEndpoint) {
-        let refused = answered_within(
-            ANY_DIRECT_ANSWER_WITHIN,
-            "dial of the second's card at the stranger",
-            async { stranger.accept().await.unwrap().accept().unwrap().await },
-        )
-        .await
-        .or_fail_the_test();
-        drop(refused.unwrap_err());
-    }
-
     #[tokio::test]
     async fn spec_3_10_a_message_sent_again_goes_on_past_a_stranger_at_an_address_its_receiver_had_until_the_receivers_next_process_is_there()
      {
         let scratch = Scratch::new("stranger").await;
-        let first = start_members(
-            &scratch,
-            vec![MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)],
-        )
-        .await
-        .pop()
-        .unwrap();
-        let stranger = bind(THIRD_SEED).await;
-        let last = bind(SECOND_SEED).await;
-        last.replace_address(first.endpoint.addr());
-        let taking_and_silent = ScriptedServer::replying(None);
-        let router = last
-            .endpoint()
-            .start_router(|protocols| protocols.accept(DIRECT_ALPN, taking_and_silent.clone()));
-        DirectClient::new(
-            last.endpoint().clone(),
-            keys(),
-            ClientTimeouts::SPEC,
-            last.held_connections(),
-        )
-        .introduce(
-            first.endpoint.id(),
-            introduction_of_the_second(stranger.endpoint().wire_addr()),
-        )
-        .await
-        .unwrap();
-        streams_taken_by(&taking_and_silent, 1).await;
+        let (first, replaced) =
+            ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
 
-        let (sent, next) = tokio::join!(first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
-            streams_taken_by(&taking_and_silent, 2).await;
-            router.shut_down_within_bound().await.unwrap();
-            hear_a_dial_it_is_refused_on(stranger.endpoint()).await;
-            let next = SpeakingDirectlyAsTheSecond::knowing(&first.endpoint.addr()).await;
-            next.introduce_itself_to(first.endpoint.id()).await;
-            next
-        });
+        let (sent, next) = answered_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "answer to a Message past a stranger",
+            Box::pin(async {
+                tokio::join!(first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
+                    replaced.message_taken().await;
+                    replaced.silent_process_gone().await;
+                    replaced.dial_pausing_after_the_stranger().await;
+                    let next = SpeakingDirectlyAsTheSecond::knowing(&first.endpoint.addr()).await;
+                    next.introduce_itself_to(first.endpoint.id()).await;
+                    replaced
+                        .clock
+                        .move_forward(BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY);
+                    next
+                })
+            }),
+        )
+        .await
+        .or_fail_the_test();
 
         assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(next.bodies(), [MESSAGE_BODY]);

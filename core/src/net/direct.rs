@@ -7018,7 +7018,7 @@ pub(crate) mod tests {
     }
 
     /// How long the first flight of a dial may go unanswered as built, which spec:450 leaves to the implementer.
-    pub const BUILT_FIRST_FLIGHT_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
+    const BUILT_FIRST_FLIGHT_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
 
     #[tokio::test]
     async fn spec_3_8_a_dial_a_living_peer_is_slow_to_accept_closes_no_connection_on_the_path_iroh_selected()
