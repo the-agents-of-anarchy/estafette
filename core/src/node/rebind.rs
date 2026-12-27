@@ -828,11 +828,11 @@ pub(super) mod tests {
         config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
         idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
         lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
-        relay_url, short_peer_id, spawn_member, start_members, start_members_reaching,
-        status_within, unreachable_about,
+        relay_url, settable_clock, short_peer_id, spawn_member, start_members,
+        start_members_reaching, status_within, unreachable_about,
     };
     use crate::node::presence::{LoopEvent, Node, NodeState, RunningLoop, presence_request};
-    use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
+    use crate::payload::{OpenedPayload, ToldPublicFacts, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::{Effect, Status};
     use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
@@ -2550,6 +2550,67 @@ pub(super) mod tests {
             "the answering member began a rebind before the ask at the other's rebind's join reached it: {before_the_answering_member_took_the_ask:?}"
         );
         drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_presence_after_a_rebind_carries_the_time_of_the_join_and_not_of_the_rebind()
+     {
+        let scratch = Scratch::new("joined-kept").await;
+        let answering = start_members(
+            &scratch,
+            vec![MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)],
+        )
+        .await
+        .pop()
+        .unwrap();
+        let mut witness = Witness::joined_through(WITNESS_SEED, None, &answering.endpoint).await;
+        let (wall_clock, reading) = settable_clock(FROZEN_CLOCK_MS);
+        let monotonic = ShiftedClock::default();
+        let (record, mut events) = recorded_events();
+        let _member = start_members_reaching(
+            &scratch,
+            vec![
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_hosts(&[WITNESS_SEED])
+                    .with_clock(wall_clock)
+                    .with_monotonic(monotonic.monotonic())
+                    .with_report(record),
+            ],
+            &[(WITNESS_SEED, witness.address())],
+        )
+        .await;
+        let first = witness
+            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .await;
+
+        reading.store(
+            AN_HOUR_AFTER_THE_JOIN_MS,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        monotonic.move_forward(SPEC_DEAF_TIMEOUT);
+        next_recorded(&mut events, REBINDING)
+            .await
+            .or_fail_the_test();
+        let after = witness
+            .payload_where(
+                REBINDS_JOIN_ONCE_DEAF_WITHIN,
+                |payload| matches!(payload, Payload::Presence(presence) if presence.card == card(FIRST_SEED) && presence.seq >= AN_HOUR_AFTER_THE_JOIN_MS),
+            )
+            .await;
+
+        assert_eq!(told_join(first), Some(FROZEN_CLOCK_MS));
+        assert_eq!(told_join(after), Some(FROZEN_CLOCK_MS));
+        drop(scratch);
+    }
+
+    const AN_HOUR_AFTER_THE_JOIN_MS: u64 = FROZEN_CLOCK_MS + 3_600_000;
+
+    /// The time of the join a Presence tells.
+    fn told_join(payload: Result<Payload, WaitMissed>) -> Option<u64> {
+        let Payload::Presence(presence) = payload.or_fail_the_test() else {
+            panic!("a Presence was expected");
+        };
+        ToldPublicFacts::of(&presence.public).joined_ms
     }
 
     fn request_seq(payload: Result<Payload, WaitMissed>) -> u64 {

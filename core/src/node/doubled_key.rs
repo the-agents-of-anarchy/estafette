@@ -282,6 +282,8 @@ mod tests {
     const HOUR_MS: u64 = 3_600_000;
     const SUPERSEDED: &str = "process.superseded";
     const DEPARTURE_WAIT_OVER: &str = "process.departure_wait_over";
+    const BROADCAST_FAILED: &str = "gossip.broadcast_failed";
+    const TOPIC_CLOSED: &str = "gossip.topic_closed";
     /// The span over which a member hears the later joined session before it leaves (`one key live twice`, point 9).
     const SPEC_HEARD_OVER: Duration = Duration::from_millis(2000);
     /// The longest a member that leaves takes to close its connections (the wait of a rebind for its old router, as built, and as long again on a machine that runs other tests beside it).
@@ -924,9 +926,9 @@ mod tests {
         let since: Vec<RecordedEvent> =
             std::iter::from_fn(|| doubled.events.try_recv().ok()).collect();
         assert!(
-            since
-                .iter()
-                .all(|(name, _fields)| *name != PAYLOAD_BROADCAST),
+            since.iter().all(|(name, _fields)| {
+                ![PAYLOAD_BROADCAST, BROADCAST_FAILED, TOPIC_CLOSED].contains(name)
+            }),
             "{since:?}"
         );
         drop(scratch);
