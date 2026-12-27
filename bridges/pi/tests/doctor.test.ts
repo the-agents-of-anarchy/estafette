@@ -206,3 +206,13 @@ test("a body is shown again only thirty seconds after it last came, shown or not
 
   assert.deepEqual(shownAfter, [1, 1, 1, 2]);
 });
+
+test("a session whose start pi tells twice, as pi 1.2.0 does without a terminal, is watched and warned once", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.fire("session_start", { reason: "new" });
+  await scene.look();
+  await scene.lookFor(LONGER_THAN_A_START_MS);
+
+  assert.equal(scene.warnings().length, 1);
+});

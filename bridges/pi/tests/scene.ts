@@ -93,7 +93,7 @@ export class Scene {
   /** What happens on the machine during each pause of the extension. */
   onPause: () => void = () => {};
   #now = 0;
-  #look: (() => Promise<void>) | undefined;
+  readonly #looks = new Set<() => Promise<void>>();
   readonly #test: TestContext;
 
   private constructor(test: TestContext, home: string, machine: Partial<Machine>) {
@@ -108,9 +108,9 @@ export class Scene {
         this.onPause();
       },
       every: (_, act) => {
-        this.#look = act;
+        this.#looks.add(act);
         return () => {
-          this.#look = undefined;
+          this.#looks.delete(act);
         };
       },
       ...machine,
@@ -176,12 +176,12 @@ export class Scene {
 
   /** Whether the extension still looks for its server. */
   get isLooking(): boolean {
-    return this.#look !== undefined;
+    return this.#looks.size > 0;
   }
 
   /** Lets the extension look for its server once more. */
   async look(): Promise<void> {
-    await this.#look?.();
+    await Promise.all([...this.#looks].map((look) => look()));
   }
 
   /** The bodies of the messages the session keeps, in their order. */

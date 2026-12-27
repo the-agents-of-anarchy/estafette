@@ -40,6 +40,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   pi.registerMcpServer(SERVER_NAME, { command: program, args: ["mcp"], exposure: "direct" });
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   pi.on("session_start", (_, context) => {
+    session?.close();
     session = new Session(pi, context, machine);
   });
   pi.on("session_shutdown", () => session?.close());
