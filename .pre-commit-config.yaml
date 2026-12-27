@@ -20,6 +20,12 @@ repos:
             files: '^(core|bridges|vendor)/|\.(rs|toml)$|(^|/)Cargo\.lock$'
             exclude: '^bridges/peers/'
             pass_filenames: false
+          - id: check-peers
+            name: just gate::check-peers
+            entry: just gate::check-peers
+            language: system
+            files: '^bridges/peers/'
+            pass_filenames: false
           - id: records
             name: just records
             entry: just records

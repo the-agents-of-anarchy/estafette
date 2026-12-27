@@ -4,13 +4,16 @@ set working-directory := '..'
 heavy_evidence_script := source_directory() + '/heavy-evidence.py'
 no_test_sleeps_script := source_directory() + '/no-test-sleeps.py'
 audit_pin := "0.22.2"
+uv_pin := "0.12.23"
+peers_python_pin := "3.13.16"
+peers_test_tool_pins := "--from pytest==9.1.1 --with iniconfig==2.3.0 --with packaging==26.3 --with pluggy==1.6.0 --with pygments==2.21.0"
 built_binary := "target/debug/estafette"
 claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
 
 [default]
-[doc("The whole gate: the light gate, then the installer's test, then the heavy gate; CI runs it")]
+[doc("The whole gate: the light gate, then the installer's test, then the heavy gate, then the tests of bridges/peers/ on the program that the heavy gate built; CI runs it")]
 [group('verify')]
-check: check-light check-installer check-heavy
+check: check-light check-installer check-heavy (check-peers built_binary)
 
 [doc("The light gate, run by the commit hook on every source commit: format check, then the refusal of a sleep in test code, then clippy over every target with and without relay, warnings denied, then clippy over the programs alone, refusing a read of the environment past the one list; stops at the first failure")]
 [group('verify')]
@@ -25,6 +28,16 @@ check-installer:
 [group('verify')]
 check-heavy evidence_path="":
     python3 -I {{ quote(heavy_evidence_script) }} {{ quote(evidence_path) }}
+
+[doc("Run the tests of bridges/peers/ against the estafette program given, by name or path, with Python, pytest and uv held at their pinned versions; the commit hook runs it on a commit that changes bridges/peers/")]
+[group('verify')]
+check-peers program="estafette": uv-pin-held
+    ESTAFETTE_PROGRAM={{ quote(program) }} PYTHONDONTWRITEBYTECODE=1 uvx --no-config --python {{ peers_python_pin }} {{ peers_test_tool_pins }} pytest -p no:cacheprovider bridges/peers/tests
+
+[doc("Fail unless the installed uv is the pinned version")]
+[private]
+uv-pin-held:
+    [[ "$(uv --version) " == "uv {{ uv_pin }} "* ]] || { echo "uv must be {{ uv_pin }}" >&2; exit 1; }
 
 [doc("Fail when any file is not formatted")]
 [group('verify')]
