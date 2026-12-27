@@ -344,7 +344,7 @@ def link_around(machine, card, meanwhile):
     """Run link-card slowed at its first listing, do `meanwhile` while it is held, and return its exit and words."""
     reached, release = hold_the_first_listing(machine)
     slowed = subprocess.Popen(
-        [BASH, str(LINK_CARD), str(card)],
+        [str(LINK_CARD), str(card)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=machine.env(),
     )
     try:

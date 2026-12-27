@@ -91,7 +91,7 @@ class Machine:
 
     def link(self, *arguments, returncode=0, **env_extra):
         completed = subprocess.run(
-            [BASH, str(LINK_CARD), *map(str, arguments)],
+            [str(LINK_CARD), *map(str, arguments)],
             capture_output=True, text=True, env=self.env(**env_extra), timeout=RUN_LIMIT_SECONDS,
         )
         said = (completed.stdout + completed.stderr).splitlines()
