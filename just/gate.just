@@ -35,7 +35,7 @@ check-heavy evidence_path="":
 check-peers program=env("ESTAFETTE_PROGRAM", "estafette"): uv-pin-held
     ESTAFETTE_PROGRAM={{ quote(program) }} {{ peers_pytest }} bridges/peers/tests
 
-[doc("Run the test of the cut between bridges/peers/ and the harness bridges beside it, which needs no estafette program; the commit hook runs it on a commit that changes a file under bridges/ or .claude-plugin/")]
+[doc("Run the test of the cut between bridges/peers/ and the harness bridges beside it, which needs no estafette program; the commit hook runs it on a commit that changes a file under bridges/ or .claude-plugin/ that is not under bridges/peers/")]
 [group('verify')]
 check-cut: uv-pin-held
     {{ peers_pytest }} bridges/peers/tests/test_the_cut.py
