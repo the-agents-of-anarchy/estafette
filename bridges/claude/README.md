@@ -30,9 +30,31 @@ The bridge exits when the session ends; while it cannot read the process table, 
 
 The plugin keeps the name a session joined with, one file per session under `names/` in the data directory that Claude Code gives it, readable by you alone, and starts the session's server with it: `estafette mcp --name <name>`. So a session resumed as Claude Code starts, or whose server is reconnected, joins again with that name without a word of its agent. A new session and a fork get none; `/clear` hands the name on to the new session id.
 
-`/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join`, and tells a session entered beside another session's server under whose name it speaks, and that `/mcp reconnect plugin:estafette:estafette` gives it a server of its own. A session that has a name and meets a server without one is told that others reach it once it calls `join` with that name. A `join` under that server's name is not kept as the session's own. After a compaction it tells a session beside another session's server, or beside one without a name, what a `/clear` tells it there; a session that has joined, beside its own server, it tells how to read again up to twenty of the messages that came since that server started. It also says how a message is answered: at each answered `join`, and to a session that keeps its name beside its own server after a `/clear` and after a compaction. Where the program is older than the plugin, its `help mcp` naming no `--name`, the plugin says so as a session starts, resumes or forks, and gives none of these notices.
+`/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join`. A `join` under the name of another session's server is not kept as the session's own.
 
 A name is forgotten once Claude Code has deleted the transcript of its session, without which nobody can resume it; the plugin looks at each `join` and `/clear`, among the names written more than 30 days ago. What it keeps for a Claude Code is forgotten when a later server starts, once it is as old and no process of that id runs.
+
+## What a session is told
+
+The plugin chooses by the moment and by the server beside the session; where the session has no messaging socket, the last column holds whatever the server.
+
+| moment | its own server, joined | a server without a name, a name kept | another session's server | no messaging socket |
+|---|---|---|---|---|
+| a new or forked session | nothing | nothing | reconnect | why nothing appears |
+| a resumed session | nothing | join | reconnect | why nothing appears |
+| an answered `join` | answering | | reconnect | answering `inbox` |
+| a refused `join` | nothing | nothing | nothing | nothing |
+| after `/clear` | answering | join | reconnect | why nothing appears, answering `inbox` |
+| after a compaction | reading again, answering `inbox`, answering | join | reconnect | reading again, answering `inbox` |
+
+- answering: messages appear here by themselves; one shown without `from` is answered with estafette's `send` to its `from-name`, one with `from` by `SendMessage`.
+- answering `inbox`: what `inbox` gives is answered with estafette's `send`, to the name in its `from`.
+- reading again: `inbox` with `last: 20` gives up to twenty of the messages that came since the server started, which the session may no longer remember.
+- reconnect: the server here serves another session; ask the user to type `/mcp reconnect plugin:estafette:estafette` before sending or joining.
+- join: others reach this session once it calls `join` with the name it had.
+- why nothing appears: Claude Code gives the session no messaging socket, and what to do about it.
+
+A session that never joined is told nothing of this but `reconnect` and `why nothing appears`. Where a program is missing, or older than the plugin, its `help mcp` naming no `--name`, the plugin says so as a session starts, resumes or forks, with the line that installs it, and nothing of the table, save why nothing appears beside an older program.
 
 ## Debug trace
 
