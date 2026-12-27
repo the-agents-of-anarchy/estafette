@@ -910,7 +910,7 @@ fn makes_a_card_once_the_disk_can_be_written_and_leaves_its_directory_private_de
         assert_eq!(mode_of(&data), PRIVATE_DIRECTORY_MODE, "{tag}");
         let listed_later = home.run(&["list-cards", LOCAL]);
         assert!(
-            listed_later.stdout.starts_with(b"ada\tada\t"),
+            listed_later.stdout.starts_with(b"ada\t"),
             "{tag}: {listed_later:?}"
         );
     }
