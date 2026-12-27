@@ -9,10 +9,7 @@ use iroh::RelayUrl;
 use serde_json::Value;
 use tokio::task::JoinError;
 
-use super::{
-    AnsweredFailure, AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD,
-    answered,
-};
+use super::{AreaEvent, Event, EventFields, HANDLE_FIELD, OUTCOME_FIELD, STATUS_FIELD, answered};
 use crate::config::HostAtTwoRelays;
 use crate::dirs::TraceFileKind;
 use crate::errors::{DoctorCommand, ErrorCode};
@@ -263,8 +260,9 @@ pub enum ClaimFailure {
     NodeNotStarted(DoctorCommand, NodeError),
 }
 
-impl AnsweredFailure for ClaimFailure {
-    fn answered_code(&self) -> ErrorCode {
+impl ClaimFailure {
+    /// The error code a join that failed so answers with.
+    pub(crate) fn answered_code(&self) -> ErrorCode {
         match self {
             Self::LockTaskFailed(doctor, _) => ErrorCode::SidecarInvalid {
                 doctor: doctor.clone(),

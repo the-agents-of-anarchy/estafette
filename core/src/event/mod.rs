@@ -85,12 +85,6 @@ pub trait EventName: Copy + 'static {
     fn as_str(self) -> &'static str;
 }
 
-/// A failure a tool answers with an error code of its own, recorded as an event.
-pub trait AnsweredFailure: Into<Event> {
-    /// The error code the tool answers with for this failure.
-    fn answered_code(&self) -> ErrorCode;
-}
-
 /// What each area of events tells about one of its events: its fixed name, its run-record line if it has one, and its fields.
 trait AreaEvent {
     /// The names of the area's events.

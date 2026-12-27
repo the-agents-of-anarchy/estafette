@@ -34,9 +34,7 @@ use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_clos
 use crate::errors::{
     ASK_BEFORE_SENDING_AGAIN, CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers,
 };
-use crate::event::{
-    AnsweredFailure, ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent,
-};
+use crate::event::{ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::local_time::local_time_text;
@@ -651,10 +649,10 @@ impl Server {
             })
     }
 
-    /// Writes the failure to the run record and returns the error code the tool answers with.
-    fn recorded(&self, failure: impl AnsweredFailure) -> ErrorCode {
-        let answered = failure.answered_code();
-        (self.effects.node.report)(failure.into());
+    /// Writes the refusal to the run record and returns the error code the join answers with.
+    fn recorded(&self, refusal: JoinRefusal) -> ErrorCode {
+        let answered = refusal.answered_code();
+        (self.effects.node.report)(refusal.into());
         answered
     }
 
@@ -1090,7 +1088,8 @@ impl From<ClaimFailure> for JoinRefusal {
     }
 }
 
-impl AnsweredFailure for JoinRefusal {
+impl JoinRefusal {
+    /// The error code the join answers with.
     fn answered_code(&self) -> ErrorCode {
         match self {
             Self::Refused(code) => code.clone(),
