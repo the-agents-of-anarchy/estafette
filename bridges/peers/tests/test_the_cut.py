@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,6 @@ REPOSITORY = PEERS.parent.parent
 SKILL = PEERS / "skills" / "transport"
 CLAUDE_CODE_BRIDGE = PEERS.parent / "claude"
 CLAUDE_CODE_PLUGIN = CLAUDE_CODE_BRIDGE / "plugin"
-HARNESS_BRIDGES = sorted(folder for folder in PEERS.parent.iterdir() if folder.is_dir() and folder != PEERS)
 
 A_HARNESS_NAME = re.compile(r"claude|codex|cursor|gemini|opencode|\bpi\b", re.IGNORECASE)
 A_SOCIETY_NAME = re.compile(r"societ|agents of anarchy|(?<![\w-])peers:[a-z]|peers? (?:protocol|plugin|skill)|member card|(?<!the-)agents-of-anarchy", re.IGNORECASE)
@@ -25,6 +25,19 @@ def files_standing_in(folder):
     """Return the files that stand in the folder, leaving out what a link in it leads to."""
     files = [Path(parent, name) for parent, _, names in os.walk(folder) for name in names]
     return [file for file in files if not file.is_symlink()]
+
+
+def files_git_knows(folder):
+    """Return the files under the folder that git tracks or has staged, leaving out links."""
+    listed = subprocess.run(["git", "-C", str(REPOSITORY), "ls-files", "-z", "--", str(folder)], check=True, capture_output=True, text=True)
+    files = [REPOSITORY / name for name in listed.stdout.split("\0") if name]
+    return [file for file in files if file.is_file() and not file.is_symlink()]
+
+
+def harness_bridges():
+    """Return each directory beside `peers` that holds a file git knows."""
+    beside = {PEERS.parent / file.relative_to(PEERS.parent).parts[0] for file in files_git_knows(PEERS.parent)}
+    return sorted(beside - {PEERS})
 
 
 def lines_naming(name, files):
@@ -65,8 +78,8 @@ def test_the_claude_code_plugin_depends_on_no_other_plugin():
     assert not [entry for entry in [plugin, *marketplace["plugins"]] if "dependencies" in entry]
 
 
-@pytest.mark.parametrize("bridge", HARNESS_BRIDGES, ids=lambda bridge: bridge.name)
+@pytest.mark.parametrize("bridge", harness_bridges(), ids=lambda bridge: bridge.name)
 def test_no_file_of_a_harness_bridge_names_the_society(bridge):
-    files = files_standing_in(bridge)
+    files = files_git_knows(bridge)
     assert files, f"no file stands in {bridge}"
     assert not lines_naming(A_SOCIETY_NAME, files)
