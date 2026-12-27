@@ -1,16 +1,17 @@
 //! The card a member shows: the one text file it links, judged and cut in two as the others get it, and what a member met says of itself.
 
 use std::fmt;
-use std::fs;
-use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
-use tokio::task::spawn_blocking;
+use tokio::sync::Notify;
+use tokio::task::{JoinHandle, spawn_blocking};
 
 use crate::card::{DESCRIPTION_FIELD, PUBLIC_MAX_BYTES};
 use crate::clock::{MonotonicTime, before_deadline, later_by};
@@ -23,9 +24,11 @@ const WRITTEN_FIELD: &str = "written";
 /// How the name of a card's file ends.
 const CARD_FILE_NAME_ENDING: &str = "card.md";
 /// The longest a join, a start or the call of a tool waits for the end of a look at a card's file.
-pub(crate) const LOOK_ENDS_WITHIN: Duration = Duration::from_secs(5);
-/// The cause told of a file whose first look has not ended in time.
-const NOT_READ_IN_TIME: &str = "it was not read within 5 seconds";
+const LOOK_ENDS_WITHIN: Duration = Duration::from_secs(5);
+/// The most bytes read of a card's file, a larger one being refused by its size, since any card has room for far fewer.
+const MOST_BYTES_READ: u64 = 1024 * 1024;
+/// The cause told of a file that no longer stood at its path once it was open.
+const ANOTHER_FILE_TOOK_ITS_PLACE: &str = "another file took its place while it was read";
 /// The cause told of a path at which something other than a file stands.
 const NO_REGULAR_FILE: &str = "it is no regular file";
 /// The quotes that JSON puts around a text.
@@ -57,20 +60,20 @@ impl CardText {
         match json.len().saturating_sub(PUBLIC_MAX_BYTES) {
             0 => Ok(Self(json)),
             excess => Err(CardFault::TooLong {
-                bytes: bytes_to_shorten(first_line, rest, excess),
+                bytes: bytes_counted_against_the_room(first_line, rest, excess),
                 excess,
             }),
         }
     }
 
     /// The public mapping that shows the card, exactly the bytes that travel.
-    pub(crate) fn json(&self) -> &[u8] {
-        &self.0
+    pub(crate) fn into_json(self) -> Vec<u8> {
+        self.0
     }
 }
 
 /// The bytes that what follows the first line takes on its way, and with them the first line's where cutting all that follows it would not make room.
-fn bytes_to_shorten(first_line: &str, rest: &str, excess: usize) -> usize {
+fn bytes_counted_against_the_room(first_line: &str, rest: &str, excess: usize) -> usize {
     let rest = bytes_on_the_way(rest);
     if excess <= rest {
         rest
@@ -108,10 +111,55 @@ fn words_of(line: &str) -> &str {
     .trim_end()
 }
 
-/// The file a member links as its card, with its last good text and the refusal that stands since.
-pub struct LinkedCard {
+/// The disk as a look at a card's file goes to it, step by step, so that a test can hold a step or change the path before it.
+pub(crate) trait CardDisk: Send + Sync {
+    /// The path the path leads to, every link followed.
+    fn resolve(&self, path: &Path) -> io::Result<PathBuf>;
+
+    /// The file at the path, opened to be read, a pipe without waiting for its writer.
+    fn open(&self, path: &Path) -> io::Result<File>;
+
+    /// What stands at the path itself, a link not followed.
+    fn entry(&self, path: &Path) -> io::Result<Metadata>;
+}
+
+/// The disk of this machine.
+struct DiskOfThisMachine;
+
+impl CardDisk for DiskOfThisMachine {
+    fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
+        path.canonicalize()
+    }
+
+    fn open(&self, path: &Path) -> io::Result<File> {
+        File::options()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(path)
+    }
+
+    fn entry(&self, path: &Path) -> io::Result<Metadata> {
+        fs::symlink_metadata(path)
+    }
+}
+
+/// The file a member links as its card, looked at on a thread of its own, with its last good text and the refusal that stands since; a clone is the same link.
+#[derive(Clone)]
+pub struct LinkedCard(Arc<Link>);
+
+/// Where a card's file is, how it is reached, and what the looks at it have found.
+struct Link {
     path: PathBuf,
     time_zone: TimeZoneNow,
+    disk: Arc<dyn CardDisk>,
+    findings: Mutex<Findings>,
+    look_ended: Notify,
+}
+
+/// What the looks at a card's file have found so far, and whether one is under way.
+#[derive(Default)]
+struct Findings {
+    is_look_under_way: bool,
     /// The file last read whole, none while nothing that stands at the path can be read.
     judged: Option<StandingFile>,
     last_good: Option<CardText>,
@@ -125,38 +173,25 @@ impl LinkedCard {
         time_zone: TimeZoneNow,
         clock: &dyn MonotonicTime,
     ) -> Self {
-        let unread = Self {
-            path: path.clone(),
-            time_zone: Arc::clone(&time_zone),
-            judged: None,
-            last_good: None,
-            refusal: Some(CardRefused {
-                path: path.clone(),
-                fault: CardFault::Unreadable {
-                    cause: NOT_READ_IN_TIME.to_owned(),
-                },
-            }),
-        };
-        before_deadline(
-            clock,
-            Some(later_by(clock.now(), LOOK_ENDS_WITHIN)),
-            spawn_blocking(move || Self::read_now(path, time_zone)),
-        )
-        .await
-        .and_then(Result::ok)
-        .unwrap_or(unread)
+        Self::whatever_the_disk_holds_at(path, time_zone, Arc::new(DiskOfThisMachine), clock).await
     }
 
-    /// Links the file at the path as it is read now.
-    fn read_now(path: PathBuf, time_zone: TimeZoneNow) -> Self {
-        let mut linked = Self {
+    /// Links the file at the path as `whatever_stands_at` does, reaching it by the disk.
+    pub(crate) async fn whatever_the_disk_holds_at(
+        path: PathBuf,
+        time_zone: TimeZoneNow,
+        disk: Arc<dyn CardDisk>,
+        clock: &dyn MonotonicTime,
+    ) -> Self {
+        let linked = Self(Arc::new(Link {
             path,
             time_zone,
-            judged: None,
-            last_good: None,
-            refusal: None,
-        };
-        linked.look();
+            disk,
+            findings: Mutex::default(),
+            look_ended: Notify::new(),
+        }));
+        linked.look_within_bound(clock).await;
+        linked.0.refuse_as_unread_while_a_look_is_under_way();
         linked
     }
 
@@ -170,47 +205,191 @@ impl LinkedCard {
         clock: &dyn MonotonicTime,
     ) -> Result<Self, CardRefused> {
         let linked = Self::whatever_stands_at(path, time_zone, clock).await;
-        match linked.refusal {
-            Some(refusal) => Err(refusal),
-            None => Ok(linked),
+        linked.refusal().map_or(Ok(linked), Err)
+    }
+
+    /// Begins a look at the file on a thread of its own, or none while one is under way.
+    pub(crate) fn begin_look(&self) -> Option<JoinHandle<()>> {
+        let look = self.0.look_to_make()?;
+        let link = Arc::clone(&self.0);
+        Some(spawn_blocking(move || link.take(look.finding())))
+    }
+
+    /// Looks at the file unless a look is under way, and waits for its end no longer than `LOOK_ENDS_WITHIN` on the clock.
+    pub(crate) async fn look_within_bound(&self, clock: &dyn MonotonicTime) {
+        if let Some(look) = self.begin_look() {
+            before_deadline(clock, Some(later_by(clock.now(), LOOK_ENDS_WITHIN)), look).await;
         }
     }
 
-    /// Judges the file again when it is not the one last read or has changed since.
-    pub(crate) fn look(&mut self) {
-        match StandingFile::at(&self.path) {
-            Ok(file) if self.judged.as_ref() == Some(&file) => {}
-            Ok(file) => match file.bytes() {
-                Ok(bytes) => {
-                    self.take(self.judged_text(&bytes, &file));
-                    self.judged = Some(file);
-                }
-                Err(fault) => self.take_unread(fault),
+    /// Waits until a look has ended since this was last awaited.
+    pub(crate) async fn look_ended(&self) {
+        self.0.look_ended.notified().await;
+    }
+
+    /// The text the file held when it was last a card, none when it never was.
+    pub(crate) fn last_good(&self) -> Option<CardText> {
+        self.0.findings().last_good.clone()
+    }
+
+    /// Why the file as last looked at is no card, none while it is one.
+    pub(crate) fn refusal(&self) -> Option<CardRefused> {
+        self.0.findings().refusal.clone()
+    }
+}
+
+impl Link {
+    /// What the looks have found, locked for one operation in memory.
+    fn findings(&self) -> MutexGuard<'_, Findings> {
+        self.findings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The look to make now, noted as under way, or none while one is.
+    fn look_to_make(&self) -> Option<Look> {
+        let mut findings = self.findings();
+        if findings.is_look_under_way {
+            return None;
+        }
+        findings.is_look_under_way = true;
+        Some(Look {
+            path: self.path.clone(),
+            judged: findings.judged.clone(),
+            time_zone: Arc::clone(&self.time_zone),
+            disk: Arc::clone(&self.disk),
+        })
+    }
+
+    /// Takes what the look under way has found and tells that it has ended.
+    fn take(&self, finding: Finding) {
+        let mut findings = self.findings();
+        findings.is_look_under_way = false;
+        match finding {
+            Finding::Unchanged => {}
+            Finding::Read {
+                file,
+                card: Ok(card),
+            } => {
+                findings.judged = Some(file);
+                findings.last_good = Some(card);
+                findings.refusal = None;
+            }
+            Finding::Read {
+                file,
+                card: Err(fault),
+            } => {
+                findings.judged = Some(file);
+                findings.refusal = Some(self.refused_for(fault));
+            }
+            Finding::Unread(fault) => {
+                findings.judged = None;
+                findings.refusal = Some(self.refused_for(fault));
+            }
+        }
+        drop(findings);
+        self.look_ended.notify_one();
+    }
+
+    /// Refuses the file as one that was not read in time, unless the look at it has ended.
+    fn refuse_as_unread_while_a_look_is_under_way(&self) {
+        let mut findings = self.findings();
+        if findings.is_look_under_way {
+            findings.refusal = Some(self.refused_for(CardFault::Unreadable {
+                cause: format!(
+                    "it was not read within {} seconds",
+                    LOOK_ENDS_WITHIN.as_secs()
+                ),
+            }));
+        }
+    }
+
+    /// The refusal of this file for the fault.
+    fn refused_for(&self, fault: CardFault) -> CardRefused {
+        CardRefused {
+            path: self.path.clone(),
+            fault,
+        }
+    }
+}
+
+/// One look at a card's file, which goes to the disk and holds nothing of the member.
+struct Look {
+    path: PathBuf,
+    judged: Option<StandingFile>,
+    time_zone: TimeZoneNow,
+    disk: Arc<dyn CardDisk>,
+}
+
+/// What one look has found.
+enum Finding {
+    /// The file last judged, as it was then.
+    Unchanged,
+    Read {
+        file: StandingFile,
+        card: Result<CardText, CardFault>,
+    },
+    /// Why no byte was read, which is looked at anew next time whatever has changed.
+    Unread(CardFault),
+}
+
+impl Look {
+    /// Opens the file once and judges what is open, reading it when it is not the one last judged or has changed since.
+    fn finding(&self) -> Finding {
+        match self.opened() {
+            Err(fault) => Finding::Unread(fault),
+            Ok((_, file)) if self.judged.as_ref() == Some(&file) => Finding::Unchanged,
+            Ok((open_file, file)) => match bytes_of(open_file) {
+                Ok(bytes) => Finding::Read {
+                    card: self.judged_text(&bytes, &file),
+                    file,
+                },
+                Err(failure) => Finding::Unread(unreadable(&failure)),
             },
-            Err(fault) => self.take_unread(fault),
         }
     }
 
-    /// Takes the fault of a file that no byte was read of, which is looked at anew next time whatever has changed.
-    fn take_unread(&mut self, fault: CardFault) {
-        self.judged = None;
-        self.take(Err(fault));
-    }
-
-    /// Takes a good card as the last one, or keeps why the file is none.
-    fn take(&mut self, judged: Result<CardText, CardFault>) {
-        match judged {
-            Ok(card) => {
-                self.last_good = Some(card);
-                self.refusal = None;
-            }
-            Err(fault) => {
-                self.refusal = Some(CardRefused {
-                    path: self.path.clone(),
-                    fault,
-                });
-            }
+    /// The open file the path leads to, with how it stands, or why a card is not read from it, the entry of its name checked to be that very file.
+    fn opened(&self) -> Result<(File, StandingFile), CardFault> {
+        if !self.path.is_absolute() {
+            return Err(CardFault::NotNamedAsACard);
         }
+        let resolved = self
+            .disk
+            .resolve(&self.path)
+            .map_err(|failure| unreadable(&failure))?;
+        if !is_named_as_a_card(&resolved) {
+            return Err(CardFault::NotNamedAsACard);
+        }
+        let open_file = self
+            .disk
+            .open(&resolved)
+            .map_err(|failure| unreadable(&failure))?;
+        let opened = open_file
+            .metadata()
+            .map_err(|failure| unreadable(&failure))?;
+        let entry = self
+            .disk
+            .entry(&resolved)
+            .map_err(|failure| unreadable(&failure))?;
+        if !opened.is_file() {
+            return Err(unreadable_as(NO_REGULAR_FILE));
+        }
+        if !entry.is_file() || (entry.dev(), entry.ino()) != (opened.dev(), opened.ino()) {
+            return Err(unreadable_as(ANOTHER_FILE_TOOK_ITS_PLACE));
+        }
+        if opened.len() > MOST_BYTES_READ {
+            return Err(too_large_to_read(opened.len()));
+        }
+        let changed = opened.modified().map_err(|failure| unreadable(&failure))?;
+        Ok((
+            open_file,
+            StandingFile {
+                resolved,
+                device: opened.dev(),
+                inode: opened.ino(),
+                size: opened.len(),
+                changed,
+            },
+        ))
     }
 
     /// The card the bytes of the file make, or why they make none.
@@ -221,20 +400,10 @@ impl LinkedCard {
             local_time_text(unix_ms(file.changed), (self.time_zone)()),
         )
     }
-
-    /// The text the file held when it was last a card, none when it never was.
-    pub(crate) const fn last_good(&self) -> Option<&CardText> {
-        self.last_good.as_ref()
-    }
-
-    /// Why the file as it stands is no card, none while it is one.
-    pub(crate) const fn refusal(&self) -> Option<&CardRefused> {
-        self.refusal.as_ref()
-    }
 }
 
-/// The file a card's path leads to, links followed, as it stands before a byte of it is read.
-#[derive(PartialEq, Eq)]
+/// The file a card's path leads to, links followed, as it stood once it was open.
+#[derive(Clone, PartialEq, Eq)]
 struct StandingFile {
     resolved: PathBuf,
     device: u64,
@@ -243,37 +412,19 @@ struct StandingFile {
     changed: SystemTime,
 }
 
-impl StandingFile {
-    /// The file the path leads to, or why a card is not read from it.
-    fn at(path: &Path) -> Result<Self, CardFault> {
-        if !path.is_absolute() {
-            return Err(CardFault::NotNamedAsACard);
-        }
-        let resolved = path
-            .canonicalize()
-            .map_err(|failure| unreadable(&failure))?;
-        if !is_named_as_a_card(&resolved) {
-            return Err(CardFault::NotNamedAsACard);
-        }
-        let file = fs::metadata(&resolved).map_err(|failure| unreadable(&failure))?;
-        if !file.is_file() {
-            return Err(CardFault::Unreadable {
-                cause: NO_REGULAR_FILE.to_owned(),
-            });
-        }
-        let changed = file.modified().map_err(|failure| unreadable(&failure))?;
-        Ok(Self {
-            resolved,
-            device: file.dev(),
-            inode: file.ino(),
-            size: file.len(),
-            changed,
-        })
-    }
+/// What the open file holds, no more than is ever read of a card.
+fn bytes_of(open_file: File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_file.take(MOST_BYTES_READ).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 
-    /// All that the file holds.
-    fn bytes(&self) -> Result<Vec<u8>, CardFault> {
-        fs::read(&self.resolved).map_err(|failure| unreadable(&failure))
+/// The fault of a file too large to be read, whose size is the least it takes on its way and the whole public mapping the most room there is.
+fn too_large_to_read(size: u64) -> CardFault {
+    let bytes = usize::try_from(size).unwrap_or(usize::MAX);
+    CardFault::TooLong {
+        bytes,
+        excess: bytes.saturating_sub(PUBLIC_MAX_BYTES),
     }
 }
 
@@ -287,8 +438,13 @@ fn is_named_as_a_card(path: &Path) -> bool {
 
 /// The fault of a file that the failure keeps from being read.
 fn unreadable(failure: &io::Error) -> CardFault {
+    unreadable_as(&failure.to_string())
+}
+
+/// The fault of a file that is not read for the cause.
+fn unreadable_as(cause: &str) -> CardFault {
     CardFault::Unreadable {
-        cause: failure.to_string(),
+        cause: cause.to_owned(),
     }
 }
 
@@ -315,7 +471,7 @@ pub enum CardFault {
     },
     NotUtf8,
     Blank,
-    /// The bytes the text takes on its way, and how many of them are past the room there is.
+    /// The bytes counted on the card's way, those of its first line left out where cutting what follows it would make room, and how many of them are past the room there is.
     TooLong {
         bytes: usize,
         excess: usize,
@@ -342,7 +498,7 @@ impl fmt::Display for CardRefused {
             ),
             CardFault::NotNamedAsACard => write!(
                 formatter,
-                "A card's file is given by its whole path and its name ends in card.md; {path} is not."
+                "A card's file is given by its whole path and its name ends in {CARD_FILE_NAME_ENDING}; {path} is not."
             ),
         }
     }
@@ -379,13 +535,16 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::clock::RuntimeClock;
+    use crate::test_clocks::StandingClock;
+    use crate::test_waits::{OrFailTheTest, answered_within};
 
     /// 2026-12-26T22:39:49 in the zone of the Unix epoch, as a file's time of change.
-    const CHANGED_AT: Duration = Duration::from_secs(1_798_324_789);
-    const CHANGED_AT_AS_TOLD_HERE: &str = "2026-12-27T00:39:49+02:00";
+    pub const CHANGED_AT: Duration = Duration::from_secs(1_798_324_789);
+    pub const CHANGED_AT_AS_TOLD_HERE: &str = "2026-12-27T00:39:49+02:00";
     const TEST_ZONE_OFFSET_SECONDS: i32 = 7_200;
-    const CARD_NAME: &str = "anna.card.md";
+    pub const CARD_NAME: &str = "anna.card.md";
 
     /// The zone every card of a test is told in.
     pub fn test_zone() -> TimeZoneNow {
@@ -454,10 +613,20 @@ pub(crate) mod tests {
         ))
     }
 
+    /// Has the card's file looked at once and waits for the look's end.
+    fn look(linked: &LinkedCard) {
+        ended(linked.look_within_bound(&RuntimeClock));
+    }
+
+    /// The public mapping of the linked card's last good text.
+    fn json_of(linked: &LinkedCard) -> Vec<u8> {
+        linked.last_good().unwrap().into_json()
+    }
+
     /// What travels of the card the file holds.
     fn travelling(path: &Path) -> Value {
         let linked = good_card_at(path).unwrap();
-        serde_json::from_slice(linked.last_good().unwrap().json()).unwrap()
+        serde_json::from_slice(&json_of(&linked)).unwrap()
     }
 
     #[test]
@@ -587,7 +756,6 @@ pub(crate) mod tests {
         assert_eq!(travelling(&link)[DESCRIPTION_FIELD], "Anna");
     }
 
-    const SPEC_PUBLIC_CAP_BYTES: usize = 3072;
     const JSON_AROUND_THE_REST: &str =
         r#"{"card":"","description":"Anna","written":"2026-12-27T00:39:49+02:00"}"#;
     const JSON_AROUND_ONE_LINE: &str =
@@ -630,7 +798,7 @@ pub(crate) mod tests {
         let text = format!("Anna\n{}", text_of_bytes(room, ('語', 3)));
         let path = directory.file(CARD_NAME, text, CHANGED_AT);
         let linked = good_card_at(&path).unwrap();
-        linked.last_good().unwrap().json().to_vec()
+        json_of(&linked)
     }
 
     #[test]
@@ -642,11 +810,7 @@ pub(crate) mod tests {
             let largest = text_of_bytes(room, filler);
             let path = directory.file(CARD_NAME, format!("Anna\n{largest}"), CHANGED_AT);
             let linked = good_card_at(&path).unwrap();
-            assert_eq!(
-                linked.last_good().unwrap().json().len(),
-                SPEC_PUBLIC_CAP_BYTES,
-                "{filler:?}"
-            );
+            assert_eq!(json_of(&linked).len(), SPEC_PUBLIC_CAP_BYTES, "{filler:?}");
             assert_eq!(travelling(&path)["card"], largest, "{filler:?}");
 
             for excess in [1, 700] {
@@ -694,10 +858,10 @@ pub(crate) mod tests {
 
     /// The first line of the last good text of the linked card, and the sentence that refuses the file as it stands.
     fn standing(linked: &LinkedCard) -> (String, Option<String>) {
-        let public: Value = serde_json::from_slice(linked.last_good().unwrap().json()).unwrap();
+        let public: Value = serde_json::from_slice(&json_of(linked)).unwrap();
         (
             public[DESCRIPTION_FIELD].as_str().unwrap().to_owned(),
-            linked.refusal().map(ToString::to_string),
+            linked.refusal().map(|refusal| refusal.to_string()),
         )
     }
 
@@ -705,25 +869,25 @@ pub(crate) mod tests {
     fn the_last_good_card_stands_beside_the_refusal_of_a_later_state_until_a_good_one_follows() {
         let directory = CardDirectory::new("last-good");
         let path = directory.file(CARD_NAME, "Anna", CHANGED_AT);
-        let mut linked = good_card_at(&path).unwrap();
+        let linked = good_card_at(&path).unwrap();
         assert_eq!(standing(&linked), ("Anna".to_owned(), None));
 
         std::fs::rename(&path, directory.path("aside")).unwrap();
-        linked.look();
+        look(&linked);
         assert_eq!(
             standing(&linked),
             ("Anna".to_owned(), Some(refusal_of(&path)))
         );
 
         directory.file(CARD_NAME, b"\xff", CHANGED_AT + A_SECOND);
-        linked.look();
+        look(&linked);
         assert_eq!(
             standing(&linked),
             ("Anna".to_owned(), Some(refusal_of(&path)))
         );
 
         directory.file(CARD_NAME, "Anna, back", CHANGED_AT + A_SECOND * 2);
-        linked.look();
+        look(&linked);
         assert_eq!(standing(&linked), ("Anna, back".to_owned(), None));
     }
 
@@ -732,10 +896,10 @@ pub(crate) mod tests {
      {
         let directory = CardDirectory::new("looked-at");
         let path = directory.file(CARD_NAME, "Anna 1", CHANGED_AT);
-        let mut linked = good_card_at(&path).unwrap();
-        let mut first_line_after = |change: &dyn Fn()| {
+        let linked = good_card_at(&path).unwrap();
+        let first_line_after = |change: &dyn Fn()| {
             change();
-            linked.look();
+            look(&linked);
             standing(&linked)
         };
 
@@ -760,7 +924,7 @@ pub(crate) mod tests {
         let named_wrong = directory.file("anna.md", "Anna", CHANGED_AT);
         let link = directory.path("whoami");
         std::os::unix::fs::symlink(&named_wrong, &link).unwrap();
-        let mut linked = ended(LinkedCard::whatever_stands_at(
+        let linked = ended(LinkedCard::whatever_stands_at(
             link.clone(),
             test_zone(),
             &RuntimeClock,
@@ -772,7 +936,7 @@ pub(crate) mod tests {
         std::fs::rename(&link, directory.path("old link")).unwrap();
         std::os::unix::fs::symlink(&card, &link).unwrap();
         set_mode(&card, 0o000);
-        linked.look();
+        look(&linked);
         assert_eq!(
             linked.refusal().unwrap().fault,
             CardFault::Unreadable {
@@ -781,12 +945,233 @@ pub(crate) mod tests {
         );
 
         set_mode(&card, 0o600);
-        linked.look();
+        look(&linked);
         assert_eq!(standing(&linked), ("Anna".to_owned(), None));
     }
 
     /// Sets who may read and write the file.
     fn set_mode(path: &Path, mode: u32) {
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    }
+
+    /// The longest a held step of a test's disk waits to be let go, so that a test that fails leaves no thread behind.
+    const HELD_AT_MOST: Duration = Duration::from_secs(20);
+
+    /// A step of a look on its way to the disk.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        Resolve,
+        Open,
+        Entry,
+    }
+
+    /// This machine's disk, with something a test does before each step of a look.
+    struct DiskOfATest<Before>(Before);
+
+    impl<Before: Fn(Step) + Send + Sync> CardDisk for DiskOfATest<Before> {
+        fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
+            (self.0)(Step::Resolve);
+            DiskOfThisMachine.resolve(path)
+        }
+
+        fn open(&self, path: &Path) -> io::Result<File> {
+            (self.0)(Step::Open);
+            DiskOfThisMachine.open(path)
+        }
+
+        fn entry(&self, path: &Path) -> io::Result<Metadata> {
+            (self.0)(Step::Entry);
+            DiskOfThisMachine.entry(path)
+        }
+    }
+
+    /// A disk whose looks the test holds at their first step, and counts.
+    pub struct HeldDisk {
+        is_held: Mutex<bool>,
+        let_go: std::sync::Condvar,
+        looks_begun: tokio::sync::watch::Sender<usize>,
+    }
+
+    impl HeldDisk {
+        /// A disk that holds the looks from the first on, or none until it is told to.
+        pub fn holding(is_held: bool) -> Arc<Self> {
+            Arc::new(Self {
+                is_held: Mutex::new(is_held),
+                let_go: std::sync::Condvar::new(),
+                looks_begun: tokio::sync::watch::Sender::new(0),
+            })
+        }
+
+        /// Holds every look from now on, or lets each go.
+        pub fn hold(&self, is_held: bool) {
+            *self.is_held.lock().unwrap() = is_held;
+            self.let_go.notify_all();
+        }
+
+        /// Waits on this thread until no look is held.
+        fn wait_until_let_go(&self) {
+            drop(
+                self.let_go
+                    .wait_timeout_while(self.is_held.lock().unwrap(), HELD_AT_MOST, |held| *held)
+                    .unwrap(),
+            );
+        }
+
+        /// How many looks have begun.
+        pub fn looks_begun(&self) -> usize {
+            *self.looks_begun.borrow()
+        }
+
+        /// Waits until as many looks have begun.
+        pub async fn begun(&self, looks: usize) {
+            answered_within(
+                HELD_AT_MOST,
+                &format!("begin of look {looks} at the card"),
+                self.looks_begun
+                    .subscribe()
+                    .wait_for(|begun| *begun >= looks),
+            )
+            .await
+            .or_fail_the_test()
+            .unwrap();
+        }
+    }
+
+    impl CardDisk for HeldDisk {
+        fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
+            self.looks_begun
+                .send_modify(|begun| *begun = begun.saturating_add(1));
+            self.wait_until_let_go();
+            DiskOfThisMachine.resolve(path)
+        }
+
+        fn open(&self, path: &Path) -> io::Result<File> {
+            DiskOfThisMachine.open(path)
+        }
+
+        fn entry(&self, path: &Path) -> io::Result<Metadata> {
+            DiskOfThisMachine.entry(path)
+        }
+    }
+
+    /// The card at the path as a look finds it on a disk before each of whose steps the test acts.
+    fn linked_while(path: &Path, before: impl Fn(Step) + Send + Sync + 'static) -> LinkedCard {
+        ended(LinkedCard::whatever_the_disk_holds_at(
+            path.to_owned(),
+            test_zone(),
+            Arc::new(DiskOfATest(before)),
+            &RuntimeClock,
+        ))
+    }
+
+    #[test]
+    fn a_path_that_turns_to_another_file_while_it_is_looked_at_shows_nothing_of_that_file() {
+        for turns_back in [false, true] {
+            let directory = CardDirectory::new(&format!("turns-{turns_back}"));
+            let secret = directory.file(".env", "KEY=1", CHANGED_AT);
+            let path = directory.file(CARD_NAME, "Anna", CHANGED_AT);
+            let link = directory.path("link");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let aside = directory.path("aside");
+            let turned = path.clone();
+
+            let linked = linked_while(&path, move |step| match step {
+                Step::Open => {
+                    std::fs::rename(&turned, &aside).unwrap();
+                    std::fs::rename(&link, &turned).unwrap();
+                }
+                Step::Entry if turns_back => std::fs::rename(&aside, &turned).unwrap(),
+                Step::Resolve | Step::Entry => {}
+            });
+
+            assert_eq!(linked.last_good(), None, "turns back: {turns_back}");
+            assert_eq!(
+                linked.refusal().unwrap().to_string(),
+                format!(
+                    "The card {} cannot be read: another file took its place while it was read.",
+                    path.display()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_moved_into_place_while_it_is_looked_at_goes_out_with_its_own_time() {
+        let directory = CardDirectory::new("moved-in");
+        let path = directory.file(CARD_NAME, "Anna", Duration::ZERO);
+        let new = directory.file("new.card.md", "Anna, moved", CHANGED_AT);
+        let place = path.clone();
+
+        let linked = linked_while(&path, move |step| {
+            if step == Step::Open {
+                std::fs::rename(&new, &place).unwrap();
+            }
+        });
+
+        let shown: Value = serde_json::from_slice(&json_of(&linked)).unwrap();
+        assert_eq!(
+            shown,
+            json!({"description": "Anna, moved", "written": CHANGED_AT_AS_TOLD_HERE})
+        );
+    }
+
+    #[test]
+    fn a_file_above_one_mebibyte_is_refused_by_its_size_and_not_read() {
+        const SPEC_MOST_BYTES_READ: usize = 1_048_576;
+        const BYTES_OF_A_ZERO_IN_JSON: usize = 6;
+        let directory = CardDirectory::new("large");
+        let path = directory.file(CARD_NAME, "", CHANGED_AT);
+        let zeros = |bytes: usize| {
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(u64::try_from(bytes).unwrap())
+                .unwrap();
+        };
+
+        zeros(SPEC_MOST_BYTES_READ);
+        let read = SPEC_MOST_BYTES_READ * BYTES_OF_A_ZERO_IN_JSON;
+        let room = SPEC_PUBLIC_CAP_BYTES - JSON_AROUND_ONE_LINE.len();
+        assert_eq!(refusal_of(&path), too_long(&path, read, room, read - room));
+
+        zeros(SPEC_MOST_BYTES_READ + 1);
+        let size = SPEC_MOST_BYTES_READ + 1;
+        assert_eq!(
+            refusal_of(&path),
+            too_long(
+                &path,
+                size,
+                SPEC_PUBLIC_CAP_BYTES,
+                size - SPEC_PUBLIC_CAP_BYTES
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_look_that_has_not_ended_after_5_seconds_refuses_the_file_until_it_ends() {
+        const SPEC_LOOK_ENDS_WITHIN: Duration = Duration::from_secs(5);
+        let directory = CardDirectory::new("held-first");
+        let path = directory.file(CARD_NAME, "Anna", CHANGED_AT);
+        let disk = HeldDisk::holding(true);
+        let clock = StandingClock::standing_an_hour_ahead();
+
+        let (linked, ()) = tokio::join!(
+            LinkedCard::whatever_the_disk_holds_at(path.clone(), test_zone(), disk.clone(), &clock),
+            clock.moved_by_the_span_a_waiter_waits("the first look", SPEC_LOOK_ENDS_WITHIN),
+        );
+        assert_eq!(
+            linked.refusal().unwrap().to_string(),
+            format!(
+                "The card {} cannot be read: it was not read within 5 seconds.",
+                path.display()
+            )
+        );
+
+        disk.hold(false);
+        answered_within(HELD_AT_MOST, "end of the late look", linked.look_ended())
+            .await
+            .or_fail_the_test();
+        assert_eq!(standing(&linked), ("Anna".to_owned(), None));
     }
 }

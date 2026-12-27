@@ -11,7 +11,7 @@ use iroh::endpoint::{Connection, RelayStatus};
 use iroh::{EndpointAddr, EndpointId, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::sync::{Notify, SetOnce, mpsc, oneshot};
-use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry};
@@ -33,9 +33,7 @@ use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
 use super::taken_messages::TakenMessages;
 use crate::card::{DescriptionOverCap, PublicMapping};
-use crate::clock::{
-    MonotonicClock, MonotonicTime, WorldInstant, before_deadline, deadline_reached, later_by,
-};
+use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
 use crate::errors::DoctorCommand;
@@ -61,7 +59,7 @@ use crate::peers::{
     announced_sender_handle,
 };
 use crate::session_start::NetworkKeeping;
-use crate::shown_card::{CardRefused, LOOK_ENDS_WITHIN, LinkedCard};
+use crate::shown_card::{CardRefused, LinkedCard};
 use crate::stream_items::{Stream, StreamExt};
 use crate::wire::{
     self, Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
@@ -293,18 +291,15 @@ impl Node {
     /// Shows the others the linked card from now on.
     pub fn show_card(&self, card: LinkedCard) {
         self.state.own_public().link(card);
-        self.state.new_card.notify_one();
+        self.state.card_linked.notify_one();
     }
 
     /// Looks at the file linked as this node's card, so that a new state of it goes out as soon as it may, and waits for the look's end within its bound.
     pub(super) async fn look_at_card(&self, clock: &dyn MonotonicTime) {
-        let state = Arc::clone(&self.state);
-        let look = spawn_blocking(move || {
-            if state.looks_for_a_new_card() {
-                state.new_card.notify_one();
-            }
-        });
-        before_deadline(clock, Some(later_by(clock.now(), LOOK_ENDS_WITHIN)), look).await;
+        let linked = self.state.own_public().linked();
+        if let Some(card) = linked {
+            card.look_within_bound(clock).await;
+        }
     }
 
     /// Why the file linked as this node's card is no card as it stands, none while it is one or none is linked.
@@ -456,7 +451,7 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
     own_public: Mutex<OwnPublic>,
-    new_card: Notify,
+    card_linked: Notify,
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
     inbox: Arc<InboxSocket>,
@@ -496,7 +491,7 @@ impl NodeState {
         Self {
             own_card,
             own_public: Mutex::new(OwnPublic::of_card_file(identity.public.clone())),
-            new_card: Notify::new(),
+            card_linked: Notify::new(),
             own_handle: OnceLock::new(),
             client,
             inbox: Arc::clone(&effects.inbox),
@@ -655,13 +650,6 @@ impl NodeState {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Looks at the linked card's file and tells whether a state of it waits to go out.
-    fn looks_for_a_new_card(&self) -> bool {
-        let mut own_public = self.own_public();
-        own_public.look_at_card();
-        own_public.holds_a_new_card()
-    }
-
     /// Announces the description from now on, to every member at once, or tells the size that keeps it out.
     fn show_description(&self, description: &str) -> Result<(), DescriptionOverCap> {
         self.own_public().describe(description)?;
@@ -751,7 +739,8 @@ enum Wake {
     MemberJoinDue,
     SnapshotDue,
     CardLookDue,
-    NewCard,
+    CardLookEnded,
+    CardLinked,
     RegistryRoundDue,
     CardAnswered(Connection),
 }
@@ -896,11 +885,8 @@ impl PresenceLoop {
         let next_rebind = self.next_rebind();
         let member_join_due = self.rebinding.next_ask();
         let registry_round_due = self.registry_round_due();
-        let card_look_due = self
-            .state
-            .own_public()
-            .links_a_card()
-            .then(|| self.card_pace.look_due());
+        let linked_card = self.state.own_public().linked();
+        let card_look_due = linked_card.is_some().then(|| self.card_pace.look_due());
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -922,7 +908,8 @@ impl PresenceLoop {
             () = deadline_reached(&*self.monotonic, member_join_due) => Wake::MemberJoinDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
             () = deadline_reached(&*self.monotonic, card_look_due) => Wake::CardLookDue,
-            () = self.state.new_card.notified() => Wake::NewCard,
+            () = look_ended(linked_card.as_ref()) => Wake::CardLookEnded,
+            () = self.state.card_linked.notified() => Wake::CardLinked,
             () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
             answered = card_answered(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::CardAnswered(answered),
         }
@@ -966,8 +953,8 @@ impl PresenceLoop {
             Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
-            Wake::CardLookDue => self.look_at_card().await,
-            Wake::NewCard => self.announce_a_new_card().await,
+            Wake::CardLookDue => self.begin_look_at_card().await,
+            Wake::CardLookEnded | Wake::CardLinked => self.announce_a_new_card().await,
             Wake::RegistryRoundDue => self.dial_registry_cards(),
             Wake::CardAnswered(connection) => self.take_answered_card(connection).await,
         }
@@ -1294,27 +1281,33 @@ impl PresenceLoop {
         );
     }
 
-    /// Looks at the linked card's file and announces a new state of it.
-    async fn look_at_card(&mut self) {
+    /// Begins a look at the linked card's file, whose end wakes the loop, or announces what the looks before found where one is still under way.
+    async fn begin_look_at_card(&mut self) {
         self.card_pace.looked(self.monotonic.now());
-        self.state.own_public().look_at_card();
-        self.announce_a_new_card().await;
+        let linked_card = self.state.own_public().linked();
+        if linked_card.and_then(|card| card.begin_look()).is_none() {
+            self.announce_a_new_card().await;
+        }
     }
 
-    /// Announces the state of the linked card that has not gone out yet, if any, once it may go out, and leaves it to the next look until then.
-    async fn announce_a_new_card(&mut self) {
-        if self.card_pace.lets_a_new_card_out(self.monotonic.now())
+    /// Whether the linked card has a state that has not gone out yet and may go out now.
+    fn has_a_card_to_let_out(&self) -> bool {
+        self.card_pace.lets_a_new_card_out(self.monotonic.now())
             && self.state.own_public().holds_a_new_card()
-        {
+    }
+
+    /// Announces a new state of the linked card once it may go out, and leaves it to the next look until then.
+    async fn announce_a_new_card(&mut self) {
+        if self.has_a_card_to_let_out() {
             self.announce_presence().await;
         }
     }
 
     /// Lets a new state of the linked card into what this node says of itself, once it may go out.
     fn let_a_new_card_out(&mut self) {
-        let now = self.monotonic.now();
-        if self.card_pace.lets_a_new_card_out(now) && self.state.own_public().let_a_new_card_out() {
-            self.card_pace.went_out(now);
+        if self.has_a_card_to_let_out() {
+            self.state.own_public().let_the_card_out();
+            self.card_pace.went_out(self.monotonic.now());
         }
     }
 
@@ -1434,6 +1427,14 @@ pub fn record_counters(
     report(crate::event::StateEvent::Counters(snapshot).into());
 }
 
+/// Waits until a look at the linked card's file has ended, or forever when none is linked.
+async fn look_ended(linked_card: Option<&LinkedCard>) {
+    match linked_card {
+        Some(card) => card.look_ended().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Waits until the world's time is at the instant the rebind is due and answers why, or forever when none is.
 async fn rebind_cause_once_due(
     clock: &dyn MonotonicTime,
@@ -1499,7 +1500,10 @@ pub(super) mod tests {
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
-    use crate::shown_card::tests::{CardDirectory, test_zone, write_changed_at};
+    use crate::shown_card::tests::{
+        CARD_NAME, CHANGED_AT, CHANGED_AT_AS_TOLD_HERE, CardDirectory, HeldDisk, test_zone,
+        write_changed_at,
+    };
     use crate::shown_card::{CardFault, CardOfAMember};
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::every_relay_answers;
@@ -6601,15 +6605,14 @@ pub(super) mod tests {
 
     /// How often a member looks at its card's file, and the shortest time between two states of the card going out.
     const SPEC_CARD_INTERVAL: Duration = Duration::from_secs(10);
-    /// When a test's card was first written, as a time since the Unix epoch.
-    const CARD_WRITTEN: Duration = Duration::from_secs(1_798_324_789);
 
     /// The compact JSON a card of the first line alone travels as, written the seconds after the first.
     fn public_of_a_card(first_line: &str, seconds_later: u64) -> String {
-        format!(
-            r#"{{"description":"{first_line}","written":"2026-12-27T00:39:{}+02:00"}}"#,
-            49_u64.saturating_add(seconds_later)
-        )
+        let written = CHANGED_AT_AS_TOLD_HERE.replace(
+            ":49+",
+            &format!(":{}+", 49_u64.saturating_add(seconds_later)),
+        );
+        format!(r#"{{"description":"{first_line}","written":"{written}"}}"#)
     }
 
     /// A member that links a card at its start, on a clock the test moves, and a witness that heard the Presence of its join.
@@ -6617,7 +6620,6 @@ pub(super) mod tests {
         member: Member,
         clock: StandingClock,
         witness: Witness,
-        events: UnboundedReceiver<RecordedEvent>,
         shown_at_the_join: String,
     }
 
@@ -6625,10 +6627,8 @@ pub(super) mod tests {
         /// Starts the member and returns once its first Presence reached the witness.
         async fn started(scratch: &Scratch, card: Option<LinkedCard>) -> Self {
             let clock = StandingClock::standing_an_hour_ahead();
-            let (record, events) = recorded_events();
             let plan = MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                .with_monotonic(clock.monotonic())
-                .with_report(record);
+                .with_monotonic(clock.monotonic());
             let plan = match card {
                 Some(card) => plan.linking(card),
                 None => plan,
@@ -6643,7 +6643,6 @@ pub(super) mod tests {
                 member: starting.await.unwrap(),
                 clock,
                 witness,
-                events,
                 shown_at_the_join,
             }
         }
@@ -6665,7 +6664,7 @@ pub(super) mod tests {
     async fn a_linked_card_goes_out_in_the_presence_of_the_join() {
         let scratch = Scratch::new("card-at-join").await;
         let directory = CardDirectory::new("at-join");
-        let path = directory.file("anna.card.md", "Anna", CARD_WRITTEN);
+        let path = directory.file(CARD_NAME, "Anna", CHANGED_AT);
         let card = LinkedCard::good_at(path, test_zone(), &RuntimeClock)
             .await
             .unwrap();
@@ -6677,6 +6676,8 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// The longest a start waits for the first look at a card's file.
+    const SPEC_LOOK_ENDS_WITHIN: Duration = Duration::from_secs(5);
     /// The waiter a test expects to ask the clock to wake it for the next look at the card.
     const CARD_LOOK_WAITER: &str = "the next look at the card's file";
 
@@ -6691,7 +6692,7 @@ pub(super) mod tests {
         fn written(tag: &str, first_line: &str) -> Self {
             let directory = CardDirectory::new(tag);
             Self {
-                path: directory.file("anna.card.md", first_line, CARD_WRITTEN),
+                path: directory.file(CARD_NAME, first_line, CHANGED_AT),
                 _directory: directory,
             }
         }
@@ -6703,12 +6704,23 @@ pub(super) mod tests {
                 .unwrap()
         }
 
+        /// The card as a member links it, reached by the disk.
+        async fn linked_on(&self, disk: &Arc<HeldDisk>) -> LinkedCard {
+            LinkedCard::whatever_the_disk_holds_at(
+                self.path.clone(),
+                test_zone(),
+                disk.clone(),
+                &RuntimeClock,
+            )
+            .await
+        }
+
         /// Writes the bytes to the file, changed the seconds after the first time.
         fn changes_to(&self, text: impl AsRef<[u8]>, seconds_later: u64) {
             write_changed_at(
                 &self.path,
                 text,
-                CARD_WRITTEN.saturating_add(Duration::from_secs(seconds_later)),
+                CHANGED_AT.saturating_add(Duration::from_secs(seconds_later)),
             );
         }
     }
@@ -6730,37 +6742,37 @@ pub(super) mod tests {
                 )
                 .await;
         }
-
-        /// How many Presences the member has broadcast since this was last asked.
-        fn presences_sent(&mut self) -> usize {
-            let recorded: Vec<RecordedEvent> =
-                std::iter::from_fn(|| self.events.try_recv().ok()).collect();
-            broadcasts_of(&recorded, PRESENCE_KIND).len()
-        }
     }
 
     #[tokio::test]
     async fn a_changed_card_goes_out_once_at_the_next_look_though_no_tool_is_called() {
         let scratch = Scratch::new("card-changes").await;
         let card = ChangingCard::written("changes", "Anna");
-        let mut showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
-        showing.look_is_over().await;
-        assert_eq!(showing.presences_sent(), 1, "the Presence of the join");
+        let disk = HeldDisk::holding(false);
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked_on(&disk).await)).await;
+        let mut witnessed = Vec::new();
 
-        card.changes_to("Anna, moved", 1);
-        marker_reaches(&showing.member, &showing.witness, MARKER_SEED).await;
-        showing.next_look_comes().await;
+        for (first_line, marker_seed) in [
+            ("Anna, moved", MARKER_SEED),
+            ("Anna, back", SECOND_MARKER_SEED),
+        ] {
+            card.changes_to(first_line, 1);
+            marker_reaches(&showing.member, &showing.witness, marker_seed).await;
+            showing.next_look_comes().await;
+            witnessed.push(shown_next(&mut showing.witness).await);
+            let looks_begun = disk.looks_begun();
+            showing.next_look_comes().await;
+            disk.begun(looks_begun + 1).await;
+        }
+
         assert_eq!(
-            shown_next(&mut showing.witness).await,
-            public_of_a_card("Anna, moved", 1)
+            witnessed,
+            [
+                public_of_a_card("Anna, moved", 1),
+                public_of_a_card("Anna, back", 1)
+            ],
+            "each state once, with none again at the look that found it unchanged"
         );
-        showing.look_is_over().await;
-        assert_eq!(showing.presences_sent(), 1, "the changed card");
-
-        marker_reaches(&showing.member, &showing.witness, SECOND_MARKER_SEED).await;
-        showing.next_look_comes().await;
-        showing.look_is_over().await;
-        assert_eq!(showing.presences_sent(), 0, "the card unchanged since");
         drop(scratch);
     }
 
@@ -6881,6 +6893,72 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_look_that_does_not_end_keeps_the_member_from_nothing_and_its_late_end_is_taken() {
+        let scratch = Scratch::new("card-held").await;
+        let card = ChangingCard::written("held", "Anna");
+        let disk = HeldDisk::holding(false);
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked_on(&disk).await)).await;
+        assert_eq!(showing.shown_at_the_join, public_of_a_card("Anna", 0));
+        let looks_before = disk.looks_begun();
+
+        disk.hold(true);
+        card.changes_to("Anna, moved", 1);
+        showing.next_look_comes().await;
+        disk.begun(looks_before + 1).await;
+
+        let client = attached_client(&showing.member).await;
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna", 0),
+            "the member answers while the look is held"
+        );
+        marker_reaches(&showing.member, &showing.witness, MARKER_SEED).await;
+        showing.member.node.look_at_card(&RuntimeClock).await;
+        showing.next_look_comes().await;
+        showing.look_is_over().await;
+        assert_eq!(disk.looks_begun(), looks_before + 1, "one look at a time");
+        assert_eq!(showing.member.node.card_refusal(), None);
+
+        disk.hold(false);
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna, moved", 1)
+        );
+        drop(client);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_card_was_not_read_in_time_joins_without_it_and_shows_it_once_the_look_ends()
+     {
+        let scratch = Scratch::new("card-late").await;
+        let card = ChangingCard::written("late", "Anna");
+        let disk = HeldDisk::holding(true);
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (linked, ()) = tokio::join!(
+            LinkedCard::whatever_the_disk_holds_at(
+                card.path.clone(),
+                test_zone(),
+                disk.clone(),
+                &clock
+            ),
+            clock.moved_by_the_span_a_waiter_waits("the first look", SPEC_LOOK_ENDS_WITHIN),
+        );
+
+        let mut showing = ShowingACard::started(&scratch, Some(linked)).await;
+        assert_eq!(showing.shown_at_the_join.as_bytes(), FIRST_PUBLIC);
+        assert!(showing.member.node.card_refusal().is_some());
+
+        disk.hold(false);
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna", 0)
+        );
+        assert_eq!(showing.member.node.card_refusal(), None);
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn a_card_linked_to_a_member_that_is_here_goes_out_at_once() {
         let scratch = Scratch::new("card-linked-later").await;
         let card = ChangingCard::written("linked-later", "Anna");
@@ -6916,7 +6994,7 @@ pub(super) mod tests {
         let annas_card = CardOfAMember {
             description: Some("Anna".to_owned()),
             card: Some("steel\n".to_owned()),
-            written: Some("2026-12-27T00:39:49+02:00".to_owned()),
+            written: Some(CHANGED_AT_AS_TOLD_HERE.to_owned()),
         };
 
         let here = found_within(PAYLOAD_WAIT, "the card of the member here", async || {

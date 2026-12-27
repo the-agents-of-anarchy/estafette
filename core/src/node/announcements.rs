@@ -36,9 +36,9 @@ impl OwnPublic {
     /// The bytes that Presence and Introduce carry now.
     pub(super) fn json(&self) -> Vec<u8> {
         self.out
-            .as_ref()
+            .clone()
             .or_else(|| self.last_good())
-            .map_or_else(|| self.of_card_file.json(), |card| card.json().to_vec())
+            .map_or_else(|| self.of_card_file.json(), CardText::into_json)
     }
 
     /// Puts the description into the mapping of the card file, or tells the size that keeps it out.
@@ -52,40 +52,29 @@ impl OwnPublic {
         self.linked = Some(card);
     }
 
-    /// Whether a card is linked.
-    pub(super) const fn links_a_card(&self) -> bool {
-        self.linked.is_some()
-    }
-
-    /// Looks at the linked card's file, if any.
-    pub(super) fn look_at_card(&mut self) {
-        if let Some(linked) = &mut self.linked {
-            linked.look();
-        }
+    /// The linked card, if any.
+    pub(super) fn linked(&self) -> Option<LinkedCard> {
+        self.linked.clone()
     }
 
     /// Whether the last good text of the linked card is not the one that went out last.
     pub(super) fn holds_a_new_card(&self) -> bool {
         self.last_good()
-            .is_some_and(|card| self.out.as_ref() != Some(card))
+            .is_some_and(|card| self.out.as_ref() != Some(&card))
     }
 
-    /// Lets the last good text of the linked card out, telling whether it is a new one.
-    pub(super) fn let_a_new_card_out(&mut self) -> bool {
-        let is_new = self.holds_a_new_card();
-        if is_new {
-            self.out = self.last_good().cloned();
-        }
-        is_new
+    /// Lets the last good text of the linked card out.
+    pub(super) fn let_the_card_out(&mut self) {
+        self.out = self.last_good();
     }
 
     /// Why the linked file as last looked at is no card, none while it is one or none is linked.
     pub(super) fn card_refusal(&self) -> Option<CardRefused> {
-        self.linked.as_ref().and_then(LinkedCard::refusal).cloned()
+        self.linked.as_ref().and_then(LinkedCard::refusal)
     }
 
     /// The last good text of the linked card, if any.
-    fn last_good(&self) -> Option<&CardText> {
+    fn last_good(&self) -> Option<CardText> {
         self.linked.as_ref().and_then(LinkedCard::last_good)
     }
 }
