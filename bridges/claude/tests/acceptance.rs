@@ -1936,6 +1936,15 @@ impl PluginMachine {
         )
     }
 
+    /// Tells the plugin that the session joined under the name it asked for, with nothing unusual about it.
+    fn joined_as(&self, session: &str, name: &str) -> io::Result<String> {
+        self.joined(
+            session,
+            &json!({"name": name}).to_string(),
+            &json!({"joined": name}).to_string(),
+        )
+    }
+
     /// The arguments the plugin gives `estafette` as Claude Code starts the session's server.
     fn arguments_of_the_server_of(&self, session: &str) -> io::Result<String> {
         let arguments = self
@@ -1961,9 +1970,7 @@ fn one_plugin_a_harness_18_a_resumed_session_has_its_server_started_under_the_na
 {
     let machine = PluginMachine::new().unwrap();
 
-    let told = machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    let told = machine.joined_as(SESSION, "anna").unwrap();
 
     assert_eq!(told, "");
     assert_eq!(
@@ -2025,9 +2032,7 @@ fn one_plugin_a_harness_18_a_join_that_failed_keeps_no_name_and_leaves_the_one_k
         "mcp\n"
     );
 
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
     machine
         .joined(SESSION, r#"{"name":"eva"}"#, refusal)
         .unwrap();
@@ -2039,6 +2044,7 @@ fn one_plugin_a_harness_18_a_join_that_failed_keeps_no_name_and_leaves_the_one_k
 
 const CLEARED_SESSION: &str = "bb02506b-7850-4464-b9b7-f573277b88cf";
 const OTHER_SESSION: &str = "e3187759-bd67-410c-a643-3989032be741";
+const FOURTH_SESSION: &str = "f54d6ac0-7c1d-4ec5-88b3-8176b4ba33b3";
 
 impl PluginMachine {
     /// What the plugin tells as Claude Code ends the session for the reason, and goes on as another that starts so.
@@ -2070,9 +2076,7 @@ impl PluginMachine {
 #[test]
 fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
     let machine = PluginMachine::new().unwrap();
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
 
     let told =
         [(SESSION, CLEARED_SESSION), (CLEARED_SESSION, OTHER_SESSION)].map(|(left, entered)| {
@@ -2094,9 +2098,7 @@ fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
 #[test]
 fn one_plugin_a_harness_18_sessions_that_were_never_named_get_no_name_from_another() {
     let machine = PluginMachine::new().unwrap();
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
     machine
         .told_at_the_start_of(CLEARED_SESSION, "fork")
         .unwrap();
@@ -2119,13 +2121,7 @@ fn one_plugin_a_harness_18_two_sessions_cleared_at_once_each_keep_their_own_name
     for other_claude_code in [ClaudeCode::AnotherProcess, ClaudeCode::InAContainerOfItsOwn] {
         let mut machine = PluginMachine::new().unwrap();
         for (session, name) in [(SESSION, "anna"), (OTHER_SESSION, "ben")] {
-            machine
-                .joined(
-                    session,
-                    &json!({"name": name}).to_string(),
-                    &json!({"joined": name}).to_string(),
-                )
-                .unwrap();
+            machine.joined_as(session, name).unwrap();
         }
 
         machine.told_at_the_end_of(SESSION, "clear").unwrap();
@@ -2153,9 +2149,7 @@ fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how
         ""
     );
 
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
 
     assert_eq!(
         machine.told_at_the_start_of(SESSION, "compact").unwrap(),
@@ -2178,7 +2172,7 @@ fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on
         fs::write(machine.plugin_data(), "").unwrap();
 
         let told = [
-            machine.joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#),
+            machine.joined_as(SESSION, "anna"),
             machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
             machine.told_at_the_start_of(CLEARED_SESSION, "compact"),
         ]
@@ -2218,9 +2212,7 @@ fn one_plugin_a_harness_18_what_is_kept_is_one_file_a_named_session_that_the_per
     let machine = PluginMachine::new().unwrap();
     fs::create_dir_all(machine.plugin_data()).unwrap();
 
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
     machine
         .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
         .unwrap();
@@ -2244,15 +2236,11 @@ fn one_plugin_a_harness_18_what_is_kept_is_one_file_a_named_session_that_the_per
 fn one_plugin_a_harness_18_a_name_that_cannot_be_written_whole_leaves_the_one_kept_before_and_nothing_else()
  {
     let machine = PluginMachine::new().unwrap();
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
     let kept = machine.kept().unwrap();
     install_program(&machine.fixture, "mv", "#!/bin/sh\nexit 1\n").unwrap();
 
-    let told = machine
-        .joined(SESSION, r#"{"name":"ben"}"#, r#"{"joined":"ben"}"#)
-        .unwrap();
+    let told = machine.joined_as(SESSION, "ben").unwrap();
 
     assert_eq!(told, "");
     assert_eq!(machine.kept().unwrap(), kept);
@@ -2291,27 +2279,20 @@ impl PluginMachine {
 #[test]
 fn one_plugin_a_harness_18_a_name_is_forgotten_only_once_claude_code_has_long_deleted_its_session()
 {
-    let (deleted_long_ago, not_written_yet, resumable) = (
-        CLEARED_SESSION,
-        OTHER_SESSION,
-        "f54d6ac0-7c1d-4ec5-88b3-8176b4ba33b3",
-    );
+    let (deleted_long_ago, not_written_yet, resumable) =
+        (CLEARED_SESSION, OTHER_SESSION, FOURTH_SESSION);
     let sessions = [deleted_long_ago, not_written_yet, resumable, SESSION];
-    let join_as_anna = |machine: &PluginMachine, session: &str| {
-        machine.joined(session, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-    };
-
     for act in ["join", "clear"] {
         let keep_a_name = |machine: &PluginMachine| {
             if act == "clear" {
                 machine.switched((SESSION, "clear"), ("a-new-session", "clear"))
             } else {
-                join_as_anna(machine, SESSION)
+                machine.joined_as(SESSION, "anna")
             }
         };
         let machine = PluginMachine::new().unwrap();
         for session in sessions {
-            join_as_anna(&machine, session).unwrap();
+            machine.joined_as(session, "anna").unwrap();
         }
         for session in [deleted_long_ago, resumable] {
             machine.date_back_the_name_of(session).unwrap();
@@ -2338,9 +2319,7 @@ fn one_plugin_a_harness_18_a_name_is_forgotten_only_once_claude_code_has_long_de
 fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere() {
     let machine = PluginMachine::new().unwrap();
     for session in [SESSION, OTHER_SESSION] {
-        machine
-            .joined(session, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-            .unwrap();
+        machine.joined_as(session, "anna").unwrap();
     }
     machine.date_back_the_name_of(OTHER_SESSION).unwrap();
     machine.write_transcript_of(SESSION).unwrap();
@@ -2354,7 +2333,7 @@ fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere(
     .unwrap();
 
     let told = [
-        machine.joined(SESSION, r#"{"name":"ben"}"#, r#"{"joined":"ben"}"#),
+        machine.joined_as(SESSION, "ben"),
         machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
     ]
     .map(Result::unwrap);
@@ -2382,13 +2361,7 @@ fn one_plugin_a_harness_18_a_session_resumed_inside_a_running_claude_code_is_tol
  {
     let machine = PluginMachine::new().unwrap();
     for (session, name) in [(SESSION, "anna"), (OTHER_SESSION, "ben")] {
-        machine
-            .joined(
-                session,
-                &json!({"name": name}).to_string(),
-                &json!({"joined": name}).to_string(),
-            )
-            .unwrap();
+        machine.joined_as(session, name).unwrap();
     }
     let ben_may_be_unreached = "The estafette server here was started for another session, so nobody may reach this one as `ben`. Call the estafette tool `join` with the name `ben`; if that is refused, ask the user to type `/mcp reconnect plugin:estafette:estafette`, which brings the name back.\n";
 
@@ -2414,9 +2387,7 @@ fn one_plugin_a_harness_18_a_session_resumed_inside_a_running_claude_code_is_tol
 fn one_plugin_a_harness_18_a_session_branched_off_a_named_one_is_told_that_its_server_has_that_name()
  {
     let machine = PluginMachine::new().unwrap();
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
 
     assert_eq!(
         machine
@@ -2433,19 +2404,16 @@ fn one_plugin_a_harness_18_a_session_branched_off_a_named_one_is_told_that_its_s
 #[test]
 fn one_plugin_a_harness_18_a_switch_that_leaves_the_server_right_or_unnamed_is_told_of_nowhere() {
     let machine = PluginMachine::new().unwrap();
-    let never_named = "f54d6ac0-7c1d-4ec5-88b3-8176b4ba33b3";
-    machine
-        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
-        .unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
     machine
         .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
         .unwrap();
 
     for (left, entered) in [
         (CLEARED_SESSION, (SESSION, "resume")),
-        (SESSION, (never_named, "resume")),
-        (OTHER_SESSION, (never_named, "resume")),
-        (OTHER_SESSION, (never_named, "fork")),
+        (SESSION, (FOURTH_SESSION, "resume")),
+        (OTHER_SESSION, (FOURTH_SESSION, "resume")),
+        (OTHER_SESSION, (FOURTH_SESSION, "fork")),
     ] {
         assert_eq!(
             machine.told_as_the_person_switches(left, entered).unwrap(),
