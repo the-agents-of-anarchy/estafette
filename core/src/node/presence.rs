@@ -8036,22 +8036,26 @@ pub(super) mod tests {
     /// How long iroh hears nothing on a direct path before it gives the path up.
     const IROHS_PATH_GIVEN_UP_AFTER: Duration = Duration::from_secs(15);
 
-    /// The only way between two nodes, each on one address family alone, so that no datagram passes but by it and none while it is cut.
+    /// The only way between two nodes, each on one address family alone, so that no datagram passes but by it and none that arrives while it is cut.
     struct OnlyWay {
         toward_the_second: std::net::SocketAddr,
         toward_the_first: std::net::SocketAddr,
         is_open: Arc<AtomicBool>,
+        arrival_sockets: [std::net::UdpSocket; 2],
     }
 
     impl OnlyWay {
         /// The open way between the first node, on IPv4, and the second, on IPv6.
         async fn between(first: &BoundEndpoint, second: &BoundEndpoint) -> Self {
-            let from_the_first = way_out_to(first).await;
-            let from_the_second = way_out_to(second).await;
+            let (from_the_first, arrivals_from_the_first) =
+                with_a_second_handle(way_out_to(first).await);
+            let (from_the_second, arrivals_from_the_second) =
+                with_a_second_handle(way_out_to(second).await);
             let way = Self {
                 toward_the_second: from_the_first.local_addr().unwrap(),
                 toward_the_first: from_the_second.local_addr().unwrap(),
                 is_open: Arc::new(AtomicBool::new(true)),
+                arrival_sockets: [arrivals_from_the_first, arrivals_from_the_second],
             };
             let is_open = Arc::clone(&way.is_open);
             tokio::spawn(async move {
@@ -8069,10 +8073,34 @@ pub(super) mod tests {
             self.is_open.store(false, Ordering::SeqCst);
         }
 
-        /// Passes every datagram on again.
+        /// Loses every datagram that arrived and is still waiting to be passed on, then passes each later one on again.
         fn mend(&self) {
+            self.arrival_sockets.iter().for_each(lose_what_has_arrived);
             self.is_open.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// The socket, and a second handle on it that reads what has arrived whether or not the runtime has been told of it.
+    fn with_a_second_handle(
+        socket: tokio::net::UdpSocket,
+    ) -> (tokio::net::UdpSocket, std::net::UdpSocket) {
+        let socket = socket.into_std().unwrap();
+        let second_handle = socket.try_clone().unwrap();
+        (
+            tokio::net::UdpSocket::from_std(socket).unwrap(),
+            second_handle,
+        )
+    }
+
+    /// Reads every datagram waiting at the socket and passes none on.
+    fn lose_what_has_arrived(socket: &std::net::UdpSocket) {
+        let mut datagram = [0; LARGEST_DATAGRAM_BYTES];
+        let ended = loop {
+            if let Err(ended) = socket.recv(&mut datagram) {
+                break ended;
+            }
+        };
+        assert_eq!(ended.kind(), std::io::ErrorKind::WouldBlock, "{ended}");
     }
 
     /// A loopback socket that hears the node alone and sends to it alone.
