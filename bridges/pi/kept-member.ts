@@ -50,11 +50,11 @@ export class KeptMember {
     if (member !== undefined && (reason === "new" || reason === "fork")) this.#left.set(targetSessionFile, member);
   }
 
-  /** Keeps what a call of `join` asked for, if the answer says that it joined: the name, where the others may know the session by another, and the card, in whose absence the one before stays. */
+  /** Keeps what a call of `join` asked for, if the answer says that it joined: the name, where the others may know the session by another, and the card, in whose absence the one kept with that name stays. */
   keep({ input, content }: Pick<ToolResultEvent, "input" | "content">, session: SessionRecord): void {
     if (!saysJoined(content)) return;
     const { name, card } = input as { name: string; card?: string | null };
-    this.#append({ name, card: card ?? memberOf(session)?.card }, session);
+    this.#append({ name, card: card ?? cardKeptWith(name, session) }, session);
   }
 
   /** Writes the member into pi's file of the session. */
@@ -67,6 +67,12 @@ export class KeptMember {
 function memberOf(session: SessionRecord): Member | undefined {
   const id = session.getSessionId();
   return session.getEntries().filter(isMember).findLast(({ data }) => data.session === id)?.data;
+}
+
+/** Gives the path of the card kept with a name, or nothing where the session was last another member. */
+function cardKeptWith(name: string, session: SessionRecord): string | undefined {
+  const kept = memberOf(session);
+  return kept?.name === name ? kept.card : undefined;
 }
 
 /** Tells whether an answer of `join` says that the session joined, which a refusal and a text that is no answer do not. */

@@ -229,6 +229,40 @@ for (const [naming, call] of [
   });
 }
 
+for (const [when, comeTo] of [
+  ["in the same start", async () => {}],
+  ["after /reload", (scene: Scene) => scene.reload()],
+  [
+    "after pi ended and goes on with the session",
+    async (scene: Scene) => {
+      await scene.pi.unload("quit");
+      await scene.startSession();
+    },
+  ],
+  [
+    "after /resume brought the session back",
+    async (scene: Scene) => {
+      const left = scene.pi;
+      await scene.replaceSession("resume", new StandInPi());
+      await scene.replaceSession("resume", left);
+    },
+  ],
+  ["after /new", (scene: Scene) => scene.replaceSession("new")],
+  ["after /fork", (scene: Scene) => scene.replaceSession("fork", new StandInPi({ copiedFrom: scene.pi }))],
+] as const) {
+  test(`a join under another name ${when}, without a card, keeps that name and not the card of the one before`, async (t) => {
+    const scene = await Scene.of(t);
+    await scene.startSession();
+    await scene.pi.answerCall(JOIN, { name: "ben", card: "/cards/ben.card.md" }, '{"joined":"ben"}');
+    await comeTo(scene);
+    await scene.pi.answerCall(JOIN, { name: "anna" }, '{"joined":"anna"}');
+
+    await scene.reload();
+
+    assert.deepEqual(serverParameters(scene), ["mcp", "--name", "anna"]);
+  });
+}
+
 test("a later join that names another card puts it in the place of the one that is kept", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();
