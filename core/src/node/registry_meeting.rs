@@ -1140,9 +1140,9 @@ mod tests {
         drop(scratch);
     }
 
-    const ONLINE: &str = "online";
-    const GONE: &str = "gone";
-    const UNREACHABLE: &str = "unreachable";
+    const ONLINE: &str = Status::Online.wire_word();
+    const GONE: &str = Status::Gone { since_ms: 0 }.wire_word();
+    const UNREACHABLE: &str = Status::Unreachable.wire_word();
 
     /// The Departure of the card's session, sent now.
     fn departure_told_now(card: &SecretKey) -> Payload {
