@@ -9,7 +9,7 @@ import type {
 
 const ENTRY_TYPE = "estafette-name";
 
-/** Whom a session comes back as: the name it has joined under, and the path of the card it linked, if it did. */
+/** What a session comes back as: the name it has joined under, with the path of the card it named, if it named one. */
 export interface Member {
   readonly name: string;
   readonly card?: string | undefined;
