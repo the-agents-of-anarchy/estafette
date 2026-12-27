@@ -1699,6 +1699,17 @@ fn claude_code_plugin_5_no_hook_starts_a_process_the_bridge_would_take_for_a_ser
 }
 
 #[test]
+fn claude_code_plugin_5_where_no_program_is_installed_both_are_told_of_as_missing_and_none_as_older()
+ {
+    let fixture = Fixture::new().unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_at_session_start(&fixture).unwrap(),
+        "estafette is not installed (missing: estafette estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n"
+    );
+}
+
+#[test]
 fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_installs_it() {
     let fixture = Fixture::new().unwrap();
     install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_1_0).unwrap();
