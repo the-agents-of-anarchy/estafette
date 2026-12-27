@@ -1,11 +1,7 @@
-"""Lists or clears the scratch directories that estafette's tests leave in $TMPDIR.
+"""Lists or clears the scratch directories that estafette's tests leave in $TMPDIR and its trial runs in /private/tmp."""
 
-A directory goes only when all hold: it stands directly in $TMPDIR, is a directory and no link,
-belongs to this user, has one of FORMS followed by a process id, that process does not live,
-no running process holds a path beneath it, and nothing in it changed in the last 2 hours.
-Every other name stays. No file is opened. Every form carries a process id, so none goes by age alone.
-"""
-
+import collections
+import functools
 import os
 import re
 import shutil
@@ -15,6 +11,11 @@ import sys
 import time
 
 QUIET_SECONDS = 2 * 60 * 60
+TRIAL_QUIET_SECONDS = 12 * 60 * 60
+TRIAL_ROOT = "/private/tmp"
+TRIAL_ROOT_LINK = "/tmp"
+ESTAFETTE_DIRECTORY = "estafette"
+ESTAFETTE_LEVELS = 3
 # NUMBERED_NAMES_TRIED of core/tests/common/fresh_directory.rs: the suffix a taken name gets.
 NUMBERED_NAMES_TRIED = 100
 
@@ -143,6 +144,47 @@ FORMS = tuple(
 )
 
 
+RANDOM_SUFFIX = "[a-z0-9_]{8}"
+HOME_NAMES = "c/|d/|r/"
+TWO_MACHINE_NAMES = HOME_NAMES + r"|hc/|hd/|hr/|host\.err"
+MEMBER_LOGS = r"(?:ann|ben|cat|dan|eve)\.err"
+STAMPED_MEMBER_LOGS = r"host/|host\.err|(?:amy|bob|cat)\.[0-9]{19}\.err"
+FROZEN_SENDER_LOGS = r"(?:frozen|living|other|sender)\.err"
+WAKER_LOGS = r"(?:sleeper|waker)\.err"
+
+TRIAL_FORMS = tuple(
+    (word, re.compile(rf"{word}\.{before_suffix}{RANDOM_SUFFIX}"), re.compile(first_level))
+    for word, before_suffix, first_level in (
+        ("sg", "", rf"{HOME_NAMES}|h/|host\.err|{MEMBER_LOGS}"),
+        ("lg", "", f"{HOME_NAMES}|{MEMBER_LOGS}"),
+        ("eh", "", rf"{HOME_NAMES}|s/|err/|host/|kept/|cards\.{RANDOM_SUFFIX}/"),
+        ("lwh", "", f"{HOME_NAMES}|s/|err"),
+        ("rvh", "", f"{HOME_NAMES}|s/|err"),
+        ("rwh", "", f"{HOME_NAMES}|s/|err"),
+        ("rv", "", f"{HOME_NAMES}|s/|{STAMPED_MEMBER_LOGS}"),
+        ("rh", "", f"{HOME_NAMES}|s/|{STAMPED_MEMBER_LOGS}"),
+        ("rxh", "", "h/|m/|err"),
+        ("obv", "", HOME_NAMES),
+        ("obw", "", f"{HOME_NAMES}|bin/|ana's cards/|my cards/"),
+        ("amw", "h", rf"{TWO_MACHINE_NAMES}|p[0-6]\.err|sleeper[0-7]\.err"),
+        ("snm", "h", rf"{TWO_MACHINE_NAMES}|p[0-7]\.err|sleeper0\.err"),
+        ("srv", "h?", rf"{TWO_MACHINE_NAMES}|[abc]\.err|p[0-7]\.err|sleeper0\.err"),
+        ("asd", "h", f"{TWO_MACHINE_NAMES}|{FROZEN_SENDER_LOGS}"),
+        ("srvasd", "h", f"{TWO_MACHINE_NAMES}|{FROZEN_SENDER_LOGS}"),
+        ("sdol", "h", rf"{TWO_MACHINE_NAMES}|(?:gone|living|sender|stranger)\.err"),
+        ("rwr", "h", f"{TWO_MACHINE_NAMES}|{WAKER_LOGS}"),
+        ("rwv", "h", f"{TWO_MACHINE_NAMES}|{WAKER_LOGS}"),
+        (
+            "asw",
+            "h",
+            rf"{TWO_MACHINE_NAMES}|{WAKER_LOGS}|other\.err|waker(?:[0-9]|1[0-3])\.err"
+            r"|stranger1?[0-9]\.err|receiver1?[0-9][ab]\.err",
+        ),
+        ("sasw", "h", rf"{TWO_MACHINE_NAMES}|(?:sleeper|third|waker)-[0-9]{{10}}\.err"),
+    )
+)
+
+
 def form_and_process_id(name):
     """The label of the name's form and the process id it carries, or None for a name no form fits."""
     numbered = re.fullmatch(r"(.+)-([0-9]+)-([0-9]+)", name)
@@ -171,8 +213,8 @@ def lives(process_id):
     return True
 
 
-def names_held_open(temporary_directory, user_id):
-    """The entries of the temporary directory under which a running process of this user holds a path."""
+def names_held_open(spellings, user_id):
+    """The entries under which a running process of this user holds a path, in a directory known by any of the spellings."""
     listed = subprocess.run(
         ["lsof", "-n", "-P", "-u", str(user_id), "-F", "n"],
         capture_output=True,
@@ -181,7 +223,7 @@ def names_held_open(temporary_directory, user_id):
     ).stdout
     if not listed:
         sys.exit("leftovers: lsof told of no open file, so what running processes use is unknown; nothing done")
-    roots = {os.path.join(temporary_directory, ""), os.path.join(os.path.realpath(temporary_directory), "")}
+    roots = {os.path.join(path, "") for spelling in spellings for path in (spelling, os.path.realpath(spelling))}
     return {
         line[1 + len(root) :].split("/", 1)[0]
         for line in listed.splitlines()
@@ -261,38 +303,103 @@ def print_table(rows):
     print(f"{'total':<{width}}  {total_count:>6}  {sized(total_size):>9}")
 
 
-def sweep(temporary_directory, user_id, now, clearing):
-    held = names_held_open(temporary_directory, user_id)
-    changed_before = now - QUIET_SECONDS
-    rows = {}
-    for name in sorted(os.listdir(temporary_directory)):
-        found = form_and_process_id(name)
-        if found is None:
+def holds_an_estafette_directory(path, levels):
+    """Whether a directory named estafette stands within so many levels beneath the path."""
+    with os.scandir(path) as entries:
+        directories = [entry for entry in entries if entry.is_dir(follow_symlinks=False)]
+    if any(directory.name == ESTAFETTE_DIRECTORY for directory in directories):
+        return True
+    return levels > 1 and any(holds_an_estafette_directory(directory.path, levels - 1) for directory in directories)
+
+
+def listed_name(entry):
+    """The entry's name as the first-level lists spell it: a directory ends in a slash, a link or socket in a star."""
+    if entry.is_dir(follow_symlinks=False):
+        return entry.name + "/"
+    if entry.is_file(follow_symlinks=False):
+        return entry.name
+    return entry.name + "*"
+
+
+def why_a_trial_directory_stays(path, status, first_level, changed_before):
+    """The reason a trial's directory stays by what stands in it, or None."""
+    with os.scandir(path) as scanned:
+        entries = list(scanned)
+    if not all(first_level.fullmatch(listed_name(entry)) for entry in entries):
+        return "its first level holds a name not listed"
+    if max([status.st_mtime, *(entry.stat(follow_symlinks=False).st_mtime for entry in entries)]) >= changed_before:
+        return "it or its first level changed in the last 12 hours"
+    if not holds_an_estafette_directory(path, ESTAFETTE_LEVELS):
+        return "no estafette directory within three levels"
+    return None
+
+
+def leftover_of_a_test(name):
+    """The label of a test's directory and the judge of its process, or None for a name no form fits."""
+    found = form_and_process_id(name)
+    if found is None:
+        return None
+    label, process_id = found
+    return label, lambda _path, _status: "its process lives" if lives(process_id) else None
+
+
+def leftover_of_a_trial(name, changed_before):
+    """The word of a trial's directory and the judge of what stands in it, or None for a name no form fits."""
+    for word, form, first_level in TRIAL_FORMS:
+        if form.fullmatch(name):
+            return word, lambda path, status: why_a_trial_directory_stays(path, status, first_level, changed_before)
+    return None
+
+
+def sweep(directory, held, user_id, changed_before, clearing, claim):
+    """Counts, and when clearing removes, the claimed leftovers of the directory, answering what goes and what stays."""
+    gone = {}
+    kept = collections.Counter()
+    for name in sorted(os.listdir(directory)):
+        claimed = claim(name)
+        if claimed is None:
             continue
-        label, process_id = found
-        path = os.path.join(temporary_directory, name)
+        label, why_its_form_keeps_it = claimed
+        path = os.path.join(directory, name)
         try:
             status = os.lstat(path)
-            if not stat.S_ISDIR(status.st_mode) or status.st_uid != user_id:
-                continue
-            if name in held or lives(process_id):
-                continue
-            size, newest = measured(path)
-            if newest >= changed_before:
-                continue
-            if clearing:
+            if not stat.S_ISDIR(status.st_mode):
+                reason = "it is no directory"
+            elif status.st_uid != user_id:
+                reason = "another user's"
+            elif name in held:
+                reason = "a running process holds a path in it"
+            else:
+                reason = why_its_form_keeps_it(path, status)
+            if reason is None:
+                size, newest = measured(path)
+                if newest >= changed_before:
+                    reason = "something in it changed in the last 2 hours"
+            if reason is None and clearing:
                 size = remove(path, changed_before)
                 if size is None:
-                    continue
+                    reason = "its removal did not finish"
         except FileNotFoundError:
             tell(name, "vanished meanwhile")
             continue
         except OSError as error:
             tell(name, f"resisted: {error}")
+            reason = "it resisted reading or removal"
+        if reason is not None:
+            kept[label, reason] += 1
             continue
-        count, total = rows.get(label, (0, 0))
-        rows[label] = count + 1, total + size
-    print_table(rows)
+        count, total = gone.get(label, (0, 0))
+        gone[label] = count + 1, total + size
+    return gone, kept
+
+
+def print_kept(kept):
+    """Prints how many directories stay, by form and reason, and the total."""
+    width = max([len("total"), *(len(label) for label, _ in kept)])
+    print(f"{'kept':<{width}}  {'count':>6}  reason")
+    for (label, reason), count in sorted(kept.items()):
+        print(f"{label:<{width}}  {count:>6}  {reason}")
+    print(f"{'total':<{width}}  {sum(kept.values()):>6}")
 
 
 def main(arguments):
@@ -301,7 +408,23 @@ def main(arguments):
     temporary_directory = os.environ.get("TMPDIR", "")
     if not os.path.isabs(temporary_directory) or not os.path.isdir(temporary_directory):
         sys.exit("leftovers: TMPDIR must name the temporary directory by an absolute path")
-    sweep(temporary_directory, os.getuid(), time.time(), arguments == ["clear"])
+    user_id = os.getuid()
+    now = time.time()
+    clearing = arguments == ["clear"]
+
+    held = names_held_open((temporary_directory,), user_id)
+    gone, _ = sweep(temporary_directory, held, user_id, now - QUIET_SECONDS, clearing, leftover_of_a_test)
+    print(temporary_directory)
+    print_table(gone)
+
+    if not os.path.isdir(TRIAL_ROOT):
+        return
+    held = names_held_open((TRIAL_ROOT, TRIAL_ROOT_LINK), user_id)
+    claim = functools.partial(leftover_of_a_trial, changed_before=now - TRIAL_QUIET_SECONDS)
+    gone, kept = sweep(TRIAL_ROOT, held, user_id, now - QUIET_SECONDS, clearing, claim)
+    print(f"\n{TRIAL_ROOT}")
+    print_table(gone)
+    print_kept(kept)
 
 
 if __name__ == "__main__":
