@@ -538,7 +538,7 @@ pub(crate) mod tests {
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::clock::RuntimeClock;
     use crate::test_clocks::StandingClock;
-    use crate::test_waits::{OrFailTheTest, answered_within};
+    use crate::test_waits::{OrFailTheTest, answered_within, found_within};
 
     /// 2026-12-26T22:39:49 in the zone of the Unix epoch, as a file's time of change.
     pub const CHANGED_AT: Duration = Duration::from_secs(1_798_324_789);
@@ -1034,6 +1034,20 @@ pub(crate) mod tests {
             .await
             .or_fail_the_test()
             .unwrap();
+        }
+    }
+
+    impl HeldDisk {
+        /// Waits until as many looks have begun and the last of them has ended for the linked card, from when on a change of the file is met by the next look alone.
+        pub async fn over(&self, looks: usize, linked: &LinkedCard) {
+            self.begun(looks).await;
+            found_within(
+                HELD_AT_MOST,
+                "the end of the look at the card",
+                async || (!linked.0.findings().is_look_under_way).then_some(()),
+            )
+            .await
+            .or_fail_the_test();
         }
     }
 

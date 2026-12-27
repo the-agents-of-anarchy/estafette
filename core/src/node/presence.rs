@@ -6753,7 +6753,8 @@ pub(super) mod tests {
         let scratch = Scratch::new("card-changes").await;
         let card = ChangingCard::written("changes", "Anna");
         let disk = HeldDisk::holding(false);
-        let mut showing = ShowingACard::started(&scratch, Some(card.linked_on(&disk).await)).await;
+        let linked = card.linked_on(&disk).await;
+        let mut showing = ShowingACard::started(&scratch, Some(linked.clone())).await;
         let mut witnessed = Vec::new();
 
         for (first_line, marker_seed) in [
@@ -6766,7 +6767,7 @@ pub(super) mod tests {
             witnessed.push(shown_next(&mut showing.witness).await);
             let looks_begun = disk.looks_begun();
             showing.next_look_comes().await;
-            disk.begun(looks_begun + 1).await;
+            disk.over(looks_begun + 1, &linked).await;
         }
 
         assert_eq!(
@@ -6821,9 +6822,12 @@ pub(super) mod tests {
         const SOON_AFTER_A_LOOK: Duration = Duration::from_secs(1);
         let scratch = Scratch::new("card-at-call").await;
         let card = ChangingCard::written("at-call", "Anna");
-        let mut showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
+        let disk = HeldDisk::holding(false);
+        let linked = card.linked_on(&disk).await;
+        let mut showing = ShowingACard::started(&scratch, Some(linked.clone())).await;
+        let looks_begun = disk.looks_begun();
         showing.next_look_comes().await;
-        showing.look_is_over().await;
+        disk.over(looks_begun + 1, &linked).await;
         showing.clock.move_forward(SOON_AFTER_A_LOOK);
 
         card.changes_to("Anna, moved", 1);
