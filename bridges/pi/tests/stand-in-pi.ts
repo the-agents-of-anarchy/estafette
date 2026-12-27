@@ -137,6 +137,18 @@ export class StandInPi {
     await this.settle(true);
   }
 
+  /** Ends the turn with an error of the model, after which pi settles. */
+  async failAnswer(): Promise<void> {
+    await this.#endTurn("error");
+    await this.settle(false);
+  }
+
+  /** Ends the turn with an error of the model, after which pi asks once more. */
+  async retryAnswer(): Promise<void> {
+    await this.#endTurn("error");
+    this.#request([]);
+  }
+
   /** Ends the run without a further turn's end. */
   async settle(aborted: boolean): Promise<void> {
     this.#state = "idle";

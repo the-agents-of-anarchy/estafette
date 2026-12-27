@@ -180,3 +180,36 @@ test("a new server that starts before the old one ended is followed from its own
 
   assert.equal(await second.tells("clientSince"), 0);
 });
+
+test("a message during an answer that ends in an error of the model wakes the session once, and no more once shown", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.startTurn("build it");
+
+  server.deliver("anna", "one");
+  await scene.taken(server);
+  await scene.pi.failAnswer();
+  await scene.look();
+  await scene.pi.until("a second request", () => scene.pi.requests.length === 2);
+  assert.deepEqual(scene.bodies(), ["one"]);
+  await scene.pi.failAnswer();
+  await scene.look();
+  await scene.look();
+
+  assert.equal(scene.pi.requests.length, 2);
+  assert.deepEqual(scene.bodies(), ["one"]);
+});
+
+test("a message during an answer that fails and is asked for again reaches the model at the next turn's end, once", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.startTurn("build it");
+
+  server.deliver("anna", "one");
+  await scene.taken(server);
+  await scene.pi.retryAnswer();
+  await scene.pi.finishAnswer();
+
+  assert.equal(scene.pi.requests.length, 3);
+  assert.deepEqual(scene.bodies(), ["one"]);
+});

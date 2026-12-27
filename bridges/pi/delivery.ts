@@ -31,10 +31,10 @@ export class Delivery {
     if (this.#session.isIdle()) this.#put([waiting], { wake: true });
   }
 
-  /** Hands over what waits as a turn ends, once its tool calls are done and before the next request. */
-  joinTurnEnd(turn: Pick<TurnEndEvent, "entries">): TurnEndEventResult {
+  /** Hands over what waits as a turn ends, once its tool calls are done and before the next request, but not to a model that has just failed. */
+  joinTurnEnd(turn: Pick<TurnEndEvent, "entries" | "outcome">): TurnEndEventResult {
     this.#forgetKept();
-    if (this.#waiting.length === 0) return {};
+    if (this.#waiting.length === 0 || turn.outcome === "error") return {};
     for (const waiting of this.#waiting) waiting.handedOver = true;
     return { entries: [...turn.entries, ...this.#waiting.map(({ message }) => message)], continue: true };
   }
