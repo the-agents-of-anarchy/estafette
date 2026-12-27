@@ -1471,7 +1471,7 @@ impl ToolName {
         match self {
             Self::Join => "Join the network under your name. Call it once, before the others.",
             Self::Peers => {
-                "Who is here, and the name the others know you by. With a name: all that is known of that one member, the path to it among it."
+                "Who is here, and your own name. With a name: all that is known of that one member, the path to it among it."
             }
             Self::Send => {
                 "Send a text to one member. It arrives now or not at all, and the answer says which."
@@ -5813,7 +5813,7 @@ mod tests {
                 },
                 {
                     "name": "peers",
-                    "description": "Who is here, and the name the others know you by. With a name: all that is known of that one member, the path to it among it.",
+                    "description": "Who is here, and your own name. With a name: all that is known of that one member, the path to it among it.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "name": recipient },
