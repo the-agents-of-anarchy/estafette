@@ -1718,7 +1718,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use crate::net::endpoint::NodeEndpoint;
@@ -4029,6 +4029,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_member_shows_a_card_decision_1_a_card_refused_while_the_name_of_the_start_is_in_use_leaves_the_asking_to_go_on()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-while-asking");
+        machine.create_card("amy", AMY_SEED);
+        let held = machine.hold_card("amy", AMY_SEED).await;
+        let blank = write_linkable_card(&machine, "amy", " \n");
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let refused = client
+            .answer("join", json!({ "name": "amy", "card": blank }))
+            .await;
+        drop(held);
+        let told = client.answer("peers", json!({})).await;
+
+        assert_eq!(
+            refused,
+            serde_json::to_value(ErrorCode::CardRefused(CardRefused {
+                path: blank,
+                fault: CardFault::Blank,
+            }))
+            .unwrap()
+        );
+        assert_eq!(told["you"], json!("amy"), "{told}");
+    }
+
+    #[tokio::test]
     async fn one_plugin_a_harness_decision_18_a_join_whose_words_are_refused_is_answered_at_once_and_the_asking_goes_on()
      {
         let machine = Machine::new("name-no-name");
@@ -4227,6 +4261,198 @@ mod tests {
 
         assert_eq!(joined["joined"], json!("anna"), "{joined}");
         assert_eq!(told, json!({ "you": "anna", "here": [] }));
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decisions_6_and_7_a_linked_card_is_read_by_the_others_while_its_member_is_here_and_away()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-read");
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+        let card = write_linkable_card(&machine, "bob", "# bob, tests\n\nAsk me about: tests\n");
+
+        bob.answer("join", json!({ "name": "bob", "card": card }))
+            .await;
+        let here = amy
+            .peer_meeting("bob", PEER_LISTED_WITHIN, |bob| bob.get("card").is_some())
+            .await;
+        let listed = amy.answer("peers", json!({})).await;
+        bob.to_server.shutdown().await.unwrap();
+        let away = amy
+            .peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
+                bob["status"] == json!("gone")
+            })
+            .await;
+        let named = amy.answer("peers", json!({ "away": true })).await;
+
+        assert_eq!(
+            listed["here"],
+            json!([{ "name": "bob", "description": "bob, tests" }])
+        );
+        assert_eq!(
+            named,
+            json!({ "you": "amy", "away": [{ "name": "bob", "description": "bob, tests" }] })
+        );
+        for told in [&here, &away] {
+            assert_eq!(told.get("description"), None, "{told}");
+            assert_eq!(
+                told["card"],
+                json!("bob, tests\n\nAsk me about: tests\n"),
+                "{told}"
+            );
+            assert!(
+                told["written"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(TEST_ZONE_OFFSET),
+                "{told}"
+            );
+            assert_eq!(told.get("public"), None, "{told}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decision_1_a_card_given_at_the_first_join_is_read_by_the_others()
+    {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-at-first-join");
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("bob", BOB_SEED);
+        let card = write_linkable_card(&machine, "bob", "bob, tests\n\nAsk me about: tests\n");
+        let meeting = Meeting::of(2);
+        let mut amy = start_server(
+            &machine,
+            ServerPlan::meeting(FIRST_PROCESS_ID, BOB_SEED, &meeting),
+        );
+        let mut bob = start_server(
+            &machine,
+            ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting),
+        );
+        amy.initialize().await;
+        bob.initialize().await;
+
+        tokio::join!(
+            amy.answer("join", json!({ "name": "amy" })),
+            bob.answer("join", json!({ "name": "bob", "card": card })),
+        );
+        let told = amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
+
+        assert_eq!(
+            told["card"],
+            json!("bob, tests\n\nAsk me about: tests\n"),
+            "{told}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decision_1_a_card_refused_while_the_session_that_joined_stops_is_told_to_change_nothing()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-while-stopping");
+        let (mut amy, _bob) = claimed_pair(&machine).await;
+        let blank = write_linkable_card(&machine, "amy", " \n");
+        amy.signals.send(ShutdownSignal::Terminate).unwrap();
+        found_within(
+            RESPONSE_WAIT,
+            "an answer of the stopping session",
+            async || {
+                let told = amy.answer("peers", json!({})).await;
+                (told["code"] == json!("refused")).then_some(())
+            },
+        )
+        .await
+        .unwrap_or_else(|missed| panic!("{missed}"));
+
+        let refused = amy
+            .answer("join", json!({ "name": "amy", "card": blank }))
+            .await;
+
+        assert_eq!(
+            refused,
+            serde_json::to_value(ErrorCode::CardNotReplaced(CardRefused {
+                path: blank,
+                fault: CardFault::Blank,
+            }))
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decision_1_a_card_that_is_refused_lets_nothing_be_joined_and_makes_no_identity()
+     {
+        let machine = Machine::new("card-refused");
+        machine.create_card("amy", AMY_SEED);
+        let blank = write_linkable_card(&machine, "amy", " \n");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        for (name, new) in [("amy", false), ("ben", true)] {
+            let refused = client
+                .answer("join", json!({ "name": name, "new": new, "card": blank }))
+                .await;
+
+            assert_eq!(
+                refused,
+                serde_json::to_value(ErrorCode::CardRefused(CardRefused {
+                    path: blank.clone(),
+                    fault: CardFault::Blank,
+                }))
+                .unwrap()
+            );
+        }
+        assert!(!machine.card_path("ben").exists());
+        assert_eq!(
+            client.answer("peers", json!({})).await,
+            told_to_join_first()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decision_3_a_bad_card_of_the_start_keeps_nobody_out_and_is_noted_until_a_good_one_follows()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("card-noted");
+        machine.create_card("amy", AMY_SEED);
+        let blank = write_linkable_card(&machine, "blank", " \n");
+        let good = write_linkable_card(&machine, "good", "amy, tests\n");
+        let sentence = CardRefused {
+            path: blank.clone(),
+            fault: CardFault::Blank,
+        }
+        .to_string();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                card: Some(blank.clone()),
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+
+        let first = client.answer("peers", json!({})).await;
+        let second = client.answer("peers", json!({})).await;
+        let refused = client
+            .answer("join", json!({ "name": "amy", "card": blank }))
+            .await;
+        client
+            .answer("join", json!({ "name": "amy", "card": good }))
+            .await;
+        let mended = client.answer("peers", json!({})).await;
+
+        assert_eq!(
+            first["note"],
+            json!(format!("{sentence} {NOTE_WITHOUT_A_HOST}"))
+        );
+        assert_eq!(
+            second,
+            json!({ "you": "amy", "here": [], "note": sentence })
+        );
+        assert_eq!(
+            refused,
+            json!({ "code": "card_refused", "message": format!("{sentence} Nothing was changed.") })
+        );
+        assert_eq!(mended, json!({ "you": "amy", "here": [] }));
     }
 
     #[tokio::test]
@@ -5134,7 +5360,37 @@ mod tests {
         assert_eq!(told["name"], json!("bob"));
         assert_eq!(told["description"], json!(BOB_DESCRIPTION));
         assert_eq!(told.get("attached"), None, "{told}");
-        assert_eq!(listed, json!({ "you": "amy", "here": [] }));
+        assert_eq!(listed, json!({ "you": "amy", "here": [], "away": 1 }));
+    }
+
+    #[tokio::test]
+    async fn a_member_shows_a_card_decision_7_a_member_away_past_the_hour_its_entry_stays_listed_is_answered_by_its_name()
+     {
+        const PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS: u64 = 3_600_001;
+        let _slot = node_slot().await;
+        let machine = Machine::new("peer-long-gone");
+        let ahead_ms = Arc::new(AtomicU64::new(0));
+        let clock: Clock = {
+            let ahead_ms = Arc::clone(&ahead_ms);
+            Arc::new(move || wall_clock_ms().saturating_add(ahead_ms.load(Ordering::SeqCst)))
+        };
+        let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
+            &machine,
+            record_dropping_every_event(),
+            clock,
+        )
+        .await;
+        bob.to_server.shutdown().await.unwrap();
+        let listed = amy
+            .peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
+                bob["status"] == json!("gone")
+            })
+            .await;
+
+        ahead_ms.store(PAST_THE_HOUR_A_MEMBER_STAYS_LISTED_MS, Ordering::SeqCst);
+        let told = amy.answer("peers", json!({ "name": "bob" })).await;
+
+        assert_eq!(told, listed);
     }
 
     #[tokio::test]
@@ -5514,7 +5770,7 @@ mod tests {
         let everyone = amy.answer("peers", json!({})).await;
         let one = amy.answer("peers", json!({ "name": "zed" })).await;
 
-        assert_eq!(everyone, json!({ "you": "amy", "here": [] }));
+        assert_eq!(everyone, json!({ "you": "amy", "here": [], "away": 1 }));
         assert_eq!(one["status"], json!("unreachable"), "{one}");
         assert_eq!(one.get("path"), None, "{one}");
         assert_eq!(one.get("attached"), None, "{one}");
