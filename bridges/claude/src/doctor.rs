@@ -33,6 +33,7 @@ const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on Claude Code's command li
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
 const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
 const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so open a new one";
+const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socket, which needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; update Claude Code and open a new session";
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
 const NOHUP_PROGRAM: &str = "nohup";
@@ -224,7 +225,11 @@ pub fn run_doctor(
     DoctorReport {
         hook_installed: judge_hook_installed(inputs, harness_pid, &command_line, read_text_file),
         bridge_running: match &listing {
-            Ok(_) => judge_bridge_running(harness_pid, inputs.bridge_refusal.as_deref()),
+            Ok(_) => judge_bridge_running(
+                harness_pid,
+                &inputs.messaging_socket,
+                inputs.bridge_refusal.as_deref(),
+            ),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
         socket_path_exists: judge_socket_path_exists(&inputs.messaging_socket),
@@ -290,7 +295,7 @@ fn judge_socket_path_exists(socket: &MessagingSocket) -> Verdict {
             path.display()
         )),
         MessagingSocket::Unset => Verdict::Failed(format!(
-            "{MESSAGING_SOCKET_VARIABLE} is not set; run the doctor inside the session"
+            "{MESSAGING_SOCKET_VARIABLE} is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it"
         )),
     }
 }
@@ -504,15 +509,22 @@ fn judge_inbox_listeners(
     }
 }
 
-/// Judges whether a bridge runs for an ancestor of the doctor, saying where none does with what words a new one would refuse to start.
-fn judge_bridge_running(harness_pid: Option<Pid>, bridge_refusal: Option<&str>) -> Verdict {
-    match harness_pid {
-        Some(_) => Verdict::Passed,
-        None => Verdict::Failed(format!(
-            "no bridge runs for this session: {}",
-            bridge_refusal.unwrap_or(OPEN_A_NEW_SESSION_ADVICE)
-        )),
+/// Judges whether a bridge runs for an ancestor of the doctor, saying where none does that the session has no messaging socket for one, or else with what words a new one would refuse to start.
+fn judge_bridge_running(
+    harness_pid: Option<Pid>,
+    messaging_socket: &MessagingSocket,
+    bridge_refusal: Option<&str>,
+) -> Verdict {
+    if harness_pid.is_some() {
+        return Verdict::Passed;
     }
+    let cause = match messaging_socket {
+        MessagingSocket::Unset => UPDATE_CLAUDE_CODE_ADVICE,
+        MessagingSocket::Missing(_) | MessagingSocket::Present(_) => {
+            bridge_refusal.unwrap_or(OPEN_A_NEW_SESSION_ADVICE)
+        }
+    };
+    Verdict::Failed(format!("no bridge runs for this session: {cause}"))
 }
 
 /// Collects the pids of every ancestor of a process, ending on a cyclic table.
@@ -1458,7 +1470,7 @@ mod tests {
         assert_eq!(
             report.verdict(Check::SocketPathExists),
             &Verdict::Failed(
-                "CLAUDE_CODE_MESSAGING_SOCKET is not set; run the doctor inside the session"
+                "CLAUDE_CODE_MESSAGING_SOCKET is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it"
                     .to_owned()
             )
         );
@@ -1590,7 +1602,7 @@ mod tests {
             report.to_string(),
             "ok    hook installed\n\
              ok    bridge process runs for this session\n\
-             FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set; run the doctor inside the session\n\
+             FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it\n\
              ok    settings let messages in\n\
              ok    binary process found\n\
              attested permission class: bypass\n\

@@ -3344,9 +3344,17 @@ mod tests {
     }
 
     fn doctor_output_with(files: &StandInFiles) -> (Result<bool, CommandError>, String) {
+        doctor_output_in(&doctor_environment(), files)
+    }
+
+    /// The outcome and the report of the doctor in an environment, with no process beside it.
+    fn doctor_output_in(
+        environment: &Environment,
+        files: &StandInFiles,
+    ) -> (Result<bool, CommandError>, String) {
         let mut output = Vec::new();
         let outcome = run_doctor_command(
-            &doctor_environment(),
+            environment,
             &no_variable,
             Path::new(TEST_WORKING_DIR),
             files,
@@ -3772,6 +3780,28 @@ mod tests {
 
         session.wire(&[HOOK_WITHOUT_A_TRACE], &[plugin]);
         assert_eq!(session.doctor_on_the_missing_bridge(), OPEN_A_NEW_SESSION);
+    }
+
+    #[test]
+    fn one_plugin_a_harness_16_the_doctor_tells_a_session_without_a_messaging_socket_to_update_claude_code()
+     {
+        let (outcome, report) = doctor_output_in(
+            &Environment {
+                messaging_socket: None,
+                ..doctor_environment()
+            },
+            &StandInFiles::default(),
+        );
+
+        assert!(!outcome.expect("doctor ran"));
+        let bridge_and_socket: Vec<_> = report.lines().skip(1).take(2).collect();
+        assert_eq!(
+            bridge_and_socket,
+            [
+                "FAIL  bridge process runs for this session: no bridge runs for this session: Claude Code gives it no messaging socket, which needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; update Claude Code and open a new session",
+                "FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it",
+            ]
+        );
     }
 
     #[test]
