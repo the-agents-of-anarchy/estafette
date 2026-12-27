@@ -190,10 +190,15 @@ server)
 keep-the-name-of-a-join)
   input=$(cat)
   name=$(card_name_of_a_successful_join "$input")
-  [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
-  if [ -n "$name" ] && [ "$name" != "$(name_of_the_server_of_claude_code "$2")" ]; then
-    keep_name_of_this_session "$name"
-    keep_name_of_the_server_of_claude_code "$2" "$name"
+  if [ -n "$name" ]; then
+    session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+    server=$(name_of_the_server_of_claude_code "$2")
+    if [ "$name" != "$server" ]; then
+      keep_name_of_this_session "$name"
+      keep_name_of_the_server_of_claude_code "$2" "$name"
+      session=$name server=$name
+    fi
+    tell_beside_an_answered_join "$session" "$server"
   fi
   forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
   ;;

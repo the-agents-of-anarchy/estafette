@@ -2809,7 +2809,7 @@ impl Told {
 }
 
 /// The list of what a session is told, a case for each moment and situation.
-const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 38] = {
+const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 40] = {
     use Beside::{
         AServerWithoutAName, AnothersServer, AnothersServerWithoutASocket, ItsOwnServer, NoSocket,
     };
@@ -2845,6 +2845,8 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 38] = {
             HowShownIsAnswered,
         ),
         (JoinAnswered, HasJoined, ItsOwnServer, HowShownIsAnswered),
+        (JoinAnswered, HasJoined, AnothersServer, ToReconnect),
+        (JoinAnswered, NeverJoined, AnothersServer, ToReconnect),
         (JoinAnswered, NeverJoined, NoSocket, HowInboxIsAnswered),
         (
             JoinAnswered,
