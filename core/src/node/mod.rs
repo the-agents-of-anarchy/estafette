@@ -1,6 +1,7 @@
 mod addresses;
 mod announcements;
 mod direct_requests;
+mod doubled_key;
 mod init;
 mod known_hosts;
 mod lifecycle;

@@ -53,6 +53,7 @@ use crate::net::gossip::{GossipError, GossipEvent, NetworkTopic};
 use crate::net::relay_check::RelayCheck;
 use crate::payload::{
     DescribedPayload, OpenedPayload, PayloadDropRule, PayloadFacts, ZERO_MAC, ZERO_SIGNATURE,
+    public_facts_of_a_session,
 };
 use crate::peers::{
     ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, SeqHeld,
@@ -445,6 +446,7 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
     own_public: Mutex<OwnPublic>,
+    joined_ms: u64,
     card_linked: Notify,
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
@@ -485,6 +487,7 @@ impl NodeState {
         Self {
             own_card,
             own_public: Mutex::new(OwnPublic::of_card_file(identity.public.clone())),
+            joined_ms: (effects.clock)(),
             card_linked: Notify::new(),
             own_handle: OnceLock::new(),
             client,
@@ -632,9 +635,9 @@ impl DirectHost for Arc<NodeState> {
 }
 
 impl NodeState {
-    /// The public mapping this node announces now, as the bytes Presence carries.
+    /// The public facts this node announces now, the time it joined among them, as the bytes Presence carries.
     fn public(&self) -> Vec<u8> {
-        self.own_public().json()
+        public_facts_of_a_session(&self.own_public().json(), self.joined_ms)
     }
 
     /// What this node says of itself, locked for one operation.

@@ -1,11 +1,11 @@
 //! The peer table of spec 3.8: one entry per card, changed by pure operations that return the network effects they call for.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::card::is_card_public;
 use crate::handle::{AnnouncedHandle, LocalHandle};
-use crate::payload::PayloadDropRule;
+use crate::payload::{PayloadDropRule, ToldPublicFacts};
 use crate::shown_card::CardOfAMember;
 use crate::wire::{
     Addr, Departure, Introduce, IntroduceAck, Message, Presence, Unreachable, WirePublicKey,
@@ -109,7 +109,7 @@ impl Status {
 pub struct Peer {
     pub card: WirePublicKey,
     pub effective_handle: LocalHandle,
-    /// The `public` mapping as JSON bytes, `None` until a Presence, Introduce or `IntroduceAck` carries it.
+    /// What the member says of itself, the `public` mapping as JSON bytes without the time its session joined, `None` until a Presence, Introduce or `IntroduceAck` carries it.
     pub public: Option<Vec<u8>>,
     pub attached: bool,
     /// The address last carried, `None` until a Presence, Introduce or `IntroduceAck` carries one.
@@ -117,6 +117,9 @@ pub struct Peer {
     pub status: Status,
     /// When this node, by its own clock, last took a Presence, Introduce, `IntroduceAck` or Message from the card.
     pub last_seen: u64,
+    /// When the session last taken for the card's joined, by its own clock, `None` for one that does not tell.
+    joined_ms: Option<u64>,
+    /// The seq last taken from that session, `None` until a Presence or Departure of it came.
     seq: Option<u64>,
     /// When the last Presence or Message whose `attached` the entry took was sent, by its sender's clock; an Introduce or `IntroduceAck` sets `attached` too and leaves this, since it carries no time.
     attached_told_at: Option<u64>,
@@ -205,19 +208,40 @@ pub enum Effect {
     AnnounceSelf,
 }
 
-/// The highest seq a node held for a card at one reading of its table.
+/// The session a node held for a card at one reading of its table and the highest seq it held of it, a later joined session standing above every seq of an earlier one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SeqHeld(Option<u64>);
+pub struct SeqHeld {
+    joined_ms: Option<u64>,
+    seq: Option<u64>,
+}
 
-/// The seq of an accepted Departure, when this node recorded it, and how often it may still ask for a Presence of the card.
+/// The session a Departure is held of: one of a card not listed then, which may be any, or the one listed.
+#[derive(Debug, Clone, Copy)]
+enum DepartedSession {
+    Unlisted,
+    Listed { joined_ms: Option<u64> },
+}
+
+/// The session an accepted Departure ended, its seq, when this node recorded it, and how often it may still ask for a Presence of the card.
 #[derive(Debug)]
 struct Tombstone {
+    departed: DepartedSession,
     seq: u64,
     recorded_ms: u64,
     presence_asks_left: u8,
 }
 
 impl Tombstone {
+    /// Whether the Departure may be of the session that joined then.
+    fn may_be_of(&self, joined_ms: Option<u64>) -> bool {
+        match self.departed {
+            DepartedSession::Unlisted => true,
+            DepartedSession::Listed {
+                joined_ms: departed,
+            } => departed == joined_ms,
+        }
+    }
+
     /// Uses up one ask for a Presence of the card, or tells that none is left.
     const fn take_presence_ask(&mut self) -> bool {
         match self.presence_asks_left.checked_sub(1) {
@@ -395,14 +419,15 @@ impl PeerTable {
         })
     }
 
-    /// Takes a Presence whose signature verified when it is newer than all this node holds for its card and names an announced handle, returning its effects, or the rule that drops it.
+    /// Takes a Presence whose signature verified when it tells of a session the held one gives way to, or is newer than all this node holds of the same one, and names an announced handle, returning its effects, or the rule that drops it.
     pub(crate) fn admit_presence(
         &mut self,
         presence: &Presence,
         now_ms: u64,
     ) -> Operated<Result<Vec<Effect>, PayloadDropRule>> {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
-            table.admit_announcement(presence.card, presence.seq, now_ms)?;
+            table.refuse_own_or_aged(presence.card, presence.seq, now_ms)?;
+            table.refuse_outlived(presence, now_ms)?;
             let handle = presence
                 .handle
                 .parse::<AnnouncedHandle>()
@@ -436,10 +461,18 @@ impl PeerTable {
         now_ms: u64,
     ) -> Operated<Result<Vec<Effect>, PayloadDropRule>> {
         self.operate_after_forgetting_expired(now_ms, |table, changes| {
-            table.admit_announcement(departure.card, departure.seq, now_ms)?;
+            table.refuse_own_or_aged(departure.card, departure.seq, now_ms)?;
+            table.refuse_departure_told_before(departure, now_ms)?;
+            let departed = table.peers.get(&departure.card, now_ms).map_or(
+                DepartedSession::Unlisted,
+                |peer| DepartedSession::Listed {
+                    joined_ms: peer.joined_ms,
+                },
+            );
             table.tombstones.insert(
                 departure.card,
                 Tombstone {
+                    departed,
                     seq: departure.seq,
                     recorded_ms: now_ms,
                     presence_asks_left: PRESENCE_ASKS_PER_DEPARTURE,
@@ -562,9 +595,13 @@ impl PeerTable {
         })
     }
 
-    /// The highest seq this node holds for `card`, or none when it holds no entry or an entry no Presence or Departure reached.
+    /// The session this node holds for `card` and the highest seq it holds of it, none of either when it holds no entry.
     pub(crate) fn seq_held(&self, card: WirePublicKey, now_ms: u64) -> SeqHeld {
-        SeqHeld(self.peers.get(&card, now_ms).and_then(|peer| peer.seq))
+        let held = self.peers.get(&card, now_ms);
+        SeqHeld {
+            joined_ms: held.and_then(|peer| peer.joined_ms),
+            seq: held.and_then(|peer| peer.seq),
+        }
     }
 
     /// Takes a validated Message from `card`, inserting an unseen sender Online and asking to introduce this node to it, unless a Departure held for the card was sent at or after the Message.
@@ -677,7 +714,8 @@ impl PeerTable {
                 }
                 (true | false, None) => return lookup_refresh_effects(card, introduction.addr),
             };
-            if table.seq_held(card, now_ms) > seq_followed {
+            let held = table.seq_held(card, now_ms);
+            if held.seq.is_some() && held > seq_followed {
                 table.change_entry(changes, card, now_ms, request, |peer| {
                     peer.take_introduction_contact(now_ms);
                 });
@@ -762,8 +800,8 @@ impl PeerTable {
             .filter(|peer| !peer.is_gone())
     }
 
-    /// Accepts a Presence or Departure for `card` carrying `seq` at `now_ms`, or names the rule that drops it.
-    fn admit_announcement(
+    /// Refuses a Presence or Departure of this node's own card, or one whose seq is older than the announcement max age.
+    fn refuse_own_or_aged(
         &self,
         card: WirePublicKey,
         seq: u64,
@@ -775,21 +813,55 @@ impl PeerTable {
         if !is_within_announcement_max_age(seq, now_ms) {
             return Err(PayloadDropRule::OlderThanMaxAge);
         }
+        Ok(())
+    }
+
+    /// Refuses a Presence of a session the held one stands against, and one that its own session's Departure came after.
+    fn refuse_outlived(&self, presence: &Presence, now_ms: u64) -> Result<(), PayloadDropRule> {
+        let joined_ms = ToldPublicFacts::of(&presence.public).joined_ms;
         if self
-            .seq_held(card, now_ms)
-            .0
-            .is_some_and(|held| seq <= held)
+            .peers
+            .get(&presence.card, now_ms)
+            .is_some_and(|held| held.stands_against(joined_ms, presence.seq))
         {
             return Err(PayloadDropRule::NotNewerThanHeld);
         }
         if self
             .tombstones
-            .get(&card, now_ms)
-            .is_some_and(|tombstone| seq <= tombstone.seq)
+            .get(&presence.card, now_ms)
+            .is_some_and(|left| left.may_be_of(joined_ms) && presence.seq <= left.seq)
         {
             return Err(PayloadDropRule::NotNewerThanDeparture);
         }
         Ok(())
+    }
+
+    /// Refuses a Departure whose seq is not above all this node holds of the session it holds for the card.
+    fn refuse_departure_told_before(
+        &self,
+        departure: &Departure,
+        now_ms: u64,
+    ) -> Result<(), PayloadDropRule> {
+        let held = self.seq_held(departure.card, now_ms).seq;
+        if held.is_some_and(|held| departure.seq <= held) {
+            return Err(PayloadDropRule::NotNewerThanHeld);
+        }
+        if self
+            .departure_seq_of_the_held(departure.card, now_ms)
+            .is_some_and(|departed| departure.seq <= departed)
+        {
+            return Err(PayloadDropRule::NotNewerThanDeparture);
+        }
+        Ok(())
+    }
+
+    /// The seq of the Departure held for `card` when it may be of the session listed, or whatever session it is of when none is listed.
+    fn departure_seq_of_the_held(&self, card: WirePublicKey, now_ms: u64) -> Option<u64> {
+        let listed = self.peers.get(&card, now_ms);
+        self.tombstones
+            .get(&card, now_ms)
+            .filter(|departed| listed.is_none_or(|peer| departed.may_be_of(peer.joined_ms)))
+            .map(|departed| departed.seq)
     }
 
     /// Whether this node holds a Departure of `card` and no entry newer than it, so an Introduce or `IntroduceAck`, which carry no seq, cannot show the card back.
@@ -800,9 +872,7 @@ impl PeerTable {
 
     /// The seq of the Departure held for `card` when it was sent at or after `sent_at`, so what the card sent then came from its departed session.
     fn departure_sent_since(&self, card: WirePublicKey, sent_at: u64, now_ms: u64) -> Option<u64> {
-        self.tombstones
-            .get(&card, now_ms)
-            .map(|tombstone| tombstone.seq)
+        self.departure_seq_of_the_held(card, now_ms)
             .filter(|departure_seq| *departure_seq >= sent_at)
     }
 
@@ -1001,6 +1071,7 @@ impl Peer {
             addr: None,
             status: Status::Online,
             last_seen: now_ms,
+            joined_ms: None,
             seq: None,
             attached_told_at: None,
             last_direct_contact_ms: None,
@@ -1023,9 +1094,28 @@ impl Peer {
         matches!(self.status, Status::Gone { .. })
     }
 
+    /// Whether the entry stands against a Presence of that seq from the session that joined then: against an earlier joined session as long as it is Online, against its own session up to the seq held, and never against a later joined one.
+    fn stands_against(&self, joined_ms: Option<u64>, seq: u64) -> bool {
+        match joined_ms.cmp(&self.joined_ms) {
+            Ordering::Less => self.status == Status::Online,
+            Ordering::Equal => self.seq.is_some_and(|held| seq <= held),
+            Ordering::Greater => false,
+        }
+    }
+
+    /// Records what a session says of itself and when it joined, forgetting the seq held of another session.
+    fn take_public_facts(&mut self, public: &[u8]) {
+        let ToldPublicFacts { says, joined_ms } = ToldPublicFacts::of(public);
+        self.public = Some(says);
+        if joined_ms != self.joined_ms {
+            self.joined_ms = joined_ms;
+            self.seq = None;
+        }
+    }
+
     /// Records a Presence: what it carries, seen now, Online.
     fn take_presence(&mut self, presence: &Presence, now_ms: u64) {
-        self.public = Some(presence.public.clone());
+        self.take_public_facts(&presence.public);
         self.attached = presence.attached;
         self.attached_told_at = Some(presence.seq);
         self.addr = Some(presence.addr.clone());
@@ -1036,7 +1126,7 @@ impl Peer {
 
     /// Records an Introduce or `IntroduceAck`: what it carries, seen now, a direct contact.
     fn take_introduction(&mut self, public: &[u8], attached: bool, addr: &Addr, now_ms: u64) {
-        self.public = Some(public.to_vec());
+        self.take_public_facts(public);
         self.attached = attached;
         self.addr = Some(addr.clone());
         self.take_introduction_contact(now_ms);
@@ -1094,7 +1184,7 @@ mod tests {
     use super::*;
 
     use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
-    use crate::payload::ZERO_MAC;
+    use crate::payload::{ZERO_MAC, public_facts_of_a_session};
     use crate::seeded_draws::Draws;
     use crate::wire::{
         Departure, Introduce, IntroduceAck, Message, MessageId, Presence, SignatureBytes,
@@ -1449,6 +1539,240 @@ mod tests {
         assert_eq!(only_peer(&table, NOW_MS).card, PEER_CARD);
     }
 
+    /// What a table holds of a session that does not tell when it joined, whose highest seq is that one.
+    const fn seq_held_of_an_untold_session(seq: Option<u64>) -> SeqHeld {
+        SeqHeld {
+            joined_ms: None,
+            seq,
+        }
+    }
+
+    const HOUR_MS: u64 = 3_600_000;
+    const JOINED_FIRST: u64 = NOW_MS - 2 * HOUR_MS;
+    const JOINED_LATER: u64 = NOW_MS - HOUR_MS;
+    /// The seq of a session whose clock runs an hour ahead of this node's.
+    const SEQ_AN_HOUR_AHEAD: u64 = NOW_MS + HOUR_MS;
+
+    /// A Presence of a session of the peer's card that joined then, none for one of a version that does not tell, at an address of its own.
+    fn session_presence(joined_ms: Option<u64>, seq: u64) -> Presence {
+        Presence {
+            public: public_of_session(joined_ms),
+            addr: addr_of_session(joined_ms),
+            ..presence(PEER_CARD, PEER_HANDLE, seq)
+        }
+    }
+
+    fn public_of_session(joined_ms: Option<u64>) -> Vec<u8> {
+        joined_ms.map_or_else(
+            || FIRST_PUBLIC.to_vec(),
+            |joined_ms| public_facts_of_a_session(FIRST_PUBLIC, joined_ms),
+        )
+    }
+
+    fn addr_of_session(joined_ms: Option<u64>) -> Addr {
+        Addr::from_endpoint_report(
+            [format!(
+                "https://relay-{}.example",
+                joined_ms.map_or_else(|| "untold".to_owned(), |joined_ms| joined_ms.to_string())
+            )],
+            [],
+        )
+    }
+
+    fn introduce_of_session(joined_ms: Option<u64>) -> Introduce {
+        Introduce {
+            public: public_of_session(joined_ms),
+            addr: addr_of_session(joined_ms),
+            ..introduce(Some(PEER_HANDLE))
+        }
+    }
+
+    /// Whether the one entry is the session's, by its address, with its status.
+    fn held_session(table: &PeerTable) -> (Option<Addr>, Status) {
+        let peer = only_peer(table, NOW_MS);
+        (peer.addr, peer.status)
+    }
+
+    #[test]
+    fn doubled_key_decision_11_of_two_living_sessions_the_later_joined_is_held_whatever_their_seqs()
+    {
+        for older in [None, Some(JOINED_FIRST)] {
+            let mut table = PeerTable::new(OWN_CARD);
+            accept_presence(
+                &mut table,
+                &session_presence(older, SEQ_AN_HOUR_AHEAD),
+                NOW_MS,
+            );
+
+            accept_presence(
+                &mut table,
+                &session_presence(Some(JOINED_LATER), NOW_MS),
+                NOW_MS,
+            );
+            let after_a_later_word_of_the_older = table
+                .admit_presence(&session_presence(older, SEQ_AN_HOUR_AHEAD + 1), NOW_MS)
+                .dropped_by();
+
+            assert_eq!(
+                after_a_later_word_of_the_older,
+                PayloadDropRule::NotNewerThanHeld,
+                "{older:?}"
+            );
+            assert_eq!(
+                held_session(&table),
+                (Some(addr_of_session(Some(JOINED_LATER))), Status::Online),
+                "{older:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn doubled_key_decision_11_an_earlier_joined_session_takes_the_place_of_one_unreachable_or_gone()
+     {
+        for earlier in [None, Some(JOINED_FIRST)] {
+            for lost in [Status::Unreachable, Status::Gone { since_ms: NOW_MS }] {
+                let mut table = PeerTable::new(OWN_CARD);
+                accept_presence(
+                    &mut table,
+                    &session_presence(Some(JOINED_LATER), SEQ_AN_HOUR_AHEAD),
+                    NOW_MS,
+                );
+                if lost == Status::Unreachable {
+                    let _announced =
+                        table.direct_contact_failed(PEER_CARD, NOW_MS, FailedContactKind::Send);
+                } else {
+                    table
+                        .admit_departure(&departure(PEER_CARD, SEQ_AN_HOUR_AHEAD + 1), NOW_MS)
+                        .admitted();
+                }
+                assert_eq!(only_peer(&table, NOW_MS).status, lost);
+
+                accept_presence(&mut table, &session_presence(earlier, NOW_MS), NOW_MS);
+                accept_presence(&mut table, &session_presence(earlier, NOW_MS + 1), NOW_MS);
+
+                assert_eq!(
+                    held_session(&table),
+                    (Some(addr_of_session(earlier)), Status::Online),
+                    "{earlier:?} after {lost:?}"
+                );
+            }
+        }
+    }
+
+    /// A table that holds a session whose clock runs an hour ahead as departed.
+    fn table_after_the_departure_of_a_session_an_hour_ahead() -> PeerTable {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_LATER), SEQ_AN_HOUR_AHEAD),
+            NOW_MS,
+        );
+        table
+            .admit_departure(&departure(PEER_CARD, SEQ_AN_HOUR_AHEAD + 1), NOW_MS)
+            .admitted();
+        table
+    }
+
+    #[test]
+    fn doubled_key_decision_11_a_late_word_of_a_departed_session_neither_lists_it_nor_displaces_its_successor()
+     {
+        let mut table = table_after_the_departure_of_a_session_an_hour_ahead();
+        let late_word = session_presence(Some(JOINED_LATER), SEQ_AN_HOUR_AHEAD);
+
+        assert_eq!(
+            table.admit_presence(&late_word, NOW_MS).dropped_by(),
+            PayloadDropRule::NotNewerThanHeld
+        );
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_FIRST), NOW_MS),
+            NOW_MS,
+        );
+        assert_eq!(
+            table.admit_presence(&late_word, NOW_MS).dropped_by(),
+            PayloadDropRule::NotNewerThanDeparture
+        );
+
+        assert_eq!(
+            held_session(&table),
+            (Some(addr_of_session(Some(JOINED_FIRST))), Status::Online)
+        );
+    }
+
+    #[test]
+    fn doubled_key_decision_11_the_departure_of_an_earlier_session_blocks_no_message_and_no_departure_of_its_successor()
+     {
+        let mut table = table_after_the_departure_of_a_session_an_hour_ahead();
+        let successor = Presence {
+            attached: false,
+            ..session_presence(Some(JOINED_FIRST), NOW_MS)
+        };
+        accept_presence(&mut table, &successor, NOW_MS);
+
+        let _effects = table.receive_message(PEER_CARD, &message_from(PEER_HANDLE, true), NOW_MS);
+        assert!(only_peer(&table, NOW_MS).attached);
+        table
+            .admit_departure(&departure(PEER_CARD, NOW_MS + 1), NOW_MS)
+            .admitted();
+
+        assert_eq!(
+            only_peer(&table, NOW_MS).status,
+            Status::Gone { since_ms: NOW_MS }
+        );
+    }
+
+    #[test]
+    fn doubled_key_decision_11_a_session_that_introduces_itself_is_held_and_its_next_presence_taken_under_a_dead_ones_seq()
+     {
+        for successor in [None, Some(JOINED_FIRST)] {
+            let mut table = PeerTable::new(OWN_CARD);
+            accept_presence(
+                &mut table,
+                &session_presence(Some(JOINED_LATER), SEQ_AN_HOUR_AHEAD),
+                NOW_MS,
+            );
+
+            let _effects =
+                table.receive_introduce(PEER_CARD, &introduce_of_session(successor), NOW_MS);
+            accept_presence(&mut table, &session_presence(successor, NOW_MS), NOW_MS);
+
+            assert_eq!(
+                held_session(&table),
+                (Some(addr_of_session(successor)), Status::Online),
+                "{successor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn doubled_key_decision_11_an_ack_of_the_older_session_changes_nothing_once_the_newer_one_announced_itself()
+     {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_FIRST), SEQ_AN_HOUR_AHEAD),
+            NOW_MS,
+        );
+        let held_at_send = table.seq_held(PEER_CARD, NOW_MS);
+        accept_presence(
+            &mut table,
+            &session_presence(Some(JOINED_LATER), NOW_MS),
+            NOW_MS,
+        );
+        let ack = IntroduceAck {
+            public: public_of_session(Some(JOINED_FIRST)),
+            addr: addr_of_session(Some(JOINED_FIRST)),
+            ..introduce_ack(Some(PEER_HANDLE))
+        };
+
+        let _effects = table.receive_introduce_ack(PEER_CARD, &ack, held_at_send, NOW_MS);
+
+        assert_eq!(
+            held_session(&table),
+            (Some(addr_of_session(Some(JOINED_LATER))), Status::Online)
+        );
+    }
+
     #[test]
     fn spec_3_10_a_peer_status_is_reported_as_online_unreachable_or_gone() {
         assert_eq!(Status::Online.wire_word(), "online");
@@ -1719,7 +2043,7 @@ mod tests {
         let ack = introduce_ack(Some(NOT_AN_ANNOUNCED_HANDLE));
         assert_eq!(
             table
-                .receive_introduce_ack(PEER_CARD, &ack, SeqHeld(None), NOW_MS)
+                .receive_introduce_ack(PEER_CARD, &ack, seq_held_of_an_untold_session(None), NOW_MS)
                 .value,
             vec![]
         );
@@ -1853,7 +2177,7 @@ mod tests {
                         public: public.clone(),
                         ..introduce_ack(Some(SECOND_HANDLE))
                     },
-                    SeqHeld(None),
+                    seq_held_of_an_untold_session(None),
                     NOW_MS,
                 )
                 .value;
@@ -1886,7 +2210,7 @@ mod tests {
                     public: at_cap.clone(),
                     ..introduce_ack(Some(SECOND_HANDLE))
                 },
-                SeqHeld(None),
+                seq_held_of_an_untold_session(None),
                 NOW_MS,
             )
             .value;
@@ -1915,7 +2239,7 @@ mod tests {
                 .receive_introduce_ack(
                     SECOND_MEMBER_CARD,
                     &introduce_ack(Some(SECOND_HANDLE)),
-                    SeqHeld(None),
+                    seq_held_of_an_untold_session(None),
                     NOW_MS
                 )
                 .value,
@@ -1960,7 +2284,12 @@ mod tests {
         );
         assert_eq!(
             table
-                .receive_introduce_ack(PEER_CARD, &introduce_ack(None), SeqHeld(None), NOW_MS)
+                .receive_introduce_ack(
+                    PEER_CARD,
+                    &introduce_ack(None),
+                    seq_held_of_an_untold_session(None),
+                    NOW_MS
+                )
                 .value,
             lookup_only(PEER_CARD)
         );
@@ -2042,7 +2371,7 @@ mod tests {
                 .receive_introduce_ack(
                     PEER_CARD,
                     &introduce_ack(Some(PEER_HANDLE)),
-                    SeqHeld(None),
+                    seq_held_of_an_untold_session(None),
                     LATER_MS
                 )
                 .value,
@@ -2053,7 +2382,7 @@ mod tests {
                 .receive_introduce_ack(
                     SECOND_MEMBER_CARD,
                     &introduce_ack(Some(SECOND_HANDLE)),
-                    SeqHeld(None),
+                    seq_held_of_an_untold_session(None),
                     LATER_MS
                 )
                 .value,
@@ -2072,7 +2401,7 @@ mod tests {
             .receive_introduce_ack(
                 PEER_CARD,
                 &introduce_ack(Some(PEER_HANDLE)),
-                SeqHeld(None),
+                seq_held_of_an_untold_session(None),
                 LATER_MS,
             )
             .value;
@@ -2813,7 +3142,7 @@ mod tests {
                             .receive_introduce_ack(
                                 card,
                                 &introduce_ack(Some(handle)),
-                                SeqHeld(Some(stamp)),
+                                seq_held_of_an_untold_session(Some(stamp)),
                                 now_ms,
                             )
                             .changes
