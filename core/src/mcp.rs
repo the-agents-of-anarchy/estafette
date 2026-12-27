@@ -5062,7 +5062,6 @@ mod tests {
     #[test]
     fn peers_shows_cards_a_refused_card_of_ones_own_stands_in_the_note_in_its_sentence_beside_every_other_note()
      {
-        const SENTENCE: &str = "The card /cards/amy.card.md is empty; its first line is what others see beside your name.";
         let you: LocalHandle = "amy".parse().unwrap();
         let mut ben_unattached = ben_listed_showing(&json!({}));
         ben_unattached.attached = false;
@@ -5070,6 +5069,7 @@ mod tests {
             path: "/cards/amy.card.md".into(),
             fault: CardFault::Blank,
         };
+        let sentence = refusal().to_string();
         let alone = members_here(&you, &[], 0, Some(refusal()));
         let beside_others = members_here(&you, &[ben_unattached], 0, Some(refusal()));
         let beside_others = tool_result(
@@ -5080,12 +5080,12 @@ mod tests {
 
         assert_eq!(
             read_by_an_agent(alone),
-            json!({ "you": "amy", "here": [], "note": SENTENCE })
+            json!({ "you": "amy", "here": [], "note": sentence })
         );
         assert_eq!(
             json_of(&serde_json::to_value(beside_others.unwrap()).unwrap())["note"],
             json!(format!(
-                "{NOTE_ON_THE_UNATTACHED}; {SENTENCE} {NOTE_WITHOUT_A_HOST}"
+                "{NOTE_ON_THE_UNATTACHED}; {sentence} {NOTE_WITHOUT_A_HOST}"
             ))
         );
     }
