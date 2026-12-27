@@ -4,6 +4,7 @@ use crate::handle::{Handle, HandleError};
 use crate::join_at_start::ASKS_FOR_A_NAME_FOR;
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
+use crate::shown_card::CardRefused;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
 use serde::Serialize;
 use serde::ser::Serializer;
@@ -17,6 +18,11 @@ use std::path::Path;
 pub const ASK_BEFORE_SENDING_AGAIN: &str = "Ask before you send it again.";
 /// What a sender without an answer knows of its message.
 const MAY_HAVE_THE_MESSAGE: &str = "It may or may not have the message.";
+
+/// What a refused card left undone in a session that had not joined.
+const NOTHING_JOINED: &str = "Nothing was joined.";
+/// What a refused card left undone in a session that has joined.
+const NOTHING_CHANGED: &str = "Nothing was changed.";
 
 /// The chosen UDP port that an endpoint of this server's own earlier join still holds, its close not ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +177,10 @@ pub enum ErrorCode {
         name: Handle,
     },
     DescriptionTooLong,
+    /// The file given as the member's card is none, so the session did not join.
+    CardRefused(CardRefused),
+    /// The file given as the card of a member that has joined is none, so what the others see stays.
+    CardNotReplaced(CardRefused),
     ArgumentNotAName {
         argument: &'static str,
         value: String,
@@ -273,6 +283,7 @@ impl ErrorCode {
             | Self::SendEndedByTheStop
             | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
+            Self::CardRefused(_) | Self::CardNotReplaced(_) => "card_refused",
             Self::BadRequest { .. }
             | Self::OwnName
             | Self::SentToOneself
@@ -374,13 +385,12 @@ impl ErrorCode {
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
             )),
             Self::BadRequest { fault } => Cow::Owned(fault.clone()),
-            Self::AlreadyJoined { name } => Cow::Owned(format!(
-                "This server has joined as {} and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
-                name.as_str()
-            )),
+            Self::AlreadyJoined { name } => Cow::Owned(already_joined_message(name)),
             Self::DescriptionTooLong => Cow::Owned(format!(
                 "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
             )),
+            Self::CardRefused(refusal) => Cow::Owned(format!("{refusal} {NOTHING_JOINED}")),
+            Self::CardNotReplaced(refusal) => Cow::Owned(format!("{refusal} {NOTHING_CHANGED}")),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
                 "{} If your own session on it just ended, call `join` again, without `new`, in {} seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`.",
                 not_joined_over(network, held),
@@ -401,6 +411,14 @@ fn not_joined_over(network: &Handle, port: &dyn fmt::Display) -> String {
     format!(
         "This session did not join the network {}: {port}.",
         network.as_str()
+    )
+}
+
+/// What a session that has joined under the name is told when it asks for another.
+fn already_joined_message(name: &Handle) -> String {
+    format!(
+        "This server has joined as {} and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
+        name.as_str()
     )
 }
 
@@ -439,6 +457,7 @@ pub mod tests {
     use std::num::NonZeroU16;
 
     use super::*;
+    use crate::shown_card::CardFault;
     use serde_json::json;
 
     /// The command for the network of that name in a run that keeps its cards in the default directory.
@@ -632,6 +651,53 @@ pub mod tests {
         ];
         for (error, code, message) in expected {
             assert_renders(&error, code, message);
+        }
+    }
+
+    #[test]
+    fn peers_shows_cards_a_refused_card_has_one_code_and_its_own_sentence_with_what_was_not_done() {
+        for (fault, sentence) in [
+            (
+                CardFault::Unreadable {
+                    cause: "no such file".to_owned(),
+                },
+                "The card /cards/anna.card.md cannot be read: no such file.",
+            ),
+            (
+                CardFault::NotUtf8,
+                "The card /cards/anna.card.md is not text in UTF-8.",
+            ),
+            (
+                CardFault::Blank,
+                "The card /cards/anna.card.md is empty; its first line is what others see beside your name.",
+            ),
+            (
+                CardFault::TooLong {
+                    bytes: 3100,
+                    excess: 28,
+                },
+                "The card /cards/anna.card.md takes 3100 bytes on its way and there is room for 3072; shorten it by 28.",
+            ),
+            (
+                CardFault::NotNamedAsACard,
+                "A card's file is given by its whole path and its name ends in card.md; /cards/anna.card.md is not.",
+            ),
+        ] {
+            let refusal = CardRefused {
+                path: "/cards/anna.card.md".into(),
+                fault,
+            };
+
+            assert_renders(
+                &ErrorCode::CardRefused(refusal.clone()),
+                "card_refused",
+                &format!("{sentence} Nothing was joined."),
+            );
+            assert_renders(
+                &ErrorCode::CardNotReplaced(refusal),
+                "card_refused",
+                &format!("{sentence} Nothing was changed."),
+            );
         }
     }
 
