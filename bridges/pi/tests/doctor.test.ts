@@ -73,7 +73,7 @@ test("a server that is gone is told once as a warning, again after it was back, 
   assert.equal(scene.warnings().length, 1);
   assert.match(scene.warnings()[0]!, gone);
   await scene.pi.type("estafette");
-  assert.match(scene.pi.notices.at(-1)!.text, /^server: does not run\nmessages: not shown\. `\/reload` starts a new server/m);
+  assert.match(scene.pi.notices.at(-1)!.text, /^server: does not run\nmessages: not shown\. `\/reload` starts a new server, which takes back the name this session had; `\/mcp` shows why the last one ended\.$/m);
   assert.equal(scene.pi.notices.at(-1)!.level, "warning");
 
   const second = await scene.startServer();
