@@ -1,8 +1,8 @@
 ---
 name: transport
 description: >
-  Let a member of the society reach peers over estafette: open it, see whom it reaches, deliver to them, read the messages it kept, and carry its keys on a card.
-  "open the estafette transport", "link my card", "join the estafette network", "deliver by estafette", "whom does estafette reach", "what did estafette keep for me", or a peers skill calling for the skill `transport` of a transport you loaded.
+  For a member of the peer society, to reach peers over estafette: open it, see whom it reaches, deliver to them, read the messages it kept, and carry its keys on a card.
+  "open the estafette transport", "link my card", or a peers skill calling for the skill `transport` of a transport you loaded.
 ---
 
 <take-the-terms>
