@@ -21,7 +21,7 @@ pub struct GossipNeighbors {
 }
 
 impl GossipNeighbors {
-    /// Notes a neighbor that came up, and tells whether the last neighbor noted had gone since one last came up, so that this one brings back a node that heard nobody and that nobody heard.
+    /// Notes a neighbor that came up, and tells whether the last neighbor noted had gone since one last came up, so that until now this node heard nobody and nobody heard it.
     pub fn up(&mut self, node: EndpointId) -> bool {
         self.told.insert(node, Told::SinceTheLastLag);
         std::mem::replace(&mut self.is_cut_off, false)
