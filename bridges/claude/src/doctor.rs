@@ -16,7 +16,7 @@ use crate::inbox_client::InboxNotReached;
 use crate::owned_entry::check_runtime_directory;
 use crate::permission_class::PermissionClass;
 use estafette_private_entry::EntryFacts;
-use estafette_trace::{MESSAGING_SOCKET_VARIABLE, Tracing};
+use estafette_trace::{KEY_VARIABLE, MESSAGING_SOCKET_VARIABLE, Tracing};
 
 /// The file name of the bridge's executable.
 pub const BRIDGE_EXECUTABLE_NAME: &str = "estafette-bridge-claude";
@@ -37,6 +37,7 @@ const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socke
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
 const NOHUP_PROGRAM: &str = "nohup";
+const UNSET_BUILTIN: &str = "unset";
 const SHELL_QUOTES: [char; 2] = ['"', '\''];
 const SHELL_COMMAND_ENDS: [char; 3] = ['&', ';', '|'];
 const SHELL_OPERATORS: [char; 5] = ['&', ';', '|', '<', '>'];
@@ -618,9 +619,13 @@ fn parse_settings(file: &SettingsFile) -> Option<SettingsDocument> {
     serde_json::from_str(&file.text).ok()
 }
 
-/// Gives the words after the run subcommand of a hook command that runs the bridge executable, after any `nohup`.
+/// Gives the words after the run subcommand of a hook command that runs the bridge executable, after any removal of the member key and any `nohup`.
 fn words_of_a_bridge_run(command: &str) -> Option<impl Iterator<Item = &str>> {
+    let command = command.trim_start();
+    let removal_of_the_member_key = format!("{UNSET_BUILTIN} {KEY_VARIABLE};");
     let mut words = command
+        .strip_prefix(&removal_of_the_member_key)
+        .unwrap_or(command)
         .split_whitespace()
         .skip_while(|word| *word == NOHUP_PROGRAM);
     (words.next().is_some_and(is_bridge_executable) && words.next() == Some(RUN_SUBCOMMAND))
@@ -1100,6 +1105,8 @@ mod tests {
             "estafette-bridge-claude run 1",
             "/opt/bin/estafette-bridge-claude run 1",
             "nohup /opt/bin/estafette-bridge-claude run 1 &",
+            "unset ESTAFETTE_KEY; estafette-bridge-claude run 1",
+            "unset ESTAFETTE_KEY; nohup /opt/bin/estafette-bridge-claude run 1 &",
         ] {
             assert_eq!(
                 hook_verdict_for(&session_start_hook_running(command)),
@@ -1112,6 +1119,8 @@ mod tests {
             "estafette-bridge-claude doctor",
             "estafette-bridge-claude",
             "my-estafette-bridge-claude run 1",
+            "unset HOME; estafette-bridge-claude run 1",
+            "unset ESTAFETTE_KEY; echo estafette-bridge-claude run 1",
         ] {
             assert!(
                 matches!(

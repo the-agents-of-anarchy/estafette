@@ -774,15 +774,9 @@ fn ways_listed_by(script: &str) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The way as Claude Code runs it: the server by the plugin's own words, every other by the hook that names it.
-fn command_of_the_way(fixture: &Fixture, way: &str) -> io::Result<Command> {
-    if way == SERVER_WAY {
-        return plugin_server(fixture);
-    }
-    let hooks: Value = serde_json::from_str(SHIPPED_PLUGIN_HOOKS)?;
-    let words_of_the_way = format!("estafette.sh\" {way} ");
-    hooks
-        .pointer("/hooks")
+/// The command line of every hook the file of hooks or settings holds.
+fn lines_of_the_hooks(file: &Value) -> impl Iterator<Item = &str> {
+    file.pointer("/hooks")
         .and_then(Value::as_object)
         .into_iter()
         .flat_map(serde_json::Map::values)
@@ -791,6 +785,16 @@ fn command_of_the_way(fixture: &Fixture, way: &str) -> io::Result<Command> {
         .filter_map(|group| group.get("hooks").and_then(Value::as_array))
         .flatten()
         .filter_map(|hook| hook.get("command").and_then(Value::as_str))
+}
+
+/// The way as Claude Code runs it: the server by the plugin's own words, every other by the hook that names it.
+fn command_of_the_way(fixture: &Fixture, way: &str) -> io::Result<Command> {
+    if way == SERVER_WAY {
+        return plugin_server(fixture);
+    }
+    let hooks: Value = serde_json::from_str(SHIPPED_PLUGIN_HOOKS)?;
+    let words_of_the_way = format!("estafette.sh\" {way} ");
+    lines_of_the_hooks(&hooks)
         .find(|line| format!("{line} ").contains(&words_of_the_way))
         .map(|line| plugin_command(fixture, line))
         .ok_or_else(|| io::Error::other(format!("no hook runs the way {way}")))
@@ -850,6 +854,46 @@ fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_a
     assert_eq!(
         started,
         PROGRAMS_OF_THE_PLUGIN_SCRIPT.map(str::to_owned).into()
+    );
+}
+
+const SHIPPED_HOOK_BY_HAND: &str = include_str!("../hooks/session-start.json");
+/// The programs the hook written by hand starts, in the order they start.
+const PROGRAMS_OF_THE_HOOK_BY_HAND: [&str; 2] = ["nohup", BRIDGE_PROGRAM];
+
+/// Point 5: neither `nohup` nor the bridge that the hook written by hand starts is given the member key.
+#[test]
+fn a_key_is_handed_in_point_5_the_hook_written_by_hand_starts_the_bridge_without_the_member_key() {
+    let fixture = Fixture::new().unwrap();
+    let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
+    let search_path = search_path_of_stand_ins(
+        &fixture,
+        SHELL,
+        &does_nothing,
+        &PROGRAMS_OF_THE_HOOK_BY_HAND,
+    )
+    .unwrap();
+    let settings: Value = serde_json::from_str(SHIPPED_HOOK_BY_HAND).unwrap();
+
+    for line in lines_of_the_hooks(&settings) {
+        let mut hook = plugin_command(&fixture, line);
+        hook.env("PATH", &search_path)
+            .env(Variable::MemberKey.name(), SECRET_DIGITS);
+        let ended = wait_with_output_within(hook.spawn().unwrap(), COMMAND_ENDS_WITHIN).unwrap();
+
+        assert!(
+            ended.status.success() && ended.stderr.is_empty(),
+            "{ended:?}"
+        );
+    }
+
+    assert_eq!(
+        lines_taken_from(&fixture, STARTED_PROGRAMS_NOTE).unwrap(),
+        PROGRAMS_OF_THE_HOOK_BY_HAND
+    );
+    assert_eq!(
+        lines_taken_from(&fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
+        Vec::<String>::new()
     );
 }
 
