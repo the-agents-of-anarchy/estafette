@@ -337,12 +337,13 @@ impl Server {
         }
     }
 
-    /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, or that the member has left, where it has.
+    /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, that this session is ending, where its stop ended the dial, or that the member has left, where it has.
     fn why_not_arrived(&self, node: &Node, to: &str, code: ErrorCode) -> ErrorCode {
         match code {
             ErrorCode::UnknownHandle => self
                 .no_host_answers(node)
                 .map_or(ErrorCode::UnknownHandle, ErrorCode::NoHostAnswers),
+            ErrorCode::Unreachable if self.session.node().is_err() => ErrorCode::SessionEnding,
             ErrorCode::Unreachable | ErrorCode::Refused if has_left(node, to) => {
                 ErrorCode::MemberLeft
             }
@@ -3490,6 +3491,39 @@ mod tests {
             "code": "name_unknown",
             "message": "No member here has that name, so nothing was sent. `peers` tells who is here."
         })
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_10_a_send_whose_dial_this_sessions_stop_ends_says_that_the_session_is_ending()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("send-stopped");
+        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+        held.close(0_u32.into(), b"done");
+        amy.path_listed_as(json!("none yet")).await;
+        let signals = amy.signals.clone();
+
+        let (sent, _dial_of_the_send) = tokio::join!(
+            amy.call("send", json!({ "to": "zed", "body": MESSAGE_BODY })),
+            async {
+                let dial = zed.dialed_by_amy().await;
+                signals.send(ShutdownSignal::Terminate).unwrap();
+                dial
+            }
+        );
+
+        assert_eq!(sent["isError"], json!(true));
+        assert_eq!(
+            json_of(&sent),
+            json!({
+                "code": "refused",
+                "message": "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name."
+            })
+        );
     }
 
     #[tokio::test]
