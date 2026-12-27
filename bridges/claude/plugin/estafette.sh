@@ -133,12 +133,12 @@ print_as_one_line() {
 }
 
 state_beside_the_session() {
-  if ! session_has_a_messaging_socket_for_the_bridge; then
+  if [ -n "$2" ] && [ "$1" != "$2" ]; then
+    printf 'another'
+  elif ! session_has_a_messaging_socket_for_the_bridge; then
     printf 'no-socket%s' "${1:+-joined}"
   elif [ "$1" = "$2" ]; then
     printf '%s' "${1:+own}"
-  elif [ -n "$2" ]; then
-    printf 'another'
   else
     printf 'nameless'
   fi
@@ -150,7 +150,7 @@ what_a_session_is_told() {
   case "$1 $(state_beside_the_session "$2" "$3")" in
   'start no-socket' | 'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
-  'join no-socket'*) print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
+  'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
   'join own' | 'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;

@@ -2767,6 +2767,7 @@ enum Told {
     HowInboxIsAnswered,
     WhyNoneAppears,
     WhyNoneAppearsAndHowInboxIsAnswered,
+    WhyNoneAppearsAndToReconnect,
     HowToReadAgain,
     HowToReadAgainAndAnswer,
 }
@@ -2783,6 +2784,9 @@ impl Told {
             Self::WhyNoneAppears => one_line(&[TOLD_WHY_NONE_APPEARS]),
             Self::WhyNoneAppearsAndHowInboxIsAnswered => {
                 one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
+            }
+            Self::WhyNoneAppearsAndToReconnect => {
+                one_line(&[TOLD_WHY_NONE_APPEARS]) + &told_of_a_server_that_speaks_as(ANOTHERS_NAME)
             }
             Self::HowToReadAgain => one_line(&LOST_AND_INBOX_IS_ANSWERED),
             Self::HowToReadAgainAndAnswer => {
@@ -2802,7 +2806,7 @@ impl Told {
 }
 
 /// The list of what a session is told, a case for each moment and situation.
-const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 41] = {
+const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 44] = {
     use Beside::{
         AServerWithoutAName, AnothersServer, AnothersServerWithoutASocket, ItsOwnServer, NoSocket,
     };
@@ -2811,6 +2815,7 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 41] = {
     use Told::{
         HowInboxIsAnswered, HowShownIsAnswered, HowToReadAgain, HowToReadAgainAndAnswer, Nothing,
         ToJoin, ToReconnect, WhyNoneAppears, WhyNoneAppearsAndHowInboxIsAnswered,
+        WhyNoneAppearsAndToReconnect,
     };
     [
         (StartsNew, NeverJoined, AServerWithoutAName, Nothing),
@@ -2826,12 +2831,18 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 41] = {
             Resumed,
             HasJoined,
             AnothersServerWithoutASocket,
-            WhyNoneAppears,
+            WhyNoneAppearsAndToReconnect,
         ),
         (Forked, NeverJoined, ItsOwnServer, Nothing),
         (Forked, HasJoined, AServerWithoutAName, Nothing),
         (Forked, HasJoined, AnothersServer, ToReconnect),
         (Forked, NeverJoined, NoSocket, WhyNoneAppears),
+        (
+            Forked,
+            HasJoined,
+            AnothersServerWithoutASocket,
+            WhyNoneAppearsAndToReconnect,
+        ),
         (
             JoinAnswered,
             NeverJoined,
@@ -2846,13 +2857,13 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 41] = {
             JoinAnswered,
             HasJoined,
             AnothersServerWithoutASocket,
-            HowInboxIsAnswered,
+            ToReconnect,
         ),
         (
             JoinAnswered,
             NeverJoined,
             AnothersServerWithoutASocket,
-            HowInboxIsAnswered,
+            ToReconnect,
         ),
         (JoinRefused, NeverJoined, AServerWithoutAName, Nothing),
         (JoinRefused, HasJoined, ItsOwnServer, Nothing),
@@ -2872,9 +2883,15 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 41] = {
         (Cleared, NeverJoined, NoSocket, WhyNoneAppears),
         (
             Cleared,
+            NeverJoined,
+            AnothersServerWithoutASocket,
+            ToReconnect,
+        ),
+        (
+            Cleared,
             HasJoined,
             AnothersServerWithoutASocket,
-            WhyNoneAppearsAndHowInboxIsAnswered,
+            ToReconnect,
         ),
         (Compacted, HasJoined, ItsOwnServer, HowToReadAgainAndAnswer),
         (Compacted, HasJoined, AServerWithoutAName, ToJoin),
@@ -2885,9 +2902,15 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 41] = {
         (Compacted, NeverJoined, NoSocket, Nothing),
         (
             Compacted,
+            NeverJoined,
+            AnothersServerWithoutASocket,
+            ToReconnect,
+        ),
+        (
+            Compacted,
             HasJoined,
             AnothersServerWithoutASocket,
-            HowToReadAgain,
+            ToReconnect,
         ),
     ]
 };
