@@ -441,7 +441,7 @@ impl Server {
     /// The answer of a join that the agent calls for, refused for its own words before it touches the join at the start, whose end a join of the same name shares and a join of another brings about.
     async fn joined_by_a_call(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
         let name = self.name_to_join_under(&input.name)?;
-        if !input.new && self.join_at_start.is_under_way_under(&name) {
+        if self.join_at_start.is_under_way_under(&name) {
             self.card_to_join_with(&name, &input)?;
             self.join_at_start.shared_end().await?;
         }
@@ -449,17 +449,18 @@ impl Server {
         match self.session.node() {
             Ok(node) => {
                 self.refuse_a_second_name(&name)?;
-                self.join_at_start.settle();
                 if let Some(description) = &input.description {
                     node.show_description(description)
                         .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
                 }
+                self.join_at_start.settle();
                 Ok(self.answer_of_a_join(&name, &node))
             }
             Err(ErrorCode::NotJoined) => {
                 let card = self.card_to_join_with(&name, &input)?;
                 let lock = self.lock_sidecar(&card).await?;
                 self.join_at_start.make_way().await;
+                self.refuse_a_second_name(&name)?;
                 self.joined_with(card, lock).await
             }
             Err(ending) => Err(ending.into()),
@@ -1774,8 +1775,12 @@ mod tests {
                 })
         }
 
-        /// Moves the clock to the deadline a waiter asked it to wake that waiter at, a span past a reading it gave, failing by the wait's name when none asks within the wait.
-        async fn moved_to_the_wake_asked_a_span_past_a_reading(&self, wait: &str, span: Duration) {
+        /// The deadline a waiter asked the clock to wake that waiter at, a span past a reading it gave, failing by the wait's name when none asks within the wait.
+        async fn wake_asked_a_span_past_a_reading(
+            &self,
+            wait: &str,
+            span: Duration,
+        ) -> tokio::time::Instant {
             let mut asks = self.asks.subscribe();
             answered_within(
                 WAKE_ASKED_WITHIN,
@@ -1785,9 +1790,13 @@ mod tests {
             .await
             .or_fail_the_test()
             .expect("the clock holds the sender of its asks");
-            let deadline = self
-                .deadline_a_span_past_a_reading(span)
-                .expect("the wake stays asked");
+            self.deadline_a_span_past_a_reading(span)
+                .expect("the wake stays asked")
+        }
+
+        /// Moves the clock to the deadline a waiter asked it to wake that waiter at, a span past a reading it gave, failing by the wait's name when none asks within the wait.
+        async fn moved_to_the_wake_asked_a_span_past_a_reading(&self, wait: &str, span: Duration) {
+            let deadline = self.wake_asked_a_span_past_a_reading(wait, span).await;
             self.standing
                 .move_forward(deadline.saturating_duration_since(self.standing.now()));
         }
@@ -3701,11 +3710,19 @@ mod tests {
         let refused = renamed
             .answer("send", json!({ "to": "zed", "body": "hi" }))
             .await;
+        let too_long = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
+        let undescribed = renamed
+            .answer("join", json!({ "name": "amy", "description": too_long }))
+            .await;
         let told = renamed.answer("peers", json!({})).await;
         let told_again = renamed.answer("peers", json!({})).await;
 
         assert_eq!(joined["joined"], json!("amy"), "{joined}");
         assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
+        assert_eq!(
+            undescribed,
+            serde_json::to_value(ErrorCode::DescriptionTooLong).unwrap()
+        );
         let of_a_listing = json!({
             "you": "amy-2",
             "here": [{ "name": "amy" }],
@@ -3965,6 +3982,72 @@ mod tests {
 
         assert_eq!(refused["code"], json!("name_in_use"), "{refused}");
         assert_eq!(client.answer("peers", json!({})).await["you"], json!("amy"));
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_join_of_another_name_whose_look_ends_after_the_one_at_the_start_is_refused_and_starts_no_node()
+     {
+        const CLAIMED: &str = "process.claimed";
+        const BEFORE_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(100);
+        let _slot = node_slot().await;
+        let machine = Machine::new("name-other-late");
+        machine.create_card("amy", AMY_SEED);
+        machine.create_card("bob", BOB_SEED);
+        let bob_held = machine.hold_card("bob", BOB_SEED).await;
+        let clock = StandingClockTellingAsks::standing_now();
+        let binds = Arc::new(AtomicUsize::new(0));
+        let (record, mut recorded) = recorded_events();
+        let mut client = start_server(
+            &machine,
+            ServerPlan {
+                name: Some("amy"),
+                monotonic: clock.monotonic(),
+                bind_endpoint: bind_counted(&binds),
+                report: record,
+                ..ServerPlan::alone(FIRST_PROCESS_ID)
+            },
+        );
+        client.initialize().await;
+        let amy_joins_at = clock
+            .wake_asked_a_span_past_a_reading("the join's timeout", SPEC_JOIN_TIMEOUT)
+            .await;
+        clock.standing.move_forward(
+            amy_joins_at
+                .duration_since(clock.standing.now())
+                .checked_sub(BEFORE_THE_JOIN_TIMEOUT)
+                .unwrap(),
+        );
+
+        let (refused, ()) = tokio::join!(client.answer("join", json!({ "name": "bob" })), async {
+            clock
+                .standing
+                .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
+                .await;
+            clock.standing.move_forward(
+                BEFORE_THE_JOIN_TIMEOUT
+                    .checked_sub(BUILT_LOCK_RETRY_INTERVAL)
+                    .unwrap(),
+            );
+            recorded_until(&mut recorded, CLAIMED, |_fields| true, RESPONSE_WAIT)
+                .await
+                .or_fail_the_test();
+            clock
+                .standing
+                .asked_to_wake(
+                    CLAIM_PAUSE_WAITER,
+                    later_by(clock.standing.now(), BUILT_LOCK_RETRY_INTERVAL),
+                )
+                .await;
+            drop(bob_held);
+            clock.standing.move_forward(BUILT_LOCK_RETRY_INTERVAL);
+        });
+
+        assert_eq!(refused["code"], json!("bad_request"), "{refused}");
+        assert_eq!(binds.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            client.answer("peers", json!({})).await,
+            json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST })
+        );
     }
 
     #[tokio::test]

@@ -38,11 +38,12 @@ enum Standing {
 }
 
 impl Standing {
-    /// Ends the join for one under another name: what goes on is overruled, and a refusal is told no more.
+    /// Ends the join for one under another name: what goes on is overruled, a refusal is told no more, and what succeeded stands.
     fn overrule(&mut self) {
         *self = match self {
             Self::UnderWay { .. } | Self::Overruled => Self::Overruled,
-            Self::Refused { .. } | Self::Joined | Self::Settled => Self::Settled,
+            Self::Joined => Self::Joined,
+            Self::Refused { .. } | Self::Settled => Self::Settled,
         };
     }
 }
@@ -157,10 +158,10 @@ impl JoinAtStart {
         shared
     }
 
-    /// Has the join ended for one that the agent calls for and that can be made, and returns once nothing of it is left.
+    /// Has the join ended for one that the agent calls for and that can be made, and returns once nothing of it goes on.
     pub async fn make_way(&self) {
         self.standing.send_modify(Standing::overrule);
-        self.stands_so(|standing| matches!(standing, Standing::Settled))
+        self.stands_so(|standing| !matches!(standing, Standing::Overruled))
             .await;
     }
 
