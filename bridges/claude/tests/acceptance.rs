@@ -3270,6 +3270,7 @@ fn server_words(name: &str, card: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// A card linked by one `join` is given to the server of the resumed session.
 #[test]
 fn a_member_shows_a_card_1_a_resumed_session_has_its_server_started_with_the_card_it_joined_with() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
@@ -3290,6 +3291,7 @@ const ESTAFETTE_THAT_TAKES_NO_CARD: &str = r#"#!/bin/sh
 printf '%s\0' "$@" >"$HOME/estafette-arguments"
 "#;
 
+/// A program whose help names `--cards-dir` and no `--card` gets no card.
 #[test]
 fn a_member_shows_a_card_1_a_program_without_the_card_option_is_started_as_before() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
@@ -3319,6 +3321,7 @@ const CARD_PATHS_HARD_TO_HAND_ON: [&str; 6] = [
     "/work/a link to anna.card.md whose name ends in a line end\n\n",
 ];
 
+/// A kept path reaches the server as one argument, unchanged and unexecuted.
 #[test]
 fn a_member_shows_a_card_1_a_card_path_of_any_characters_reaches_the_server_byte_for_byte() {
     for path in CARD_PATHS_HARD_TO_HAND_ON {
@@ -3338,6 +3341,7 @@ const ANNAS_NEWER_CARD: &str = "/work/anna-anew.card.md";
 /// The answer of a `join` whose card's file the server refused.
 const CARD_REFUSED: &str = r#"{"code":"card_refused","message":"The card /work/.env cannot be read. Nothing was joined."}"#;
 
+/// A kept path outlasts a `join` without a card and a refused one, and yields to a newer card.
 #[test]
 fn a_member_shows_a_card_1_a_kept_card_is_replaced_by_a_newer_one_alone() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
@@ -3375,6 +3379,7 @@ fn a_member_shows_a_card_1_a_kept_card_is_replaced_by_a_newer_one_alone() {
     );
 }
 
+/// A session new to a member gets that member's card at its next start.
 #[test]
 fn a_member_shows_a_card_3_a_kept_card_belongs_to_the_member_and_not_to_a_session() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
@@ -3391,6 +3396,7 @@ fn a_member_shows_a_card_3_a_kept_card_belongs_to_the_member_and_not_to_a_sessio
     );
 }
 
+/// A `join` under another name carries no card over from the older one.
 #[test]
 fn a_member_shows_a_card_3_a_session_that_takes_another_name_leaves_the_older_card_with_the_older_name()
  {
@@ -3408,6 +3414,7 @@ fn a_member_shows_a_card_3_a_session_that_takes_another_name_leaves_the_older_ca
     );
 }
 
+/// A card follows the name over a `/clear` and not into a fork.
 #[test]
 fn a_member_shows_a_card_1_a_cleared_session_keeps_the_card_and_a_forked_one_gets_none() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
@@ -3447,8 +3454,9 @@ impl PluginMachine {
     }
 }
 
+/// An answered `join` says that the kept card is not shown where the server was not given it.
 #[test]
-fn a_member_shows_a_card_3_a_session_whose_server_lacks_the_kept_card_is_told_so_beside_its_join() {
+fn a_member_shows_a_card_1_a_session_whose_server_lacks_the_kept_card_is_told_so_beside_its_join() {
     let machine =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
 
@@ -3464,8 +3472,9 @@ fn a_member_shows_a_card_3_a_session_whose_server_lacks_the_kept_card_is_told_so
     );
 }
 
+/// A second `join` of one session says nothing more of the card.
 #[test]
-fn a_member_shows_a_card_3_a_session_is_told_once_that_its_card_is_not_shown() {
+fn a_member_shows_a_card_1_a_session_is_told_once_that_its_card_is_not_shown() {
     let machine =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
     machine.joined_as(OTHER_SESSION, "anna").unwrap();
@@ -3475,8 +3484,9 @@ fn a_member_shows_a_card_3_a_session_is_told_once_that_its_card_is_not_shown() {
     assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
 }
 
+/// The hook answers valid JSON whose text holds the path as it was given.
 #[test]
-fn a_member_shows_a_card_3_the_path_told_beside_a_join_reads_as_the_path_that_was_given() {
+fn a_member_shows_a_card_1_the_path_told_beside_a_join_reads_as_the_path_that_was_given() {
     for path in CARD_PATHS_HARD_TO_HAND_ON {
         let machine =
             PluginMachine::with_annas_card_kept_and_another_session_started(path).unwrap();
@@ -3496,10 +3506,11 @@ fn a_member_shows_a_card_3_the_path_told_beside_a_join_reads_as_the_path_that_wa
     }
 }
 
+/// A server that was given the card, at a `join` or at its start, brings no word of it.
 #[test]
-fn a_member_shows_a_card_3_a_session_whose_server_has_the_card_is_not_told_that_it_is_not_shown() {
+fn a_member_shows_a_card_1_a_session_whose_server_has_the_card_is_not_told_that_it_is_not_shown() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-    machine
+    let giving_it = machine
         .joined_with_card(SESSION, "anna", ANNAS_CARD)
         .unwrap();
     let given_at_a_join = machine.joined_as(SESSION, "anna").unwrap();
@@ -3512,13 +3523,19 @@ fn a_member_shows_a_card_3_a_session_whose_server_has_the_card_is_not_told_that_
     let kept_over_a_clear = machine.joined_as(CLEARED_SESSION, "anna").unwrap();
 
     assert_eq!(
-        [given_at_a_join, given_at_the_start, kept_over_a_clear],
+        [
+            giving_it,
+            given_at_a_join,
+            given_at_the_start,
+            kept_over_a_clear
+        ],
         std::array::from_fn(|_| beside_an_answered_join(&SHOWN_AND_ANSWERED))
     );
 }
 
+/// A program that takes no card brings no word of one.
 #[test]
-fn a_member_shows_a_card_3_a_session_with_a_program_without_the_card_option_is_not_told_to_show_one()
+fn a_member_shows_a_card_1_a_session_with_a_program_without_the_card_option_is_not_told_to_show_one()
  {
     let machine =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
@@ -3534,8 +3551,9 @@ fn a_member_shows_a_card_3_a_session_with_a_program_without_the_card_option_is_n
     assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
 }
 
+/// Without a messaging socket an answered `join` says nothing of the card.
 #[test]
-fn a_member_shows_a_card_3_a_session_without_a_messaging_socket_is_told_nothing_of_its_card() {
+fn a_member_shows_a_card_1_a_session_without_a_messaging_socket_is_told_nothing_of_its_card() {
     let mut machine =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
     machine.has_a_messaging_socket = false;
@@ -3548,8 +3566,9 @@ fn a_member_shows_a_card_3_a_session_without_a_messaging_socket_is_told_nothing_
     );
 }
 
+/// Beside another session's server an answered `join` says nothing of the card.
 #[test]
-fn a_member_shows_a_card_3_a_session_beside_anothers_server_is_told_nothing_of_its_card() {
+fn a_member_shows_a_card_1_a_session_beside_anothers_server_is_told_nothing_of_its_card() {
     let machine =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
     machine.joined_as(OTHER_SESSION, "ben").unwrap();
@@ -3567,8 +3586,9 @@ fn a_member_shows_a_card_3_a_session_beside_anothers_server_is_told_nothing_of_i
     );
 }
 
+/// What is kept of a session that was told goes with its long deleted transcript.
 #[test]
-fn a_member_shows_a_card_3_that_a_session_was_told_is_forgotten_once_claude_code_has_long_deleted_it()
+fn a_member_shows_a_card_1_that_a_session_was_told_is_forgotten_once_claude_code_has_long_deleted_it()
  {
     let machine =
         PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD).unwrap();
