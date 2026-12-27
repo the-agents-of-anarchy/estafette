@@ -1037,7 +1037,7 @@ impl MemberInBrief {
     fn here(peer: &Peer) -> Self {
         Self {
             name: peer.effective_handle.as_str().to_owned(),
-            description: description_in(&public_mapping_of(peer)),
+            description: card_shown_by(peer).description,
         }
     }
 
@@ -1079,12 +1079,8 @@ impl KnownMember {
         path_kind: Option<LocationKind>,
         zone: TimeZone,
     ) -> Self {
-        let shown = public_mapping_of(peer);
-        let said_of_itself = SaidOfItself::by(said.unwrap_or_else(|| CardOfAMember {
-            description: description_in(&shown),
-            ..CardOfAMember::default()
-        }));
-        let public = said_of_itself.left_untold_of(shown);
+        let said_of_itself = SaidOfItself::by(said.unwrap_or_else(|| card_shown_by(peer)));
+        let public = said_of_itself.left_untold_of(public_mapping_of(peer));
         Self {
             name: peer.effective_handle.as_str().to_owned(),
             status: word_of(peer.status),
@@ -1178,12 +1174,12 @@ fn whole_card_of(member: &CardOfAMember) -> Option<String> {
     })
 }
 
-/// The description that a public mapping shows, none where it shows no text.
-fn description_in(public: &JsonObject) -> Option<String> {
-    public
-        .get(DESCRIPTION_FIELD)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+/// What the peer's entry shows of its card, nothing until a mapping arrives.
+fn card_shown_by(peer: &Peer) -> CardOfAMember {
+    peer.public
+        .as_deref()
+        .map(CardOfAMember::shown_by)
+        .unwrap_or_default()
 }
 
 /// What the peer's card shows, nothing until a valid mapping arrives.
@@ -5131,6 +5127,27 @@ mod tests {
                 "public": { "role": "reviewer" }
             })
         );
+    }
+
+    #[test]
+    fn a_member_shows_a_card_decision_6_a_listed_member_kept_no_longer_among_those_met_is_told_of_by_its_whole_card()
+     {
+        let ben = ben_listed_showing(&json!({
+            "description": FIRST_LINE_OF_BENS_CARD,
+            "card": REST_OF_BENS_CARD,
+            "written": BENS_CARD_WRITTEN
+        }));
+
+        let told = KnownMember::listed(&ben, None, None, test_zone());
+
+        let told = read_by_an_agent(ToolResult::Member(told));
+        assert_eq!(
+            told["card"],
+            json!("ben, reviews the parser\n\nAsk me about: grammars\n"),
+            "{told}"
+        );
+        assert_eq!(told["written"], json!(BENS_CARD_WRITTEN), "{told}");
+        assert_eq!(told.get("public"), None, "{told}");
     }
 
     #[test]
