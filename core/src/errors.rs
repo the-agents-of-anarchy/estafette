@@ -655,7 +655,8 @@ pub mod tests {
     }
 
     #[test]
-    fn peers_shows_cards_a_refused_card_has_one_code_and_its_own_sentence_with_what_was_not_done() {
+    fn a_member_shows_a_card_decision_1_a_refused_card_has_one_code_and_its_own_sentence_with_what_was_not_done()
+     {
         let refusal = CardRefused {
             path: "/cards/anna.card.md".into(),
             fault: CardFault::Blank,

@@ -3263,7 +3263,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peers_shows_cards_join_takes_the_path_of_a_card_at_the_first_call_and_at_a_later_one_and_answers_both_alike()
+    async fn a_member_shows_a_card_decision_1_join_takes_the_path_of_a_card_at_the_first_call_and_at_a_later_one_and_answers_both_alike()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("join-with-a-card");
@@ -4195,7 +4195,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peers_shows_cards_the_card_of_a_start_whose_join_was_refused_is_not_that_of_another_name_joined_after()
+    async fn a_member_shows_a_card_decision_1_the_card_of_a_start_whose_join_was_refused_is_not_that_of_another_name_joined_after()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("start-card-refused");
@@ -4217,7 +4217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peers_shows_cards_the_card_of_a_start_whose_join_was_overtaken_is_not_that_of_the_name_that_overtook_it()
+    async fn a_member_shows_a_card_decision_1_the_card_of_a_start_whose_join_was_overtaken_is_not_that_of_the_name_that_overtook_it()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("start-card-overtaken");
@@ -4871,7 +4871,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peers_shows_cards_what_else_a_member_shows_stands_in_public_and_its_description_beside_it_alone()
+    async fn a_member_shows_a_card_decision_11_what_else_a_member_shows_stands_in_public_and_its_description_beside_it_alone()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("public-beside");
@@ -4952,7 +4952,7 @@ mod tests {
     }
 
     #[test]
-    fn peers_shows_cards_a_member_with_a_card_is_told_of_with_its_whole_text_and_its_time_and_no_line_twice()
+    fn a_member_shows_a_card_decision_6_a_member_with_a_card_is_told_of_with_its_whole_text_and_its_time_and_no_line_twice()
      {
         let ben = ben_listed_showing(&json!({
             "description": FIRST_LINE_OF_BENS_CARD,
@@ -4980,7 +4980,7 @@ mod tests {
     }
 
     #[test]
-    fn peers_shows_cards_a_card_of_one_line_is_told_whole_as_that_line() {
+    fn a_member_shows_a_card_decision_6_a_card_of_one_line_is_told_whole_as_that_line() {
         let met = ben_met_with_a_card(Status::Online, None);
 
         let told = KnownMember::listed(
@@ -4997,8 +4997,8 @@ mod tests {
     }
 
     #[test]
-    fn peers_shows_cards_a_member_that_is_listed_no_more_is_told_of_by_what_it_last_said_of_itself()
-    {
+    fn a_member_shows_a_card_decision_7_a_member_that_is_listed_no_more_is_told_of_by_what_it_last_said_of_itself()
+     {
         let gone = Status::Gone {
             since_ms: MET_MEMBER_LAST_HEARD,
         };
@@ -5019,7 +5019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peers_shows_cards_a_name_beside_away_is_refused_with_what_to_give_and_away_alone_names_nobody_where_none_is()
+    async fn a_member_shows_a_card_decision_7_a_name_beside_away_is_refused_with_what_to_give_and_away_alone_names_nobody_where_none_is()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("peers-away");
@@ -5046,7 +5046,7 @@ mod tests {
     }
 
     #[test]
-    fn peers_shows_cards_who_is_here_comes_with_how_many_met_are_away_and_away_names_them_in_the_same_form()
+    fn a_member_shows_a_card_decision_7_who_is_here_comes_with_how_many_met_are_away_and_away_names_them_in_the_same_form()
      {
         let you: LocalHandle = "amy".parse().unwrap();
         let anna = MetMember {
@@ -5089,7 +5089,7 @@ mod tests {
     }
 
     #[test]
-    fn peers_shows_cards_a_refused_card_of_ones_own_stands_in_the_note_in_its_sentence_beside_every_other_note()
+    fn a_member_shows_a_card_decision_3_a_refused_card_of_ones_own_stands_in_the_note_in_its_sentence_beside_every_other_note()
      {
         let you: LocalHandle = "amy".parse().unwrap();
         let mut ben_unattached = ben_listed_showing(&json!({}));
