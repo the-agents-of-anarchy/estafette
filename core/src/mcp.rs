@@ -1,7 +1,8 @@
 //! The MCP server of spec 3.10: five static tools over standard input and output, each answered once, as text that holds JSON.
 
+use std::convert::Infallible;
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, pending};
 use std::io;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ use crate::errors::{
 use crate::event::{ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent};
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::reading::{InboxReading, ReadingPlace};
-use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, JoinAtStart};
+use crate::join_at_start::{ASKS_FOR_A_NAME_FOR, JoinAtStart, Overruled};
 use crate::local_time::local_time_text;
 use crate::net::endpoint::{
     BoundEndpoint, CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment,
@@ -474,7 +475,10 @@ impl Server {
                 let lock = self.lock_sidecar(&card).await?;
                 self.join_at_start.make_way().await;
                 self.refuse_a_second_name(&name)?;
-                self.joined_with(card, lock).await
+                let Ok(node) = self
+                    .joined_with(card, lock, pending::<Infallible>())
+                    .await?;
+                Ok(self.answer_of_a_join(&name, &node))
             }
             Err(ending) => Err(ending.into()),
         }
@@ -484,7 +488,8 @@ impl Server {
     async fn join_at_start(self: Arc<Self>, name: Handle) {
         let asks_until = later_by(self.effects.node.monotonic.now(), ASKS_FOR_A_NAME_FOR);
         match self.joined_once_free(&name, asks_until).await {
-            Ok(_joined) => self.join_at_start.joined(),
+            Ok(Ok(_node)) => self.join_at_start.joined(),
+            Ok(Err(Overruled)) => self.join_at_start.settle(),
             Err(refusal) => {
                 if let Some(name) = self.join_at_start.refused(refusal.answered_code()) {
                     (self.effects.node.report)(refusal.of_a_join_at_start(name));
@@ -493,12 +498,12 @@ impl Server {
         }
     }
 
-    /// The answer of a join under the name of a card that stands, tried again until the deadline while another session here has it and the agent calls for no other.
+    /// The node of a join under the name of a card that stands, tried again until the deadline while another session here has it, or none once the agent calls for another name.
     async fn joined_once_free(
         &self,
         name: &Handle,
         asks_until: Instant,
-    ) -> Result<ToolResult, JoinRefusal> {
+    ) -> Result<Result<Arc<Node>, Overruled>, JoinRefusal> {
         loop {
             let card = self.card_to_join_with(name, CardAsked::Standing, None)?;
             match self.lock_sidecar(&card).await {
@@ -508,21 +513,30 @@ impl Server {
                 {
                     self.join_at_start.name_was_in_use();
                 }
-                taken => return self.joined_with(card, taken?).await,
+                taken => {
+                    return self
+                        .joined_with(card, taken?, self.join_at_start.overruled())
+                        .await;
+                }
             }
         }
     }
 
-    /// The answer of a join by the card whose lock is held, whose node it starts for the life of this session.
-    async fn joined_with(
+    /// The node of a join by the card whose lock is held, started for the life of this session, or why the join was given up first.
+    async fn joined_with<GivenUp>(
         &self,
         card: CardToJoinWith,
         lock: HeldSidecar,
-    ) -> Result<ToolResult, JoinRefusal> {
+        given_up: impl Future<Output = GivenUp>,
+    ) -> Result<Result<Arc<Node>, GivenUp>, JoinRefusal> {
         let CardToJoinWith { name, public, .. } = card;
-        let node = self.start_node(&lock, name.clone().into(), public).await?;
-        let node = self.session.claim(name.clone(), node, lock)?;
-        Ok(self.answer_of_a_join(&name, &node))
+        match self
+            .start_node(&lock, name.clone().into(), public, given_up)
+            .await?
+        {
+            Ok(node) => Ok(Ok(self.session.claim(name, node, lock)?)),
+            Err(given_up) => Ok(Err(given_up)),
+        }
     }
 
     /// What a session that has joined under the name is told.
@@ -730,13 +744,14 @@ impl Server {
         .map_err(|refusal| JoinRefusal::Refused(claim_refusal(self.doctor_command(), &refusal)))
     }
 
-    /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned, or, where the node does not start or the agent overrules the join at the start, once the endpoint is let go for the next join.
-    async fn start_node(
+    /// Builds the endpoint under the card key, starts the node on it, and returns once its effective handle is assigned, or, where the node does not start or the join is given up first, once the endpoint is let go for the next join.
+    async fn start_node<GivenUp>(
         &self,
         lock: &HeldSidecar,
         requested_handle: AnnouncedHandle,
         public: PublicMapping,
-    ) -> Result<Node, JoinRefusal> {
+        given_up: impl Future<Output = GivenUp>,
+    ) -> Result<Result<Node, GivenUp>, JoinRefusal> {
         let network = Network::new(self.served.config.clone(), self.served.config_path.clone())
             .map_err(|refused| ClaimFailure::NetworkRefused(self.doctor_command(), refused))?;
         let is_own_port_held = self.is_letting_an_endpoint_go.load(Ordering::SeqCst);
@@ -763,14 +778,14 @@ impl Server {
         let close_wait = endpoint.close_wait_before_another();
         let started = tokio::select! {
             biased;
-            () = self.join_at_start.overruled() => Err(ErrorCode::NotJoined.into()),
+            given_up = given_up => Ok(Err(given_up)),
             started = Node::start(endpoint, identity, network, self.effects.node.clone()) => {
-                started.map_err(|not_started| {
+                started.map(Ok).map_err(|not_started| {
                     ClaimFailure::NodeNotStarted(self.doctor_command(), not_started).into()
                 })
             }
         };
-        if started.is_err() {
+        if !matches!(started, Ok(Ok(_))) {
             self.let_go_awaited_for(close_wait, bound).await;
         }
         started

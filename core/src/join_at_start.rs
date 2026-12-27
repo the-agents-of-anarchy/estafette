@@ -14,6 +14,9 @@ pub const ASKS_FOR_A_NAME_FOR: Duration = Duration::from_secs(30);
 /// How long a call that needs a name waits for the join at the start, as long as a send waits for its acknowledgement.
 const CALL_WAITS_FOR: Duration = ACK_TIMEOUT;
 
+/// The agent called for a join under another name while the one at the start was under way.
+pub struct Overruled;
+
 /// The standing of the join at the start, none under way and none refused for a server that was given no name.
 pub struct JoinAtStart {
     standing: watch::Sender<Standing>,
@@ -179,9 +182,10 @@ impl JoinAtStart {
     }
 
     /// Waits until the agent calls for a join under another name while this one is under way.
-    pub async fn overruled(&self) {
+    pub async fn overruled(&self) -> Overruled {
         self.stands_so(|standing| matches!(standing, Standing::Overruled))
             .await;
+        Overruled
     }
 
     /// Whether the agent has called for a join under another name, which waits for the end of this one.
