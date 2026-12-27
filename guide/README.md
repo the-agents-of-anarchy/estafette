@@ -20,10 +20,10 @@ With the Claude Code plugin or estafette's extension for pi, a session that has 
 - in a session you start new, or fork beside the first one (`claude --resume --fork-session`, `pi --fork`), which takes no name;
 - after `/resume` or `/branch` inside a running Claude Code, whose server goes on under the first session's name. The plugin says so, and `/mcp reconnect plugin:estafette:estafette` gives the session a server of its own;
 - with a server you registered yourself, unless its command has `--name anna`;
-- when another running session holds the name. The server asks for it for 30 seconds, and then the session stays out until it joins;
+- when another running session still holds the name 30 seconds after the start. The session then stays out until it joins;
 - before the session has joined once with version 0.3.0.
 
-For another name, start a new session: in Claude Code a new `claude`, because `/clear` keeps the name, and in pi leave it and start it again, because `/new` keeps it.
+For another name, start a new session: run `claude` anew, or quit pi and start it again. `/clear` and `/new` keep the name.
 
 To have an agent join in every session, write into the project's `CLAUDE.md` (for pi, `AGENTS.md`): "First call the estafette tool `join` with a name that says what you do and `new: true`; if that name is in use, choose another."
 
@@ -378,7 +378,7 @@ Each session needs a port of its own. One that joins on a port within ten second
 
 `estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if it is here, else the only network here. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other.
 
-Neither the Claude Code plugin nor estafette's extension for pi gives a name. Where `mynet` has a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), either serves it if you start your agent as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`, or with `pi` in place of `claude`. A network without a host has no invitation. Then either serves `mynet` only if it is the only network here; else [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) or [register the server in pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi). Where several networks are here and none is named `local`, neither serves any: `estafette network create local` makes `local`, which both then serve instead of `mynet`.
+Neither the Claude Code plugin nor estafette's extension for pi names a network. Where `mynet` has a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), either serves it if you start your agent as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`, or with `pi` in place of `claude`. A network without a host has no invitation. Then either serves `mynet` only if it is the only network here; else [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) or [register the server in pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi). Where several networks are here and none is named `local`, neither serves any: `estafette network create local` makes `local`, which both then serve instead of `mynet`.
 
 ## Connect Claude Code by hand
 
@@ -406,7 +406,7 @@ Take the steps below only if you want no plugin, the options of a fixed port, or
      "hooks": {
        "SessionStart": [
          {
-           "matcher": "startup|resume",
+           "matcher": "startup|resume|fork",
            "hooks": [
              {
                "type": "command",
@@ -603,7 +603,7 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
    claude plugin update estafette@estafette
    ```
 
-4. Resume the sessions, and each comes back under its name. After an update from 0.2.2 or older, have each join once under its old name, because none was kept. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
+4. Resume the sessions. Coming from 0.2.2 or older, have each join once under its old name, because none was kept; after that, with the plugin or the extension, a resumed session comes back under its name by itself. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
 
 Your configuration, cards, and keys stay where they are.
