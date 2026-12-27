@@ -1591,6 +1591,17 @@ pub(super) mod tests {
     const SLEPT: Duration = Duration::from_secs(30);
     /// The longest a rebind waits for its old router, which leaves a send called at the wake time to dial.
     const SPEC_OLD_ROUTER_WAIT: Duration = Duration::from_millis(3200);
+
+    /// Moves the clock by the rebind's wait for its old router, once that wait is asked of it.
+    async fn moved_past_the_old_router_wait(clock: &StandingClock) {
+        clock
+            .moved_by_the_span_a_waiter_waits(
+                "the end of the rebind's old router",
+                SPEC_OLD_ROUTER_WAIT,
+            )
+            .await;
+    }
+
     /// Past the shutdown bound on the paused clock, by which a rebind whose old router never shuts down must have ended.
     const REBIND_ENDS_WITHIN: Duration = SHUTDOWN_BOUND.saturating_add(REBIND_SLACK);
 
@@ -1931,7 +1942,7 @@ pub(super) mod tests {
     const RELAY_PROBED: &str = "transport.relay_probed";
     /// The relays of the two known hosts a rebind probes.
     const KNOWN_HOST_RELAYS: [&str; 2] = [KEPT_RELAY, STRIPPED_RELAY];
-    /// The longest a rebind takes from its start to ask every relay: the old endpoint's close, then the asks.
+    /// The longest from a rebind's start by which every relay must have been asked, which it is while the old endpoint closes.
     const RELAYS_ASKED_WITHIN: Duration =
         IROH_DOCUMENTED_CLOSE_LATENCY.saturating_add(REBIND_SLACK);
     /// The longest a stand-in relay takes to answer once the clock reads its delay.
@@ -2957,19 +2968,12 @@ pub(super) mod tests {
             &self,
             to: &str,
         ) -> Result<crate::node::send::Delivery, crate::node::send::Undelivered> {
-            tokio::select! {
+            let (sent, ()) = tokio::join!(
                 biased;
-                sent = self.member.node.send(to, SENT_BODY) => sent,
-                () = async {
-                    self.clock
-                        .moved_by_the_span_a_waiter_waits(
-                            "the end of the rebind's old router",
-                            SPEC_OLD_ROUTER_WAIT,
-                        )
-                        .await;
-                    std::future::pending::<()>().await;
-                } => panic!("the clock stopped moving"),
-            }
+                self.member.node.send(to, SENT_BODY),
+                moved_past_the_old_router_wait(&self.clock),
+            );
+            sent
         }
 
         /// Whether the next relay the member records probed answered.
@@ -4300,12 +4304,7 @@ pub(super) mod tests {
         clock.move_forward(SPEC_JOIN_TIMEOUT);
         let member = starting.await.unwrap();
 
-        clock
-            .moved_by_the_span_a_waiter_waits(
-                "the end of the rebind's old router",
-                SPEC_OLD_ROUTER_WAIT,
-            )
-            .await;
+        moved_past_the_old_router_wait(&clock).await;
         recorded_until(
             &mut events,
             STATE_COUNTERS,
