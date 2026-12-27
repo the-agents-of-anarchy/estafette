@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { RealHome } from "./real-home.ts";
@@ -132,7 +132,6 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     execFileSync("mkfifo", [`${home}/run-end`]);
     const ending = await prompt("end a run");
     await ending("extension_ui_request", ({ message }) => message === HANDLES_THE_END);
-    await rename(`${home}/run-end`, `${home}/run-ended`);
     return async () => {
       await writeFile(`${home}/run-ended`, "");
       await unlink(`${home}/run-ended`);
