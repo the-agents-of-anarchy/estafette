@@ -30,7 +30,7 @@ The bridge exits when the session ends; while it cannot read the process table, 
 
 The plugin keeps the name a session joined with, one file per session under `names/` in the data directory that Claude Code gives it, readable by you alone, and starts the session's server with it: `estafette mcp --name <name>`. So a session resumed as Claude Code starts, or whose server is reconnected, joins again with that name without a word of its agent. A new session and a fork get none; `/clear` hands the name on to the new session id.
 
-A card is linked once and comes back with the name: the plugin keeps the path that a `join` gave for that member, readable by you alone, starts the member's server with `--card <path>` where the program knows the option, and tells a session once, beside an answered `join`, where its own server was not given the card.
+A card is linked once and comes back with the name: the plugin keeps the path that a `join` gave for that member, readable by you alone, starts the member's server with `--card <path>` where the program knows the option, and tells a session that messages can be shown to, once, beside an answered `join` on its own server, where that server was not given the card.
 
 `/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join`. A `join` under the name of another session's server is not kept as the session's own.
 
@@ -45,7 +45,7 @@ The plugin chooses by the moment and by the server beside the session. One colum
 | a new session | nothing | nothing | cannot be: its server is its own | why nothing appears |
 | a forked session | reconnect: a fork has no name, so its source's server is another's | nothing | reconnect | why nothing appears |
 | a resumed session | nothing | join | reconnect | why nothing appears |
-| an answered `join` | answering | | reconnect | answering `inbox` |
+| an answered `join` | answering, card | | reconnect | answering `inbox` |
 | a refused `join` | nothing | nothing | nothing | nothing |
 | after `/clear` | answering | join | reconnect | why nothing appears, answering `inbox` |
 | after a compaction | reading again, answering `inbox`, answering | join | reconnect | reading again, answering `inbox` |
@@ -56,6 +56,7 @@ The plugin chooses by the moment and by the server beside the session. One colum
 - reconnect: the server here serves another session; ask the user to type `/mcp reconnect plugin:estafette:estafette` before sending or joining.
 - join: others reach this session once it calls `join` with the name it had.
 - why nothing appears: Claude Code gives the session no messaging socket, and what to do about it.
+- card: once a session, where the server was not given the member's kept card: it is not shown yet; call `join` again with `card`.
 
 A session that never joined is told nothing of this but `reconnect` and `why nothing appears`. Where a program is missing, or older than the plugin, its `help mcp` naming no `--name`, the plugin says so as a session starts, resumes or forks, with the line that installs it, and nothing of the table, save why nothing appears beside an older program.
 
