@@ -3889,6 +3889,64 @@ fn a_member_shows_a_card_1_a_path_outside_ascii_is_kept_whatever_the_locale_of_t
     );
 }
 
+/// Two members who linked one file are told apart, so the second hears that the server has not his.
+#[test]
+fn a_member_shows_a_card_1_a_path_two_members_linked_is_not_taken_for_the_others() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+        .unwrap();
+    machine
+        .joined_with_card(OTHER_SESSION, "ben", ANNAS_CARD_PATH)
+        .unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+
+    assert_eq!(
+        machine.joined_as(SESSION, "ben").unwrap(),
+        beside_a_join_whose_card_is_not_shown(ANNAS_CARD_PATH)
+    );
+}
+
+/// What is kept of the card a server was given goes with its long gone Claude Code.
+#[test]
+fn a_member_shows_a_card_1_what_a_server_was_given_is_forgotten_once_its_claude_code_is_long_gone()
+{
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+        .unwrap();
+    let records = machine.plugin_data().join("servers-with-a-card");
+    for record in fs::read_dir(&records).unwrap() {
+        fs::File::open(record.unwrap().path())
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
+            .unwrap();
+    }
+    machine.claude_code = ClaudeCode::ThisProcess;
+
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+
+    assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
+}
+
+/// A session of which it cannot be kept that it was told is not told, lest it be told at every `join`.
+#[test]
+fn a_member_shows_a_card_1_a_session_whose_telling_cannot_be_kept_is_not_told_of_its_card() {
+    let machine =
+        PluginMachine::with_annas_card_kept_and_another_session_started(ANNAS_CARD_PATH).unwrap();
+    let records = machine.plugin_data().join("sessions-told-of-a-card");
+    fs::create_dir(&records).unwrap();
+    let _read_only =
+        KeptFromWriting::at_mode(READ_SEARCH_ONLY_DIRECTORY_MODE, vec![records]).unwrap();
+
+    let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
+
+    assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+}
+
 /// Answers nothing for as long as the standard input it was given stays open.
 const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
 const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;
