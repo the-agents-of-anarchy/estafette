@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use crate::clock::later_by;
 use crate::payload::{DescribedPayload, OpenedPayload, PayloadFacts, ToldPublicFacts};
-use crate::wire::{Addr, Introduce, Presence, WirePublicKey};
+use crate::wire::{Addr, Introduce, Payload, Presence, WirePublicKey};
 
 /// How long after the first word of another session a further one shows that it lives, since the last word of a dead one is on its way for moments.
 const FURTHER_WORD_SHOWS_LIFE_AFTER: Duration = Duration::from_millis(2000);
@@ -31,6 +31,18 @@ impl Standing {
             address: address.clone(),
         }
     }
+
+    /// The standing a Presence gives the session that sent it.
+    fn told_by_presence(presence: &Presence) -> Self {
+        Self::told_by(&presence.public, &presence.addr)
+    }
+}
+
+/// What tells one payload of the key from every other: its kind and stamp, and for a Presence the standing of the session that sent it, since two sessions may answer one request in the same millisecond.
+#[derive(Debug, PartialEq, Eq)]
+struct SaidUnderTheKey {
+    facts: PayloadFacts,
+    standing: Option<Standing>,
 }
 
 /// What a Presence of another session of the key makes of it beside this one.
@@ -128,7 +140,7 @@ pub(super) enum HeardOfASuccessor {
 pub(super) struct DoubledKey {
     own_card: WirePublicKey,
     own: Standing,
-    known: VecDeque<(Instant, PayloadFacts)>,
+    known: VecDeque<(Instant, SaidUnderTheKey)>,
     others: OtherSessions,
 }
 
@@ -143,36 +155,55 @@ impl DoubledKey {
         }
     }
 
-    /// Takes the Presence this session announces for what others judge it by.
-    pub(super) fn announces(&mut self, presence: &Presence) {
-        self.own = Standing::told_by(&presence.public, &presence.addr);
+    /// Remembers a payload this session sends, since gossip on the fresh endpoint of a rebind can bring it back, and takes a Presence for what others judge this session by from now on.
+    pub(super) fn sends(&mut self, payload: &Payload, now: Instant) {
+        let standing = match payload {
+            Payload::Presence(presence) => Some(Standing::told_by_presence(presence)),
+            Payload::Departure(_)
+            | Payload::Unreachable(_)
+            | Payload::Infrastructure(_)
+            | Payload::PresenceRequest(_) => None,
+        };
+        if let Some(standing) = &standing {
+            self.own = standing.clone();
+        }
+        self.remembers(
+            SaidUnderTheKey {
+                facts: payload.facts(),
+                standing,
+            },
+            now,
+        );
     }
 
-    /// Remembers a payload of this key, one this session sends included, since gossip on the fresh endpoint of a rebind can bring it again.
-    pub(super) fn remembers(&mut self, payload: PayloadFacts, now: Instant) {
+    /// Remembers what was said under the key for as long as it may come again.
+    fn remembers(&mut self, said: SaidUnderTheKey, now: Instant) {
         self.known
-            .retain(|(since, _payload)| now < later_by(*since, PAYLOAD_KNOWN_AGAIN_FOR));
-        self.known.push_back((now, payload));
+            .retain(|(since, _said)| now < later_by(*since, PAYLOAD_KNOWN_AGAIN_FOR));
+        self.known.push_back((now, said));
     }
 
     /// Takes a payload the topic brought and tells what it says of a session this one gives way to, nothing when another key signed it or this session knows it already.
     pub(super) fn hears(&mut self, payload: &OpenedPayload, now: Instant) -> HeardOfASuccessor {
-        let facts = payload.facts();
-        if facts.signer != self.own_card || self.known.iter().any(|(_, known)| *known == facts) {
-            return HeardOfASuccessor::Nothing;
-        }
-        self.remembers(facts, now);
-        let told = match payload {
-            OpenedPayload::Departure(_) => {
-                self.others = OtherSessions::Unheard;
-                return HeardOfASuccessor::Nothing;
-            }
-            OpenedPayload::Presence(presence) => Some(self.told_by(presence)),
-            OpenedPayload::Unreachable(_)
+        let standing = match payload {
+            OpenedPayload::Presence(presence) => Some(Standing::told_by_presence(presence)),
+            OpenedPayload::Departure(_)
+            | OpenedPayload::Unreachable(_)
             | OpenedPayload::Infrastructure(_)
             | OpenedPayload::PresenceRequest(_) => None,
         };
-        self.others = self.others.after(told, now);
+        let told = standing.as_ref().map(|other| self.told_by(other));
+        let facts = payload.facts();
+        let said = SaidUnderTheKey { facts, standing };
+        if facts.signer != self.own_card || self.known.iter().any(|(_, known)| *known == said) {
+            return HeardOfASuccessor::Nothing;
+        }
+        self.remembers(said, now);
+        self.others = if matches!(payload, OpenedPayload::Departure(_)) {
+            OtherSessions::Unheard
+        } else {
+            self.others.after(told, now)
+        };
         match (self.others.living_successor(now), told) {
             (Some(successor), _) => HeardOfASuccessor::ThatItLives(successor),
             (None, Some(Told::Successor { .. })) => HeardOfASuccessor::ItsWord,
@@ -180,11 +211,10 @@ impl DoubledKey {
         }
     }
 
-    /// What the Presence of another session makes of it beside this one: a successor when it stands above this one and tells when it joined.
-    fn told_by(&self, presence: &Presence) -> Told {
-        let other = Standing::told_by(&presence.public, &presence.addr);
+    /// What the standing of another session makes of it beside this one: a successor when it is above this one's and tells when it joined.
+    fn told_by(&self, other: &Standing) -> Told {
         match other.joined_ms {
-            Some(joined_ms) if other > self.own => Told::Successor { joined_ms },
+            Some(joined_ms) if *other > self.own => Told::Successor { joined_ms },
             Some(_) | None => Told::GivesWayToThisOne,
         }
     }
@@ -215,36 +245,47 @@ impl DoubledKey {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-    use std::time::Duration;
+    use std::num::NonZeroU64;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    use super::*;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::clock::MonotonicTime as _;
     use crate::net::direct::tests::PAYLOAD_ACCEPTED;
+    use crate::node::addresses::endpoint_id;
     use crate::node::presence::tests::{
-        DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY, KIND,
-        MARKER_HANDLE, MARKER_PUBLIC, MARKER_SEED, Member, MemberPlan, PAYLOAD_BROADCAST,
-        PAYLOAD_DROPPED, PAYLOAD_WAIT, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SPEC_OBSERVER_WAIT,
-        Scratch, WITNESS_SEED, Witness, broadcasts_of, card, client_asking_for_every_frame,
-        departure_of, frozen_clock, joined_and_asked_for_presence, listed_within, names_payload,
-        presence_from, presence_request_from, settable_clock, spawn_member, start_witnessed,
+        DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY,
+        HOST_SEED, KIND, MARKER_HANDLE, MARKER_PUBLIC, MARKER_SEED, Member, MemberOnItsOwnRuntime,
+        MemberPlan, PAYLOAD_BROADCAST, PAYLOAD_DROPPED, PAYLOAD_WAIT, PRESENCE_KIND,
+        PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_HOST_SEED, SECOND_PUBLIC, SECOND_SEED,
+        SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, attached_client, broadcasts_of, card,
+        client_asking_for_every_frame, client_of_the_card_reaching, departure_of,
+        entry_meeting_within, frozen_clock, inbox_frames, joined_and_asked_for_presence,
+        listed_within, member_reaching_all, message_to, names_payload, presence_from,
+        presence_request_from, settable_clock, spawn_member, start_witnessed,
     };
     use crate::node::{DEPARTURE_WAIT, Exit, Node, Session};
-    use crate::payload::{ZERO_MAC, ZERO_SIGNATURE, public_facts_of_a_session};
+    use crate::payload::{PayloadStamp, ZERO_MAC, ZERO_SIGNATURE, public_facts_of_a_session};
+    use crate::peers::Status;
+    use crate::seeded_draws::Draws;
     use crate::test_clocks::StandingClock;
     use crate::test_waits::{
-        OrFailTheTest, RecordedEvent, answered_within, next_recorded, next_recorded_meeting,
-        recorded_events, recorded_until,
+        OrFailTheTest, RecordedEvent, answered_within, found_within, next_recorded,
+        next_recorded_meeting, recorded_events, recorded_until,
     };
-    use crate::wire::{Addr, Payload, Presence, Version};
+    use crate::trace::Clock;
+    use crate::wire::Version;
 
     const HOUR_MS: u64 = 3_600_000;
     const SUPERSEDED: &str = "process.superseded";
     const DEPARTURE_WAIT_OVER: &str = "process.departure_wait_over";
     /// The span over which a member hears the later joined session before it leaves (`one key live twice`, point 9).
     const SPEC_HEARD_OVER: Duration = Duration::from_millis(2000);
+    /// The longest a member that leaves takes to close its connections (the wait of a rebind for its old router, as built, and as long again on a machine that runs other tests beside it).
+    const LEFT_WITHIN: Duration = Duration::from_millis(6400);
     const JUST_UNDER: Duration = Duration::from_millis(1);
 
     /// The next Presence of the seed's card on the witness's topic.
@@ -348,11 +389,7 @@ mod tests {
         async fn hears(&mut self, payload_of: impl FnOnce(u64) -> Payload) -> Vec<RecordedEvent> {
             let seq = self.next_seq;
             self.next_seq = seq.checked_add(1).unwrap();
-            self.hears_again(payload_of(seq), seq).await
-        }
-
-        /// Has the other session say the payload of the seq, and returns what the member recorded until it dropped or took it.
-        async fn hears_again(&mut self, payload: Payload, seq: u64) -> Vec<RecordedEvent> {
+            let payload = payload_of(seq);
             let (judged, kind) = match &payload {
                 Payload::Presence(_) => (PAYLOAD_DROPPED, PRESENCE_KIND),
                 Payload::Departure(_) => (PAYLOAD_DROPPED, DEPARTURE_KIND),
@@ -628,38 +665,69 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn doubled_key_decision_9_a_payload_a_member_sent_itself_is_no_word_of_another_session() {
-        let scratch = Scratch::new("own-again").await;
-        let mut doubled = BesideAnotherSession::started(&scratch).await;
-        let own_seq = FROZEN_CLOCK_MS;
-        let own_again = |address| {
-            moved_to(
-                presence_of_a_session(Some(FROZEN_CLOCK_MS), OTHER_ADDRESS, own_seq),
-                address,
-            )
-        };
+    /// What the topic hands a session when it brings the payload.
+    fn opened(payload: Payload) -> OpenedPayload {
+        match payload {
+            Payload::Presence(presence) => OpenedPayload::Presence(presence),
+            Payload::PresenceRequest(request) => OpenedPayload::PresenceRequest(request),
+            other => panic!("no session of this test sends {other:?}"),
+        }
+    }
 
-        doubled
-            .hears_again(own_again(above_every_direct_address()), own_seq)
-            .await;
-        doubled.clock.move_forward(SPEC_HEARD_OVER);
-        let until_the_next = doubled
-            .hears_again(
-                own_again(Addr::from_endpoint_report(
-                    [HOST_RELAY.to_owned()],
-                    [OTHER_ADDRESS.parse().unwrap()],
-                )),
-                own_seq,
-            )
-            .await;
+    const SESSIONS_DRAWN: u64 = 500;
+    const PAYLOADS_SENT: u64 = 12;
+    const ADDRESS_ENDS: NonZeroU64 = NonZeroU64::new(250).unwrap();
 
-        assert_eq!(
-            broadcasts_of(&until_the_next, PRESENCE_REQUEST_KIND),
-            Vec::<crate::event::EventFields>::new()
-        );
-        assert!(doubled.still_listens(MARKER_SEED).await);
-        drop(scratch);
+    #[test]
+    fn doubled_key_decision_9_no_payload_a_session_sent_itself_tells_it_of_another_session_however_its_address_moved_since()
+     {
+        for seed in 0..SESSIONS_DRAWN {
+            let mut draws = Draws::seeded(seed);
+            let mut now = tokio::time::Instant::now();
+            let Payload::Presence(first) =
+                presence_of_a_session(Some(FROZEN_CLOCK_MS), OTHER_ADDRESS, FROZEN_CLOCK_MS)
+            else {
+                panic!("a Presence was built");
+            };
+            let mut session = DoubledKey::unheard_of(
+                card(FIRST_SEED),
+                &Introduce {
+                    v: Version::CURRENT,
+                    handle: None,
+                    public: first.public,
+                    attached: false,
+                    addr: first.addr,
+                    mac: ZERO_MAC,
+                },
+            );
+            let sent: Vec<Payload> = (0..PAYLOADS_SENT)
+                .map(|nth| {
+                    let address = format!("203.0.113.{}:4433", draws.below(ADDRESS_ENDS));
+                    if draws.byte().is_multiple_of(2) {
+                        request_of_a_session(FROZEN_CLOCK_MS + nth)
+                    } else {
+                        presence_of_a_session(
+                            Some(FROZEN_CLOCK_MS),
+                            &address,
+                            FROZEN_CLOCK_MS + nth,
+                        )
+                    }
+                })
+                .collect();
+            for payload in &sent {
+                session.sends(payload, now);
+            }
+
+            for payload in sent {
+                now = now.checked_add(SPEC_HEARD_OVER).unwrap();
+                assert_eq!(
+                    session.hears(&opened(payload), now),
+                    HeardOfASuccessor::Nothing,
+                    "{seed}"
+                );
+                assert_eq!(session.ask_due(), None, "{seed}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -798,6 +866,399 @@ mod tests {
                 vec![("wait_ms", serde_json::Value::from(0))]
             )]
         );
+        drop(scratch);
+    }
+
+    /// Returns once the member's endpoint is closed, by when it holds no connection.
+    async fn endpoint_closed(member: &Member) {
+        found_within(
+            LEFT_WITHIN,
+            "closed endpoint of the member that left",
+            async || member.endpoint.is_closed().then_some(()),
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_superseded_member_closes_its_connections_keeps_its_inbox_and_departs_neither_then_nor_at_its_stop()
+     {
+        let scratch = Scratch::new("left").await;
+        let mut doubled = BesideAnotherSession::started(&scratch).await;
+        let friend = client_of_the_card_reaching(SECOND_SEED, &doubled.member).await;
+        friend
+            .send_message(
+                endpoint_id(&card(FIRST_SEED)).unwrap(),
+                message_to(FIRST_SEED, SECOND_HANDLE),
+            )
+            .await
+            .unwrap();
+        let later = |seq| presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq);
+
+        doubled.hears(later).await;
+        doubled.clock.move_forward(SPEC_HEARD_OVER);
+        doubled.hears(later).await;
+        next_recorded(&mut doubled.events, SUPERSEDED)
+            .await
+            .or_fail_the_test();
+        endpoint_closed(&doubled.member).await;
+        doubled.witness.loses_the_neighbor(FIRST_SEED).await;
+        let kept = inbox_frames(&doubled.member, 1).await;
+        let stopped = Stopping::begun(&scratch, doubled.member.node)
+            .await
+            .exits_at_once()
+            .await;
+
+        assert_eq!(kept[0]["body"], message_to(FIRST_SEED, SECOND_HANDLE).body);
+        let steps: Vec<&str> = stopped.iter().map(|(name, _fields)| *name).collect();
+        assert_eq!(
+            steps,
+            [
+                "process.claimed",
+                "process.input_ended",
+                "process.lock_released",
+                "process.held_connections_dropped",
+                DEPARTURE_WAIT_OVER,
+            ]
+        );
+        let since: Vec<RecordedEvent> =
+            std::iter::from_fn(|| doubled.events.try_recv().ok()).collect();
+        assert!(
+            since
+                .iter()
+                .all(|(name, _fields)| *name != PAYLOAD_BROADCAST),
+            "{since:?}"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_8_a_member_superseded_before_its_handle_is_assigned_still_gets_it_and_announces_nothing()
+     {
+        let scratch = Scratch::new("early").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (record, mut events) = recorded_events();
+        let (endpoint, starting) = spawn_member(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_clock(frozen_clock(FROZEN_CLOCK_MS))
+                .with_monotonic(clock.monotonic())
+                .with_report(record),
+        )
+        .await;
+        let witness = Witness::joined_through(WITNESS_SEED, None, &endpoint).await;
+        joined_and_asked_for_presence(&mut events).await;
+
+        for seq in [FROZEN_CLOCK_MS + 1, FROZEN_CLOCK_MS + 2] {
+            witness
+                .broadcast_as(
+                    FIRST_SEED,
+                    presence_of_a_session(JOINED_LATER, OTHER_ADDRESS, seq),
+                )
+                .await;
+            presence_dropped(&mut events, seq).await;
+            clock.move_forward(SPEC_HEARD_OVER);
+        }
+        let member = answered_within(PAYLOAD_WAIT, "start of the superseded member", starting)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+        assert!(member.node.is_superseded());
+        assert_eq!(member.node.own_handle().as_str(), FIRST_HANDLE);
+        let since: Vec<RecordedEvent> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert_eq!(
+            broadcasts_of(&since, PRESENCE_KIND),
+            Vec::<crate::event::EventFields>::new()
+        );
+        drop(scratch);
+    }
+
+    /// The time every clock of a run of members reads, each with an offset of its own, moved by the test alone.
+    #[derive(Clone)]
+    struct World(Arc<AtomicU64>);
+
+    impl World {
+        fn standing_at(milliseconds: u64) -> Self {
+            Self(Arc::new(AtomicU64::new(milliseconds)))
+        }
+
+        /// A clock that reads the world's time and the offset.
+        fn clock(&self, offset_ms: i64) -> Clock {
+            let now = Arc::clone(&self.0);
+            Arc::new(move || {
+                now.load(Ordering::SeqCst)
+                    .checked_add_signed(offset_ms)
+                    .unwrap()
+            })
+        }
+
+        fn passes(&self, milliseconds: u64) {
+            self.0.fetch_add(milliseconds, Ordering::SeqCst);
+        }
+    }
+
+    /// How many hosts the sessions of a run join through: one they share, or one of its own for each, linked to each other.
+    #[derive(Debug, Clone, Copy)]
+    enum Hosts {
+        One,
+        Two,
+    }
+
+    /// A member of a run, joined through the hosts at the addresses.
+    async fn joined(
+        scratch: &Scratch,
+        plan: MemberPlan,
+        hosts: &[(u8, iroh::EndpointAddr)],
+        files_index: u8,
+    ) -> Member {
+        let seeds: Vec<u8> = hosts.iter().map(|(seed, _address)| *seed).collect();
+        let addresses: Vec<_> = hosts
+            .iter()
+            .map(|(_seed, address)| address.clone())
+            .collect();
+        member_reaching_all(scratch, plan.with_hosts(&seeds), &addresses, files_index).await
+    }
+
+    const OLDER_FILES: u8 = 201;
+    const NEWER_FILES: u8 = 202;
+    const SESSION_STARTED_WITHIN: Duration = Duration::from_secs(20);
+
+    /// Runs a member's session, a third member and, two hours of the world later, a second session of the member's key, and requires the older to leave and the third's next message to reach the newer, which stays.
+    async fn the_older_gives_way(tag: &str, hosts: Hosts, older_offset_ms: i64) {
+        let scratch = Scratch::new(tag).await;
+        let world = World::standing_at(FROZEN_CLOCK_MS);
+        let plan =
+            |seed, handle, public| MemberPlan::new(seed, handle, public).with_clock(world.clock(0));
+        let first_host = joined(&scratch, plan(HOST_SEED, "hosta", b"{}"), &[], HOST_SEED).await;
+        let to_the_first = (HOST_SEED, first_host.endpoint.addr());
+        let second_host = match hosts {
+            Hosts::One => None,
+            Hosts::Two => Some(
+                joined(
+                    &scratch,
+                    plan(SECOND_HOST_SEED, "hostb", b"{}"),
+                    std::slice::from_ref(&to_the_first),
+                    SECOND_HOST_SEED,
+                )
+                .await,
+            ),
+        };
+        let to_the_newers_host = second_host.as_ref().map_or_else(
+            || to_the_first.clone(),
+            |host| (SECOND_HOST_SEED, host.endpoint.addr()),
+        );
+        let (older_record, mut older_events) = recorded_events();
+        let older = joined(
+            &scratch,
+            plan(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                .with_clock(world.clock(older_offset_ms))
+                .with_report(older_record),
+            std::slice::from_ref(&to_the_first),
+            OLDER_FILES,
+        )
+        .await;
+        let third = joined(
+            &scratch,
+            plan(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            &[to_the_first, to_the_newers_host.clone()],
+            FIRST_SEED,
+        )
+        .await;
+        listed_within(&third, SECOND_SEED, SESSION_STARTED_WITHIN)
+            .await
+            .or_fail_the_test();
+        third
+            .node
+            .send(SECOND_HANDLE, "while there is one")
+            .await
+            .unwrap();
+        world.passes(2 * HOUR_MS);
+
+        let newer = joined(
+            &scratch,
+            plan(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC),
+            &[to_the_newers_host],
+            NEWER_FILES,
+        )
+        .await;
+        let left = next_recorded_meeting(
+            &mut older_events,
+            SUPERSEDED,
+            |_fields| true,
+            SESSION_STARTED_WITHIN,
+        )
+        .await
+        .or_fail_the_test();
+        endpoint_closed(&older).await;
+        third
+            .node
+            .send(SECOND_HANDLE, "once the older has left")
+            .await
+            .unwrap();
+
+        assert!(older.node.is_superseded());
+        assert!(!newer.node.is_superseded());
+        assert!(
+            left.contains(&(
+                "successor_joined",
+                serde_json::Value::from(FROZEN_CLOCK_MS + 2 * HOUR_MS)
+            )),
+            "{left:?}"
+        );
+        assert_eq!(
+            inbox_frames(&older, 1).await[0]["body"],
+            "while there is one"
+        );
+        assert_eq!(
+            inbox_frames(&newer, 1).await[0]["body"],
+            "once the older has left"
+        );
+        drop(scratch);
+    }
+
+    const HOUR_AHEAD_MS: i64 = 3_600_000;
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_the_older_of_two_sessions_on_one_host_leaves_and_a_third_reaches_the_newer()
+     {
+        the_older_gives_way("one-host", Hosts::One, 0).await;
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_the_older_of_two_sessions_on_two_hosts_leaves_and_a_third_reaches_the_newer()
+     {
+        the_older_gives_way("two-hosts", Hosts::Two, 0).await;
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_an_older_session_whose_clock_is_an_hour_ahead_leaves_and_a_third_reaches_the_newer()
+     {
+        the_older_gives_way("ahead", Hosts::One, HOUR_AHEAD_MS).await;
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_an_older_session_whose_clock_is_an_hour_behind_leaves_and_a_third_reaches_the_newer()
+     {
+        the_older_gives_way("behind", Hosts::One, -HOUR_AHEAD_MS).await;
+    }
+
+    /// Kills a session whose clock is that far from everybody's, starts the next one of its card with everybody's clock, and requires the third member to hold the next one, and to take its later words, as soon as after a restart.
+    async fn the_next_session_is_accepted_after_a_dead_one(tag: &str, dead_offset_ms: i64) {
+        let scratch = Scratch::new(tag).await;
+        let world = World::standing_at(FROZEN_CLOCK_MS);
+        let third = joined(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC).with_clock(world.clock(0)),
+            &[],
+            FIRST_SEED,
+        )
+        .await;
+        let to_the_third = (FIRST_SEED, third.endpoint.addr());
+        let session = |offset_ms| {
+            MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
+                .with_clock(world.clock(offset_ms))
+        };
+        let dead = MemberOnItsOwnRuntime::start(
+            &scratch,
+            session(dead_offset_ms).with_hosts(&[FIRST_SEED]),
+            vec![to_the_third.clone()],
+        )
+        .await;
+        listed_within(&third, SECOND_SEED, SESSION_STARTED_WITHIN)
+            .await
+            .or_fail_the_test();
+        let dead = dead.vanish().await;
+        world.passes(1);
+
+        let next = joined(
+            &scratch,
+            session(0),
+            std::slice::from_ref(&to_the_third),
+            NEWER_FILES,
+        )
+        .await;
+        let next_address = next.endpoint.wire_addr();
+        entry_meeting_within(
+            &third,
+            SECOND_SEED,
+            "next session of the card held by the third member",
+            |peer| peer.addr.as_ref() == Some(&next_address),
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+        let _client = attached_client(&next).await;
+        entry_meeting_within(
+            &third,
+            SECOND_SEED,
+            "later Presence of the next session taken by the third member",
+            |peer| peer.attached && peer.status == Status::Online,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+
+        assert!(!next.node.is_superseded());
+        dead.forget().await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_the_successor_of_a_dead_session_whose_clock_was_an_hour_ahead_is_accepted_as_after_a_restart()
+     {
+        the_next_session_is_accepted_after_a_dead_one("dead-ahead", HOUR_AHEAD_MS).await;
+    }
+
+    #[tokio::test]
+    async fn doubled_key_decision_11_the_successor_of_a_dead_session_whose_clock_was_an_hour_behind_is_accepted_as_after_a_restart()
+     {
+        the_next_session_is_accepted_after_a_dead_one("dead-behind", -HOUR_AHEAD_MS).await;
+    }
+
+    const PAYLOADS_A_NEIGHBOR_ANSWERS: u64 = 40;
+
+    #[tokio::test]
+    async fn doubled_key_decision_9_gossip_gives_a_member_none_of_its_own_broadcasts_back() {
+        let scratch = Scratch::new("own-broadcast").await;
+        let (member, mut sender) = start_witnessed(
+            &scratch,
+            MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC),
+            None,
+        )
+        .await;
+        let mut neighbor = Witness::joined_through(MARKER_SEED, None, &member.endpoint).await;
+        neighbor.joins_through(sender.endpoint()).await;
+        neighbor.neighbored_by(WITNESS_SEED).await;
+        let mut given_back = Vec::new();
+
+        for seq in 1..=PAYLOADS_A_NEIGHBOR_ANSWERS {
+            sender
+                .broadcast_as(WITNESS_SEED, presence_request_from(WITNESS_SEED, seq))
+                .await;
+            neighbor
+                .payload_where(PAYLOAD_WAIT, |payload| {
+                    let facts = payload.facts();
+                    facts.signer == card(WITNESS_SEED) && facts.stamp == PayloadStamp::Seq(seq)
+                })
+                .await
+                .or_fail_the_test();
+            neighbor
+                .broadcast_as(MARKER_SEED, presence_request_from(MARKER_SEED, seq))
+                .await;
+            sender
+                .payload_where(PAYLOAD_WAIT, |payload| {
+                    let facts = payload.facts();
+                    if facts.signer == card(WITNESS_SEED) {
+                        given_back.push(facts.stamp);
+                    }
+                    facts.signer == card(MARKER_SEED) && facts.stamp == PayloadStamp::Seq(seq)
+                })
+                .await
+                .or_fail_the_test();
+        }
+
+        assert_eq!(given_back, []);
         drop(scratch);
     }
 }

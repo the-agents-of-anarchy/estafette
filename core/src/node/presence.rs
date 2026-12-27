@@ -575,7 +575,7 @@ impl NodeState {
         self.taken_over.get() == Some(&TakenOver::WhileAMember)
     }
 
-    /// Refuses Messages, ignores Probes and Introduces and ends the wait of every request for a connection from now on, for good, telling nobody of a departure, since the card is still there.
+    /// Counts as one that has left for good, and ends the wait of every request for a connection from now on.
     fn leave_to_the_successor(&self) {
         drop(self.taken_over.set(TakenOver::WhileAMember));
         self.client.wind_down();
@@ -633,7 +633,7 @@ impl NodeState {
 
 impl DirectHost for Arc<NodeState> {
     fn is_stopping(&self) -> bool {
-        self.stop.get().is_some() || self.is_superseded()
+        self.stop.get().is_some()
     }
 
     fn own_card(&self) -> Option<wire::WirePublicKey> {
@@ -1425,7 +1425,7 @@ impl PresenceLoop {
         self.let_a_new_card_out();
         let addr = self.state.own_addr();
         let seq = self.announcer.next_seq(self.state.now_ms());
-        let presence = Presence {
+        let presence = Payload::Presence(Presence {
             v: Version::CURRENT,
             card: self.state.own_card,
             handle: own_handle.as_str().to_owned(),
@@ -1435,10 +1435,8 @@ impl PresenceLoop {
             seq,
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
-        };
-        self.doubled_key.announces(&presence);
+        });
         self.announcer.record(seq, addr, self.monotonic.now());
-        let presence = Payload::Presence(presence);
         self.broadcast(presence).await;
     }
 
@@ -1457,8 +1455,7 @@ impl PresenceLoop {
 
     /// Signs and broadcasts the payload under the card key, recording its kind and stamp once sent and a failure otherwise.
     async fn broadcast(&mut self, payload: Payload) {
-        self.doubled_key
-            .remembers(payload.facts(), self.monotonic.now());
+        self.doubled_key.sends(&payload, self.monotonic.now());
         broadcast_recording_outcome(&self.topic, &self.card_key, payload, &*self.report).await;
     }
 
@@ -1654,7 +1651,7 @@ pub(super) mod tests {
     ];
     const MESSAGE_ID_TEXT: &str = "018f3a7c-0000-7000-8000-00000000002a";
     const MESSAGE_SENT_AT: u64 = 1_700_000_123_456;
-    const MESSAGE_BODY: &str = "a message before any presence";
+    pub(in crate::node) const MESSAGE_BODY: &str = "a message before any presence";
     pub(in crate::node) const INTRODUCE_ROUND_TRIP: Duration = Duration::from_millis(1500);
     pub(in crate::node) const THIRD_SEED: u8 = 63;
     pub(in crate::node) const THIRD_HANDLE: &str = "cal";
@@ -3039,9 +3036,30 @@ pub(super) mod tests {
             .or_fail_the_test();
         }
 
+        /// Waits until the witness's own topic tells that the seed's node is its neighbor no more.
+        pub(in crate::node) async fn loses_the_neighbor(&mut self, seed: u8) {
+            let node = secret_key(seed).public();
+            answered_within(
+                WITNESS_JOIN_WAIT,
+                "the loss of the member as a neighbor of the witness",
+                async {
+                    while self.topic.next_event().await.unwrap().unwrap()
+                        != GossipEvent::NeighborDown(node)
+                    {}
+                },
+            )
+            .await
+            .or_fail_the_test();
+        }
+
         /// Answers every later Introduce under the handle.
         pub(in crate::node) fn takes_the_handle(&self, handle: &'static str) {
             *self.handle.lock().unwrap() = Some(handle);
+        }
+
+        /// The witness's endpoint.
+        pub(in crate::node) const fn endpoint(&self) -> &BoundEndpoint {
+            self.node_endpoint.endpoint()
         }
 
         /// The address the witness's endpoint is reached at.
@@ -7629,14 +7647,14 @@ pub(super) mod tests {
     const RESTARTED_LISTED_WAIT: Duration = Duration::from_secs(5);
 
     /// A member running on a runtime of its own, as a process does, until it vanishes.
-    struct MemberOnItsOwnRuntime {
+    pub(in crate::node) struct MemberOnItsOwnRuntime {
         vanish: tokio::sync::oneshot::Sender<()>,
         vanished: tokio::task::JoinHandle<(tokio::runtime::Runtime, Member)>,
     }
 
     impl MemberOnItsOwnRuntime {
         /// Starts the member of the plan on a runtime of its own, joined through the running nodes, and returns once it has assigned its handle.
-        async fn start(
+        pub(in crate::node) async fn start(
             scratch: &Scratch,
             plan: MemberPlan,
             running: Vec<(u8, iroh::EndpointAddr)>,
@@ -7672,7 +7690,7 @@ pub(super) mod tests {
         }
 
         /// Stops driving the member's runtime and returns it gone.
-        async fn vanish(self) -> Vanished<Member> {
+        pub(in crate::node) async fn vanish(self) -> Vanished<Member> {
             self.vanish.send(()).unwrap();
             let (runtime, held) = self.vanished.await.unwrap();
             Vanished { runtime, held }
@@ -8051,8 +8069,20 @@ pub(super) mod tests {
         reaching: &iroh::EndpointAddr,
         files_index: u8,
     ) -> Member {
+        member_reaching_all(scratch, plan, std::slice::from_ref(reaching), files_index).await
+    }
+
+    /// The member of the plan, which knows where each of the nodes is reached, its inbox and its network's file under the index.
+    pub(in crate::node) async fn member_reaching_all(
+        scratch: &Scratch,
+        plan: MemberPlan,
+        reaching: &[iroh::EndpointAddr],
+        files_index: u8,
+    ) -> Member {
         let endpoint = bind(plan.seed).await;
-        endpoint.replace_address(reaching.clone());
+        for address in reaching {
+            endpoint.replace_address(address.clone());
+        }
         start_member(
             plan,
             endpoint,
@@ -8856,7 +8886,10 @@ pub(super) mod tests {
     }
 
     /// A direct client of the card of the seed that knows where the member is reached.
-    async fn client_of_the_card_reaching(seed: u8, member: &Member) -> DirectClient {
+    pub(in crate::node) async fn client_of_the_card_reaching(
+        seed: u8,
+        member: &Member,
+    ) -> DirectClient {
         let endpoint = bind(seed).await;
         endpoint.replace_address(member.endpoint.addr());
         DirectClient::new(
