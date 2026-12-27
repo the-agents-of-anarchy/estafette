@@ -108,10 +108,6 @@ mod web_proxy;
 #[cfg(test)]
 use scratch_machine::{remove_scratch, this_process_directory};
 
-/// The id of every Message a test builds by hand, which no check of these tests reads.
-#[cfg(test)]
-const MESSAGE_ID: estafette::wire::MessageId = [9; 16];
-
 /// Spec 3.14 observer wait: how long a node waits after its topic reports joined before it assigns its handle, and within which a member lists a node after that node's Presence (spec 3.15 test 19).
 #[cfg(test)]
 const SPEC_OBSERVER_WAIT: std::time::Duration = std::time::Duration::from_millis(3000);
@@ -843,9 +839,11 @@ mod spec_3_15_restart_and_departure_on_one_machine {
                 line.event == CONNECTION_OPENED_EVENT
                     && line.value(PEER_FIELD) == Some(&json!(peer))
             })
-            .map(|(_, opened)| {
+            .map(|(_, opened_life)| {
                 lines_with_lives()
-                    .find(|(line, life)| line.event == CONNECTION_CLOSED_EVENT && *life == opened)?
+                    .find(|(line, life)| {
+                        line.event == CONNECTION_CLOSED_EVENT && *life == opened_life
+                    })?
                     .0
                     .value(SIDE_FIELD)
                     .cloned()
@@ -1723,7 +1721,6 @@ mod spec_3_15_with_one_member {
     use iroh_gossip::api::Event;
     use serde_json::{Value, json};
 
-    use crate::MESSAGE_ID;
     use crate::events_lines::{
         PAYLOAD_DROPPED_EVENT, PEER_FIELD, PRESENCE_PAYLOAD_KIND, is_dropped_payload_of_seq,
         short_id_text,
@@ -1774,6 +1771,9 @@ mod spec_3_15_with_one_member {
     const FORGED_BODY: &str = "a message under a wrong mac";
     /// The body of the Message sealed under the network's keys, which reaches the inbox (spec 3.15 test 9).
     const HONEST_BODY: &str = "a message under the network mac";
+    /// The id of the Messages the stand-in host seals, of which one alone passes the mac check.
+    const MESSAGE_ID: wire::MessageId = [9; 16];
+
     /// The handle the Messages of the stand-in host carry (spec 3.15 test 9).
     const ATTACKER_HANDLE: &str = "mallory";
     /// The handle the node holding the topic id but not the secret announces through the host (spec 3.15 test 21).
@@ -2729,7 +2729,10 @@ mod observability_decision_6_on_one_machine {
     use estafette_trace::DROPPED_LINE_NAME;
     use iroh_gossip::api::Event;
 
-    use crate::connection_lives::{ConnectionLife, connection_lives};
+    use crate::connection_lives::{
+        CONNECTION_CLOSED_EVENT, CONNECTION_FIELD, CONNECTION_OPENED_EVENT, ConnectionLife,
+        connection_lives,
+    };
     use crate::local_network::{AMY_CARD, AMY_HANDLE, BOB_CARD, BOB_HANDLE, LocalNetwork, MetPair};
     use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, online};
     use crate::member::LOOPBACK;
@@ -3200,17 +3203,17 @@ mod observability_decision_6_on_one_machine {
 
     /// The line a member writes when it lets the connection of the id through.
     fn connection_opened(connection: u64) -> Value {
-        json!({"event": "transport.connection_opened", "connection": connection})
+        json!({"event": CONNECTION_OPENED_EVENT, CONNECTION_FIELD: connection})
     }
 
     /// The line a member writes when the connection of the id has closed.
     fn connection_closed(connection: u64) -> Value {
-        json!({"event": "transport.connection_closed", "connection": connection})
+        json!({"event": CONNECTION_CLOSED_EVENT, CONNECTION_FIELD: connection})
     }
 
     /// The line a member writes when the first path of the connection of the id is selected, leading to the location.
     fn path_selected(connection: u64, location: &str) -> Value {
-        json!({"event": "transport.path_selected", "connection": connection, "path": "0", "location": location})
+        json!({"event": "transport.path_selected", CONNECTION_FIELD: connection, "path": "0", "location": location})
     }
 
     #[test]
