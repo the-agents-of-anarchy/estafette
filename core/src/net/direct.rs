@@ -1067,7 +1067,7 @@ struct PeerSlot {
 
 impl PeerSlot {
     /// The slot, locked against every other dial of its peer.
-    async fn lock(&self) -> LockedSlot<'_> {
+    async fn lock_dialing(&self) -> LockedSlot<'_> {
         LockedSlot {
             slot: self,
             _dialing: self.dialing.lock().await,
@@ -1627,7 +1627,7 @@ impl DirectClient {
     ) -> LockedSlot<'slot> {
         let turn = self.turn_to_dial.lock().await;
         drop(endpoint.wait_for(ClientEndpoint::is_bound).await);
-        let mut locking = std::pin::pin!(slot.lock());
+        let mut locking = std::pin::pin!(slot.lock_dialing());
         tokio::select! {
             biased;
             held = &mut locking => held,
@@ -1641,7 +1641,7 @@ impl DirectClient {
     /// The connection held for the peer or a new one, dialed from the endpoint as it stands, unreachable in a rebind.
     async fn connection_at_once(&self, to: EndpointId) -> Result<InHand, DirectError> {
         let slot = self.slot_of(to);
-        let held = slot.lock().await;
+        let held = slot.lock_dialing().await;
         self.held_or_dialed_connection(
             to,
             held,
@@ -1748,7 +1748,7 @@ impl DirectClient {
 
     /// Empties the peer's slot once no request dials the peer, so the next request to it dials afresh.
     pub(crate) async fn drop_connection_held_or_dialed(&self, to: EndpointId) {
-        *self.slot_of(to).lock().await.slot.held() = None;
+        *self.slot_of(to).lock_dialing().await.slot.held() = None;
     }
 
     /// Empties every peer's slot at once, whatever dial is under way.
@@ -1761,7 +1761,7 @@ impl DirectClient {
     /// Empties every peer's slot once no request dials that peer, so no dial keeps the endpoint it goes out from.
     async fn drop_all_connections_held_or_dialed(&self) {
         for slot in self.every_slot() {
-            *slot.lock().await.slot.held() = None;
+            *slot.lock_dialing().await.slot.held() = None;
         }
     }
 
@@ -5926,7 +5926,7 @@ pub(crate) mod tests {
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
         let slot = link.client.slot_of(peer);
-        let locked = slot.lock().await;
+        let locked = slot.lock_dialing().await;
         let mut dialing = Box::pin(link.client.dialed_into(
             &locked,
             peer,
