@@ -1857,7 +1857,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::card::tests::{SPEC_PUBLIC_CAP_BYTES, public_mapping_of_bytes};
-    use crate::clock::{MonotonicTime, RuntimeClock};
+    use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::crypto::{KEY_LEN, NetworkSecret};
     use crate::drawn_units::{CATCH_ALL_CASES, text_beside};
     use crate::each_arm::assert_each_arm;
@@ -2566,6 +2566,17 @@ pub(crate) mod tests {
             deadline: tokio::time::Instant,
         ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
             self.shifted.reached(deadline)
+        }
+
+        fn slept(&self) -> Duration {
+            self.shifted.slept()
+        }
+
+        fn world_reached(
+            &self,
+            deadline: WorldInstant,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            self.shifted.world_reached(deadline)
         }
     }
 

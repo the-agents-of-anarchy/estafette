@@ -1129,7 +1129,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
-    use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock};
+    use crate::clock::{MonotonicClock, MonotonicTime, RuntimeClock, WorldInstant};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{
         NetworkKeys, NetworkSecret, render_host_certificate, sign_host_certificate,
@@ -2386,6 +2386,17 @@ mod tests {
 
         fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
             RuntimeClock.reached(deadline)
+        }
+
+        fn slept(&self) -> Duration {
+            RuntimeClock.slept()
+        }
+
+        fn world_reached(
+            &self,
+            deadline: WorldInstant,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            RuntimeClock.world_reached(deadline)
         }
     }
 

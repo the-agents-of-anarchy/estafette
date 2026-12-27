@@ -1510,7 +1510,7 @@ mod tests {
 
     use super::*;
     use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
-    use crate::clock::{MonotonicTime, RuntimeClock};
+    use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::config::{Host, HostOrigin};
     use crate::crypto::{NetworkKeys, NetworkSecret};
     use crate::dirs::scratch::scratch_environment;
@@ -1664,6 +1664,19 @@ mod tests {
             deadline: tokio::time::Instant,
         ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
             let waiting = self.standing.reached(deadline);
+            self.asks.send_modify(|()| {});
+            waiting
+        }
+
+        fn slept(&self) -> Duration {
+            self.standing.slept()
+        }
+
+        fn world_reached(
+            &self,
+            deadline: WorldInstant,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            let waiting = self.standing.world_reached(deadline);
             self.asks.send_modify(|()| {});
             waiting
         }

@@ -1233,7 +1233,7 @@ pub(crate) mod tests {
     use iroh::EndpointAddr;
 
     use super::*;
-    use crate::clock::{MonotonicTime, RuntimeClock, later_by};
+    use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant, later_by};
     use crate::config::{Host, HostOrigin, NetworkConfig};
     use crate::crypto::{KEY_LEN, NetworkKeys, NetworkSecret};
     use crate::dirs::OperatingSystemFilesystem;
@@ -3279,6 +3279,22 @@ pub(crate) mod tests {
             self.leaping.get().map_or_else(
                 || self.standing.reached(deadline),
                 |leaping| leaping.reached(deadline),
+            )
+        }
+
+        fn slept(&self) -> Duration {
+            self.leaping
+                .get()
+                .map_or_else(|| self.standing.slept(), MonotonicTime::slept)
+        }
+
+        fn world_reached(
+            &self,
+            deadline: WorldInstant,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            self.leaping.get().map_or_else(
+                || self.standing.world_reached(deadline),
+                |leaping| leaping.world_reached(deadline),
             )
         }
     }

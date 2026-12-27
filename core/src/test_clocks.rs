@@ -147,20 +147,21 @@ impl MonotonicTime for StandingClock {
         })
     }
 
-    fn world_now(&self) -> WorldInstant {
-        WorldInstant::at(self.now(), *self.slept.borrow())
+    fn slept(&self) -> Duration {
+        *self.slept.borrow()
     }
 
     fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let clock = self.clone();
         let mut sleeps = self.slept.subscribe();
+        let mut reached = self.reached(deadline.reading_after(self.slept()));
         Box::pin(async move {
             loop {
-                let slept = *sleeps.borrow_and_update();
                 tokio::select! {
-                    () = clock.reached(deadline.reading_after(slept)) => return,
+                    () = &mut reached => return,
                     slept_again = sleeps.changed() => {
                         slept_again.expect("the clock holds the sender of its sleeps");
+                        reached = clock.reached(deadline.reading_after(clock.slept()));
                     }
                 }
             }
@@ -212,6 +213,14 @@ impl MonotonicTime for LeapingClock {
                 std::future::pending::<()>().await;
             }
         })
+    }
+
+    fn slept(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.reached(deadline.reading_after(self.slept()))
     }
 }
 
@@ -278,5 +287,13 @@ impl MonotonicTime for ShiftedClock {
                 }
             }
         })
+    }
+
+    fn slept(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.reached(deadline.reading_after(self.slept()))
     }
 }

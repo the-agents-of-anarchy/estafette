@@ -55,14 +55,15 @@ pub trait MonotonicTime: Send + Sync {
     /// Waits until the clock reads the deadline or a later instant.
     fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 
-    /// The world's instant now, which is the reading itself on a clock that has missed no sleep.
-    fn world_now(&self) -> WorldInstant {
-        WorldInstant::at(self.now(), Duration::ZERO)
-    }
+    /// How long the machine has slept, which the clock's readings miss.
+    fn slept(&self) -> Duration;
 
-    /// Waits until the world's time is at the deadline or later, which a clock that misses the machine's sleeps tells within a second of the wake.
-    fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        self.reached(deadline.reading_after(Duration::ZERO))
+    /// Waits until the world's time is at the deadline or later, a deadline passed in a sleep of the machine being told within a second of the wake.
+    fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+
+    /// The world's instant now.
+    fn world_now(&self) -> WorldInstant {
+        WorldInstant::at(self.now(), self.slept())
     }
 }
 
@@ -78,8 +79,8 @@ impl MonotonicTime for RuntimeClock {
         Box::pin(sleep_until(deadline))
     }
 
-    fn world_now(&self) -> WorldInstant {
-        WorldInstant::at(self.now(), slept_since_boot())
+    fn slept(&self) -> Duration {
+        slept_since_boot()
     }
 
     fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
@@ -258,6 +259,17 @@ mod tests {
         fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
             *self.deadline_asked.lock().unwrap() = Some(deadline);
             Box::pin(std::future::ready(()))
+        }
+
+        fn slept(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn world_reached(
+            &self,
+            deadline: WorldInstant,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            self.reached(deadline.reading_after(self.slept()))
         }
     }
 

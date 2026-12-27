@@ -487,7 +487,7 @@ async fn wait_for_disconnect(reader: &mut BufReader<impl AsyncRead + Unpin>) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::clock::{MonotonicTime, RuntimeClock};
+    use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, OperatingSystemFilesystem};
     use crate::event::Event;
@@ -1175,6 +1175,17 @@ pub(super) mod tests {
                     .map(tokio::sync::SemaphorePermit::forget)
                     .unwrap_or_default();
             })
+        }
+
+        fn slept(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn world_reached(
+            &self,
+            deadline: WorldInstant,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+            self.reached(deadline.reading_after(self.slept()))
         }
     }
 
