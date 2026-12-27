@@ -117,9 +117,11 @@ test("ben is known to the others under his name however pi starts his session ag
     await wantBenBack("after the kill");
   });
 
-  await t.test("and his name is in pi's file of his session and in no request to the model", async () => {
-    assert.match(await readFile(file, "utf8"), /"type":"custom","customType":"estafette-name"/);
-    assert.ok(!JSON.stringify(model.requests).includes("estafette-name"));
+  await t.test("and his name is in pi's file of his session, by an entry whose session id is in no request to the model", async () => {
+    const entry = /"type":"custom","customType":"estafette-name","data":\{"name":"ben","session":"([^"]+)"/;
+    const [, id] = entry.exec(await readFile(file, "utf8")) ?? [];
+    assert.ok(id !== undefined);
+    assert.ok(!JSON.stringify(model.requests).includes(id));
   });
 
   await t.test("and after a compaction the model reads in its request which tool gives earlier messages again", async () => {
