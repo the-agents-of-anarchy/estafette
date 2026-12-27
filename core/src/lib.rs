@@ -40,6 +40,8 @@ mod test_clocks;
 #[cfg(test)]
 mod test_relays;
 #[cfg(test)]
+mod test_slots;
+#[cfg(test)]
 mod test_vanished;
 #[cfg(test)]
 mod test_waits;

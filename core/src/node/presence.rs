@@ -1380,7 +1380,8 @@ pub(super) mod tests {
     const HOME_RELAY_STATUS_WITHIN: Duration = Duration::from_secs(10);
     #[cfg(feature = "relay")]
     const RELAY_LOSS_REMOVAL_SLACK: Duration = Duration::from_millis(1500);
-    const NODE_TESTS_AT_ONCE: usize = 2;
+    const NODE_TESTS_AT_ONCE_ON_GITHUBS_RUNNER: std::num::NonZeroUsize =
+        std::num::NonZeroUsize::new(2).unwrap();
     const INBOX_FRAME_WAIT: Duration = Duration::from_secs(2);
     const MESSAGE_ID: crate::wire::MessageId = [
         0x01, 0x8f, 0x3a, 0x7c, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1522,8 +1523,10 @@ pub(super) mod tests {
         }
     }
 
-    static NODE_TEST_SLOTS: tokio::sync::Semaphore =
-        tokio::sync::Semaphore::const_new(NODE_TESTS_AT_ONCE);
+    static NODE_TEST_SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| {
+            crate::test_slots::slots_of_this_machine(NODE_TESTS_AT_ONCE_ON_GITHUBS_RUNNER)
+        });
 
     pub(in crate::node) struct Scratch {
         root: PathBuf,
