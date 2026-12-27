@@ -138,7 +138,7 @@ test("ben is known to the others under his name however pi starts his session ag
   await t.test("but a server that he registered himself is started as he wrote it", async () => {
     assert.match(commandOf(await serverOf(pi)), / mcp --name ben$/);
     await pi.end();
-    const own = { mcpServers: { estafette: { command: home.program, args: ["mcp"], exposure: "direct" } } };
+    const own = { mcpServers: { estafette: { command: home.installedProgram, args: ["mcp"], exposure: "direct" } } };
     await writeFile(`${home.path}/.pi/agent/mcp.json`, JSON.stringify(own));
     pi = home.startPi("--continue");
     await pi.prompt("answer me");

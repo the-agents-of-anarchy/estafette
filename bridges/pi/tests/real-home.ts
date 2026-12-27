@@ -51,13 +51,18 @@ export class RealHome {
     const started: Started = { endings: [() => rm(path, { recursive: true }), () => model.end()], pis: [] };
     test.after(() => endAll(started));
     const home = new RealHome(started, path, resolve(named), model);
-    await mkdir(`${path}/.local/bin`, { recursive: true });
-    await symlink(home.program, `${path}/.local/bin/estafette`);
+    await mkdir(dirname(home.installedProgram), { recursive: true });
+    await symlink(home.program, home.installedProgram);
     await mkdir(`${path}/.pi/agent`, { recursive: true });
     await writeFile(`${path}/.pi/agent/models.json`, JSON.stringify(model.configuration));
     await writeFile(`${path}/.pi/agent/settings.json`, JSON.stringify(SETTINGS));
     await RealPi.install(REPOSITORY, home.#environment, path);
     return home;
+  }
+
+  /** The link to the program where the installer puts it. */
+  get installedProgram(): string {
+    return `${this.path}/.local/bin/estafette`;
   }
 
   /** Gives the same home to whoever has the cards in a directory of their own. */
