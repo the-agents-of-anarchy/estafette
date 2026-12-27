@@ -2237,7 +2237,7 @@ fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
                 .unwrap()
         });
 
-    assert_eq!(told, ["", ""]);
+    assert_eq!(told, [TOLD_HOW_TO_ANSWER; 2]);
     for session in [CLEARED_SESSION, OTHER_SESSION] {
         assert_eq!(
             machine.arguments_of_the_server_of(session).unwrap(),
@@ -2245,6 +2245,69 @@ fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
             "{session}"
         );
     }
+}
+
+/// What a cleared session is told before the first message can reach it.
+const TOLD_HOW_TO_ANSWER: &str = "Answer a message from another agent with estafette's tool `mcp__plugin_estafette_estafette__send`, to the name it is from.\n";
+
+#[test]
+fn one_plugin_a_harness_18_a_cleared_session_beside_its_own_server_is_told_with_which_tool_it_answers()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(told, TOLD_HOW_TO_ANSWER);
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_cleared_session_that_never_had_a_name_is_told_no_tool_to_answer_with()
+{
+    let machine = PluginMachine::new().unwrap();
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(told, "");
+}
+
+#[test]
+fn claude_code_plugin_5_a_cleared_session_with_no_program_installed_is_told_no_tool_to_answer_with()
+{
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    for program in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
+        fs::remove_file(
+            installed_programs_of(&machine.fixture)
+                .unwrap()
+                .join(program),
+        )
+        .unwrap();
+    }
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(told, "");
+}
+
+#[test]
+fn claude_code_plugin_5_a_cleared_session_with_an_older_program_is_told_no_tool_to_answer_with() {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    let told = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+
+    assert_eq!(told, "");
 }
 
 #[test]
@@ -2757,9 +2820,13 @@ fn one_plugin_a_harness_18_a_named_session_left_and_returned_to_beside_its_own_s
 
 #[test]
 fn one_plugin_a_harness_18_a_reconnect_gives_the_server_the_name_of_the_session_it_happened_in() {
-    for (visited, told_on_return) in [
-        (FOURTH_SESSION, told_to_join_as("anna")),
-        (OTHER_SESSION, told_of_a_server_that_speaks_as("ben")),
+    for (visited, told_at_the_clear, told_on_return) in [
+        (FOURTH_SESSION, "", told_to_join_as("anna")),
+        (
+            OTHER_SESSION,
+            TOLD_HOW_TO_ANSWER,
+            told_of_a_server_that_speaks_as("ben"),
+        ),
     ] {
         let machine = PluginMachine::new().unwrap();
         machine.joined_as(OTHER_SESSION, "ben").unwrap();
@@ -2774,7 +2841,7 @@ fn one_plugin_a_harness_18_a_reconnect_gives_the_server_the_name_of_the_session_
             machine
                 .switched((visited, "clear"), (CLEARED_SESSION, "clear"))
                 .unwrap(),
-            "",
+            told_at_the_clear,
             "cleared from {visited}"
         );
         assert_eq!(
