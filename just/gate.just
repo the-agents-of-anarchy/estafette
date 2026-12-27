@@ -3,7 +3,11 @@ set working-directory := '..'
 
 heavy_evidence_script := source_directory() + '/heavy-evidence.py'
 no_test_sleeps_script := source_directory() + '/no-test-sleeps.py'
+test_parts_script := source_directory() + '/test-parts.py'
+every_test := "--workspace --features estafette/relay"
+tests_at_once_in_a_part := "8"
 audit_pin := "0.22.2"
+nextest_pin := "0.9.154"
 uv_pin := "0.12.23"
 peers_python_pin := "3.13.16"
 peers_test_tool_pins := "--from pytest==9.1.1 --with iniconfig==2.3.0 --with packaging==26.3 --with pluggy==1.6.0 --with pygments==2.21.0"
@@ -12,7 +16,7 @@ built_binary := "target/debug/estafette"
 claude_session_variables := "ESTAFETTE_ACCEPTANCE_CLAUDE_SOCKET ESTAFETTE_ACCEPTANCE_CLAUDE_TOKEN ESTAFETTE_ACCEPTANCE_CLAUDE_EXPECTED_PERMISSION_MODE ESTAFETTE_ACCEPTANCE_CLAUDE_DEBUG_LOG ESTAFETTE_ACCEPTANCE_CLAUDE_TRANSCRIPT"
 
 [default]
-[doc("The whole gate: the light gate, then the installer's test, then the heavy gate, then the tests of bridges/peers/ and the pi extension's gate on the program that the heavy gate built; CI runs it")]
+[doc("The whole gate: the light gate, then the installer's test, then the heavy gate, then the tests of bridges/peers/ and the pi extension's gate on the program that the heavy gate built; CI runs the same checks in jobs beside each other, the tests in parts by `test-part`")]
 [group('verify')]
 check: check-light check-installer check-heavy (check-peers built_binary) (check-pi built_binary)
 
@@ -46,6 +50,16 @@ check-peers program=env("ESTAFETTE_PROGRAM", "estafette"): uv-pin-held
 [group('verify')]
 check-cut: uv-pin-held
     {{ peers_pytest }} bridges/peers/tests/test_the_cut.py
+
+[doc("Build the estafette program with the relay feature, then run `check-peers` and `check-pi` on it beside each other")]
+[group('verify')]
+[parallel]
+check-bridges: build-program && (check-peers built_binary) (check-pi built_binary)
+
+[doc("Build the estafette program with the relay feature on")]
+[private]
+build-program:
+    cargo build --package estafette --features relay
 
 [doc("Fail unless the installed uv is the pinned version")]
 [private]
@@ -93,10 +107,30 @@ audit-pin-held:
 install-audit:
     cargo binstall --no-confirm cargo-audit@{{ audit_pin }}
 
+[doc("Fail unless the installed cargo-nextest is the pinned version")]
+[private]
+nextest-pin-held:
+    [[ "$(cargo nextest --version | head -n 1) " == "cargo-nextest {{ nextest_pin }} "* ]] || { echo "cargo-nextest must be {{ nextest_pin }}: run just gate::install-nextest" >&2; exit 1; }
+
+[doc("Install the pinned cargo-nextest; the one place CI and developers take the version from")]
+[group('fix')]
+install-nextest:
+    cargo binstall --no-confirm cargo-nextest@{{ nextest_pin }}
+
 [doc("Run every test of the workspace with the relay feature on")]
 [group('verify')]
 test:
-    cargo test --workspace --features estafette/relay
+    cargo test {{ every_test }}
+
+[doc("Run one part of the tests that `test` runs, cut into so many parts by cargo-nextest, which deals the tests out in turn and so leaves no new one over, each test in a process of its own, none tried twice, every failure told: just gate::test-part 2 4 runs the second of four; CI runs each part in a job of its own")]
+[group('verify')]
+test-part part parts: nextest-pin-held
+    cargo nextest run {{ every_test }} --partition slice:{{ part }}/{{ parts }} --test-threads {{ tests_at_once_in_a_part }} --no-fail-fast
+
+[doc("Fail, naming each, on a test that `test` runs and that stands in no part or in more than one when `test-part` cuts them into so many parts, and on one that stands in a part and that `test` does not run; prints how many stand in each part; runs no test")]
+[group('verify')]
+test-parts-hold-every-test parts: nextest-pin-held
+    python3 -I {{ quote(test_parts_script) }} {{ parts }} {{ every_test }}
 
 [doc("Format every file in place")]
 [group('fix')]
