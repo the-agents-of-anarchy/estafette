@@ -116,30 +116,31 @@ impl JoinAtStart {
         told
     }
 
-    /// Meets a join that the agent calls for: one under the same name waits for the end of the one under way, and one under another name has it ended first.
+    /// Waits for the end of the join as a call of `join` under its name does, however long that takes.
     ///
     /// # Errors
-    /// The refusal that the join under way ended with while the call waited for it.
-    pub async fn met_by_a_join_under(&self, asked: &Handle) -> Result<(), ErrorCode> {
-        if !self.is_under_way_under(asked) {
-            self.standing.send_modify(Standing::overrule);
-            self.stands_so(|standing| matches!(standing, Standing::Settled))
-                .await;
-            return Ok(());
-        }
+    /// The refusal that the join ended with, which the agent then knows.
+    pub async fn shared_end(&self) -> Result<(), ErrorCode> {
         self.ended().await;
-        let mut met = Ok(());
+        let mut shared = Ok(());
         self.standing.send_if_modified(|standing| {
             if let Standing::Refused {
                 refusal, is_told, ..
             } = standing
             {
-                met = Err(refusal.clone());
+                shared = Err(refusal.clone());
                 *is_told = true;
             }
-            met.is_err()
+            shared.is_err()
         });
-        met
+        shared
+    }
+
+    /// Has the join ended for one that the agent calls for and that can be made, and returns once nothing of it is left.
+    pub async fn make_way(&self) {
+        self.standing.send_modify(Standing::overrule);
+        self.stands_so(|standing| matches!(standing, Standing::Settled))
+            .await;
     }
 
     /// Waits until the agent calls for a join under another name while this one is under way.
@@ -154,7 +155,7 @@ impl JoinAtStart {
     }
 
     /// Whether the join goes on, and under the name.
-    fn is_under_way_under(&self, asked: &Handle) -> bool {
+    pub fn is_under_way_under(&self, asked: &Handle) -> bool {
         matches!(&*self.standing.borrow(), Standing::UnderWay { name, .. } if name == asked)
     }
 

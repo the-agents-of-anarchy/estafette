@@ -431,19 +431,41 @@ impl Server {
 
     /// Joins the network under the input's name for the life of this session, or answers a session that has joined under it as the first time, recording once why it did neither.
     async fn join(&self, input: JoinInput) -> Result<ToolResult, ErrorCode> {
-        if let Ok(name) = self.name_to_join_under(&input.name) {
-            self.join_at_start.met_by_a_join_under(&name).await?;
-        }
-        let _one_join_at_a_time = self.join_gate.lock().await;
-        self.joined(input)
+        self.joined_by_a_call(input)
             .await
             .map_err(|refusal| self.recorded(refusal))
+    }
+
+    /// The answer of a join that the agent calls for, refused for its own words before it touches the join at the start, whose end a join of the same name shares and a join of another brings about.
+    async fn joined_by_a_call(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
+        let name = self.name_to_join_under(&input.name)?;
+        if !input.new && self.join_at_start.is_under_way_under(&name) {
+            self.card_to_join_with(&name, &input)?;
+            self.join_at_start.shared_end().await?;
+        }
+        let _one_call_at_a_time = self.join_gate.lock().await;
+        match self.session.node() {
+            Ok(node) => {
+                self.refuse_a_second_name(&name)?;
+                if let Some(description) = &input.description {
+                    node.show_description(description)
+                        .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
+                }
+                Ok(self.answer_of_a_join(&name, &node))
+            }
+            Err(ErrorCode::NotJoined) => {
+                let card = self.card_to_join_with(&name, &input)?;
+                let lock = self.lock_sidecar(&card).await?;
+                self.join_at_start.make_way().await;
+                self.joined_with(card, lock).await
+            }
+            Err(ending) => Err(ending.into()),
+        }
     }
 
     /// Joins the network under the name this server was started with, by the way of `join`, unless the agent calls for another name first.
     async fn join_at_start(self: Arc<Self>, name: Handle) {
         let asks_until = later_by(self.effects.node.monotonic.now(), ASKS_FOR_A_NAME_FOR);
-        let _one_join_at_a_time = self.join_gate.lock().await;
         match self.joined_once_free(&name, asks_until).await {
             Err(refusal) if !self.join_at_start.is_overruled() => {
                 let code = refusal.answered_code();
@@ -461,40 +483,37 @@ impl Server {
         asks_until: Instant,
     ) -> Result<ToolResult, JoinRefusal> {
         loop {
-            match self.joined(JoinInput::under(name)).await {
+            let card = self.card_to_join_with(name, &JoinInput::under(name))?;
+            match self.lock_sidecar(&card).await {
                 Err(JoinRefusal::Refused(ErrorCode::NameInUse))
                     if self.effects.node.monotonic.now() < asks_until
                         && !self.join_at_start.is_overruled() =>
                 {
                     self.join_at_start.name_was_in_use();
                 }
-                ended => return ended,
+                taken => return self.joined_with(card, taken?).await,
             }
         }
     }
 
-    /// The answer of a join under the input's name, whose card it claims unless this session has joined under that name already.
-    async fn joined(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
-        let name = self.name_to_join_under(&input.name)?;
-        let node = match self.session.node() {
-            Ok(node) => {
-                self.refuse_a_second_name(&name)?;
-                if let Some(description) = &input.description {
-                    node.show_description(description)
-                        .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
-                }
-                node
-            }
-            Err(ErrorCode::NotJoined) => {
-                let (node, lock) = self.claim_prepared(&name, &input).await?;
-                self.session.claim(name.clone(), node, lock)?
-            }
-            Err(ending) => return Err(ending.into()),
-        };
-        Ok(ToolResult::Joined {
-            note: self.note_of_a_join(&name, &node),
+    /// The answer of a join by the card whose lock is held, whose node it starts for the life of this session.
+    async fn joined_with(
+        &self,
+        card: CardToJoinWith,
+        lock: HeldSidecar,
+    ) -> Result<ToolResult, JoinRefusal> {
+        let CardToJoinWith { name, public, .. } = card;
+        let node = self.start_node(&lock, name.clone().into(), public).await?;
+        let node = self.session.claim(name.clone(), node, lock)?;
+        Ok(self.answer_of_a_join(&name, &node))
+    }
+
+    /// What a session that has joined under the name is told.
+    fn answer_of_a_join(&self, name: &Handle, node: &Node) -> ToolResult {
+        ToolResult::Joined {
+            note: self.note_of_a_join(name, node),
             joined: node.own_handle().as_str().to_owned(),
-        })
+        }
     }
 
     /// The name of the card a join asks for, which is this session's own where it is asked for by the name the others know it by.
@@ -515,12 +534,12 @@ impl Server {
         }
     }
 
-    /// The started node and the held sidecar lock the session is to claim under the name, by the claim sequence of spec 3.10 up to the claim itself, its card made first where the input asks for a new one.
-    async fn claim_prepared(
+    /// The name's card with what it shows of this member, made first where the input asks for a new one, and all that a join is refused for before it takes anything.
+    fn card_to_join_with(
         &self,
         name: &Handle,
         input: &JoinInput,
-    ) -> Result<(Node, HeldSidecar), JoinRefusal> {
+    ) -> Result<CardToJoinWith, ErrorCode> {
         let description = input.description.as_deref();
         if input.new {
             described(PublicMapping::default(), description)?;
@@ -530,10 +549,11 @@ impl Server {
         let public_key = card
             .check_usable_on(self.served.network.as_str())
             .map_err(|_unusable| self.card_invalid())?;
-        let public = described(card.into_public(), description)?;
-        let lock = self.lock_sidecar(name, public_key).await?;
-        let node = self.start_node(&lock, name.clone().into(), public).await?;
-        Ok((node, lock))
+        Ok(CardToJoinWith {
+            name: name.clone(),
+            public_key,
+            public: described(card.into_public(), description)?,
+        })
     }
 
     /// Makes the name's card in the served network's registry, with the description as its own and a fresh key unless its key file already stands.
@@ -666,18 +686,14 @@ impl Server {
     }
 
     /// Validates the card's sidecar and takes its lock within the lock retry window, pausing between tries on the node's monotonic clock.
-    async fn lock_sidecar(
-        &self,
-        name: &Handle,
-        public_key: PublicKey,
-    ) -> Result<HeldSidecar, JoinRefusal> {
+    async fn lock_sidecar(&self, card: &CardToJoinWith) -> Result<HeldSidecar, JoinRefusal> {
         let sidecar_path = self
             .served
             .directories
-            .card_sidecar_file(&self.served.network, name);
+            .card_sidecar_file(&self.served.network, &card.name);
         sidecar::claim(
             &sidecar_path,
-            public_key.as_bytes(),
+            card.public_key.as_bytes(),
             &*self.effects.node.monotonic,
         )
         .await
@@ -953,6 +969,13 @@ fn claim_refusal(doctor: DoctorCommand, refusal: &SidecarError) -> ErrorCode {
         SidecarError::CardHeld => ErrorCode::NameInUse,
         SidecarError::Invalid(_) | SidecarError::Io(_) => ErrorCode::SidecarInvalid { doctor },
     }
+}
+
+/// A card that a session can join with: its name, its key, and what the others are shown of the member.
+struct CardToJoinWith {
+    name: Handle,
+    public_key: PublicKey,
+    public: PublicMapping,
 }
 
 /// The arguments of `join`, claiming a card that stands when `new` is absent.
@@ -1626,11 +1649,11 @@ mod tests {
     use crate::payload::{ZERO_MAC, open_request, seal_request, seal_response};
     use crate::seeded_draws::Draws;
     use crate::sidecar;
-    use crate::test_clocks::StandingClock;
+    use crate::test_clocks::{CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_waits::{
-        OrFailTheTest, RecordedEvent, answered_within, found_within, record_dropping_every_event,
-        recorded_events, recorded_until, wall_clock_ms,
+        BUILT_LOCK_RETRY_INTERVAL, OrFailTheTest, RecordedEvent, answered_within, found_within,
+        record_dropping_every_event, recorded_events, recorded_until, wall_clock_ms,
     };
     use crate::trace::Clock;
     use crate::udp_port_for_one_test::udp_port_for_one_test;
@@ -3743,6 +3766,115 @@ mod tests {
             .await;
 
         assert_eq!(joined["joined"], json!("amy"), "{joined}");
+    }
+
+    /// Requires that each call of `join`, made while amy's name is asked for on a clock that stands still, is refused so, and that the session joins as amy all the same once the name is free.
+    async fn assert_refused_at_once_while_amy_is_asked_for(
+        machine: &Machine,
+        refused: &[(Value, Value)],
+    ) {
+        let _slot = node_slot().await;
+        let clock = StandingClockTellingAsks::standing_now();
+        let (mut client, held) =
+            server_asking_for_amy(machine, &clock, ServerPlan::alone(FIRST_PROCESS_ID)).await;
+
+        for (arguments, refusal) in refused {
+            assert_eq!(
+                client.answer("join", arguments.clone()).await,
+                *refusal,
+                "{arguments}"
+            );
+        }
+
+        drop(held);
+        clock
+            .standing
+            .moved_by_the_span_a_waiter_waits(CLAIM_PAUSE_WAITER, BUILT_LOCK_RETRY_INTERVAL)
+            .await;
+        moved_through_the_join_timeout(&clock).await;
+        assert_eq!(client.answer("peers", json!({})).await["you"], json!("amy"));
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_join_whose_words_are_refused_is_answered_at_once_and_the_asking_goes_on()
+     {
+        let machine = Machine::new("name-no-name");
+        let too_long = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
+
+        assert_refused_at_once_while_amy_is_asked_for(
+            &machine,
+            &[
+                (
+                    json!({ "name": "No Name" }),
+                    serde_json::to_value(name_argument("No Name").unwrap_err()).unwrap(),
+                ),
+                (
+                    json!({ "name": "amy", "description": too_long }),
+                    serde_json::to_value(ErrorCode::DescriptionTooLong).unwrap(),
+                ),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_join_with_new_of_a_name_that_has_a_card_is_refused_at_once_and_the_asking_goes_on()
+     {
+        let machine = Machine::new("name-new-carded");
+        machine.create_card("bob", BOB_SEED);
+
+        assert_refused_at_once_while_amy_is_asked_for(
+            &machine,
+            &["amy", "bob"].map(|name| {
+                (
+                    json!({ "name": name, "new": true }),
+                    json!({
+                        "code": "card_not_created",
+                        "message": format!("{name} has a card here already. If that is not you, choose another name; if it is, call join without new.")
+                    }),
+                )
+            }),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_join_of_a_name_that_has_no_card_is_refused_at_once_and_the_asking_goes_on()
+     {
+        assert_refused_at_once_while_amy_is_asked_for(
+            &Machine::new("name-cardless"),
+            &[(
+                json!({ "name": "ami" }),
+                json!({
+                    "code": "name_unknown",
+                    "message": "No card here has the name ami. Near it is: amy. If you were given ami and it is new, call `join` again with `new: true`, which makes its card."
+                }),
+            )],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn one_plugin_a_harness_decision_18_a_join_of_another_name_that_is_in_use_too_is_refused_and_the_asking_goes_on()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("name-other-in-use");
+        machine.create_card("bob", BOB_SEED);
+        let _bob_held = machine.hold_card("bob", BOB_SEED).await;
+        let clock = StandingClockTellingAsks::standing_now();
+        let (mut client, amy_held) =
+            server_asking_for_amy(&machine, &clock, ServerPlan::alone(FIRST_PROCESS_ID)).await;
+
+        let (refused, ()) = tokio::join!(client.answer("join", json!({ "name": "bob" })), async {
+            for _window_of_one_join in 0..LOCK_RETRY_WINDOWS_WAITED {
+                clock.standing.moved_through_the_claim_pauses().await;
+            }
+        });
+        drop(amy_held);
+        moved_through_the_join_timeout(&clock).await;
+
+        assert_eq!(refused["code"], json!("name_in_use"), "{refused}");
+        assert_eq!(client.answer("peers", json!({})).await["you"], json!("amy"));
     }
 
     #[tokio::test]
