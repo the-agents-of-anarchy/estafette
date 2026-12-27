@@ -2320,7 +2320,7 @@ fn claude_code_plugin_5_a_session_with_an_older_program_is_told_that_it_is_older
 #[test]
 fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_and_a_compaction_only_what_a_new_one_does()
  {
-    let mut machine = PluginMachine::new().unwrap();
+    let machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
     for program in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
         fs::remove_file(
@@ -2337,17 +2337,26 @@ fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_an
     let beside_the_named_server = machine
         .switched((SESSION, "resume"), (OTHER_SESSION, "resume"))
         .unwrap();
-    machine.claude_code = ClaudeCode::AnotherProcess;
+    machine
+        .arguments_of_the_server_of(OTHER_SESSION)
+        .unwrap_err();
     let beside_an_unnamed_server = machine
         .switched((OTHER_SESSION, "resume"), (SESSION, "resume"))
         .unwrap();
     let after_a_compaction = machine.told_at_the_start_of(SESSION, "compact").unwrap();
 
     assert_eq!(
-        [beside_the_named_server, beside_an_unnamed_server],
-        [what_a_new_session_hears.clone(), what_a_new_session_hears]
+        [
+            beside_the_named_server,
+            beside_an_unnamed_server,
+            after_a_compaction
+        ],
+        [
+            what_a_new_session_hears.clone(),
+            what_a_new_session_hears,
+            String::new()
+        ]
     );
-    assert_eq!(after_a_compaction, "");
 }
 
 #[test]
