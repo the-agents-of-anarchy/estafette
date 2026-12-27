@@ -614,7 +614,11 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     ) {
         assert_eq!(first_send["delivered"], json!(true), "{first_send}");
         assert_eq!(sent["delivered"], json!(true), "{sent}");
-        assert_acknowledged_promptly_after(amy.server().events(), new_presence, sent);
+        assert_acknowledged_promptly_after(
+            amy.server().events(),
+            new_presence,
+            &amy.server().message_id_of_send(2),
+        );
     }
 
     /// Restarts bob's card through a second host that links amy, bob's first process gone since `killed_ms`, and requires amy's send before the kill delivered and her send to the restarted bob delivered within 1 s of its new Presence reaching her (spec 3.15 test 18).
@@ -1393,15 +1397,11 @@ mod spec_3_15_test_1_on_one_machine {
 
         let sent = send(&mut amy, BOB);
 
-        let id = sent["id"].as_str().unwrap();
-        assert_eq!(
-            sent,
-            json!({ "id": id, "delivered": true, "attached": true })
-        );
+        assert_eq!(sent, json!({ "delivered": true }));
         let frame = inbox.next_frame(FRAME_WAIT);
         bob.wait_for_time_to_pass(wall_clock_reading(), NO_FURTHER_FRAME_WINDOW);
         assert_eq!(frame["seq"], json!(1));
-        assert_eq!(frame["id"], json!(id));
+        assert_eq!(frame["id"], amy.server().message_id_of_send(1));
         assert_eq!(frame["from"], json!(AMY));
         assert_eq!(frame["body"], json!(BODY));
         assert_eq!(inbox.frame_already_emitted(), None);
@@ -2141,7 +2141,7 @@ mod spec_3_16_absences_on_one_machine {
     use serde_json::{Value, json};
 
     use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, MetPair};
-    use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, gone, here};
+    use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, gone, here};
     use crate::member::{loopback_address, loopback_address_of};
     use crate::message_body::BODY;
     use crate::payload_placeholders::wall_clock_reading;
@@ -2382,7 +2382,10 @@ mod spec_3_16_absences_on_one_machine {
         amy.wait_for_time_to_pass(wall_clock_reading(), RETRY_WATCH);
 
         assert_eq!(messages_read.load(Ordering::SeqCst), 1);
-        assert!(!call_succeeded(&sent), "{sent}");
+        assert_eq!(
+            sent,
+            json!({ "unknown": "carol may or may not have it. Ask before you send it again." })
+        );
         assert!(
             answered_after <= SPEC_DIRECT_TIMEOUT_WITH_SLACK,
             "{answered_after:?}"
@@ -3440,7 +3443,7 @@ mod observability_decision_9_on_one_machine {
     use serde_json::{Value, json};
 
     use crate::local_network::{AMY, BOB, LocalNetwork};
-    use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
+    use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, here, join_arguments};
     use crate::member::Member;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::since_every_frame::SPEC_SINCE_EVERY_FRAME;
@@ -3538,19 +3541,13 @@ mod observability_decision_9_on_one_machine {
         (member, number, socket)
     }
 
-    /// The message id the send envelope names.
-    fn sent_id(envelope: &Value) -> String {
-        assert!(call_succeeded(envelope), "{envelope}");
-        envelope["id"].as_str().unwrap().to_owned()
-    }
-
     /// What one real exchange between amy and bob left: each member's events, the ids its sends were delivered under, what bob's inbox client read, the two refused calls and each exit code.
     struct RecordedExchange {
         amy_lines: Vec<TraceLine>,
         bob_lines: Vec<TraceLine>,
-        unattached_id: String,
-        attached_id: String,
-        broadcast_id: String,
+        unattached_id: Value,
+        attached_id: Value,
+        broadcast_id: Value,
         frame_ids: Vec<Value>,
         second_claim: Value,
         bad_inbox: Value,
@@ -3580,19 +3577,20 @@ mod observability_decision_9_on_one_machine {
         amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
         bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
 
-        let unattached_id = sent_id(&amy.server_mut().send(BOB, UNATTACHED_BODY));
+        amy.server_mut().send(BOB, UNATTACHED_BODY);
         let mut client = UnixStream::connect(&bob_socket).unwrap();
         client.set_read_timeout(Some(EVENT_WAIT)).unwrap();
         client.write_all(SPEC_SINCE_EVERY_FRAME.as_bytes()).unwrap();
         bob.wait_for_event("inbox.client_connected", EVENT_WAIT);
-        let attached_id = sent_id(&amy.server_mut().send(BOB, ATTACHED_BODY));
+        amy.server_mut().send(BOB, ATTACHED_BODY);
         let frame_ids = frame_ids_read(client, FRAMES_THE_CLIENT_READS);
         bob.wait_for_event("inbox.client_gone", EVENT_WAIT);
-        let broadcast = amy.server_mut().call(
+        amy.server_mut().call(
             "broadcast",
             &json!({ "to": [NO_MEMBER, BOB], "body": BROADCAST_BODY }),
         );
-        let broadcast_id = broadcast["results"][1]["id"].as_str().unwrap().to_owned();
+        let [unattached_id, attached_id, broadcast_id] =
+            [1, 2, 4].map(|number| amy.server().message_id_of_send(number));
         let second_claim = amy.server_mut().call(JOIN_TOOL, &join_arguments(NO_MEMBER));
         let bad_inbox = bob
             .server_mut()

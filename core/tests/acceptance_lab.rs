@@ -1165,11 +1165,7 @@ mod spec_3_15_two_members_through_the_live_host {
 
         let sent = send(&mut amy, &bob.handle.clone(), BODY);
 
-        let id = sent["id"].as_str().unwrap();
-        assert_eq!(
-            sent,
-            json!({ "id": id, "delivered": true, "attached": true })
-        );
+        assert_eq!(sent, json!({ "delivered": true }));
         let frame = inbox.next_frame(FRAME_WAIT);
         wait_for_time_to_pass(
             bob.member.events(),
@@ -1177,7 +1173,7 @@ mod spec_3_15_two_members_through_the_live_host {
             NO_FURTHER_FRAME_WINDOW,
         );
         assert_eq!(frame["seq"], json!(1));
-        assert_eq!(frame["id"], json!(id));
+        assert_eq!(frame["id"], amy.member.message_id_of_send(1));
         assert_eq!(frame["from"], json!(amy.handle));
         assert_eq!(frame["body"], json!(BODY));
         assert_eq!(inbox.frame_already_emitted(), None);
@@ -1195,15 +1191,11 @@ mod spec_3_15_two_members_through_the_live_host {
         let sent = send(&mut amy, &bob.handle.clone(), BODY);
         let read = bob.member.call("inbox", &json!({}));
 
-        let id = sent["id"].as_str().unwrap();
-        assert_eq!(
-            sent,
-            json!({ "id": id, "delivered": true, "attached": false })
-        );
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
+        assert_eq!(sent["not_attached"], json!([bob.handle]), "{sent}");
         assert_eq!(read["last_seq"], json!(1));
         let messages = read["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0]["id"], json!(id));
         assert_eq!(messages[0]["from"], json!(amy.handle));
         assert_eq!(messages[0]["body"], json!(BODY));
     }
@@ -1492,17 +1484,14 @@ mod spec_3_15_two_members_through_the_live_host {
         let at_bob = bob.member.call("inbox", &json!({}));
         let at_cid = cid.member.call("inbox", &json!({}));
 
-        let results = broadcast["results"].as_array().unwrap();
-        assert_eq!(results.len(), 3, "{broadcast}");
-        assert_eq!(results[0]["to"], json!(bob.handle));
-        assert_eq!(results[0]["delivered"], json!(true));
-        assert_eq!(results[1]["to"], json!(unknown));
-        assert_eq!(results[1]["delivered"], json!(false));
-        assert_eq!(results[1]["code"], json!("name_unknown"));
-        assert_eq!(results[2]["to"], json!(cid.handle));
-        assert_eq!(results[2]["delivered"], json!(true));
-        assert_eq!(at_bob["messages"][0]["id"], results[0]["id"]);
-        assert_eq!(at_cid["messages"][0]["id"], results[2]["id"]);
+        assert_eq!(broadcast["delivered"], json!([bob.handle, cid.handle]));
+        let not_delivered = broadcast["not_delivered"].as_array().unwrap();
+        assert_eq!(not_delivered.len(), 1, "{broadcast}");
+        assert_eq!(not_delivered[0]["to"], json!([unknown]));
+        assert_eq!(not_delivered[0]["code"], json!("name_unknown"));
+        for read in [at_bob, at_cid] {
+            assert_eq!(read["messages"][0]["body"], json!(BODY), "{read}");
+        }
     }
 
     #[test]
@@ -1620,7 +1609,11 @@ mod spec_3_15_two_members_through_the_live_host {
 
         assert!(call_succeeded(&claim), "{claim}");
         assert_eq!(sent["delivered"], json!(true), "{sent}");
-        assert_acknowledged_promptly_after(amy.member.events(), &new_presence, &sent);
+        assert_acknowledged_promptly_after(
+            amy.member.events(),
+            &new_presence,
+            &amy.member.message_id_of_send(2),
+        );
     }
 
     #[test]

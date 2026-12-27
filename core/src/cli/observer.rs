@@ -2120,7 +2120,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             refusal.to_string(),
-            "delivery was not confirmed: The message is over the limit of 1048576 bytes. Send it in parts."
+            "delivery was not confirmed: The message is over the limit of 1048576 bytes, so nothing was sent. Send it in parts."
         );
         drop(lab);
     }

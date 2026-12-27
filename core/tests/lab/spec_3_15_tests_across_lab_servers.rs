@@ -53,8 +53,6 @@ const BOB: &str = "bob";
 const CID: &str = "cid";
 /// The handle bases of the three members a test starts on this machine.
 const TRIO: [&str; 3] = [AMY, BOB, CID];
-/// The key of a send result holding the message id (spec 3.10).
-const ID_KEY: &str = "id";
 /// The key of a send result saying whether the message was delivered (spec 3.10).
 const DELIVERED_KEY: &str = "delivered";
 /// How long the three members run with no host killed (spec 3.15 test 24).
@@ -158,15 +156,11 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
         inbox.frame_already_emitted()
     });
 
-    let id = sent[ID_KEY].as_str().unwrap();
+    let id = frame["id"].as_str().unwrap();
     let path_rode = timed("bob's events name the path the send rode", || {
         message_rode_a_relay_path(bob.events(), id)
     });
-    assert_eq!(
-        sent,
-        json!({ (ID_KEY): id, (DELIVERED_KEY): true, (ATTACHED_KEY): true }),
-        "{sent}"
-    );
+    assert_eq!(sent, json!({ (DELIVERED_KEY): true }), "{sent}");
     let sender_events = timed("amy's trace files fetched while she runs", || {
         amy.events_so_far()
     });
@@ -176,7 +170,6 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
     path_rode.unwrap_or_else(|refusal| panic!("{refusal}"));
     sender_path_rode.unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(frame["seq"], json!(1), "{frame}");
-    assert_eq!(frame["id"], json!(id), "{frame}");
     assert_eq!(frame["from"], json!(amy.handle()), "{frame}");
     assert_eq!(frame["body"], json!(BODY), "{frame}");
     assert_eq!(further, None);

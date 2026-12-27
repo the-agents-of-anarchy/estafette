@@ -66,15 +66,12 @@ pub enum InboxEvent {
 }
 
 impl InboxEvent {
-    /// A call of the tool, none for a name no tool has, answered with the outcome.
+    /// A call of the tool, none for a name no tool has, answered as the failure or, with none, as what was asked.
     #[must_use]
-    pub fn tool_answered<Answer>(
-        tool: Option<ToolName>,
-        outcome: &Result<Answer, ErrorCode>,
-    ) -> Self {
+    pub const fn tool_answered(tool: Option<ToolName>, failure: Option<ErrorCode>) -> Self {
         Self::ToolAnswered {
             tool,
-            code: outcome.as_ref().err().cloned(),
+            code: failure,
         }
     }
 

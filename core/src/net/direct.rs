@@ -1155,14 +1155,14 @@ impl CarriedRequest {
         )
     }
 
-    /// Whether the peer answered that it did not take the Message.
+    /// Whether the peer answered that it did not take the Message, or reset its stream.
     const fn was_refused(&self) -> bool {
         matches!(
             self.response,
             Ok(Response::MessageAck(MessageAck {
                 accepted: false,
                 ..
-            }))
+            })) | Err(DirectError::Refused)
         )
     }
 }
@@ -6408,6 +6408,17 @@ pub(crate) mod tests {
             Response::MessageAck(refusal_ack(&ErrorCode::Refused)),
         )
         .unwrap();
+        assert_fails_as_the_one_that_may_have_been_taken(StreamScript::Reply(refusing)).await;
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_2_a_message_reset_once_sent_again_fails_as_the_one_that_may_have_been_taken()
+     {
+        assert_fails_as_the_one_that_may_have_been_taken(StreamScript::Reset).await;
+    }
+
+    /// Requires that a Message whose first answer a rebind cut off, and whose repeat the peer turns away by the script, fails as one nobody can know of.
+    async fn assert_fails_as_the_one_that_may_have_been_taken(turned_away: StreamScript) {
         let UnderWay {
             server,
             client,
@@ -6415,7 +6426,7 @@ pub(crate) mod tests {
             _nodes: [client_node, server_node],
             _router,
             ..
-        } = message_under_way_to(vec![StreamScript::Silent, StreamScript::Reply(refusing)]).await;
+        } = message_under_way_to(vec![StreamScript::Silent, turned_away]).await;
         let peer = server_node.endpoint().id();
 
         client.begin_rebind();

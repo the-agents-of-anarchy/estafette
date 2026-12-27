@@ -7,6 +7,7 @@ use estafette_trace_reader::TraceLine;
 use serde_json::{Value, json};
 
 use crate::events_lines::HANDLE_FIELD;
+use crate::events_lines::MESSAGE_FIELD;
 use crate::member_events::MemberEvents;
 use crate::scratch_machine::owned_process::OwnedProcess;
 
@@ -50,8 +51,14 @@ const GONE: &str = "gone";
 pub const UNREACHABLE_STATUS: &str = "unreachable";
 /// The code of a send to a member that is no longer there (spec 3.10).
 pub const UNREACHABLE_CODE: &str = "unreachable";
-/// The message of a send to a member that is no longer there, which was never sent (spec/member-wishes.md decision 2).
-pub const UNREACHABLE_MESSAGE: &str = "Could not reach that member, so it does not have the message, and nothing waits for it. Send again once `peers` shows it as `online`.";
+/// The message of a send to a member that has left (spec/five-tools.md decision 10).
+pub const LEFT_MESSAGE: &str = "That member has left, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.";
+/// The event a member records for each send of a send or broadcast call it answered (spec/observability.md decision 9).
+const SEND_ANSWERED_EVENT: &str = "tool.send_answered";
+/// How long a server may take to record a send it has answered: chosen, not measured, far above a queued line's write.
+const ANSWERED_SEND_RECORDED_WITHIN: Duration = Duration::from_secs(10);
+/// The message of a send to a member that cannot be reached, which was never sent (spec/five-tools.md decision 10).
+pub const UNREACHABLE_MESSAGE: &str = "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.";
 
 /// A running `estafette mcp` process driven as an MCP client over its standard streams, with the events it records, stopped when dropped.
 pub struct McpServer {
@@ -123,6 +130,22 @@ impl McpServer {
     #[track_caller]
     pub fn send(&mut self, to: &str, body: &str) -> Value {
         self.call(SEND_TOOL, &send_arguments(to, body))
+    }
+
+    /// The id of the message that the server's send of that number carried, its sends counted from 1, as its events record it.
+    #[track_caller]
+    pub fn message_id_of_send(&self, number: usize) -> Value {
+        self.events.wait_until(
+            &format!("{SEND_ANSWERED_EVENT} number {number} with its message"),
+            ANSWERED_SEND_RECORDED_WITHIN,
+            |lines| {
+                lines
+                    .iter()
+                    .filter(|line| line.event == SEND_ANSWERED_EVENT)
+                    .nth(number.checked_sub(1)?)
+                    .and_then(|line| line.value(MESSAGE_FIELD).cloned())
+            },
+        )
     }
 
     /// The events the server records, awaited in its trace directory.

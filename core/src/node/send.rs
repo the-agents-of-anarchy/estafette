@@ -1,5 +1,4 @@
 use crate::errors::ErrorCode;
-use crate::keys::render_public_key;
 use crate::net::direct::{DirectError, DirectHost};
 use crate::node::addresses::endpoint_id;
 use crate::node::presence::Node;
@@ -154,18 +153,12 @@ fn cards_named(peers: &[Peer], to: &str) -> Vec<wire::WirePublicKey> {
         .collect()
 }
 
-/// The one card of the matches, or `unknown_handle` for none and `ambiguous_handle` naming each card for several.
-fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKey, ErrorCode> {
+/// The one card of the matches, or `name_unknown` for none and `ambiguous_handle` for several.
+const fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKey, ErrorCode> {
     match matches {
         [] => Err(ErrorCode::UnknownHandle),
         [card] => Ok(*card),
-        several => Err(ErrorCode::AmbiguousHandle {
-            candidates: several
-                .iter()
-                .filter_map(endpoint_id)
-                .map(|id| render_public_key(&id))
-                .collect(),
-        }),
+        _several => Err(ErrorCode::AmbiguousHandle),
     }
 }
 
@@ -1213,23 +1206,14 @@ mod tests {
         (FIRST_MATCH_SEED..=u8::MAX).take(count).map(card).collect()
     }
 
-    fn rendered(card: &wire::WirePublicKey) -> String {
-        render_public_key(&endpoint_id(card).unwrap())
-    }
-
     #[test]
-    fn spec_3_10_several_matches_are_ambiguous_handle_naming_each_card_in_order() {
+    fn spec_3_10_several_matches_are_ambiguous_handle() {
         for count in 2..=MOST_MATCHES {
             let matches = cards_seeded_by_index(count);
 
             let decided = only_card(&matches);
 
-            assert_eq!(
-                decided,
-                Err(ErrorCode::AmbiguousHandle {
-                    candidates: matches.iter().map(rendered).collect()
-                })
-            );
+            assert_eq!(decided, Err(ErrorCode::AmbiguousHandle));
         }
     }
 
@@ -1301,9 +1285,7 @@ mod tests {
                 doctor: doctor_of_the_default_cards("acme"),
             },
             ErrorCode::UnknownHandle,
-            ErrorCode::AmbiguousHandle {
-                candidates: Vec::new(),
-            },
+            ErrorCode::AmbiguousHandle,
             ErrorCode::Unreachable,
             ErrorCode::AnswerLost,
             ErrorCode::AnswerUnreadable,

@@ -1551,7 +1551,7 @@ fn assert_refused_and_not_repeated(
     let answer = session.call(tool, &arguments);
 
     assert!(
-        !call_succeeded(&answer) || !answer["results"][0]["error"].is_null(),
+        !call_succeeded(&answer) || !answer["not_delivered"].is_null(),
         "{tool}"
     );
     let told = format!("{answer}{}", session.standard_error());
@@ -1630,11 +1630,11 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
 
     let answer = session.call("broadcast", &json!({"to": recipients, "body": "hello"}));
 
-    let shown: Vec<&str> = answer["results"]
+    let shown: Vec<&str> = answer["not_delivered"][0]["to"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|result| result["to"].as_str().unwrap())
+        .map(|name| name.as_str().unwrap())
         .collect();
     let (shown_handles, shown_texts) = shown.split_at(handles.len());
     assert_eq!(shown_handles, handles);

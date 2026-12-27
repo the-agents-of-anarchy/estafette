@@ -44,7 +44,6 @@ use crate::node::{
 };
 use crate::peers::{Peer, Status};
 use crate::sidecar::{self, HeldSidecar, SidecarError};
-use crate::wire::message_id_text;
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -300,22 +299,50 @@ impl Server {
             .ok_or(ErrorCode::MemberUnknown)
     }
 
-    /// Sends the body to the one member the input names, by the send algorithm of spec 3.10.
+    /// Sends the body to the one member the input names, by the send algorithm of spec 3.10, and tells how that ended.
     async fn send(&self, input: SendInput) -> Result<ToolResult, ErrorCode> {
         let node = self.session.node()?;
-        let delivery = node.send(&input.to.0, &input.body).await;
-        (self.effects.node.report)(InboxEvent::send_answered(&input.to.0, &delivery).into());
-        delivery
-            .map(|delivery| ToolResult::Sent(SentMessage::of(delivery)))
-            .map_err(|undelivered| self.why_undelivered(&node, undelivered))
+        let Recipient(to) = input.to;
+        refuse_ones_own_name(&node, &to)?;
+        let delivery = node.send(&to, &input.body).await;
+        match self.ending_of(&node, &to, delivery) {
+            SendEnding::Arrived { attached } => Ok(ToolResult::Arrived {
+                delivered: true,
+                unattached: Unattached::of(if attached { Vec::new() } else { vec![to] }),
+            }),
+            SendEnding::NotArrived(cause) => Err(cause),
+            SendEnding::NobodyKnows => Ok(ToolResult::NobodyKnows {
+                unknown: format!("{to} may or may not have it. Ask before you send it again."),
+            }),
+        }
     }
 
-    /// The code of a message that was not delivered, or, for a handle that is not listed, that no host answers where that is why nobody is.
-    fn why_undelivered(&self, node: &Node, undelivered: Undelivered) -> ErrorCode {
-        match undelivered.into() {
+    /// How one send to the name ended, recorded with what the send itself reports.
+    fn ending_of(
+        &self,
+        node: &Node,
+        to: &str,
+        delivery: Result<Delivery, Undelivered>,
+    ) -> SendEnding {
+        (self.effects.node.report)(InboxEvent::send_answered(to, &delivery).into());
+        match delivery.map_err(ErrorCode::from) {
+            Ok(delivery) => SendEnding::Arrived {
+                attached: delivery.attached,
+            },
+            Err(code) if code.may_follow_an_arrival() => SendEnding::NobodyKnows,
+            Err(code) => SendEnding::NotArrived(self.why_not_arrived(node, to, code)),
+        }
+    }
+
+    /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, or that the member has left, where it has.
+    fn why_not_arrived(&self, node: &Node, to: &str, code: ErrorCode) -> ErrorCode {
+        match code {
             ErrorCode::UnknownHandle => self
                 .no_host_answers(node)
                 .map_or(ErrorCode::UnknownHandle, ErrorCode::NoHostAnswers),
+            ErrorCode::Unreachable | ErrorCode::Refused if has_left(node, to) => {
+                ErrorCode::MemberLeft
+            }
             code => code,
         }
     }
@@ -329,26 +356,26 @@ impl Server {
         )
     }
 
-    /// Sends the body to each member the input names, one result per member.
+    /// Sends the body once to each member the input names, and tells whom it reached, whom it did not by cause, and whom nobody can know of.
     async fn broadcast(&self, input: BroadcastInput) -> Result<ToolResult, ErrorCode> {
         let node = self.session.node()?;
-        let handles: Vec<String> = input.to.into_iter().map(|recipient| recipient.0).collect();
-        let results = node.broadcast(&handles, &input.body).await;
-        for result in &results {
-            (self.effects.node.report)(
-                InboxEvent::send_answered(&result.to, &result.outcome).into(),
-            );
+        let mut names: Vec<String> = Vec::new();
+        for Recipient(name) in input.to {
+            refuse_ones_own_name(&node, &name)?;
+            if !names.contains(&name) {
+                names.push(name);
+            }
         }
-        Ok(ToolResult::Broadcast {
-            results: results
-                .into_iter()
-                .map(|result| {
-                    BroadcastOutcome::of(result, |undelivered| {
-                        self.why_undelivered(&node, undelivered)
-                    })
-                })
-                .collect(),
-        })
+        if names.is_empty() {
+            return Err(ErrorCode::NobodyNamed);
+        }
+        let results = node.broadcast(&names, &input.body).await;
+        Ok(ToolResult::Broadcast(BroadcastEnding::of(
+            results.into_iter().map(|BroadcastResult { to, outcome }| {
+                let ending = self.ending_of(&node, &to, outcome);
+                (to, ending)
+            }),
+        )))
     }
 
     /// The inbox frames with seq greater than `since`, with the newest seq.
@@ -644,8 +671,12 @@ impl ServerHandler for Server {
         let outcome = self
             .answer(tool, request.arguments.unwrap_or_default())
             .await;
-        (self.effects.node.report)(InboxEvent::tool_answered(tool, &outcome).into());
-        tool_result(&outcome)
+        let failure = match &outcome {
+            Ok(result) => result.failure(),
+            Err(failure) => Some(failure),
+        };
+        (self.effects.node.report)(InboxEvent::tool_answered(tool, failure.cloned()).into());
+        tool_result(&outcome, failure.is_some())
             .map(CallToolResponse::from)
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))
     }
@@ -663,13 +694,19 @@ fn instructions() -> String {
     )
 }
 
-/// The outcome as text that holds JSON, told to be a failure by the protocol's own mark.
+/// The outcome as text that holds JSON, told to be a failure or none by the protocol's own mark.
 fn tool_result(
     outcome: &Result<ToolResult, ErrorCode>,
+    is_failure: bool,
 ) -> Result<CallToolResult, serde_json::Error> {
-    Ok(match outcome {
-        Ok(result) => CallToolResult::success(json_text(result)?),
-        Err(error) => CallToolResult::error(json_text(error)?),
+    let text = match outcome {
+        Ok(result) => json_text(result),
+        Err(error) => json_text(error),
+    }?;
+    Ok(if is_failure {
+        CallToolResult::error(text)
+    } else {
+        CallToolResult::success(text)
     })
 }
 
@@ -872,14 +909,41 @@ enum ToolResult {
         unattached: Unattached,
     },
     Member(KnownMember),
-    Sent(SentMessage),
-    Broadcast {
-        results: Vec<BroadcastOutcome>,
+    Arrived {
+        delivered: bool,
+        #[serde(flatten)]
+        unattached: Unattached,
     },
+    NobodyKnows {
+        unknown: String,
+    },
+    Broadcast(BroadcastEnding),
     Inbox {
         messages: Vec<InboxFrame>,
         last_seq: u64,
     },
+}
+
+impl ToolResult {
+    /// The failure this answer is, which only a broadcast that certainly reached nobody is, by its first cause.
+    fn failure(&self) -> Option<&ErrorCode> {
+        match self {
+            Self::Broadcast(ending) => ending.failure(),
+            Self::Joined { .. }
+            | Self::Here { .. }
+            | Self::Member(_)
+            | Self::Arrived { .. }
+            | Self::NobodyKnows { .. }
+            | Self::Inbox { .. } => None,
+        }
+    }
+}
+
+/// How one send ended for its sender: the message arrived, it did not, or nobody can know.
+enum SendEnding {
+    Arrived { attached: bool },
+    NotArrived(ErrorCode),
+    NobodyKnows,
 }
 
 /// A member that is here, by its name and what it says of itself.
@@ -943,7 +1007,7 @@ fn public_mapping_of(peer: &Peer) -> JsonObject {
 }
 
 /// The members of an answer at whose end nothing picks up messages, with what follows from it, silent where there is none.
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct Unattached {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     not_attached: Vec<String>,
@@ -957,25 +1021,6 @@ impl Unattached {
         Self {
             note: (!names.is_empty()).then_some(NOTE_ON_THE_UNATTACHED),
             not_attached: names,
-        }
-    }
-}
-
-/// The result of a message the recipient acknowledged.
-#[derive(Serialize)]
-struct SentMessage {
-    id: String,
-    delivered: bool,
-    attached: bool,
-}
-
-impl SentMessage {
-    /// The send result of a delivered message.
-    fn of(delivery: Delivery) -> Self {
-        Self {
-            id: message_id_text(delivery.id),
-            delivered: true,
-            attached: delivery.attached,
         }
     }
 }
@@ -1016,35 +1061,83 @@ impl From<JoinRefusal> for Event {
     }
 }
 
-/// One member's result in a broadcast.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum BroadcastOutcome {
-    Delivered {
-        to: String,
-        #[serde(flatten)]
-        sent: SentMessage,
-    },
-    Failed {
-        to: String,
-        delivered: bool,
-        error: ErrorCode,
-    },
+/// How a broadcast ended, each part left out where it is empty.
+#[derive(Default, Serialize)]
+struct BroadcastEnding {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    delivered: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_delivered: Vec<NotDelivered>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unknown: Option<NobodyKnowsOf>,
+    #[serde(flatten)]
+    unattached: Unattached,
 }
 
-impl BroadcastOutcome {
-    /// The broadcast result of one recipient, with the code the function gives a message that was not delivered.
-    fn of(result: BroadcastResult, why_undelivered: impl FnOnce(Undelivered) -> ErrorCode) -> Self {
-        match result.outcome {
-            Ok(delivery) => Self::Delivered {
-                to: result.to,
-                sent: SentMessage::of(delivery),
-            },
-            Err(undelivered) => Self::Failed {
-                to: shown_recipient(result.to),
-                delivered: false,
-                error: why_undelivered(undelivered),
-            },
+/// The names a broadcast did not reach for one cause.
+#[derive(Serialize)]
+struct NotDelivered {
+    to: Vec<String>,
+    #[serde(flatten)]
+    cause: ErrorCode,
+}
+
+/// The names of which nobody can know whether a broadcast reached them.
+#[derive(Serialize)]
+struct NobodyKnowsOf {
+    to: Vec<String>,
+    message: &'static str,
+}
+
+impl BroadcastEnding {
+    /// The endings of a broadcast's sends, told together, in the order given.
+    fn of(endings: impl Iterator<Item = (String, SendEnding)>) -> Self {
+        let mut told = Self::default();
+        let mut unattached = Vec::new();
+        for (to, ending) in endings {
+            match ending {
+                SendEnding::Arrived { attached } => {
+                    if !attached {
+                        unattached.push(to.clone());
+                    }
+                    told.delivered.push(to);
+                }
+                SendEnding::NotArrived(cause) => told.add_not_delivered(shown_recipient(to), cause),
+                SendEnding::NobodyKnows => told
+                    .unknown
+                    .get_or_insert_with(|| NobodyKnowsOf {
+                        to: Vec::new(),
+                        message: "Each of these may or may not have it. Ask before you send it again.",
+                    })
+                    .to
+                    .push(to),
+            }
+        }
+        told.unattached = Unattached::of(unattached);
+        told
+    }
+
+    /// Adds the name to those not reached for the cause.
+    fn add_not_delivered(&mut self, to: String, cause: ErrorCode) {
+        match self
+            .not_delivered
+            .iter_mut()
+            .find(|told| told.cause == cause)
+        {
+            Some(told) => told.to.push(to),
+            None => self.not_delivered.push(NotDelivered {
+                to: vec![to],
+                cause,
+            }),
+        }
+    }
+
+    /// The first cause where it is certain that nobody has the message, none in every other state.
+    fn failure(&self) -> Option<&ErrorCode> {
+        if self.delivered.is_empty() && self.unknown.is_none() {
+            self.not_delivered.first().map(|told| &told.cause)
+        } else {
+            None
         }
     }
 }
@@ -1071,6 +1164,13 @@ fn members_here(you: &LocalHandle, peers: &[Peer]) -> ToolResult {
                 .collect(),
         ),
     }
+}
+
+/// Whether the member of the name has left.
+fn has_left(node: &Node, name: &str) -> bool {
+    node.peers().iter().any(|peer| {
+        peer.effective_handle.as_str() == name && matches!(peer.status, Status::Gone { .. })
+    })
 }
 
 /// Refuses this session's own name where another member's belongs.
@@ -1124,11 +1224,9 @@ impl ToolName {
                 "Who is here, and the name the others know you by. With a name: all that is known of that one member, the path to it among it."
             }
             Self::Send => {
-                "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away."
+                "Send a text to one member. It arrives now or not at all, and the answer says which."
             }
-            Self::Broadcast => {
-                "Send one text message to several members by handle. Returns one result per member."
-            }
+            Self::Broadcast => "Send one text to several members.",
             Self::Inbox => {
                 "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones."
             }
@@ -2898,16 +2996,18 @@ mod tests {
             .await;
         let read = bob.answer("inbox", json!({})).await;
 
-        let id = sent["id"].as_str().unwrap();
         assert_eq!(
             sent,
-            json!({ "id": id, "delivered": true, "attached": false })
+            json!({
+                "delivered": true,
+                "not_attached": ["bob"],
+                "note": "a member under `not_attached` reads its messages only when it next looks"
+            })
         );
         let message = &read["messages"][0];
         assert_eq!(read["last_seq"], json!(1));
         assert_eq!(read["messages"].as_array().unwrap().len(), 1);
         assert_eq!(message["seq"], json!(1));
-        assert_eq!(message["id"], json!(id));
         assert_eq!(message["from"], json!("amy"));
         assert_eq!(message["body"], json!(MESSAGE_BODY));
         assert!(message["sent_at"].as_u64().unwrap() <= message["received_at"].as_u64().unwrap());
@@ -3211,6 +3311,17 @@ mod tests {
             send.finish().unwrap();
             connection
         }
+
+        /// Takes one Message whole over amy's connection and ends that connection with no word of it.
+        async fn takes_a_message_and_goes(&self, held: iroh::endpoint::Connection) {
+            let (_send, mut recv) = held.accept_bi().await.unwrap();
+            let request = recv.read_to_end(WIRE_LIMIT_BYTES).await.unwrap();
+            assert!(matches!(
+                open_request(&network_keys(), &request),
+                Ok(Request::Message(_))
+            ));
+            held.close(0_u32.into(), b"gone");
+        }
     }
 
     impl Client {
@@ -3312,32 +3423,209 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_broadcast_returns_one_result_per_handle_in_the_order_given() {
+    async fn five_tools_decision_10_a_send_to_a_member_that_picks_up_messages_says_that_it_arrived_and_nothing_else()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("send-attached");
+        let (mut amy, _bob) = claimed_pair(&machine).await;
+        let mut client = tokio::net::UnixStream::connect(
+            machine.directories().inbox_socket_file(SECOND_PROCESS_ID),
+        )
+        .await
+        .unwrap();
+        client.write_all(b"{\"since\":0}\n").await.unwrap();
+        amy.peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
+            bob["attached"] == json!(true)
+        })
+        .await;
+
+        let sent = amy
+            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .await;
+        let broadcast = amy
+            .answer("broadcast", json!({ "to": ["bob"], "body": MESSAGE_BODY }))
+            .await;
+
+        assert_eq!(sent, json!({ "delivered": true }));
+        assert_eq!(broadcast, json!({ "delivered": ["bob"] }));
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_10_a_send_to_a_member_that_left_says_so_and_a_name_nobody_has_is_told_as_unknown()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("send-left");
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+        bob.to_server.shutdown().await.unwrap();
+        amy.peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
+            bob["status"] == json!("gone")
+        })
+        .await;
+
+        let left = amy
+            .call("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .await;
+        let nobody = amy
+            .call("send", json!({ "to": "carol", "body": MESSAGE_BODY }))
+            .await;
+
+        assert_eq!(left["isError"], json!(true));
+        assert_eq!(json_of(&left), told_of_one_that_left());
+        assert_eq!(nobody["isError"], json!(true));
+        assert_eq!(json_of(&nobody), told_of_a_name_nobody_has());
+    }
+
+    fn told_of_one_that_left() -> Value {
+        json!({
+            "code": "unreachable",
+            "message": "That member has left, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here."
+        })
+    }
+
+    fn told_of_a_name_nobody_has() -> Value {
+        json!({
+            "code": "name_unknown",
+            "message": "No member here has that name, so nothing was sent. `peers` tells who is here."
+        })
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_10_a_send_that_went_out_and_was_not_acknowledged_is_no_failure_and_says_that_nobody_can_know()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("send-unknown");
+        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+
+        let (sent, ()) = tokio::join!(
+            amy.call("send", json!({ "to": "zed", "body": MESSAGE_BODY })),
+            zed.takes_a_message_and_goes(held)
+        );
+
+        assert_eq!(sent["isError"], json!(false));
+        assert_eq!(
+            json_of(&sent),
+            json!({ "unknown": "zed may or may not have it. Ask before you send it again." })
+        );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_11_a_broadcast_tells_whom_it_reached_whom_it_did_not_by_cause_and_whom_nobody_can_know_of()
+     {
         let _slot = node_slot().await;
         let machine = Machine::new("broadcast");
+        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+
+        let (broadcast, ()) = tokio::join!(
+            amy.call(
+                "broadcast",
+                json!({ "to": ["carol", "zed", "dan", "zed"], "body": MESSAGE_BODY })
+            ),
+            zed.takes_a_message_and_goes(held)
+        );
+
+        let mut nobody = told_of_a_name_nobody_has();
+        nobody["to"] = json!(["carol", "dan"]);
+        assert_eq!(broadcast["isError"], json!(false));
+        assert_eq!(
+            json_of(&broadcast),
+            json!({
+                "not_delivered": [nobody],
+                "unknown": {
+                    "to": ["zed"],
+                    "message": "Each of these may or may not have it. Ask before you send it again."
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_11_a_broadcast_sends_once_to_a_name_given_twice_and_is_a_failure_where_nobody_has_it()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("broadcast-once");
         let (mut amy, mut bob) = claimed_pair(&machine).await;
 
-        let broadcast = amy
-            .answer(
+        let reached = amy
+            .call(
                 "broadcast",
-                json!({ "to": ["nobody", "bob"], "body": MESSAGE_BODY }),
+                json!({ "to": ["bob", "carol", "bob"], "body": MESSAGE_BODY }),
             )
             .await;
         let read = bob.answer("inbox", json!({})).await;
+        let reached_nobody = amy
+            .call(
+                "broadcast",
+                json!({ "to": ["carol"], "body": MESSAGE_BODY }),
+            )
+            .await;
 
-        let id = broadcast["results"][1]["id"].as_str().unwrap();
+        let mut nobody = told_of_a_name_nobody_has();
+        nobody["to"] = json!(["carol"]);
+        assert_eq!(reached["isError"], json!(false));
         assert_eq!(
-            broadcast,
-            json!({ "results": [
-                {
-                    "to": "nobody",
-                    "delivered": false,
-                    "error": { "code": "name_unknown", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
-                },
-                { "to": "bob", "id": id, "delivered": true, "attached": false }
-            ] })
+            json_of(&reached),
+            json!({
+                "delivered": ["bob"],
+                "not_delivered": [nobody],
+                "not_attached": ["bob"],
+                "note": "a member under `not_attached` reads its messages only when it next looks"
+            })
         );
-        assert_eq!(read["messages"][0]["id"], json!(id));
+        assert_eq!(read["messages"].as_array().unwrap().len(), 1, "{read}");
+        assert_eq!(reached_nobody["isError"], json!(true));
+        assert_eq!(
+            json_of(&reached_nobody),
+            json!({ "not_delivered": [nobody] })
+        );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_11_ones_own_name_and_an_empty_list_are_refused_before_anything_is_sent()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("own-name");
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+        let own_name = json!({
+            "code": "bad_request",
+            "message": "That is your own name. Give the name of another member; `peers` without a name tells who is here."
+        });
+
+        for (tool, to, told) in [
+            ("send", json!("amy"), own_name.clone()),
+            ("broadcast", json!(["bob", "amy"]), own_name),
+            (
+                "broadcast",
+                json!([]),
+                json!({
+                    "code": "bad_request",
+                    "message": "Nobody is named in `to`, so nothing was sent. Name at least one member; `peers` tells who is here."
+                }),
+            ),
+        ] {
+            assert_eq!(
+                amy.answer(tool, json!({ "to": to, "body": MESSAGE_BODY }))
+                    .await,
+                told
+            );
+        }
+
+        assert_eq!(bob.answer("inbox", json!({})).await["messages"], json!([]));
+    }
+
+    /// The ids of the messages the events name, in their order.
+    fn message_ids_of(recorded: &[RecordedEvent]) -> Vec<&str> {
+        recorded
+            .iter()
+            .filter_map(|(_name, fields)| field_text(fields, "message"))
+            .collect()
     }
 
     #[tokio::test]
@@ -3361,11 +3649,15 @@ mod tests {
             )
             .await;
 
-        let sent_id = sent["id"].as_str().unwrap();
-        let broadcast_id = broadcast["results"][1]["id"].as_str().unwrap();
+        assert!(call_succeeded(&sent), "{sent}");
+        assert_eq!(broadcast["delivered"], json!(["bob"]), "{broadcast}");
+        let recorded = recorded_so_far(&mut recorded);
+        let [sent_id, broadcast_id] = message_ids_of(&recorded)[..] else {
+            panic!("two deliveries: {recorded:?}");
+        };
         assert_ne!(sent_id, broadcast_id);
         assert_eq!(
-            recorded_so_far(&mut recorded),
+            recorded,
             vec![
                 (
                     "tool.send_answered",
@@ -3623,9 +3915,10 @@ mod tests {
         const FROZEN_MILLISECOND: u64 = 1_700_000_000_000;
         let _slot = node_slot().await;
         let machine = Machine::new("one-ms-mints");
+        let (record, mut recorded) = recording_events_named("tool.send_answered");
         let (mut amy, _bob) = claimed_pair_with_amy_recording_to_on_clock(
             &machine,
-            record_dropping_every_event(),
+            record,
             Arc::new(|| FROZEN_MILLISECOND),
         )
         .await;
@@ -3639,7 +3932,11 @@ mod tests {
 
         assert!(call_succeeded(&first), "{first}");
         assert!(call_succeeded(&second), "{second}");
-        assert_ne!(first["id"], second["id"]);
+        let recorded = recorded_so_far(&mut recorded);
+        let [first_id, second_id] = message_ids_of(&recorded)[..] else {
+            panic!("two deliveries: {recorded:?}");
+        };
+        assert_ne!(first_id, second_id);
     }
 
     #[tokio::test]
@@ -3694,10 +3991,10 @@ mod tests {
                 ("send", json!("name_unknown")),
                 (
                     "broadcast",
-                    json!({ "results": [{
-                        "to": "bob",
-                        "delivered": false,
-                        "error": { "code": "name_unknown", "message": "No present member has that handle, so nothing was sent. `peers` shows who is `online` now." }
+                    json!({ "not_delivered": [{
+                        "to": ["bob"],
+                        "code": "name_unknown",
+                        "message": "No member here has that name, so nothing was sent. `peers` tells who is here."
                     }] })
                 ),
                 ("inbox", json!({ "messages": [], "last_seq": 0 })),
@@ -3773,7 +4070,7 @@ mod tests {
                 },
                 {
                     "name": "send",
-                    "description": "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.",
+                    "description": "Send a text to one member. It arrives now or not at all, and the answer says which.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "to": recipient, "body": { "type": "string" } },
@@ -3783,7 +4080,7 @@ mod tests {
                 },
                 {
                     "name": "broadcast",
-                    "description": "Send one text message to several members by handle. Returns one result per member.",
+                    "description": "Send one text to several members.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {

@@ -11,12 +11,9 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
-/// The sentence that opens the message of an ambiguous handle.
-const AMBIGUOUS_HANDLE_MESSAGE: &str = "More than one member matches that handle. Retry shortly.";
 /// What a sender without an answer knows of its message, and what to do.
-const MAY_HAVE_THE_MESSAGE: &str = "It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.";
-/// The label that precedes the candidate handles in the message of an ambiguous handle.
-const CANDIDATES_LABEL: &str = "Candidates:";
+const MAY_HAVE_THE_MESSAGE: &str =
+    "It may or may not have the message. Ask before you send it again.";
 /// Why no card can be read or made, naming the directory of the cards, and what a person does about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardsKeptAway {
@@ -104,9 +101,11 @@ pub enum ErrorCode {
     OwnName,
     /// The handle is not listed, as none is in a session that has met no member while no host answers.
     NoHostAnswers(NoHostAnswers),
-    AmbiguousHandle {
-        candidates: Vec<String>,
-    },
+    AmbiguousHandle,
+    /// Nobody is named where the members to send to belong.
+    NobodyNamed,
+    /// The member has left, so it does not have the message.
+    MemberLeft,
     /// No connection carried the message whole, so the member does not have it.
     Unreachable,
     /// The connection ended after the message left, before its answer came.
@@ -217,8 +216,9 @@ impl ErrorCode {
             Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
             Self::SidecarInvalid { .. } => "sidecar_invalid",
-            Self::AmbiguousHandle { .. } => "ambiguous_handle",
-            Self::Unreachable
+            Self::AmbiguousHandle => "ambiguous_handle",
+            Self::MemberLeft
+            | Self::Unreachable
             | Self::AnswerLost
             | Self::NetworkUnopened { .. }
             | Self::OwnPortHeld { .. } => "unreachable",
@@ -227,10 +227,20 @@ impl ErrorCode {
             Self::TooLarge => "too_large",
             Self::BadRequest
             | Self::OwnName
+            | Self::NobodyNamed
             | Self::AlreadyJoined { .. }
             | Self::DescriptionTooLong
             | Self::ArgumentNotAName { .. } => "bad_request",
         }
+    }
+
+    /// Whether a send may end in this failure though its message arrived.
+    #[must_use]
+    pub const fn may_follow_an_arrival(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout | Self::AnswerLost | Self::AnswerUnreadable
+        )
     }
 
     /// The sentence that tells the caller what the failure means.
@@ -250,7 +260,7 @@ impl ErrorCode {
                 "This card's key file is missing or cannot be used. {doctor} in a shell names the file and the fault."
             )),
             Self::UnknownHandle => Cow::Borrowed(
-                "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
+                "No member here has that name, so nothing was sent. `peers` tells who is here.",
             ),
             Self::MemberUnknown => Cow::Borrowed(
                 "This session knows no member of that name. `peers` without a name tells who is here.",
@@ -261,12 +271,17 @@ impl ErrorCode {
             Self::NoHostAnswers(no_host_answers) => {
                 Cow::Owned(format!("Nothing was sent: {no_host_answers}."))
             }
-            Self::AmbiguousHandle { candidates } => Cow::Owned(format!(
-                "{AMBIGUOUS_HANDLE_MESSAGE} {CANDIDATES_LABEL} {}.",
-                candidates.join(", ")
-            )),
+            Self::AmbiguousHandle => Cow::Borrowed(
+                "More than one member has that name, so nothing was sent. Send it again shortly.",
+            ),
+            Self::NobodyNamed => Cow::Borrowed(
+                "Nobody is named in `to`, so nothing was sent. Name at least one member; `peers` tells who is here.",
+            ),
+            Self::MemberLeft => Cow::Borrowed(
+                "That member has left, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.",
+            ),
             Self::Unreachable => Cow::Borrowed(
-                "Could not reach that member, so it does not have the message, and nothing waits for it. Send again once `peers` shows it as `online`.",
+                "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.",
             ),
             Self::AnswerLost => Cow::Owned(format!(
                 "The connection to that member ended before it answered. {MAY_HAVE_THE_MESSAGE}"
@@ -276,19 +291,19 @@ impl ErrorCode {
                 doctor.network().as_str()
             )),
             Self::Timeout => Cow::Owned(format!(
-                "The member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE}"
+                "That member did not acknowledge in time. {MAY_HAVE_THE_MESSAGE}"
             )),
             Self::AnswerUnreadable => Cow::Owned(format!(
                 "That member's answer could not be read. {MAY_HAVE_THE_MESSAGE}"
             )),
             Self::Refused => Cow::Borrowed(
-                "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
+                "That member refused the message, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly.",
             ),
             Self::SessionEnding => Cow::Borrowed(
                 "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.",
             ),
             Self::TooLarge => Cow::Owned(format!(
-                "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes. Send it in parts."
+                "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
             )),
             Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
             Self::AlreadyJoined { name } => Cow::Owned(format!(
@@ -488,24 +503,22 @@ pub mod tests {
             (
                 ErrorCode::UnknownHandle,
                 "name_unknown",
-                "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
+                "No member here has that name, so nothing was sent. `peers` tells who is here.",
             ),
             (
-                ErrorCode::AmbiguousHandle {
-                    candidates: vec!["ana-2".to_owned(), "bob-7".to_owned()],
-                },
+                ErrorCode::AmbiguousHandle,
                 "ambiguous_handle",
-                "More than one member matches that handle. Retry shortly. Candidates: ana-2, bob-7.",
+                "More than one member has that name, so nothing was sent. Send it again shortly.",
             ),
             (
                 ErrorCode::Unreachable,
                 "unreachable",
-                "Could not reach that member, so it does not have the message, and nothing waits for it. Send again once `peers` shows it as `online`.",
+                "Could not reach that member, so it does not have the message, and nothing waits for it. Send it again once `peers` tells that it is here.",
             ),
             (
                 ErrorCode::AnswerLost,
                 "unreachable",
-                "The connection to that member ended before it answered. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.",
+                "The connection to that member ended before it answered. It may or may not have the message. Ask before you send it again.",
             ),
             (
                 ErrorCode::NetworkUnopened {
@@ -517,12 +530,12 @@ pub mod tests {
             (
                 ErrorCode::Timeout,
                 "timeout",
-                "The member did not acknowledge in time. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.",
+                "That member did not acknowledge in time. It may or may not have the message. Ask before you send it again.",
             ),
             (
                 ErrorCode::Refused,
                 "refused",
-                "The member refused the message, as it does while it stops or restarts. Nothing waits for it; send again shortly.",
+                "That member refused the message, as it does while it stops or restarts, so it does not have it, and nothing waits for it. Send it again shortly.",
             ),
             (
                 ErrorCode::SessionEnding,
@@ -532,12 +545,12 @@ pub mod tests {
             (
                 ErrorCode::AnswerUnreadable,
                 "refused",
-                "That member's answer could not be read. It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.",
+                "That member's answer could not be read. It may or may not have the message. Ask before you send it again.",
             ),
             (
                 ErrorCode::TooLarge,
                 "too_large",
-                "The message is over the limit of 1048576 bytes. Send it in parts.",
+                "The message is over the limit of 1048576 bytes, so nothing was sent. Send it in parts.",
             ),
         ];
         for (error, code, message) in expected {
@@ -555,6 +568,29 @@ pub mod tests {
             ErrorCode::UnknownHandle.code(),
             "Nothing was sent: no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more.",
         );
+    }
+
+    #[test]
+    fn five_tools_decision_2_only_a_send_whose_message_had_left_whole_and_got_no_word_back_may_have_arrived()
+     {
+        for unknown in [
+            ErrorCode::Timeout,
+            ErrorCode::AnswerLost,
+            ErrorCode::AnswerUnreadable,
+        ] {
+            assert!(unknown.may_follow_an_arrival(), "{unknown:?}");
+        }
+        for certain in [
+            ErrorCode::NotJoined,
+            ErrorCode::SessionEnding,
+            ErrorCode::UnknownHandle,
+            ErrorCode::AmbiguousHandle,
+            ErrorCode::TooLarge,
+            ErrorCode::Unreachable,
+            ErrorCode::Refused,
+        ] {
+            assert!(!certain.may_follow_an_arrival(), "{certain:?}");
+        }
     }
 
     #[test]

@@ -256,8 +256,6 @@ const SENT_ID: &str = "message-sent";
 const OTHER_ID: &str = "message-other";
 /// The label a test gives its sender's events.
 const SENDER: &str = "the sender";
-/// The key of a send result holding the id of the Message it sent (spec 3.10).
-const MESSAGE_ID_KEY: &str = "id";
 /// How many spec seconds after the new Presence the first seeded case writes the late acknowledgement of the Message sent.
 const FIRST_LATE_ACKNOWLEDGEMENT_SPEC_SECONDS: u64 = 5;
 /// How many milliseconds after the new Presence the first seeded case writes the acknowledgement of the other Message.
@@ -364,7 +362,7 @@ fn delivery_held(label: &str, acknowledgements: &[String]) -> bool {
     let card = SecretKey::from_bytes(&[7; 32]);
     let (traces, events) =
         sender_events(label, &sender_lines_after_the_kill(&card, acknowledgements));
-    let sent = json!({ (MESSAGE_ID_KEY): SENT_ID });
+    let sent = json!(SENT_ID);
 
     let held = catch_unwind(AssertUnwindSafe(|| {
         let accepted = new_presence_accepted(&events, card.public(), KILLED_AT);

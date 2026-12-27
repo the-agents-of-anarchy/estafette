@@ -1143,7 +1143,7 @@ fn told_that_no_host_answers(network: &LocalNetwork) -> String {
 
 /// What a send to a handle that nobody has is refused with.
 const NO_PRESENT_MEMBER: &str =
-    "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.";
+    "No member here has that name, so nothing was sent. `peers` tells who is here.";
 /// The time between two rebinds of a member that is alone (20 s, spec 3.14), the look at the relays and the join, with slack.
 const JOINED_THROUGH_ITS_HOST_AGAIN_WITHIN: Duration = Duration::from_secs(60);
 
@@ -1169,7 +1169,10 @@ fn refusals_to(member: &mut Member, handle: &str) -> [Value; 2] {
     let server = member.server_mut();
     let sent = server.send(handle, BODY);
     let broadcast = server.call("broadcast", &json!({"to": [handle], "body": BODY}));
-    [sent, broadcast["results"][0]["error"].clone()]
+    let mut not_delivered = broadcast["not_delivered"][0].clone();
+    let to = not_delivered.as_object_mut().unwrap().remove("to");
+    assert_eq!(to, Some(json!([handle])), "{broadcast}");
+    [sent, not_delivered]
 }
 
 /// The error of a send to a name that is not listed, in the words.

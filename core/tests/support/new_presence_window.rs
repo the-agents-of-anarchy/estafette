@@ -13,8 +13,6 @@ use crate::mcp_server::PRESENCE_WAIT;
 use crate::member_events::MemberEvents;
 use crate::spec_bounds::SPEC_DELIVERED_WITHIN_OF_NEW_PRESENCE;
 
-/// The key of a send result holding the id of the Message it sent (spec 3.10).
-const MESSAGE_ID_KEY: &str = "id";
 /// How long a member may take to write the line of a request whose answer the test already holds: chosen, not measured, far above a queued line's write, so only a line never written fails it.
 const ANSWERED_REQUEST_LINE_WAIT: Duration = Duration::from_secs(10);
 
@@ -47,14 +45,13 @@ pub fn new_presence_accepted(
     }
 }
 
-/// How long after the sender accepted the new Presence its recipient acknowledged the Message the send result names, both read on the sender's monotonic clock from its own events (spec 3.15 test 18).
+/// How long after the sender accepted the new Presence its recipient acknowledged the Message of that id, both read on the sender's monotonic clock from its own events (spec 3.15 test 18).
 #[track_caller]
 fn acknowledged_after(
     sender: &MemberEvents,
     new_presence: &NewPresenceAccepted,
-    sent: &Value,
+    message: &Value,
 ) -> Duration {
-    let message = &sent[MESSAGE_ID_KEY];
     let acknowledged = sender.wait_until(
         &format!("{REQUEST_SENT_EVENT} of the {MESSAGE_KIND} {message} {ACKNOWLEDGED_OUTCOME}"),
         ANSWERED_REQUEST_LINE_WAIT,
@@ -78,14 +75,14 @@ fn acknowledged_after(
     )
 }
 
-/// Requires the recipient to have acknowledged the Message the send result names within the spec's bound of the sender's acceptance of the new Presence (spec 3.15 test 18).
+/// Requires the recipient to have acknowledged the Message of that id within the spec's bound of the sender's acceptance of the new Presence (spec 3.15 test 18).
 #[track_caller]
 pub fn assert_acknowledged_promptly_after(
     sender: &MemberEvents,
     new_presence: &NewPresenceAccepted,
-    sent: &Value,
+    message: &Value,
 ) {
-    let delivered_after = acknowledged_after(sender, new_presence, sent);
+    let delivered_after = acknowledged_after(sender, new_presence, message);
     assert!(
         delivered_after < SPEC_DELIVERED_WITHIN_OF_NEW_PRESENCE,
         "acknowledged {delivered_after:?} after the new presence, not under {SPEC_DELIVERED_WITHIN_OF_NEW_PRESENCE:?}"

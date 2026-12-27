@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use estafette_trace_reader::TraceLine;
 use serde_json::json;
 
-use crate::mcp_server::{McpServer, SEND_TOOL, UNREACHABLE_CODE, UNREACHABLE_MESSAGE, gone};
+use crate::mcp_server::{LEFT_MESSAGE, McpServer, SEND_TOOL, UNREACHABLE_CODE, gone};
 use crate::member_events::MemberEvents;
 use crate::message_body::BODY;
 
@@ -35,7 +35,7 @@ pub fn assert_stopped_member_is_gone_then_unreachable(
     assert!(exit.success(), "{exit:?}");
     assert_eq!(
         sent,
-        json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
+        json!({ "code": UNREACHABLE_CODE, "message": LEFT_MESSAGE }),
         "{sent}"
     );
 }
