@@ -412,13 +412,13 @@ fn relay_paths_before(
         .first()
         .and_then(|anchor| anchor.value(CONNECTION_FIELD));
     let life_of_each_line = connection_lives(lines, TraceLine::value);
-    let anchor_life = life_of_each_line.get(position);
+    let anchor_life = life_of_each_line.get(position).copied().flatten();
     let of_the_connection = |event: &'static str| {
         before
             .iter()
             .zip(&life_of_each_line)
             .filter(move |(candidate, its_life)| {
-                candidate.event == event && Some(*its_life) == anchor_life
+                candidate.event == event && **its_life == anchor_life
             })
             .map(|(candidate, _)| candidate)
     };
@@ -499,6 +499,7 @@ mod tests {
         acknowledged_message_rode_a_relay_path, message_rode_a_relay_path, no_member_rebound,
         relay_added_verdict, relay_added_within,
     };
+    use crate::connection_lives::{CONNECTION_CLOSED_EVENT, CONNECTION_OPENED_EVENT};
     use crate::member_events::MemberEvents;
     use crate::this_process_directory::fresh_directory_of_this_process_in;
     use estafette_trace_reader::{TraceLine, WallMs, WritingProcess, parse_trace_lines};
@@ -555,7 +556,7 @@ mod tests {
     fn connection_opened(n: u64, connection: u64) -> String {
         line(
             n,
-            "transport.connection_opened",
+            CONNECTION_OPENED_EVENT,
             &format!(r#","connection":{connection}"#),
         )
     }
@@ -564,7 +565,7 @@ mod tests {
     fn connection_closed(n: u64, connection: u64) -> String {
         line(
             n,
-            "transport.connection_closed",
+            CONNECTION_CLOSED_EVENT,
             &format!(r#","connection":{connection}"#),
         )
     }
