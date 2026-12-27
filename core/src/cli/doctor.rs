@@ -672,7 +672,12 @@ mod tests {
         }
     }
 
-    static LAB_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    const DOCTOR_TESTS_AT_ONCE_ON_GITHUBS_RUNNER: std::num::NonZeroUsize =
+        std::num::NonZeroUsize::MIN;
+    static LAB_SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| {
+            crate::test_slots::slots_of_this_machine(DOCTOR_TESTS_AT_ONCE_ON_GITHUBS_RUNNER)
+        });
 
     struct Lab {
         root: PathBuf,
@@ -726,7 +731,7 @@ mod tests {
         }
 
         async fn slot() -> tokio::sync::SemaphorePermit<'static> {
-            LAB_SLOT.acquire().await.unwrap()
+            LAB_SLOTS.acquire().await.unwrap()
         }
 
         async fn healthy_holding(slot: tokio::sync::SemaphorePermit<'static>, tag: &str) -> Self {

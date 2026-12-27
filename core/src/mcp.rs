@@ -1583,7 +1583,8 @@ mod tests {
     const THIRD_HOST_RELAY: &str = "https://relay.third.invalid/";
     const LOOSE_SIDECAR_MODE: u32 = 0o644;
     const JOIN_SLACK_PAST_THE_JOIN_TIMEOUT: Duration = Duration::from_millis(3000);
-    const NODE_TESTS_AT_ONCE: usize = 1;
+    const NODE_TESTS_AT_ONCE_ON_GITHUBS_RUNNER: std::num::NonZeroUsize =
+        std::num::NonZeroUsize::MIN;
     const WAKE_ASKED_WITHIN: Duration = Duration::from_secs(10);
 
     /// A standing clock that notes every reading it gives and tells its watcher each time a waiter asks it to wake that waiter at a deadline.
@@ -1676,8 +1677,10 @@ mod tests {
         }
     }
 
-    static NODE_TEST_SLOTS: tokio::sync::Semaphore =
-        tokio::sync::Semaphore::const_new(NODE_TESTS_AT_ONCE);
+    static NODE_TEST_SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| {
+            crate::test_slots::slots_of_this_machine(NODE_TESTS_AT_ONCE_ON_GITHUBS_RUNNER)
+        });
 
     async fn node_slot() -> tokio::sync::SemaphorePermit<'static> {
         NODE_TEST_SLOTS.acquire().await.unwrap()
