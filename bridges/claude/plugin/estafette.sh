@@ -13,6 +13,17 @@ missing_programs() {
   done
 }
 
+session_has_a_messaging_socket() {
+  [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ]
+}
+
+tell_claude_that_no_message_appears_by_itself() {
+  printf '%s %s %s\n' \
+    'Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket, which needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched.' \
+    'Tell the user to update Claude Code and to open a new session.' \
+    'Until then, call the estafette tool `inbox` to see what came.'
+}
+
 estafette_requires_a_network_name() {
   estafette help mcp 2>/dev/null | grep -qF '<NETWORK>'
 }
@@ -25,6 +36,8 @@ bridge)
   missing=$(missing_programs)
   if [ -n "$missing" ]; then
     give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
+  elif ! session_has_a_messaging_socket; then
+    tell_claude_that_no_message_appears_by_itself
   else
     nohup estafette-bridge-claude run "$2" >/dev/null 2>&1 </dev/null &
   fi
