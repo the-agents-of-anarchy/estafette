@@ -26,7 +26,7 @@ use crate::dirs::{
 use crate::errors::CardsKeptAway;
 use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
-use crate::keys::render_public_key;
+use crate::keys::{HEX_CHARS_PER_KEY, generate_secret_key, render_public_key, render_secret_key};
 use crate::sidecar::{
     CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
     SidecarError, create_card,
@@ -35,6 +35,7 @@ use crate::sidecar::{
 const CREATE_CARD_ABOUT: &str =
     "Create the card and key file of a name, which a session passes to join";
 const LIST_CARDS_ABOUT: &str = "List the cards of a network";
+const MAKE_KEY_ABOUT: &str = "Print a new key for ESTAFETTE_KEY; whoever has it is that member";
 /// What the help says of the name of a network that is here.
 pub(super) const NETWORK_HELP: &str =
     "The network's name, `local` unless you made or joined another";
@@ -52,6 +53,13 @@ fn create_card_long_about() -> String {
     format!(
         "Create the card of a name, which is a member's only one: a session passes it to `join`. Its key is fresh unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <name>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <name>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network or a name that breaks this rule: {}; a second name; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds 64 or more hexadecimal characters that are not a key alone, or is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, leaving it as it is.",
         HandleError::NotAHandle
+    )
+}
+
+/// The long help of the make-key command.
+fn make_key_long_about() -> String {
+    format!(
+        "{MAKE_KEY_ABOUT}.\nThe key is one line of {HEX_CHARS_PER_KEY} hexadecimal characters on standard output; no file is read or written."
     )
 }
 
@@ -89,7 +97,7 @@ pub struct RegistryArgs {
     pub cards_directory: CardsDirectoryArg,
 }
 
-/// The card commands of spec 3.13.
+/// The commands that make and list cards and keys.
 #[derive(Debug, Subcommand)]
 pub enum CardCommand {
     #[command(about = CREATE_CARD_ABOUT, long_about = create_card_long_about())]
@@ -102,6 +110,8 @@ pub enum CardCommand {
         #[arg(hide = true)]
         second_name: Option<String>,
     },
+    #[command(about = MAKE_KEY_ABOUT, long_about = make_key_long_about())]
+    MakeKey,
     #[command(about = LIST_CARDS_ABOUT, long_about = list_cards_long_about())]
     ListCards {
         #[command(flatten)]
@@ -342,6 +352,7 @@ fn execute(
             )?;
             tab_separated_line(&[&render_public_key(&public_key)])
         }
+        CardCommand::MakeKey => render_secret_key(&generate_secret_key(fill_seed)),
         CardCommand::ListCards { registry } => {
             let directories =
                 establish_directories(environment, filesystem, registry.cards_directory.cards_dir)?;

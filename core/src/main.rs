@@ -1614,7 +1614,8 @@ mod tests {
         #[cfg(feature = "relay")]
         "run-prepared-host",
     ];
-    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 3] = ["create-card", "list-cards", "network"];
+    const COMMANDS_WITHOUT_AN_ENDPOINT: [&str; 4] =
+        ["create-card", "make-key", "list-cards", "network"];
     const DEBUG_FLAG: &str = "debug";
     const NO_DEBUG_FLAG: &str = "no-debug";
     const SPEC_TRACE_HELP_STATEMENTS: [&str; 11] = [

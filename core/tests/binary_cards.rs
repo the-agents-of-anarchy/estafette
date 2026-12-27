@@ -224,6 +224,76 @@ fn binary_help_of_create_card_speaks_of_one_name_and_of_join_long_and_short_of_f
     }
 }
 
+const MAKE_KEY: &str = "make-key";
+const KEY_HEX_CHARACTERS: usize = 64;
+
+/// Whether the bytes are one key as a key file holds it: its lowercase hexadecimal characters and one line end.
+fn is_one_key_line(bytes: &[u8]) -> bool {
+    bytes.strip_suffix(b"\n").is_some_and(|key| {
+        key.len() == KEY_HEX_CHARACTERS
+            && key
+                .iter()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+#[test]
+fn binary_make_key_prints_one_key_alone_needing_no_home_and_writing_no_file_of_a_key_is_handed_in_decision_4()
+ {
+    let empty = common::scratch_root(SCRATCH_PREFIX, "make_key").unwrap();
+
+    let made = Command::new(BINARY)
+        .arg(MAKE_KEY)
+        .env_clear()
+        .current_dir(&empty)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert_eq!(made.status.code(), Some(0), "{}", stderr_text(&made));
+    assert!(
+        made.stderr.is_empty(),
+        "{} bytes on standard error",
+        made.stderr.len()
+    );
+    assert!(
+        is_one_key_line(&made.stdout),
+        "{} bytes on standard output",
+        made.stdout.len()
+    );
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    remove_scratch::remove_scratch(&empty).unwrap();
+}
+
+#[test]
+fn binary_help_of_make_key_says_who_holds_the_key_and_where_it_goes_and_lists_it_after_create_card_of_a_key_is_handed_in_decision_4()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "make_key_help").unwrap();
+    let help_told = |arguments: &[&str]| {
+        String::from_utf8(run_binary(&root, arguments).unwrap().stdout).unwrap()
+    };
+
+    let program = help_told(&["--help"]);
+    let short = help_told(&[MAKE_KEY, "-h"]);
+    let long = help_told(&[MAKE_KEY, "--help"]);
+
+    let about = "Print a new key for ESTAFETTE_KEY; whoever has it is that member";
+    let listed: Vec<&str> = commands_listed_in(&program).collect();
+    assert!(
+        listed
+            .windows(2)
+            .any(|pair| pair == ["create-card", MAKE_KEY]),
+        "{listed:?}"
+    );
+    assert!(program.contains(about), "{program}");
+    assert!(short.starts_with(&format!("{about}\n\nUsage: ")), "{short}");
+    assert!(
+        long.starts_with(&format!(
+            "{about}.\nThe key is one line of 64 hexadecimal characters on standard output; no file is read or written.\n\nUsage: "
+        )),
+        "{long}"
+    );
+}
+
 #[test]
 fn binary_create_card_then_list_cards_round_trips_of_spec_3_13() {
     let root = common::scratch_root(SCRATCH_PREFIX, "round_trip").unwrap();
