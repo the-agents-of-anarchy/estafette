@@ -23,8 +23,8 @@ use crate::node::addresses::endpoint_id;
 use crate::node::direct_requests::DirectAnswer;
 use crate::node::known_hosts::{KnownHostAddress, seed_lookup_with_known_hosts};
 use crate::node::presence::{
-    GossipNeighbors, LoopEvent, PresenceLoop, home_relay_changes, own_address_changes,
-    record_counters, serve, snapshot_due_after,
+    LoopEvent, PresenceLoop, home_relay_changes, own_address_changes, record_counters, serve,
+    snapshot_due_after,
 };
 use crate::node::relay_loss::RelayLossWatch;
 use crate::payload::OpenedPayload;
@@ -356,9 +356,18 @@ impl PresenceLoop {
         self.record_skipped_known_hosts();
         self.record_state(SnapshotMoment::Rebind);
         self.rebinding.rebound(self.monotonic.world_now());
-        self.neighbors = GossipNeighbors::default();
+        self.lose_every_neighbor();
         self.client.begin_rebind();
         self.close_endpoint().await;
+    }
+
+    /// Forgets the neighbors of the topic that ends, and has the loop act on the loss of each once the fresh endpoint is bound, since that topic tells of none any more.
+    fn lose_every_neighbor(&mut self) {
+        let now_ms = self.state.now_ms();
+        for node in std::mem::take(&mut self.neighbors).left_by_the_topic() {
+            let effects = self.state.rows.take_neighbor_down(node, now_ms);
+            self.state.hand_to_loop(LoopEvent::Effects { effects });
+        }
     }
 
     /// Strips the relays that did not answer the probe from the other members' addresses and joins the topic again on a fresh endpoint, stopping the loop when no endpoint or topic comes of it.
@@ -5171,6 +5180,36 @@ pub(super) mod tests {
         assert_eq!(probed, [DirectOutcome::Acknowledged]);
         assert_eq!(status_listed(&node.state.rows), Status::Online);
         assert_eq!(unreachable_told(&kept), 0);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d20_a_neighbor_of_the_topic_a_rebind_ends_is_probed_from_the_fresh_endpoint() {
+        let scratch = Scratch::new("neighbor-lost").await;
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        let mut listing = LoopListingAPeer::at(&scratch, peer.introduction.clone()).await;
+        listing
+            .presence_loop
+            .neighbors
+            .up(secret_key(PEER_SEED).public());
+
+        listing
+            .presence_loop
+            .close_for_rebind(RebindCause::Deaf)
+            .await;
+        let flow = listing
+            .presence_loop
+            .rejoin_on_a_fresh_endpoint(Vec::new())
+            .await;
+        let ControlFlow::Continue(rebound) = flow else {
+            panic!("the rebind stopped the loop");
+        };
+        listing.presence_loop = rebound;
+
+        assert_eq!(
+            listing.answer_applied(DirectContact::Probe).await,
+            [DirectOutcome::Acknowledged]
+        );
         drop(scratch);
     }
 

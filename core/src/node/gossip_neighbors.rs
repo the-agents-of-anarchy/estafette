@@ -41,6 +41,11 @@ impl GossipNeighbors {
         }
     }
 
+    /// Every neighbor noted, as a topic that ends leaves them.
+    pub(super) fn left_by_the_topic(self) -> impl Iterator<Item = EndpointId> {
+        self.told.into_keys()
+    }
+
     /// Whether the topic may hold a neighbor: one is noted, or the topic lagged since it was joined.
     pub(super) fn may_hold_one(&self) -> bool {
         self.topic_lagged || !self.told.is_empty()
