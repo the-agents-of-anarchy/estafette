@@ -32,7 +32,7 @@ Say of a message you send again after an answer `unknown` that it is a copy; nev
 </deliver-by-it>
 
 <read-what-it-keeps>
-Take as kept messages what the tool `inbox` returns; never count one from before your session last joined among them.
+Take as kept messages what the tool `inbox` returns; never leave one out for having come before a later `join`.
 
 Call it with `last`, as far back as the last message you know you handled, for the read the skill `peers:resume` orders; never call it for another reason while messages are shown to you as they come.
 </read-what-it-keeps>
