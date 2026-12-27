@@ -181,8 +181,7 @@ read_entry() {
   [ -L "$key_file" ] && [ ! -e "$key_file" ] && refuse "$key_file is a dangling link"
 }
 
-# Alone, because estafette refuses a whole directory for one broken or dangling card of another member.
-estafette_reads() {
+estafette_reads_alone() {
   local file=$1 listed="$id	$2" listed_by_0_2_2="$id	$id	$2" staged="$scratch/$network/$id.yaml" said
   rm -f "$staged"
   ln -s "$file" "$staged" || { verdict="cannot stage $file"; return 1; }
@@ -327,7 +326,7 @@ main() {
       { remove_new_identity; refuse "cannot write beside $card; nothing changed"; }
   fi
 
-  estafette_reads "${candidate:-$card}" "$key" ||
+  estafette_reads_alone "${candidate:-$card}" "$key" ||
     { remove_new_identity; refuse "estafette refuses the card, nothing changed: $verdict"; }
 
   if [ -n "$candidate" ]; then
@@ -347,7 +346,7 @@ main() {
     entry_changed=1
   fi
 
-  if ! estafette_reads "$entry" "$key"; then
+  if ! estafette_reads_alone "$entry" "$key"; then
     if put_back; then
       refuse "the check of the result failed, everything put back: $verdict"
     fi
