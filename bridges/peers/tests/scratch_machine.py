@@ -56,11 +56,12 @@ def card_made_by(server, name):
     """Have the server make a card of this name, and say whether it did."""
     if answer_to(server, GREETING) is None or not tell(server, GREETED):
         return False
-    call = {"name": "create_card", "arguments": {"card": name, "handle": name}}
+    call = {"name": "join", "arguments": {"name": name, "new": True}}
     answer = answer_to(server, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call})
     if answer is None:
         return False
     assert not answer["result"].get("isError"), answer
+    assert json.loads(answer["result"]["content"][0]["text"])["joined"] == name, answer
     return True
 
 
