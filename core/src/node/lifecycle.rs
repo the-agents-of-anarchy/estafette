@@ -340,7 +340,7 @@ mod tests {
     use crate::clock::{MILLIS_PER_SECOND, MonotonicClock, MonotonicTime, RuntimeClock, later_by};
     use crate::config::{Host, HostOrigin};
     use crate::event::{Event, RunRecord};
-    use crate::net::direct::tests::{REQUEST_SENT, SPEC_DEAF_TIMEOUT};
+    use crate::net::direct::tests::{INTRODUCE_KIND, REQUEST_SENT, SPEC_DEAF_TIMEOUT};
     use crate::net::direct::{ClientTimeouts, DirectClient, GONE_PROCESS_SILENCE, HeldConnections};
     use crate::net::endpoint::{BoundEndpoint, DIRECT_ALPN, NodeEndpoint, TransportRecord};
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
@@ -2197,7 +2197,6 @@ mod tests {
         drop(scratch);
     }
 
-    const INTRODUCE_KIND: &str = "introduce";
     const PROBE_KIND: &str = "probe";
     const SENT_TO_A_SILENT_PEER: &str = "a send to a member that answers nothing";
 
