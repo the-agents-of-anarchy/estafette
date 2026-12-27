@@ -260,6 +260,5 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await duringACompaction("before the end");
     await pi.end();
     assert.equal(await timesKept(file, "before the end"), 1);
-    assert.deepEqual(pi.failures, []);
   });
 });

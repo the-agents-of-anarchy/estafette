@@ -14,16 +14,22 @@ const SETTINGS = {
   extensions: [`${import.meta.dirname}/slow-extension.ts`],
 };
 
+/** What a home has started, whoever's cards it was for: how each thing ends, and every pi. */
+interface Started {
+  readonly endings: (() => unknown)[];
+  readonly pis: RealPi[];
+}
+
 /** A person's home in a scratch directory, with the real estafette program, this package installed in the real pi, and a stand-in for the model. */
 export class RealHome {
   readonly path: string;
   readonly program: string;
   readonly model: StandInModel;
-  readonly #test: TestContext;
+  readonly #started: Started;
   readonly #environment: Record<string, string>;
 
-  private constructor(test: TestContext, path: string, program: string, model: StandInModel, variables: Record<string, string> = {}) {
-    this.#test = test;
+  private constructor(started: Started, path: string, program: string, model: StandInModel, variables: Record<string, string> = {}) {
+    this.#started = started;
     this.path = path;
     this.program = program;
     this.model = model;
@@ -41,10 +47,10 @@ export class RealHome {
     const named = process.env["ESTAFETTE_PROGRAM"];
     assert.ok(named, "ESTAFETTE_PROGRAM names no program for this test to run: give `just gate::check-pi` one that stands");
     const path = await mkdtemp("/tmp/estafette-pi-");
-    test.after(() => rm(path, { recursive: true }));
     const model = await StandInModel.started();
-    test.after(() => model.end());
-    const home = new RealHome(test, path, resolve(named), model);
+    const started: Started = { endings: [() => rm(path, { recursive: true }), () => model.end()], pis: [] };
+    test.after(() => endAll(started));
+    const home = new RealHome(started, path, resolve(named), model);
     await mkdir(`${path}/.local/bin`, { recursive: true });
     await symlink(home.program, `${path}/.local/bin/estafette`);
     await mkdir(`${path}/.pi/agent`, { recursive: true });
@@ -56,23 +62,34 @@ export class RealHome {
 
   /** Gives the same home to whoever has the cards in a directory of their own. */
   withCardsIn(directory: string): RealHome {
-    return new RealHome(this.#test, this.path, this.program, this.model, { ESTAFETTE_CARDS_DIR: directory });
+    return new RealHome(this.#started, this.path, this.program, this.model, { ESTAFETTE_CARDS_DIR: directory });
   }
 
-  /** Starts pi with parameters of its command line, and ends it with the test, wanting no extension to have failed in it. */
+  /** Starts pi with parameters of its command line, and ends it with the test. */
   startPi(...parameters: string[]): RealPi {
     const pi = new RealPi(parameters, this.#environment, this.path);
-    this.#test.after(async () => {
-      await pi.end();
-      assert.deepEqual(pi.failures, []);
-    });
+    this.#started.endings.push(() => pi.end());
+    this.#started.pis.push(pi);
     return pi;
   }
 
   /** Joins another member under a name, and ends it with the test. */
   async member(name: string): Promise<Member> {
     const member = await Member.joined(name, this.program, this.#environment, this.path);
-    this.#test.after(() => member.end());
+    this.#started.endings.push(() => member.end());
     return member;
   }
+}
+
+/** Ends all that was started, whichever ending fails, and only then wants no ending and no extension in any pi to have failed. */
+async function endAll({ endings, pis }: Started): Promise<void> {
+  const failures: string[] = [];
+  for (const ending of endings) {
+    try {
+      await ending();
+    } catch (failure) {
+      failures.push(String(failure));
+    }
+  }
+  assert.deepEqual([...failures, ...pis.flatMap((pi) => pi.failures)], []);
 }
