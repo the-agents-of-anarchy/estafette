@@ -4,7 +4,9 @@
 
 names_directory=${CLAUDE_PLUGIN_DATA:-}/names
 card_paths_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths
+sessions_told_of_a_card_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-told-of-a-card
 servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
+servers_with_a_card_directory=${CLAUDE_PLUGIN_DATA:-}/servers-with-a-card
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 option_that_names_a_session=--name
@@ -74,7 +76,7 @@ card_path_to_start_the_server_with() {
 }
 
 keep_card_path_of() {
-  [ -z "$2" ] || keep_whole_or_not_at_all "$card_paths_directory/$1" "$2"
+  keep_whole_or_not_at_all "$card_paths_directory/$1" "$2"
 }
 
 claude_code_has_a_transcript() {
@@ -87,7 +89,7 @@ forget_sessions_claude_code_has_deleted() {
   projects=${projects%%'"'*}
   projects=${projects%/*/*}
   claude_code_has_a_transcript "$projects" "$2" || return 0
-  find "$names_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
+  find "$names_directory" "$sessions_told_of_a_card_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
     while read -r kept; do
       claude_code_has_a_transcript "$projects" "${kept##*/}" || rm -f "$kept" || :
     done
@@ -103,12 +105,16 @@ server_file_of_claude_code() {
   printf '%s' "$servers_directory/$(mark_of_claude_code "$1")"
 }
 
+server_card_file_of_claude_code() {
+  printf '%s' "$servers_with_a_card_directory/$(mark_of_claude_code "$1")"
+}
+
 session_left_file_of_claude_code() {
   printf '%s' "$sessions_left_directory/$(mark_of_claude_code "$1")"
 }
 
 forget_claude_codes_that_are_gone() {
-  find "$servers_directory" "$sessions_left_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
+  find "$servers_directory" "$servers_with_a_card_directory" "$sessions_left_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
     while read -r kept; do
       kill -0 "${kept##*-}" || rm -f "$kept" || :
     done
@@ -123,9 +129,16 @@ name_of_the_server_of_claude_code() {
   cat "$(server_file_of_claude_code "$1")" 2>/dev/null
 }
 
+keep_or_forget() {
+  if [ -n "$2" ]; then keep_whole_or_not_at_all "$1" "$2"; else rm -f "$1" 2>/dev/null; fi
+}
+
 keep_name_of_the_server_of_claude_code() {
-  server=$(server_file_of_claude_code "$1")
-  if [ -n "$2" ]; then keep_whole_or_not_at_all "$server" "$2"; else rm -f "$server" 2>/dev/null; fi
+  keep_or_forget "$(server_file_of_claude_code "$1")" "$2"
+}
+
+keep_card_of_the_server_of_claude_code() {
+  keep_or_forget "$(server_card_file_of_claude_code "$1")" "$2"
 }
 
 session_starts_after_a_clear() {
@@ -162,6 +175,13 @@ print_as_one_line() {
   printf '%s\n' "$*"
 }
 
+that_a_card_is_not_shown_once_a_session() {
+  told_file=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
+  [ -n "$1" ] && [ ! -e "$told_file" ] || return 0
+  keep_whole_or_not_at_all "$told_file" "$1"
+  [ ! -e "$told_file" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
+}
+
 state_beside_the_session() {
   if [ -n "$2" ] && [ "$1" != "$2" ]; then
     printf 'another'
@@ -182,7 +202,8 @@ what_a_session_is_told() {
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
-  'join own' | 'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
+  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(that_a_card_is_not_shown_once_a_session "${4:-}")" ;;
+  'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
   *' nameless') tell_a_named_session_to_join_as "$2" ;;
@@ -190,7 +211,7 @@ what_a_session_is_told() {
 }
 
 tell_beside_an_answered_join() {
-  told=$(what_a_session_is_told join "$1" "$2")
+  told=$(what_a_session_is_told join "$1" "$2" "${3:-}")
   [ -z "$told" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$told"
 }
 
@@ -238,15 +259,24 @@ fi
 case "$1" in
 server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  card=$(card_path_to_start_the_server_with "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
+  keep_card_of_the_server_of_claude_code "$PPID" "$card"
   forget_claude_codes_that_are_gone
-  start_the_server "$name" "$(card_path_to_start_the_server_with "$name")"
+  start_the_server "$name" "$card"
   ;;
 keep-the-name-of-a-join)
   input=$(cat)
   name=$(card_name_of_a_successful_join "$input")
   if [ -n "$name" ]; then
-    keep_card_path_of "$name" "$(card_path_given_to_a_join "$input")"
+    card_given=$(card_path_given_to_a_join "$input")
+    card_not_shown=
+    if [ -n "$card_given" ]; then
+      keep_card_path_of "$name" "$card_given"
+      keep_card_of_the_server_of_claude_code "$2" "$card_given"
+    elif [ ! -e "$(server_card_file_of_claude_code "$2")" ]; then
+      card_not_shown=$(card_path_to_start_the_server_with "$name")
+    fi
     name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
     name_of_the_server=$(name_of_the_server_of_claude_code "$2")
     if [ "$name" != "$name_of_the_server" ]; then
@@ -254,7 +284,7 @@ keep-the-name-of-a-join)
       keep_name_of_the_server_of_claude_code "$2" "$name"
       name_of_the_session=$name name_of_the_server=$name
     fi
-    tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server"
+    tell_beside_an_answered_join "$name_of_the_session" "$name_of_the_server" "$card_not_shown"
   fi
   forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
   ;;
