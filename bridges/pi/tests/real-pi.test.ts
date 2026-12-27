@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 
 import { findProgram } from "../program.ts";
 import { Member, RealPi } from "./real-pi.ts";
+import { HANDLES_THE_END } from "./slow-extension.ts";
 import { HELD_ANSWER, StandInModel } from "./stand-in-model.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../..");
+const SETTINGS = {
+  defaultProvider: "stand-in",
+  defaultModel: "stand-in",
+  compaction: { keepRecentTokens: 1 },
+  extensions: [`${import.meta.dirname}/slow-extension.ts`],
+};
 
 test("the real pi shows the messages of a real member: idle, during a tool, at Escape, and with the server gone", async (t) => {
   const program = findProgram(process.env);
@@ -25,7 +32,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   t.after(() => model.end());
   await mkdir(`${home}/.pi/agent`, { recursive: true });
   await writeFile(`${home}/.pi/agent/models.json`, JSON.stringify(model.configuration));
-  await writeFile(`${home}/.pi/agent/settings.json`, JSON.stringify({ defaultProvider: "stand-in", defaultModel: "stand-in" }));
+  await writeFile(`${home}/.pi/agent/settings.json`, JSON.stringify(SETTINGS));
   const pi = await RealPi.withPackage(REPOSITORY, environment, home);
   t.after(() => pi.end());
   const prompt = async (message: string) => {
@@ -104,6 +111,82 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.equal(model.requests.length, asked);
   });
 
+  const shownNever = async (body: string) =>
+    assert.ok((await pi.messagesOfPeers()).every((text) => text.split("\n")[1] !== body), body);
+  const shownOnce = async (body: string) =>
+    assert.equal((await pi.messagesOfPeers()).filter((text) => text.split("\n")[1] === body).length, 1, body);
+
+  await t.test("a message during an answer that ends in an error wakes the session once it has settled", async () => {
+    const held = model.holdNext();
+    const after = await prompt("answer me");
+    await held.asked;
+    const asked = model.requests.length;
+    await anna.send("ben", "during the error");
+    await pi.askDoctor();
+    held.refuse();
+    await after("agent_settled");
+    const woken = pi.mark();
+    await woken("agent_settled");
+
+    assert.equal(model.requests.length, asked + 1);
+    assert.match(model.requests[asked]!.messages.at(-1)!.text, /\nduring the error\n/);
+    await shownOnce("during the error");
+  });
+
+  await t.test("messages while another extension handles a run's end are shown once and wake the session, as do later ones", async () => {
+    execFileSync("mkfifo", [`${home}/run-end`]);
+    const ending = await prompt("end a run");
+    await ending("extension_ui_request", ({ message }) => message === HANDLES_THE_END);
+    await rename(`${home}/run-end`, `${home}/run-ended`);
+    const asked = model.requests.length;
+    await anna.send("ben", "as the run ended");
+    await shownNever("as the run ended");
+    const woken = pi.mark();
+    await writeFile(`${home}/run-ended`, "");
+    await woken("agent_start");
+    await woken("agent_end");
+    await pi.command("get_state");
+    assert.match(model.requests[asked]!.messages.at(-1)!.text, /\nas the run ended\n/);
+    await shownOnce("as the run ended");
+
+    const later = pi.mark();
+    await anna.send("ben", "after the run's end");
+    await later("agent_settled", () => model.requests.at(-1)!.messages.at(-1)!.text.includes("after the run's end"));
+    await shownOnce("after the run's end");
+  });
+
+  const duringACompaction = async (body: string) => {
+    const held = model.holdNext();
+    const compacted = pi.command("compact");
+    await held.asked;
+    await anna.send("ben", body);
+    await pi.askDoctor();
+    await shownNever(body);
+    return { held, compacted: compacted.catch(() => undefined) };
+  };
+
+  const sessionFile = async () => ((await pi.command("get_state")) as { data: { sessionFile: string } }).data.sessionFile;
+  const timesKept = async (file: string, body: string) =>
+    (await readFile(file, "utf8")).split("\n").filter((line) => line.includes(`\\n${body}\\n`)).length;
+
+  await t.test("a message that waits for a compaction as the session reloads is kept", async () => {
+    const { held, compacted } = await duringACompaction("before the reload");
+    held.answer();
+    await compacted;
+    await pi.command("prompt", { message: "/reload-now" });
+    await shownOnce("before the reload");
+    await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
+  });
+
+  await t.test("a message that waits for a compaction as a new session starts is kept in the one left behind", async () => {
+    const file = await sessionFile();
+    const { compacted } = await duringACompaction("before the new session");
+    await pi.command("new_session");
+    await compacted;
+    assert.equal(await timesKept(file, "before the new session"), 1);
+    await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
+  });
+
   await t.test("/estafette says that all is well, and once the server is gone it says so and what to do", async () => {
     const well = await pi.askDoctor();
     assert.equal(well.notifyType, "info");
@@ -125,6 +208,13 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await after("agent_settled");
 
     const kept = await pi.messagesOfPeers();
-    assert.deepEqual(kept.map((text) => text.split("\n")[1]), ["one", "two", "three", "four", "five"]);
+    assert.deepEqual(kept.map((text) => text.split("\n")[1]), ["five"]);
+  });
+
+  await t.test("a message that waits for a compaction as pi ends is kept in its session", async () => {
+    const file = await sessionFile();
+    await duringACompaction("before the end");
+    await pi.end();
+    assert.equal(await timesKept(file, "before the end"), 1);
   });
 });

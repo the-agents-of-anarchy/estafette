@@ -39,7 +39,9 @@ export class StandInPi {
   readonly #changes = new EventEmitter();
   #steering: SentMessage[] = [];
   #state: "idle" | "running" | "compacting" = "idle";
-  serverInstructions: string | undefined;
+  #settling = false;
+  #putOff: (() => void)[] = [];
+  serverInstructions: string | undefined = "Take a card.";
   /** What an extension that pi asked before hands over at each turn's end. */
   entriesOfAnotherExtension: SentMessage[] = [];
   /** Makes pi lose what it is handed next, as a run that cannot start or another extension's answer does. */
@@ -113,6 +115,10 @@ export class StandInPi {
 
   /** Starts a turn as a person's prompt does. */
   startTurn(prompt: string): void {
+    if (this.#settling) {
+      this.#putOff.push(() => this.startTurn(prompt));
+      return;
+    }
     this.#state = "running";
     this.#request([prompt]);
   }
@@ -149,10 +155,17 @@ export class StandInPi {
     this.#request([]);
   }
 
-  /** Ends the run without a further turn's end. */
+  /** Ends the run without a further turn's end, and once every extension took the end, starts one after another the runs put off meanwhile. */
   async settle(aborted: boolean): Promise<void> {
     this.#state = "idle";
+    this.#settling = true;
     await this.fire("agent_settled", { aborted } satisfies Partial<AgentSettledEvent>);
+    this.#settling = false;
+    this.#changes.emit("change");
+    for (const start of this.#putOff.splice(0)) {
+      start();
+      await this.until("the end of a run put off", () => this.#state === "idle");
+    }
   }
 
   /** Begins or ends a compaction outside a run. */
@@ -183,11 +196,21 @@ export class StandInPi {
       this.#steering.push(message);
       return;
     }
+    if (!options?.triggerTurn) this.#keep(message);
+    else if (this.#settling) this.#putOff.push(() => this.#take(message, options));
+    else void this.#startRunWith(message);
+  }
+
+  async #startRunWith(message: SentMessage): Promise<void> {
+    this.#state = "running";
+    const systemPromptOptions = { sections: {} };
+    await this.fire("before_agent_start", { messageType: "custom", message, systemPromptOptions });
     const runStarts = !this.losesTheNext;
     this.#keep(message);
-    if (options?.triggerTurn && runStarts) {
-      this.#state = "running";
-      this.#request([]);
+    if (runStarts) this.#request([]);
+    else {
+      this.#state = "idle";
+      this.#changes.emit("change");
     }
   }
 

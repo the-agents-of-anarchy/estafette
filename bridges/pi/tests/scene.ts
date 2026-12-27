@@ -87,7 +87,9 @@ export class StandInServer {
 
 /** A person's machine in a scratch directory, whose clock and whose waits the test moves. */
 export class Scene {
-  readonly pi = new StandInPi();
+  pi = new StandInPi();
+  /** What a person read after pi had ended. */
+  readonly lastWords: string[] = [];
   readonly home: string;
   readonly machine: Machine;
   /** What happens on the machine during each pause of the extension. */
@@ -113,6 +115,8 @@ export class Scene {
           this.#looks.delete(act);
         };
       },
+      carried: [],
+      sayAfterPi: (text) => this.lastWords.push(text),
       ...machine,
     };
   }
@@ -133,6 +137,13 @@ export class Scene {
   async startSession(): Promise<void> {
     estafetteInPi(this.pi.api, this.machine);
     await this.pi.fire("session_start", { reason: "startup" });
+  }
+
+  /** Ends the session and starts the one that follows it in the same process, as pi does with a fresh extension. */
+  async replaceSession(reason: "new" | "resume" | "fork"): Promise<void> {
+    await this.pi.fire("session_shutdown", { reason });
+    this.pi = new StandInPi();
+    await this.startSession();
   }
 
   /** Starts the server the extension registered with pi, and waits until it listens. */

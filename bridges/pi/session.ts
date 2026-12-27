@@ -1,8 +1,8 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 
 import { Alarm } from "./alarm.ts";
 import { Delivery } from "./delivery.ts";
-import { type Findings, faultOfReach, leftOutByLimits, leftOutUnreadable, report } from "./doctor.ts";
+import { type Findings, faultOfReach, leftOutByLimits, leftOutUnreadable, lostAtTheEnd, report } from "./doctor.ts";
 import type { Frame } from "./inbox.ts";
 import { Limits } from "./limits.ts";
 import type { Machine } from "./machine.ts";
@@ -25,6 +25,7 @@ export class Session {
     this.#ui = context.ui;
     this.#machine = machine;
     this.delivery = new Delivery(pi, context);
+    this.delivery.inherit(machine.carried.splice(0));
     this.#watch = new ServerWatch(
       machine.environment,
       { frame: (frame) => this.#take(frame), unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable) },
@@ -46,9 +47,12 @@ export class Session {
     this.#ui.notify(text, allIsWell ? "info" : "warning");
   }
 
-  /** Lets go of every server and stops looking. */
-  close(): void {
+  /** Lets go of every server and stops looking, and leaves what this session did not take to the next one, or tells its loss. */
+  close(reason: SessionShutdownEvent["reason"]): void {
     this.#closing.abort();
+    const notTaken = this.delivery.joinEndingSession({ reloads: reason === "reload" });
+    if (reason !== "quit") this.#machine.carried.push(...notTaken);
+    else for (const { details } of notTaken) this.#machine.sayAfterPi(lostAtTheEnd(details.from));
   }
 
   #take(frame: Frame): void {

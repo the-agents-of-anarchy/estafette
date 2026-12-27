@@ -17,7 +17,7 @@ const tell = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const lineOf = (frame) => `${JSON.stringify(frame)}\n`;
 
 const inbox = net.createServer((client) => {
-  readline.createInterface({ input: client }).once("line", (line) => {
+  client.setEncoding("utf8").once("data", (line) => {
     const { since } = JSON.parse(line);
     for (const frame of frames) if (frame.seq > since) client.write(lineOf(frame));
     clients.add(client);

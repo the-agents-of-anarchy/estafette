@@ -1,11 +1,18 @@
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 /** One request of pi to the model: each message as its role and text, and the names of the declared tools. */
 export interface ModelRequest {
   readonly messages: readonly { readonly role: string; readonly text: string }[];
   readonly tools: readonly string[];
+}
+
+/** A request the model holds back, to be answered or refused when the test says so. */
+export interface HeldRequest {
+  readonly asked: Promise<void>;
+  answer(): void;
+  refuse(): void;
 }
 
 /** The prompt whose answer the model begins and never ends. */
@@ -16,6 +23,7 @@ const TOOL_ORDER = /^call (\S+) (.*)$/;
 export class StandInModel {
   readonly requests: ModelRequest[] = [];
   readonly #server: Server;
+  #hold: ((response: ServerResponse, answer: () => void) => void) | undefined;
 
   private constructor() {
     this.#server = createServer(async (request, response) => {
@@ -29,13 +37,19 @@ export class StandInModel {
         name === undefined
           ? { role: "assistant", content: "noted" }
           : { role: "assistant", tool_calls: [{ index: 0, id: `call_${this.requests.length}`, type: "function", function: { name, arguments: parameters } }] };
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: name === undefined ? "stop" : "tool_calls" }]) {
-        const chunk = { id: "stand-in", object: "chat.completion.chunk", created: 0, model: "stand-in", choices: [{ index: 0, ...choice }] };
-        response.write(`data: ${JSON.stringify(chunk)}\n\n`);
-        if (role === "user" && text === HELD_ANSWER) return;
-      }
-      response.end("data: [DONE]\n\n");
+      const answer = () => {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: name === undefined ? "stop" : "tool_calls" }]) {
+          const chunk = { id: "stand-in", object: "chat.completion.chunk", created: 0, model: "stand-in", choices: [{ index: 0, ...choice }] };
+          response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+          if (role === "user" && text === HELD_ANSWER) return;
+        }
+        response.end("data: [DONE]\n\n");
+      };
+      const hold = this.#hold;
+      this.#hold = undefined;
+      if (hold === undefined) answer();
+      else hold(response, answer);
     });
   }
 
@@ -45,6 +59,22 @@ export class StandInModel {
     model.#server.listen(0, "127.0.0.1");
     await once(model.#server, "listening");
     return model;
+  }
+
+  /** Holds the next request back. */
+  holdNext(): HeldRequest {
+    let held: { response: ServerResponse; answer: () => void } | undefined;
+    const asked = new Promise<void>((resolve) => {
+      this.#hold = (response, answer) => {
+        held = { response, answer };
+        resolve();
+      };
+    });
+    return {
+      asked,
+      answer: () => held?.answer(),
+      refuse: () => held?.response.writeHead(400).end('{"error":{"message":"refused by the test"}}'),
+    };
   }
 
   /** pi's `models.json` that names this model alone. */

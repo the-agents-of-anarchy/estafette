@@ -213,3 +213,157 @@ test("a message during an answer that fails and is asked for again reaches the m
   assert.equal(scene.pi.requests.length, 3);
   assert.deepEqual(scene.bodies(), ["one"]);
 });
+
+/** Has another extension handle the next run's end until the returned function is called. */
+function handleTheNextEndSlowly(scene: Scene): () => void {
+  let finish = () => {};
+  const handled = new Promise<void>((resolve) => (finish = resolve));
+  scene.pi.api.on("agent_settled", () => handled);
+  return () => finish();
+}
+
+for (const order of ["before", "after"] as const) {
+  test(`messages that arrive while an extension asked ${order} this one handles a run's end are shown once and wake the session`, async (t) => {
+    const scene = await Scene.of(t);
+    const finishBefore = order === "before" ? handleTheNextEndSlowly(scene) : undefined;
+    const server = await scene.connected();
+    const finish = finishBefore ?? handleTheNextEndSlowly(scene);
+    scene.pi.startTurn("build it");
+
+    const settled = scene.pi.settle(false);
+    server.deliver("anna", "one");
+    server.deliver("ben", "two");
+    await scene.taken(server);
+    await scene.look();
+    finish();
+    await scene.pi.until("a second request", () => scene.pi.requests.length === 2);
+    await scene.pi.finishAnswer();
+    await scene.pi.finishAnswer();
+    await settled;
+    await scene.look();
+    assert.deepEqual(scene.bodies(), ["one", "two"]);
+    assert.equal(scene.pi.requests.length, 3);
+
+    server.deliver("anna", "three");
+    await scene.pi.until("a request with the next message", () => scene.pi.requests.length === 4);
+    assert.deepEqual(scene.bodies(), ["one", "two", "three"]);
+  });
+}
+
+test("a message that arrives while an interrupted run's end is handled is shown once and wakes the session", async (t) => {
+  const scene = await Scene.of(t);
+  const finish = handleTheNextEndSlowly(scene);
+  const server = await scene.connected();
+  scene.pi.startTurn("build it");
+
+  const settled = scene.pi.settle(true);
+  server.deliver("anna", "one");
+  await scene.taken(server);
+  finish();
+  await scene.pi.until("a second request", () => scene.pi.requests.length === 2);
+  await scene.pi.finishAnswer();
+  await settled;
+
+  assert.equal(scene.pi.requests.length, 2);
+  assert.deepEqual(scene.bodies(), ["one"]);
+});
+
+test("messages behind a prompt typed while a run's end is handled are shown once, in their order, in a run of their own", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  const finish = handleTheNextEndSlowly(scene);
+  scene.pi.startTurn("build it");
+
+  const settled = scene.pi.settle(false);
+  scene.pi.startTurn("and test it");
+  server.deliver("anna", "one");
+  server.deliver("anna", "two");
+  await scene.taken(server);
+  finish();
+  await scene.pi.until("the prompt's request", () => scene.pi.requests.length === 2);
+  await scene.pi.finishAnswer();
+  await scene.pi.until("the first message's request", () => scene.pi.requests.length === 3);
+  await scene.pi.finishAnswer();
+  await scene.pi.finishAnswer();
+  await settled;
+
+  assert.equal(scene.pi.requests.length, 4);
+  assert.deepEqual(scene.bodies(), ["one", "two"]);
+});
+
+test("messages behind a run's end that is still handled are kept once, whether the session reloads or is left", async (t) => {
+  for (const [reason, runsWhatItHolds] of [["reload", true], ["new", false]] as const) {
+    const scene = await Scene.of(t);
+    const server = await scene.connected();
+    const finish = handleTheNextEndSlowly(scene);
+    scene.pi.startTurn("build it");
+    const settled = scene.pi.settle(false);
+    server.deliver("anna", "one");
+    server.deliver("anna", "two");
+    await scene.taken(server);
+
+    await scene.pi.fire("session_shutdown", { reason });
+    if (runsWhatItHolds) {
+      finish();
+      await scene.pi.until("a second request", () => scene.pi.requests.length === 2);
+      await scene.pi.settle(false);
+      await settled;
+    }
+
+    assert.deepEqual(scene.bodies().sort(), ["one", "two"], reason);
+  }
+});
+
+for (const reason of ["new", "resume", "fork", "reload", "quit"]) {
+  test(`a message that waits as its session ends by ${reason} is kept in it without a turn`, async (t) => {
+    const scene = await Scene.of(t);
+    const server = await scene.connected();
+    scene.pi.compact(true);
+    server.deliver("anna", "one");
+    server.deliver("ben", "two");
+    await scene.taken(server);
+    scene.pi.compact(false);
+
+    await scene.pi.fire("session_shutdown", { reason });
+
+    assert.deepEqual(scene.bodies(), ["one", "two"]);
+    assert.deepEqual(scene.pi.requests, []);
+    assert.deepEqual(scene.lastWords, []);
+  });
+}
+
+test("a message its ending session does not take is kept in the one that follows, once and without a turn", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.compact(true);
+  server.deliver("anna", "one");
+  await scene.taken(server);
+  scene.pi.compact(false);
+  scene.pi.losesTheNext = true;
+
+  await scene.replaceSession("new");
+  await scene.look();
+  assert.deepEqual(scene.bodies(), ["one"]);
+  assert.deepEqual(scene.pi.requests, []);
+
+  await scene.replaceSession("new");
+  await scene.look();
+  assert.deepEqual(scene.bodies(), []);
+  assert.deepEqual(scene.lastWords, []);
+});
+
+test("a message no session takes before pi ends is told as lost, with its sender", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.compact(true);
+  server.deliver("anna", "one");
+  await scene.taken(server);
+  scene.pi.compact(false);
+  scene.pi.losesTheNext = true;
+
+  await scene.pi.fire("session_shutdown", { reason: "quit" });
+
+  assert.deepEqual(scene.lastWords, [
+    "estafette lost a message from anna: pi ended before a session took it. anna was told that it was delivered, so ask anna to send it again.",
+  ]);
+});

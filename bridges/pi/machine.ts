@@ -1,3 +1,5 @@
+import type { PeerMessage } from "./message.ts";
+
 /** What the extension takes from the machine it runs on. */
 export interface Machine {
   readonly piVersion: string;
@@ -5,6 +7,10 @@ export interface Machine {
   /** Gives a time in milliseconds that only grows. */
   now(): number;
   pause(milliseconds: number): Promise<void>;
+  /** Messages an ended session of this process left for the one that follows, for which pi loads the extension afresh. */
+  readonly carried: PeerMessage[];
+  /** Tells a person something where pi can show nothing any more. */
+  sayAfterPi(text: string): void;
   /** Repeats an act, never beside itself, until the returned function is called. */
   every(milliseconds: number, act: () => Promise<void>): () => void;
 }

@@ -40,13 +40,14 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   pi.registerMcpServer(SERVER_NAME, { command: program, args: ["mcp"], exposure: "direct" });
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   pi.on("session_start", (_, context) => {
-    session?.close();
+    session?.close("reload");
     session = new Session(pi, context, machine);
   });
-  pi.on("session_shutdown", () => session?.close());
-  pi.on("before_agent_start", async ({ systemPromptOptions }) => {
+  pi.on("session_shutdown", ({ reason }) => session?.close(reason));
+  pi.on("before_agent_start", async (run) => {
+    session?.delivery.runStarts(run.messageType === "custom" ? run.message.details : undefined);
     const section = await instructions.section();
-    if (section !== undefined) systemPromptOptions.sections[SECTION_NAME] = section;
+    if (section !== undefined) run.systemPromptOptions.sections[SECTION_NAME] = section;
   });
   pi.on("turn_end", (turn) => session?.delivery.joinTurnEnd(turn));
   pi.on("agent_settled", ({ aborted }) => {
