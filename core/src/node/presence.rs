@@ -852,7 +852,7 @@ impl PresenceLoop {
                 let was_cut_off = self.neighbors.up(node);
                 self.broadcast_held_departure().await;
                 if was_cut_off {
-                    self.ask_and_announce_after_a_separation().await;
+                    self.catch_up_after_a_separation().await;
                 }
                 self.introduce_to_met(node).await;
             }
@@ -891,7 +891,7 @@ impl PresenceLoop {
     }
 
     /// Asks every member to announce itself and announces this one, once this node is one again with a part of the network that neither its last ask nor its last Presence reached.
-    async fn ask_and_announce_after_a_separation(&mut self) {
+    async fn catch_up_after_a_separation(&mut self) {
         self.request_presence().await;
         self.announce_presence().await;
     }
@@ -990,7 +990,7 @@ impl PresenceLoop {
                     .take_infrastructure(&record, now_ms, &self.endpoint, relay, &*self.report)
                     .await;
                 if is_taken && self.host_heard.ends_a_silence(self.monotonic.now()) {
-                    self.ask_and_announce_after_a_separation().await;
+                    self.catch_up_after_a_separation().await;
                 }
             }
             OpenedPayload::PresenceRequest(request) => {
@@ -1469,8 +1469,8 @@ pub(super) mod tests {
         SPEC_RECORD_INTERVAL.saturating_mul(2);
     const JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST: Duration =
         TWO_RECORDS_OF_A_HOST.saturating_sub(Duration::from_millis(1));
-    /// The seqs one relayed Presence takes with the two older payloads sent after it.
-    const SEQS_OF_ONE_EXCHANGE: u64 = 2;
+    /// How many stale seqs one exchange uses, so that no two exchanges share one.
+    const STALE_SEQS_PER_EXCHANGE: u64 = 2;
     const CONTACT_FAILED: &str = "direct.contact_failed";
 
     fn network_secret() -> NetworkSecret {
@@ -1910,6 +1910,9 @@ pub(super) mod tests {
         })
     }
 
+    /// The longest a test waits for the first packet of a dial to reach the socket that answers none.
+    const FIRST_PACKET_OF_A_DIAL_WITHIN: Duration = Duration::from_secs(3);
+
     /// A dial nobody answers, which holds the close of the endpoint it goes out from open for seconds.
     pub(in crate::node) struct UnansweredDial {
         pub(in crate::node) dial: tokio::task::JoinHandle<()>,
@@ -1950,7 +1953,7 @@ pub(super) mod tests {
             );
             let dial = tokio::spawn(dial(endpoint, nobody));
             answered_within(
-                PAYLOAD_WAIT,
+                FIRST_PACKET_OF_A_DIAL_WITHIN,
                 "first packet of the dial nobody answers",
                 never_answers.recv_from(&mut [0]),
             )
@@ -2001,7 +2004,7 @@ pub(super) mod tests {
             };
             dialing.announce_the_silent_card().await;
             answered_within(
-                PAYLOAD_WAIT,
+                FIRST_PACKET_OF_A_DIAL_WITHIN,
                 "first packet of the Introduce to the silent card",
                 dialing.never_answers.recv_from(&mut [0]),
             )
@@ -2578,7 +2581,7 @@ pub(super) mod tests {
         introductions: Introductions,
         direct_connections: Arc<std::sync::atomic::AtomicUsize>,
         pub(in crate::node) accepted: Arc<std::sync::Mutex<Vec<iroh::endpoint::Connection>>>,
-        pub(in crate::node) node_endpoint: NodeEndpoint,
+        node_endpoint: NodeEndpoint,
         router: StartedRouter,
     }
 
@@ -3754,7 +3757,7 @@ pub(super) mod tests {
                 ),
             )
             .await;
-        witness_listed(&member, Status::Online).await;
+        witness_listed_online(&member).await;
         settled_direct_answers(&member, WITNESS_SEED, DirectContact::Introduce).await;
         drop(witness.ready_presence_seqs_of(FIRST_SEED).await);
         clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
@@ -3812,9 +3815,9 @@ pub(super) mod tests {
         witness
             .broadcast_as(seed, presence_of(seed, handle, WITNESS_PUBLIC, seq))
             .await;
-        let oldest_seq = seq.saturating_sub(FROZEN_CLOCK_MS);
+        let first_stale_seq = seq.saturating_sub(FROZEN_CLOCK_MS);
         let mut recorded = Vec::new();
-        for stale_seq in [oldest_seq, oldest_seq.saturating_add(1)] {
+        for stale_seq in [first_stale_seq, first_stale_seq.saturating_add(1)] {
             witness
                 .broadcast_as(seed, presence_of(seed, handle, WITNESS_PUBLIC, stale_seq))
                 .await;
@@ -3869,7 +3872,7 @@ pub(super) mod tests {
 
         let mut sent = Vec::new();
         for exchange in 1..=3 {
-            let seq = FROZEN_CLOCK_MS.saturating_add(exchange * SEQS_OF_ONE_EXCHANGE);
+            let seq = FROZEN_CLOCK_MS.saturating_add(exchange * STALE_SEQS_PER_EXCHANGE);
             sent.push(
                 reports_and_presences_sent_for_a_relayed_presence(
                     (&member, &mut events),
@@ -3942,13 +3945,13 @@ pub(super) mod tests {
         drop(scratch);
     }
 
-    /// Waits until the member lists the witness under the status.
-    async fn witness_listed(member: &Member, wanted: Status) {
+    /// Waits until the member lists the witness online.
+    async fn witness_listed_online(member: &Member) {
         status_within(
             member,
             WITNESS_SEED,
-            &format!("witness listed {wanted:?}"),
-            |status| status == wanted,
+            "witness listed Online",
+            |status| status == Status::Online,
             PAYLOAD_WAIT,
         )
         .await
@@ -7271,19 +7274,20 @@ pub(super) mod tests {
         .await;
         let second = SpeakingDirectlyAsTheSecond::knowing(&first.endpoint.addr()).await;
         second.introduce_itself_to(first.endpoint.id()).await;
-        found_within(
+        direct_answer_after(
+            &first,
+            SECOND_SEED,
+            DirectContact::Introduce,
+            0,
+            DirectOutcome::Acknowledged,
             ANY_DIRECT_ANSWER_WITHIN,
-            "answer to the first's Introduce to the second applied",
-            async || {
-                let (_made, answered) = first
-                    .node
-                    .rows()
-                    .exchanges_with(card(SECOND_SEED), DirectContact::Introduce);
-                (answered == [DirectOutcome::Acknowledged]).then_some(())
-            },
         )
-        .await
-        .or_fail_the_test();
+        .await;
+        let (_made, answered) = first
+            .node
+            .rows()
+            .exchanges_with(card(SECOND_SEED), DirectContact::Introduce);
+        assert_eq!(answered, [DirectOutcome::Acknowledged]);
         let attached_at = wall_clock_ms();
         witness
             .broadcast_as(
@@ -7407,10 +7411,7 @@ pub(super) mod tests {
     }
 
     /// Whether the loop's table lists the card of the seed with a client attached to its inbox, and at which address, none when it lists no such card.
-    fn inbox_and_address_listed(
-        presence_loop: &PresenceLoop,
-        seed: u8,
-    ) -> Option<(bool, Option<Addr>)> {
+    fn told_fields_listed(presence_loop: &PresenceLoop, seed: u8) -> Option<(bool, Option<Addr>)> {
         presence_loop.state.rows.read(|table| {
             table
                 .peers(wall_clock_ms())
@@ -7477,7 +7478,7 @@ pub(super) mod tests {
             .take_payload(OpenedPayload::Presence(newer), wall_clock_ms())
             .await;
         assert_eq!(
-            inbox_and_address_listed(&receiver, FIRST_SEED),
+            told_fields_listed(&receiver, FIRST_SEED),
             as_the_presence_told
         );
         held_back.open.send(()).unwrap();
@@ -7493,7 +7494,7 @@ pub(super) mod tests {
             .exchanges_with(card(SECOND_SEED), DirectContact::Introduce);
         assert_eq!(answered, [DirectOutcome::Acknowledged]);
         assert_eq!(
-            inbox_and_address_listed(&receiver, FIRST_SEED),
+            told_fields_listed(&receiver, FIRST_SEED),
             as_the_presence_told
         );
         drop(scratch);
@@ -7870,7 +7871,7 @@ pub(super) mod tests {
         let sender = client_of_the_card_reaching(SECOND_SEED, &first).await;
         let send = async |number: u8| {
             let numbered = Message {
-                id: [number; 16],
+                id: [number; size_of::<wire::MessageId>()],
                 body: number.to_string(),
                 ..message_to(FIRST_SEED, SECOND_HANDLE)
             };
