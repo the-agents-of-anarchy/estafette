@@ -354,7 +354,7 @@ impl ErrorCode {
             )),
             Self::BadRequest { fault } => Cow::Owned(fault.clone()),
             Self::AlreadyJoined { name } => Cow::Owned(format!(
-                "This session has joined as {} and keeps that name for its life. Go on with `peers`, `send` and `inbox`.",
+                "This server has joined as {} and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
                 name.as_str()
             )),
             Self::DescriptionTooLong => Cow::Owned(format!(
@@ -654,7 +654,7 @@ pub mod tests {
                 ErrorCode::AlreadyJoined {
                     name: "amy".parse().unwrap(),
                 },
-                "This session has joined as amy and keeps that name for its life. Go on with `peers`, `send` and `inbox`.",
+                "This server has joined as amy and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
             ),
             (
                 ErrorCode::DescriptionTooLong,

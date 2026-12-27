@@ -3362,7 +3362,7 @@ mod tests {
                 client.answer("join", other).await,
                 json!({
                     "code": "bad_request",
-                    "message": "This session has joined as amy and keeps that name for its life. Go on with `peers`, `send` and `inbox`."
+                    "message": "This server has joined as amy and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do."
                 })
             );
         }
