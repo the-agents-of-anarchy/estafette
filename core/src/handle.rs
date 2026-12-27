@@ -34,11 +34,11 @@ impl fmt::Display for HandleError {
             ),
             Self::NotAnAnnouncedHandle => write!(
                 formatter,
-                "announced handle must be a handle, or a handle followed by - and an integer of at least {FIRST_ASSIGNED_SUFFIX} with no leading zeros, at most {MAX_ANNOUNCED_LENGTH} characters"
+                "announced name must be a name, or a name followed by - and an integer of at least {FIRST_ASSIGNED_SUFFIX} with no leading zeros, at most {MAX_ANNOUNCED_LENGTH} characters"
             ),
             Self::NotALocalHandle => write!(
                 formatter,
-                "local handle must be an announced handle, or an announced handle followed by - and an integer of at least {FIRST_ASSIGNED_SUFFIX} with no leading zeros, at most {MAX_LOCAL_LENGTH} characters"
+                "local name must be an announced name, or an announced name followed by - and an integer of at least {FIRST_ASSIGNED_SUFFIX} with no leading zeros, at most {MAX_LOCAL_LENGTH} characters"
             ),
         }
     }
@@ -321,12 +321,12 @@ mod tests {
         assert!(
             HandleError::NotAnAnnouncedHandle
                 .to_string()
-                .starts_with("announced handle must be a handle")
+                .starts_with("announced name must be a name")
         );
         assert!(
             HandleError::NotALocalHandle
                 .to_string()
-                .starts_with("local handle must be an announced handle")
+                .starts_with("local name must be an announced name")
         );
     }
 

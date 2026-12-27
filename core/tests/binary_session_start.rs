@@ -1261,7 +1261,7 @@ mod a_session_that_names_no_network {
         );
         assert!(made.status.success(), "{made:?}");
         assert!(
-            sent.starts_with("the message was not delivered: No present member has that handle"),
+            sent.starts_with("the message was not delivered: No present member has that name"),
             "{sent}"
         );
     }

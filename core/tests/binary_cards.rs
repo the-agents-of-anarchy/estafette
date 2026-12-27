@@ -876,6 +876,65 @@ fn binary_help_names_the_cards_dir_flag_of_the_commands_that_read_cards_of_spec_
     }
 }
 
+/// The commands that the help of a command lists, but the one that prints help.
+fn commands_listed_in(help: &str) -> impl Iterator<Item = &str> {
+    help.split_once("Commands:\n")
+        .into_iter()
+        .flat_map(|(_, listed)| listed.lines().take_while(|line| !line.is_empty()))
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|command| *command != "help")
+}
+
+#[test]
+fn binary_no_help_of_any_command_calls_a_member_a_handle_of_five_tools_decision_6() {
+    let root = common::scratch_root(SCRATCH_PREFIX, "no_handle_help").unwrap();
+    let mut unread = vec![Vec::<String>::new()];
+    let mut read = Vec::new();
+    while let Some(command) = unread.pop() {
+        for flag in ["--help", "-h"] {
+            let arguments: Vec<&str> = command.iter().map(String::as_str).chain([flag]).collect();
+            let help = String::from_utf8(run_binary(&root, &arguments).unwrap().stdout).unwrap();
+            assert!(
+                !help.to_lowercase().contains("handle"),
+                "{arguments:?}: {help}"
+            );
+            if flag == "--help" {
+                unread.extend(commands_listed_in(&help).map(|listed| {
+                    let mut deeper = command.clone();
+                    deeper.push(listed.to_owned());
+                    deeper
+                }));
+            }
+        }
+        read.push(command.join(" "));
+    }
+    for command in [
+        "show-peers",
+        "tail",
+        "test-send",
+        "doctor",
+        "network create",
+    ] {
+        assert!(read.iter().any(|found| found == command), "{read:?}");
+    }
+}
+
+#[test]
+fn binary_test_send_refuses_a_name_outside_the_grammar_calling_it_a_name_of_five_tools_decision_6()
+{
+    let root = common::scratch_root(SCRATCH_PREFIX, "bad_name_to_send_to").unwrap();
+
+    let refused = run_binary(&root, &["test-send", NETWORK, "BEN", "hi"]).unwrap();
+
+    assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE));
+    let told = stderr_text(&refused);
+    assert!(
+        told.starts_with("error: invalid value 'BEN' for '<NAME>': local name must be an announced name, or an announced name followed by - and an integer of at least 2 "),
+        "{told}"
+    );
+    assert!(!told.to_lowercase().contains("handle"), "{told}");
+}
+
 const CARD_FILE_NAME: &str = "ana-card.yaml";
 const REFUSED_CARD_EXIT_CODE: i32 = 1;
 const NESTING_DEPTHS: [usize; 3] = [3000, 10_000, 100_000];

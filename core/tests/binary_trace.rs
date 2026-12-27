@@ -108,7 +108,7 @@ mod observability {
     const NOT_JSON: &[u8] = b"not json\n";
     const BASE_HANDSHAKE_FAILURE: &str =
         "the MCP handshake failed: connection closed: initialize request\n";
-    const BASE_TEST_SEND_FAILURE: &str = "the message was not delivered: No present member has that handle, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n";
+    const BASE_TEST_SEND_FAILURE: &str = "the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n";
     const INITIALIZE_REQUEST: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"probe\",\"version\":\"0\"}}}\n";
     const BASE_INITIALIZE_RESPONSE: &str = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"estafette\",\"version\":\"",

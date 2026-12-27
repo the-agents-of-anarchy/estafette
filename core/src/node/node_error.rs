@@ -50,10 +50,24 @@ impl fmt::Display for NodeError {
             Self::Topic(source) => {
                 write!(formatter, "cannot subscribe to the gossip topic: {source}")
             }
-            Self::TopicClosedBeforeHandle => formatter
-                .write_str("the gossip topic closed before this node assigned its own handle"),
+            Self::TopicClosedBeforeHandle => {
+                formatter.write_str("the gossip topic closed before this node took its own name")
+            }
         }
     }
 }
 
 impl std::error::Error for NodeError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_tools_decision_6_a_topic_that_closed_too_early_is_told_of_in_terms_of_a_name() {
+        assert_eq!(
+            NodeError::TopicClosedBeforeHandle.to_string(),
+            "the gossip topic closed before this node took its own name"
+        );
+    }
+}

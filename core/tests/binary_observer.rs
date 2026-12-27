@@ -325,7 +325,7 @@ fn binary_test_send_creates_the_operator_card_and_reports_an_unknown_handle_of_s
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "{}the message was not delivered: No present member has that handle, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n",
+            "{}the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n",
             trace_files::announcement_of_one_run(&root.join(DATA_HOME))
         )
     );
@@ -360,7 +360,7 @@ fn binary_test_send_names_the_listing_command_with_its_own_cards_directory_of_sp
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "{}the message was not delivered: No present member has that handle, so nothing was sent. `estafette show-peers lab --cards-dir '{}/ana'\\''s cards'` lists who is in the network now.\n",
+            "{}the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab --cards-dir '{}/ana'\\''s cards'` lists who is in the network now.\n",
             trace_files::announcement_of_one_run(&root.join(DATA_HOME)),
             root.display()
         )
@@ -396,7 +396,7 @@ fn binary_every_command_that_looks_for_sessions_says_once_that_the_cards_could_n
             unread.clone(),
             unread.clone(),
             format!(
-                "{unread}the message was not delivered: No present member has that handle, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n"
+                "{unread}the message was not delivered: No present member has that name, so nothing was sent. `estafette show-peers lab` lists who is in the network now.\n"
             )
         ]
     );
@@ -890,7 +890,7 @@ fn binary_help_describes_each_observer_command_and_leaves_the_program_descriptio
     };
     assert!(described(
         "show-peers",
-        "List who is in the network: a line each with handle, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation"
+        "List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation"
     ));
     assert!(described("tail", "print each gossip payload"));
     assert!(described(

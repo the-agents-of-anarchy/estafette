@@ -97,7 +97,7 @@ pub enum Interruption {
 /// The commands that join a network apart from its members: two as an observer without a card, one as the reserved operator card.
 #[derive(Debug, Clone, Subcommand)]
 pub enum ObserverCommand {
-    /// List who is in the network: a line each with handle, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation
+    /// List who is in the network: a line each with name, status, whether messages appear by themselves, and what the member says of itself, its description among it, as JSON. Takes a few seconds, prints nothing when nobody was seen, and refuses a network that has no file here and no invitation
     #[command(name = ServingCommand::ShowPeers.name())]
     ShowPeers {
         #[arg(help = network_to_serve_help(ServingCommand::ShowPeers))]
@@ -122,7 +122,8 @@ pub enum ObserverCommand {
     TestSend {
         #[arg(help = network_to_send_on_help())]
         network: Handle,
-        /// The handle of the member to send to
+        /// The name of the member to send to
+        #[arg(value_name = "NAME")]
         handle: LocalHandle,
         /// The text of the message
         body: String,
@@ -259,7 +260,7 @@ impl fmt::Display for Failure {
                 cards_directory_option,
             } => write!(
                 formatter,
-                "the message was not delivered: No present member has that handle, so nothing was sent. `estafette {} {}{cards_directory_option}` lists who is in the network now.",
+                "the message was not delivered: No present member has that name, so nothing was sent. `estafette {} {}{cards_directory_option}` lists who is in the network now.",
                 ServingCommand::ShowPeers.name(),
                 network.as_str()
             ),
