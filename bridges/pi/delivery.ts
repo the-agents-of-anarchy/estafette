@@ -1,129 +1,73 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  TurnEndEvent,
-  TurnEndEventResult,
-} from "@earendil-works/pi-coding-agent";
+import type { ContextEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { MESSAGE_TYPE, type PeerMessage } from "./message.ts";
-import { PutOffRun } from "./put-off-run.ts";
+import type { PeerMessage } from "./message.ts";
 
-/** A message not yet seen in the session, and whether pi was handed it before. */
-interface Waiting {
-  readonly message: PeerMessage;
-  handedOver: boolean;
-}
+/** What pi begins a turn with, since it begins none for messages shown before: the person does not see it, and the model reads whose word it is. */
+const WAKE = {
+  customType: "estafette-wake",
+  content:
+    "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.",
+  display: false,
+};
 
-/** A message a session leaves to the one that follows, and whether pi may still start the run it put off for it. */
-export interface LeftMessage {
-  readonly message: PeerMessage;
-  readonly isPutOff: boolean;
-}
-
-/** Puts messages into one session and holds each until the session keeps it, since pi drops what waits in its own queue at Escape. */
+/** Shows each message in one session once, without a turn, and wakes the session for those the model was not asked with yet. */
 export class Delivery {
-  readonly #pi: Pick<ExtensionAPI, "sendMessage" | "sendUserMessage">;
-  readonly #session: Pick<ExtensionContext, "isIdle" | "sessionManager">;
-  #waiting: Waiting[] = [];
-  #putOff: PutOffRun | undefined;
+  readonly #pi: Pick<ExtensionAPI, "sendMessage">;
+  readonly #session: Pick<ExtensionContext, "isIdle">;
+  /** By message, the last run whose interruption tells that a person wants no turn for it. */
+  readonly #unasked = new Map<string, number>();
+  #runs = 0;
+  #isWakeSent = false;
 
-  constructor(
-    pi: Pick<ExtensionAPI, "sendMessage" | "sendUserMessage">,
-    session: Pick<ExtensionContext, "isIdle" | "sessionManager">,
-  ) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage">, session: Pick<ExtensionContext, "isIdle">) {
     this.#pi = pi;
     this.#session = session;
   }
 
-  /** Wakes an idle session with a message, and holds the message in one that is not. */
+  /** Whether the model was not asked yet with a message that is shown. */
+  get wantsTurn(): boolean {
+    return this.#unasked.size > 0;
+  }
+
+  /** Shows a message, which pi writes into the session at once or, during a turn, as the turn ends, and wakes an idle session. */
   arrive(message: PeerMessage): void {
-    const waiting = { message, handedOver: false };
-    this.#waiting.push(waiting);
-    if (this.#session.isIdle() && !this.#isHeldUp) this.#put([waiting], { wake: true });
+    this.#unasked.set(message.details.id, this.#session.isIdle() ? this.#runs + 1 : this.#runs);
+    this.#pi.sendMessage(message, { triggerTurn: false });
+    this.wakeAnew();
   }
 
-  /** Takes over what an ended session left, to be put in without a turn unless pi put off its run and dropped it. */
-  inherit(left: readonly LeftMessage[]): void {
-    this.#waiting.push(...left.map(({ message }) => ({ message, handedOver: true })));
-    const putOff = left.find(({ isPutOff }) => isPutOff);
-    if (putOff !== undefined) this.#putOff = new PutOffRun(putOff.message, this.#pi);
+  /** Wakes an idle session that wants a turn, once: a second wake beside one pi put off costs a request, and one beside a prompt in preparation makes pi refuse the prompt. */
+  wake(): void {
+    if (this.#isWakeSent || !this.wantsTurn || !this.#session.isIdle()) return;
+    this.#isWakeSent = true;
+    const wantsTurn = () => this.wantsTurn;
+    this.#pi.sendMessage(WAKE, {
+      get triggerTurn() {
+        return wantsTurn();
+      },
+    });
   }
 
-  /** Learns that pi starts a run, and whether with a message it had put off until then. */
-  runStarts(startedBy: unknown): void {
-    if (startedBy === this.#putOff?.message.details) this.#putOff = undefined;
+  /** Wakes the session though a wake was sent before, which came to nothing or was for other messages. */
+  wakeAnew(): void {
+    this.#isWakeSent = false;
+    this.wake();
   }
 
-  /** Learns that pi took the question it was asked about a run it had put off. */
-  hearAnswer(): void {
-    this.#putOff?.hearAnswer();
+  /** Learns that a run starts. */
+  runStarts(): void {
+    this.#runs += 1;
   }
 
-  /** Hands over what waits as a turn ends, once its tool calls are done and before the next request, but not to a model that has just failed. */
-  joinTurnEnd(turn: Pick<TurnEndEvent, "entries" | "outcome">): TurnEndEventResult {
-    this.#forgetKept();
-    if (this.#waiting.length === 0 || this.#isHeldUp || turn.outcome === "error") return {};
-    for (const waiting of this.#waiting) waiting.handedOver = true;
-    return { entries: [...turn.entries, ...this.#waiting.map(({ message }) => message)], continue: true };
-  }
-
-  /** Puts what still waits into a session whose run a person has just stopped, without a turn. */
-  joinInterruptedSession(): void {
-    this.#forgetKept();
-    if (!this.#isHeldUp) this.#put(this.#waiting, { wake: false });
-  }
-
-  /** Puts what still waits into an idle session, waking it only for a message pi was not handed before or dropped untried. */
-  joinIdleSession(): void {
-    this.#forgetKept();
-    if (!this.#session.isIdle()) return;
-    if (this.#putOff?.look() === "dropped") this.#takeBack(this.#putOff);
-    if (this.#isHeldUp) return;
-    this.#put(this.#waiting, { wake: this.#waiting.some(({ handedOver }) => !handedOver) });
-  }
-
-  /** Puts what still waits into a session that ends, without a turn, and gives what the session did not take; a run pi put off outlives a reload alone. */
-  joinEndingSession({ reloads }: { reloads: boolean }): LeftMessage[] {
-    this.#forgetKept();
-    const putOff = reloads ? this.#putOff?.message : undefined;
-    this.#put(this.#waiting.filter(({ message }) => message !== putOff), { wake: false });
-    this.#forgetKept();
-    return this.#waiting.splice(0).map(({ message }) => ({ message, isPutOff: message === putOff }));
-  }
-
-  /** Whether pi put off the run a message is to start, behind which the others wait so that each is shown once and in order. */
-  get #isHeldUp(): boolean {
-    return this.#putOff !== undefined;
-  }
-
-  /** Holds the message of a run pi dropped as one that pi was never handed. */
-  #takeBack({ message }: PutOffRun): void {
-    this.#putOff = undefined;
-    for (const waiting of this.#waiting) if (waiting.message === message) waiting.handedOver = false;
-  }
-
-  /** Drops each waiting message that the session keeps by now. */
-  #forgetKept(): void {
-    if (this.#waiting.length === 0) return;
-    const kept = new Set(
-      this.#session.sessionManager
-        .getEntries()
-        .map((entry) =>
-          entry.type === "custom_message" && entry.customType === MESSAGE_TYPE
-            ? (entry.details as PeerMessage["details"]).id
-            : undefined,
-        ),
-    );
-    this.#waiting = this.#waiting.filter(({ message }) => !kept.has(message.details.id));
-  }
-
-  /** Sends messages to pi, the last of which starts a turn where the session is to wake; pi puts that one off while other extensions handle a run's end. */
-  #put(messages: readonly Waiting[], { wake }: { wake: boolean }): void {
-    for (const [index, waiting] of messages.entries()) {
-      waiting.handedOver = true;
-      this.#pi.sendMessage(waiting.message, { triggerTurn: wake && index === messages.length - 1 });
+  /** Learns with which messages the model is asked. */
+  modelIsAsked(messages: ContextEvent["messages"]): void {
+    for (const message of messages) {
+      if (message.role === "custom") this.#unasked.delete((message.details as Partial<PeerMessage["details"]> | undefined)?.id ?? "");
     }
-    const last = messages.at(-1);
-    if (wake && last !== undefined && this.#session.isIdle()) this.#putOff = new PutOffRun(last.message, this.#pi);
+  }
+
+  /** Learns that a person stopped the last run, and wants no turn for what was shown until then. */
+  runIsInterrupted(): void {
+    for (const [id, run] of this.#unasked) if (run <= this.#runs) this.#unasked.delete(id);
   }
 }

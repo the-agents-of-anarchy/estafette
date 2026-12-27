@@ -90,8 +90,6 @@ export class StandInServer {
 /** A person's machine in a scratch directory, whose clock and whose waits the test moves. */
 export class Scene {
   pi = new StandInPi();
-  /** What a person read after pi had ended. */
-  readonly lastWords: string[] = [];
   readonly home: string;
   readonly machine: Machine;
   /** What happens on the machine during each pause of the extension. */
@@ -119,8 +117,6 @@ export class Scene {
           this.#looks.delete(act);
         };
       },
-      carried: [],
-      sayAfterPi: (text) => this.lastWords.push(text),
       giveUpAfter: () => {
         const patience = new AbortController();
         this.#patiences.push(patience);
@@ -275,7 +271,7 @@ export class Scene {
 
   /** The bodies of the messages the session keeps, in their order. */
   bodies(): string[] {
-    return this.pi.kept.map((message) => textOf(message).split("\n").slice(1, -1).join("\n"));
+    return this.pi.shown.map((message) => textOf(message).split("\n").slice(1, -1).join("\n"));
   }
 
   /** What the person was told as a warning, in order. */

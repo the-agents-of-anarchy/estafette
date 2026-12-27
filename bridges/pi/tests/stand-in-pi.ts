@@ -19,6 +19,7 @@ import type {
 
 const EVENT_WITHIN_MS = 10_000;
 const REFUSED_WHILE_COMPACTING = new Error("pi takes no prompt during a compaction");
+const REFUSED_BESIDE_A_RUN = new Error("pi takes no prompt that was prepared while another run began");
 
 type Handler = (event: unknown, context: ExtensionContext) => unknown;
 type McpServerConfig = Parameters<ExtensionAPI["registerMcpServer"]>[1];
@@ -41,6 +42,7 @@ export class StandInPi {
   readonly #renderers = new Map<string, MessageRenderer<unknown>>();
   readonly #changes = new EventEmitter();
   #steering: SentMessage[] = [];
+  #shownDuringTurn: SentMessage[] = [];
   #state: "idle" | "running" | "compacting" = "idle";
   #settling = false;
   #endsUnderWay = 0;
@@ -48,8 +50,10 @@ export class StandInPi {
   serverInstructions: string | undefined = "Take a card.";
   /** What an extension that pi asked before hands over at each turn's end. */
   entriesOfAnotherExtension: SentMessage[] = [];
-  /** Makes pi lose what it is handed next, as a run that cannot start or another extension's answer does. */
-  losesTheNext = false;
+  /** Whether the extension asked pi to end the run. */
+  isToldToAbort = false;
+  /** Makes the next run a message is to start fail before its first request. */
+  failsTheNextRun = false;
 
   /** The part of pi's API the extension is handed. */
   readonly api = {
@@ -81,8 +85,8 @@ export class StandInPi {
 
   readonly #context = {
     isIdle: () => this.#state === "idle",
-    sessionManager: {
-      getEntries: () => this.kept.map((message) => ({ type: "custom_message", ...message })),
+    abort: () => {
+      this.isToldToAbort = true;
     },
     ui: {
       notify: (text: string, level?: string) => {
@@ -91,6 +95,11 @@ export class StandInPi {
       },
     },
   } as unknown as ExtensionCommandContext;
+
+  /** What a person sees of the messages the session keeps. */
+  get shown(): SentMessage[] {
+    return this.kept.filter(({ display }) => display);
+  }
 
   /** Fires one of pi's events at the extension and gives the last answer. */
   async fire(name: string, event: object = {}): Promise<unknown> {
@@ -130,6 +139,7 @@ export class StandInPi {
       return;
     }
     this.#state = "running";
+    void this.fire("before_agent_start", { messageType: "user", prompt, systemPromptOptions: { sections: {} } });
     this.#request([prompt]);
   }
 
@@ -155,8 +165,8 @@ export class StandInPi {
 
   /** Ends the turn with an error of the model, after which pi settles. */
   async failAnswer(): Promise<void> {
-    await this.#endTurn("error");
-    await this.settle(false);
+    if (await this.#endTurn("error")) this.#request([]);
+    else await this.settle(false);
   }
 
   /** Ends the turn with an error of the model, after which pi asks once more. */
@@ -169,6 +179,7 @@ export class StandInPi {
   async settle(aborted: boolean): Promise<void> {
     const endsAround = this.#endsUnderWay;
     this.#endsUnderWay += 1;
+    this.#keepShownDuringTurn();
     this.#state = "idle";
     this.#settling = true;
     await this.fire("agent_settled", { aborted } satisfies Partial<AgentSettledEvent>);
@@ -180,14 +191,15 @@ export class StandInPi {
         await this.until("the end of a run put off", () => this.#state === "idle" && this.#endsUnderWay === endsAround + 1);
       }
     } catch (refusal) {
-      if (refusal !== REFUSED_WHILE_COMPACTING) throw refusal;
+      if (refusal !== REFUSED_WHILE_COMPACTING && refusal !== REFUSED_BESIDE_A_RUN) throw refusal;
     }
     this.#endsUnderWay = endsAround;
     this.#changes.emit("change");
   }
 
   /** Begins or ends a compaction outside a run. */
-  compact(under: boolean): void {
+  compact(under: boolean, ends: "done" | "failed" = "done"): void {
+    if (!under) void this.fire(ends === "done" ? "session_compact" : "session_compact_failed");
     this.#state = under ? "compacting" : "idle";
   }
 
@@ -215,8 +227,14 @@ export class StandInPi {
       return;
     }
     if (this.#state === "compacting") throw REFUSED_WHILE_COMPACTING;
-    const answer = (await this.fire("input", { text, source } satisfies Partial<InputEvent>)) as InputEventResult | undefined;
-    if (answer?.action !== "handled") this.startTurn(text);
+    let input = text;
+    for (const handler of this.#handlers.get("input") ?? []) {
+      const answer = (await handler({ type: "input", text: input, source } satisfies InputEvent, this.#context)) as InputEventResult | undefined;
+      if (answer?.action === "handled") return;
+      if (answer?.action === "transform") input = answer.text;
+    }
+    if (this.#state === "running") throw REFUSED_BESIDE_A_RUN;
+    this.startTurn(input);
   }
 
   #take(message: SentMessage, options: SendOptions): void {
@@ -224,8 +242,10 @@ export class StandInPi {
       this.#steering.push(message);
       return;
     }
-    if (!options?.triggerTurn) this.#keep(message);
-    else if (this.#settling) this.#putOff.push(() => this.#take(message, options));
+    if (!options?.triggerTurn) {
+      if (this.#state === "running") this.#shownDuringTurn.push(message);
+      else this.#keep(message);
+    } else if (this.#settling) this.#putOff.push(() => this.#take(message, options));
     else void this.#startRunWith(message);
   }
 
@@ -233,13 +253,15 @@ export class StandInPi {
     this.#state = "running";
     const systemPromptOptions = { sections: {} };
     await this.fire("before_agent_start", { messageType: "custom", message, systemPromptOptions });
-    const runStarts = !this.losesTheNext;
-    this.#keep(message);
-    if (runStarts) this.#request([]);
-    else {
+    this.#keepShownDuringTurn();
+    if (this.failsTheNextRun) {
+      this.failsTheNextRun = false;
       this.#state = "idle";
       this.#changes.emit("change");
+      return;
     }
+    this.#keep(message);
+    this.#request([]);
   }
 
   async #endTurn(outcome: TurnEndEvent["outcome"]): Promise<boolean> {
@@ -247,19 +269,22 @@ export class StandInPi {
     const event = { outcome, entries, continue: false } satisfies Partial<TurnEndEvent>;
     const answer = (await this.fire("turn_end", event)) as TurnEndEventResult | undefined;
     for (const draft of answer?.entries ?? entries) if (isMessage(draft)) this.#keep(draft);
+    this.#keepShownDuringTurn();
     return answer?.continue ?? false;
   }
 
   #keep({ customType, content, display, details }: SentMessage): void {
-    if (this.losesTheNext) {
-      this.losesTheNext = false;
-      return;
-    }
     this.kept.push({ customType, content, display, details });
     this.#changes.emit("change");
   }
 
+  /** Keeps what was shown during a turn, which pi puts into the session only as the turn ends. */
+  #keepShownDuringTurn(): void {
+    for (const message of this.#shownDuringTurn.splice(0)) this.#keep(message);
+  }
+
   #request(added: string[]): void {
+    void this.fire("context", { messages: this.kept.map((message) => ({ role: "custom", ...message })) });
     this.requests.push([...this.kept.map(textOf), ...added]);
     this.#changes.emit("change");
   }

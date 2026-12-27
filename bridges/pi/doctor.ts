@@ -54,11 +54,6 @@ export function leftOutByLimits(from: string): string {
 export const leftOutUnreadable =
   "estafette left out a message that cannot be read by this version of the extension. `pi update --extensions` updates it, and /estafette counts what is left out.";
 
-/** What a person is told when pi ends before any session kept a message. */
-export function lostAtTheEnd(from: string): string {
-  return `estafette lost a message from ${from}: pi ended before a session took it. ${from} was told that it was delivered, so ask ${from} to send it again.`;
-}
-
 /** What the doctor finds in a session whose program was found, which gives no version where it no longer runs. */
 export interface Findings {
   readonly program: string;

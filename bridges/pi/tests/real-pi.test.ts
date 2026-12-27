@@ -10,6 +10,8 @@ import { HANDLES_THE_END } from "./slow-extension.ts";
 import { HELD_ANSWER, StandInModel } from "./stand-in-model.ts";
 
 const REPOSITORY = resolve(import.meta.dirname, "../../..");
+const WAKE =
+  "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.";
 const SETTINGS = {
   defaultProvider: "stand-in",
   defaultModel: "stand-in",
@@ -47,6 +49,8 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   assert.match(system, /<estafette>\s*estafette carries text messages[^]*In this session messages appear by themselves/);
   const anna = await Member.joined("anna", program, environment, home);
   t.after(() => anna.end());
+  const carol = await Member.joined("carol", program, environment, home);
+  t.after(() => carol.end());
 
   await t.test("a message wakes the idle session, with its system prompt", async () => {
     const asked = model.requests.length;
@@ -55,7 +59,8 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await after("agent_settled");
 
     const { messages } = model.requests[asked]!;
-    assert.match(messages.at(-1)!.text, /^Message from peer anna \(verified member of your network\), sent .*Z\.\none\nReply with the send tool\.$/);
+    assert.equal(messages.at(-1)!.text, WAKE);
+    assert.match(messages.at(-2)!.text, /^Message from peer anna \(verified member of your network\), sent .*Z\.\none\nReply with the send tool\.$/);
     assert.match(messages[0]!.role, /system|developer/);
   });
 
@@ -111,10 +116,14 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.equal(model.requests.length, asked);
   });
 
-  const shownNever = async (body: string) =>
-    assert.ok((await pi.messagesOfPeers()).every((text) => text.split("\n")[1] !== body), body);
   const shownOnce = async (body: string) =>
     assert.equal((await pi.messagesOfPeers()).filter((text) => text.split("\n")[1] === body).length, 1, body);
+  /** Has a member send a message and waits until pi shows it. */
+  const sendShown = async (member: Member, body: string) => {
+    const after = pi.mark();
+    await member.send("ben", body);
+    await after("message_end", ({ message }) => String((message as { content: unknown }).content).split("\n")[1] === body);
+  };
 
   await t.test("a message during an answer that ends in an error wakes the session once it has settled", async () => {
     const held = model.holdNext();
@@ -129,7 +138,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await woken("agent_settled");
 
     assert.equal(model.requests.length, asked + 1);
-    assert.match(model.requests[asked]!.messages.at(-1)!.text, /\nduring the error\n/);
+    assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nduring the error\n/);
     await shownOnce("during the error");
   });
 
@@ -148,19 +157,20 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("messages while another extension handles a run's end are shown once and wake the session, as do later ones", async () => {
     const finish = await endARunSlowly();
     const asked = model.requests.length;
-    await anna.send("ben", "as the run ended");
-    await shownNever("as the run ended");
+    await sendShown(anna, "as the run ended");
+    await sendShown(anna, "right behind it");
     const woken = pi.mark();
     await finish();
     await woken("agent_start");
     await woken("agent_end");
     await pi.command("get_state");
-    assert.match(model.requests[asked]!.messages.at(-1)!.text, /\nas the run ended\n/);
-    await shownOnce("as the run ended");
+    assert.match(model.requests[asked]!.messages.at(-3)!.text, /\nas the run ended\n/);
+    assert.match(model.requests[asked]!.messages.at(-2)!.text, /\nright behind it\n/);
+    assert.equal(model.requests.length, asked + 1);
 
     const later = pi.mark();
     await anna.send("ben", "after the run's end");
-    await later("agent_settled", () => model.requests.at(-1)!.messages.at(-1)!.text.includes("after the run's end"));
+    await later("agent_settled", () => model.requests.at(-1)!.messages.at(-2)!.text.includes("after the run's end"));
     await shownOnce("after the run's end");
   });
 
@@ -168,18 +178,20 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     const held = model.holdNext();
     const compacted = pi.command("compact");
     await held.asked;
-    await anna.send("ben", body);
-    await pi.askDoctor();
-    await shownNever(body);
+    await sendShown(carol, body);
     return { held, compacted: compacted.catch(() => undefined) };
   };
 
-  await t.test("messages behind a run pi put off and then dropped are shown once, in their order, and wake the session", async () => {
+  const sessionFile = async () => ((await pi.command("get_state")) as { data: { sessionFile: string } }).data.sessionFile;
+  const timesKept = async (file: string, body: string) =>
+    (await readFile(file, "utf8")).split("\n").filter((line) => line.includes(`\\n${body}\\n`)).length;
+
+  await t.test("messages are shown once, in their order, and wake the session, though pi drops the wake behind a prompt it refuses", async () => {
+    const file = await sessionFile();
     const finish = await endARunSlowly();
     void pi.command("prompt", { message: "refused by pi" }).catch(() => undefined);
-    await anna.send("ben", "first behind it");
-    await anna.send("ben", "second behind it");
-    await shownNever("second behind it");
+    await sendShown(carol, "first behind it");
+    await sendShown(carol, "second behind it");
     const held = model.holdNext();
     const compacted = pi.command("compact");
     await held.asked;
@@ -190,17 +202,12 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     const woken = pi.mark();
     await woken("agent_settled");
 
-    const bodies = (await pi.messagesOfPeers()).map((text) => text.split("\n")[1]);
-    assert.deepEqual(bodies.filter((body) => body?.endsWith("behind it")), ["first behind it", "second behind it"]);
+    assert.deepEqual([...(await readFile(file, "utf8")).matchAll(/n(first|second) behind it/g)].map(([, order]) => order), ["first", "second"]);
     assert.equal(model.requests.length, asked + 1);
     assert.ok(model.requests.every(({ messages }) => messages.every(({ text }) => text !== "refused by pi")));
   });
 
-  const sessionFile = async () => ((await pi.command("get_state")) as { data: { sessionFile: string } }).data.sessionFile;
-  const timesKept = async (file: string, body: string) =>
-    (await readFile(file, "utf8")).split("\n").filter((line) => line.includes(`\\n${body}\\n`)).length;
-
-  await t.test("a message that waits for a compaction as the session reloads is kept", async () => {
+  await t.test("a message during a compaction as the session reloads is kept", async () => {
     const { held, compacted } = await duringACompaction("before the reload");
     held.answer();
     await compacted;
@@ -209,7 +216,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await (await prompt('call mcp__estafette__init {"card":"ben"}'))("agent_settled");
   });
 
-  await t.test("a message that waits for a compaction as a new session starts is kept in the one left behind", async () => {
+  await t.test("a message during a compaction as a new session starts is kept in the one left behind", async () => {
     const file = await sessionFile();
     const { compacted } = await duringACompaction("before the new session");
     await pi.command("new_session");
@@ -242,7 +249,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     assert.deepEqual(kept.map((text) => text.split("\n")[1]), ["five"]);
   });
 
-  await t.test("a message that waits for a compaction as pi ends is kept in its session", async () => {
+  await t.test("a message during a compaction as pi ends is kept in its session", async () => {
     const file = await sessionFile();
     await duringACompaction("before the end");
     await pi.end();

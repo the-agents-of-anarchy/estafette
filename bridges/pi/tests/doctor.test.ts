@@ -167,6 +167,22 @@ function runs(pid: number): boolean {
   }
 }
 
+test("a look that gives no answer holds up no message", async (t) => {
+  const scene = await Scene.of(t, { processTree: undefined });
+  const server = await scene.connected();
+  scene.pi.compact(true);
+  server.deliver("anna", "one");
+  await scene.pi.until("the message", () => scene.bodies().length === 1);
+  scene.pi.compact(false);
+  const started = await scene.psHangs();
+
+  const looking = scene.look();
+  await scene.pi.until("a request to the model", () => scene.pi.requests.length === 1);
+  await started();
+  scene.runOutOfPatience();
+  await looking;
+});
+
 test("a server whose inbox refuses is told with the cause", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();

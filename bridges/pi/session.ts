@@ -1,8 +1,8 @@
-import type { ExtensionAPI, ExtensionContext, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { Alarm } from "./alarm.ts";
 import { Delivery } from "./delivery.ts";
-import { type Findings, faultOfReach, leftOutByLimits, leftOutUnreadable, lostAtTheEnd, report } from "./doctor.ts";
+import { type Findings, faultOfReach, leftOutByLimits, leftOutUnreadable, report } from "./doctor.ts";
 import type { Frame } from "./inbox.ts";
 import { Limits } from "./limits.ts";
 import type { Machine } from "./machine.ts";
@@ -25,19 +25,19 @@ export class Session {
     this.#ui = context.ui;
     this.#machine = machine;
     this.delivery = new Delivery(pi, context);
-    this.delivery.inherit(machine.carried.splice(0));
     this.#watch = new ServerWatch(
       machine,
       { frame: (frame) => this.#take(frame), unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable) },
       this.#closing.signal,
     );
     const alarm = new Alarm((fault) => this.#ui.notify(fault, "warning"));
+    const stopWaking = machine.every(LOOK_EVERY_MS, async () => this.delivery.wake());
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
-      this.delivery.joinIdleSession();
       await this.#watch.look();
       if (this.#closing.signal.aborted) return;
       alarm.hear(faultOfReach(this.#watch.reach()), machine.now());
     });
+    this.#closing.signal.addEventListener("abort", stopWaking);
     this.#closing.signal.addEventListener("abort", stopLooking);
   }
 
@@ -47,12 +47,9 @@ export class Session {
     this.#ui.notify(text, allIsWell ? "info" : "warning");
   }
 
-  /** Lets go of every server and stops looking, and leaves what this session did not take to the next one, or tells its loss. */
-  close(reason: SessionShutdownEvent["reason"]): void {
+  /** Lets go of every server, stops looking and wakes no more. */
+  close(): void {
     this.#closing.abort();
-    const notTaken = this.delivery.joinEndingSession({ reloads: reason === "reload" });
-    if (reason !== "quit") this.#machine.carried.push(...notTaken);
-    else for (const { message } of notTaken) this.#machine.sayAfterPi(lostAtTheEnd(message.details.from));
   }
 
   #take(frame: Frame): void {

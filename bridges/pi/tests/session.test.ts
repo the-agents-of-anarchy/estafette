@@ -78,9 +78,9 @@ test("a message is drawn in a form of its own that names its sender and holds no
   const scene = await Scene.of(t);
   const server = await scene.connected();
   server.deliver("anna", "red \u001b[31mtext\u001b]0;title\u0007\r\nsecond\tline");
-  await scene.pi.until("the message", () => scene.pi.kept.length === 1);
+  await scene.pi.until("the message", () => scene.pi.shown.length === 1);
 
-  const drawn = scene.pi.draw(scene.pi.kept[0]!);
+  const drawn = scene.pi.draw(scene.pi.shown[0]!);
 
   assert.match(drawn, /anna, another agent, 2026-12-27 12:03 UTC/);
   assert.match(drawn, /red \[31mtext/);
@@ -117,7 +117,7 @@ test("a connection ends with its own server, whoever else listens on the socket 
 /** Has a look of the extension fail with one message shown, and wants the next message shown behind it and neither twice. */
 async function wantNothingShownTwice(scene: Scene, server: StandInServer, blind: () => Promise<void>, heal: () => Promise<void>): Promise<void> {
   server.deliver("anna", "one");
-  await scene.pi.until("the first message", () => scene.pi.kept.length === 1);
+  await scene.pi.until("the first message", () => scene.pi.shown.length === 1);
   await scene.pi.settle(false);
   scene.pass(LONGER_THAN_A_REPEATED_BODY_IS_HELD_MS);
 
