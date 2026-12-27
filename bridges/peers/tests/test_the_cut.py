@@ -2,11 +2,21 @@ import os
 import re
 from pathlib import Path
 
+import pytest
+
 PEERS = Path(__file__).resolve().parent.parent
 SKILL = PEERS / "skills" / "transport"
-CLAUDE_CODE_PLUGIN = PEERS.parent / "claude" / "plugin"
+CLAUDE_CODE_BRIDGE = PEERS.parent / "claude"
+CLAUDE_CODE_PLUGIN = CLAUDE_CODE_BRIDGE / "plugin"
 
 A_HARNESS_NAME = re.compile(r"claude|codex|cursor|gemini|opencode|\bpi\b", re.IGNORECASE)
+A_SOCIETY_NAME = re.compile(r"societ|agents of anarchy|(?<![\w-])peers:[a-z]|peers? protocol|member card", re.IGNORECASE)
+
+
+def files_standing_in(folder):
+    """Return the files that stand in the folder, leaving out what a link in it leads to."""
+    files = [Path(parent, name) for parent, _, names in os.walk(folder) for name in names]
+    return [file for file in files if not file.is_symlink()]
 
 
 def lines_naming(name, files):
@@ -28,3 +38,10 @@ def test_the_claude_code_plugin_takes_the_skill_in_without_a_copy():
     assert taken.is_symlink(), f"{taken} is no link to the skill"
     assert not os.path.isabs(os.readlink(taken))
     assert taken.resolve() == SKILL
+
+
+@pytest.mark.parametrize("bridge", [CLAUDE_CODE_BRIDGE], ids=lambda bridge: bridge.name)
+def test_no_file_of_a_harness_bridge_names_the_society(bridge):
+    files = files_standing_in(bridge)
+    assert files, f"no file stands in {bridge}"
+    assert not lines_naming(A_SOCIETY_NAME, files)
