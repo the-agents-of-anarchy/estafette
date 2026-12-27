@@ -217,6 +217,7 @@ tell_beside_an_answered_join() {
 
 text_of_a_json_string_then_a_full_stop() {
   printf '%s' "$1" | LC_ALL=C awk '
+    BEGIN { hexadecimal_digits = "0123456789abcdef" }
     function unescaped(escape, code, place) {
       if (escape == "n") return "\n"
       if (escape == "t") return "\t"
@@ -224,7 +225,8 @@ text_of_a_json_string_then_a_full_stop() {
       if (escape == "b") return "\b"
       if (escape == "f") return "\f"
       if (escape !~ /^u/) return escape
-      for (place = 2; place <= 5; place++) code = code * 16 + index("0123456789abcdef", tolower(substr(escape, place, 1))) - 1
+      for (place = 2; place <= length(escape); place++)
+        code = code * length(hexadecimal_digits) + index(hexadecimal_digits, tolower(substr(escape, place, 1))) - 1
       return sprintf("%c", code)
     }
     {
