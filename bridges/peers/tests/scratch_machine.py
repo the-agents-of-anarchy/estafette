@@ -63,11 +63,21 @@ class Machine:
         return path
 
     def create_identity(self, member="anna", network="lab", handle=None):
+        self.configure(network)
         created = self.estafette("create-card", network, member, handle or member)
         assert created.returncode == 0, created.stderr
         return created.stdout.strip()
 
+    def configure(self, network="lab"):
+        """Write the file by which estafette knows a network, and return its path."""
+        for directory in (self.config, self.config / "estafette", self.config / "estafette" / "networks"):
+            directory.mkdir(mode=0o700, exist_ok=True)
+        file = self.config / "estafette" / "networks" / f"{network}.toml"
+        file.write_text("")
+        return file
+
     def network(self, name="lab"):
+        self.configure(name)
         self.data.mkdir(exist_ok=True)
         for directory in (self.cards.parent, self.cards, self.cards / name):
             directory.mkdir(mode=0o700, exist_ok=True)

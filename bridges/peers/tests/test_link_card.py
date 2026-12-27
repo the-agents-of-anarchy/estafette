@@ -310,7 +310,7 @@ def test_a_failed_check_puts_everything_back(machine, prepare, listing):
 
 @pytest.mark.parametrize("listing", [1, 2], ids=["before-install", "after-link"])
 def test_a_failed_first_link_takes_away_the_network_directory_it_made(machine, listing):
-    configure(machine, "lab")
+    machine.configure("lab")
     card = machine.card()
     fail_the_listing(machine, listing)
     completed = machine.link("--network", "lab", card, returncode=1)
@@ -474,15 +474,62 @@ def test_the_key_file_is_never_opened(machine):
     assert machine.entry().resolve() == card.resolve()
 
 
-def test_no_network_directory_is_refused(machine):
-    assert "no network directory" in refused(machine, machine.card())
+def test_the_only_network_configured_gets_the_first_card(machine):
+    machine.configure("field")
+    card = machine.card()
+    machine.link(card)
+    assert_linked(machine, card, network="field")
 
 
-def test_several_network_directories_are_refused_until_one_is_named(machine):
+def test_of_several_networks_local_gets_the_card(machine):
+    machine.configure("work")
+    machine.configure("local")
+    card = machine.card()
+    machine.link(card)
+    assert_linked(machine, card, network="local")
+
+
+def test_a_cards_directory_in_another_network_does_not_take_the_card_from_local(machine):
+    machine.network("work")
+    machine.configure("local")
+    card = machine.card()
+    machine.link(card)
+    assert_linked(machine, card, network="local")
+    assert not os.path.lexists(machine.entry(network="work"))
+
+
+def test_a_file_that_no_network_name_names_is_no_network(machine):
+    machine.configure("field")
+    machine.configure("Old_Field")
+    card = machine.card()
+    machine.link(card)
+    assert_linked(machine, card, network="field")
+
+
+def test_no_file_of_a_network_is_opened(machine):
+    """A FIFO blocks whoever opens it, so an open of a network's file would hang the run past its timeout."""
+    for network in ("field", "local"):
+        file = machine.configure(network)
+        file.unlink()
+        os.mkfifo(file, 0o600)
+    card = machine.card()
+    machine.link(card)
+    assert_linked(machine, card, network="local")
+
+
+@pytest.mark.parametrize("cards_directory_left", [False, True])
+def test_a_machine_with_no_configured_network_is_told_who_makes_one(machine, cards_directory_left):
+    if cards_directory_left:
+        (machine.cards / "lab").mkdir(parents=True, mode=0o700)
+    said = refused(machine, machine.card())
+    assert "no network is configured here yet; a session started with the plugin makes 'local'" in said
+
+
+def test_several_networks_without_local_are_refused_by_name_until_one_is_named(machine):
     machine.network("lab")
     machine.network("field")
     card = machine.card()
-    assert "several" in refused(machine, card)
+    assert "several networks are configured here: field, lab; name the one your session serves with --network" in refused(machine, card)
     machine.link("--network", "field", card)
     assert_linked(machine, card, network="field")
     assert not machine.entry(network="lab").exists()
@@ -492,16 +539,8 @@ def test_a_named_network_unknown_to_estafette_is_refused(machine):
     assert "knows no network" in refused(machine, "--network", "typo", machine.card())
 
 
-def configure(machine, network):
-    """Write the file by which estafette knows a network that has no cards directory yet."""
-    machine.config.mkdir()
-    for directory in (machine.config / "estafette", machine.config / "estafette" / "networks"):
-        directory.mkdir(mode=0o700)
-    (machine.config / "estafette" / "networks" / f"{network}.toml").write_text("")
-
-
 def test_a_named_network_with_a_configuration_gets_its_first_card(machine):
-    configure(machine, "lab")
+    machine.configure("lab")
     card = machine.card()
     machine.link("--network", "lab", card)
     assert_linked(machine, card)
@@ -510,6 +549,7 @@ def test_a_named_network_with_a_configuration_gets_its_first_card(machine):
 def test_the_cards_directory_variable_is_honoured(machine):
     other = machine.base / "other-cards"
     (other / "lab").mkdir(parents=True, mode=0o700)
+    machine.configure("lab")
     card = machine.card()
     machine.link(card, ESTAFETTE_CARDS_DIR=str(other))
     assert (other / "lab" / "anna.yaml").resolve() == card.resolve()

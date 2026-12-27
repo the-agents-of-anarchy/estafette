@@ -17,6 +17,7 @@ unset CDPATH
 readonly USAGE="usage: link-card [--network <name>] [--adopt] <card path>"
 readonly NAME_PATTERN='^[a-z][a-z0-9-]*$'
 readonly NAME_LIMIT=32
+readonly LOCAL_NETWORK="local"
 readonly KEY_PATTERN='^[0-9a-fA-F]{64}$'
 readonly EXIT_REFUSED=1
 readonly EXIT_USAGE=2
@@ -111,22 +112,36 @@ read_member_id() {
   [ -r "$card" ] && [ -w "$card" ] && [ -w "$(dirname -- "$card")" ] || refuse "$card cannot be rewritten"
 }
 
+choose_configured_network() {
+  local file name only="" names="" found=0 local_stands=0
+  for file in "$1"/*.toml; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    name=$(basename -- "$file" .toml)
+    is_name "$name" || continue
+    only=$name
+    names="${names:+$names, }$name"
+    found=$((found + 1))
+    [ "$name" = "$LOCAL_NETWORK" ] && local_stands=1
+  done
+  if [ $found = 1 ]; then
+    network=$only
+  elif [ $local_stands = 1 ]; then
+    network=$LOCAL_NETWORK
+  elif [ $found = 0 ]; then
+    refuse "no network is configured here yet; a session started with the plugin makes '$LOCAL_NETWORK'"
+  else
+    refuse "several networks are configured here: $names; name the one your session serves with --network"
+  fi
+}
+
 find_network() {
-  local dir found=0 names=""
+  local networks="${XDG_CONFIG_HOME:-${HOME:?}/.config}/estafette/networks"
   cards_root=${ESTAFETTE_CARDS_DIR:-${XDG_DATA_HOME:-${HOME:?}/.local/share}/estafette/cards}
   case $cards_root in /*) ;; *) cards_root="$PWD/$cards_root" ;; esac
   if [ -z "$network" ]; then
-    for dir in "$cards_root"/*/; do
-      [ -d "$dir" ] || continue
-      network=$(basename -- "$dir")
-      names="$names $network"
-      found=$((found + 1))
-    done
-    [ $found = 0 ] && refuse "no network directory in $cards_root; name one with --network"
-    [ $found = 1 ] || refuse "several network directories in $cards_root:$names; name one with --network"
-    is_name "$network" || refuse "$cards_root/$network is no network directory"
+    choose_configured_network "$networks"
   elif [ ! -d "$cards_root/$network" ]; then
-    [ -f "${XDG_CONFIG_HOME:-${HOME:?}/.config}/estafette/networks/$network.toml" ] ||
+    [ -f "$networks/$network.toml" ] ||
       refuse "estafette knows no network '$network': no cards directory and no configuration of that name"
   fi
   [ "$(dirname -- "$card")" -ef "$cards_root/$network" ] || [ "$(dirname -- "$card")/.." -ef "$cards_root" ] &&
