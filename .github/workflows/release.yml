@@ -19,6 +19,7 @@ env:
 jobs:
     refuse:
         runs-on: ubuntu-latest
+        timeout-minutes: 90
         outputs:
             version: ${{ steps.version.outputs.version }}
         steps:
@@ -106,6 +107,7 @@ jobs:
                     - runner: ubuntu-22.04-arm
                       target: aarch64-unknown-linux-gnu
         runs-on: ${{ matrix.runner }}
+        timeout-minutes: 90
         env:
             VERSION: ${{ needs.refuse.outputs.version }}
             TARGET: ${{ matrix.target }}
@@ -168,6 +170,7 @@ jobs:
         needs: [refuse, build]
         if: github.event_name == 'push' && github.ref_type == 'tag'
         runs-on: ubuntu-latest
+        timeout-minutes: 90
         permissions:
             contents: write
         env:
@@ -216,6 +219,7 @@ jobs:
         # A run by hand skips publish, and so does a tag whose build was cancelled.
         if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.publish.result) }}
         runs-on: ubuntu-latest
+        timeout-minutes: 90
         permissions:
             contents: read
             packages: write
