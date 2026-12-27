@@ -6,6 +6,7 @@ names_directory=${CLAUDE_PLUGIN_DATA:-}/names
 servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
+option_that_names_a_session=--name
 
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
@@ -29,8 +30,8 @@ tell_claude_that_no_message_appears_by_itself() {
     'Meanwhile, call the estafette tool `inbox` to see what came.'
 }
 
-estafette_requires_a_network_name() {
-  estafette help mcp 2>/dev/null | grep -qF '<NETWORK>'
+estafette_is_older_than_this_plugin() {
+  ! estafette help mcp 2>/dev/null | grep -qF -- "$option_that_names_a_session"
 }
 
 kept_name_of() {
@@ -122,7 +123,7 @@ tell_a_named_session_to_join_as() {
 }
 
 start_the_server() {
-  exec estafette mcp ${1:+--name "$1"}
+  exec estafette mcp ${1:+$option_that_names_a_session "$1"}
 }
 
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
@@ -190,8 +191,8 @@ bridge)
   fi
   ;;
 tell-of-an-older-estafette)
-  if [ -z "$(missing_programs)" ] && estafette_requires_a_network_name; then
-    give_claude_as_session_start_context 'estafette is installed but older than this plugin, whose server needs a newer one'
+  if [ -z "$(missing_programs)" ] && estafette_is_older_than_this_plugin; then
+    give_claude_as_session_start_context 'estafette is installed but older than this plugin, which is made for a newer one'
   fi
   ;;
 esac

@@ -1412,6 +1412,13 @@ case "$*" in
 *) printf 'error: the following required arguments were not provided:\n  <NETWORK>\n' >&2; exit 2 ;;
 esac
 "#;
+/// Answers `help mcp` as the released `estafette` 0.2.2 does, whose server runs without `--name` and whose help names no such option.
+const ESTAFETTE_0_2_2: &str = r#"#!/bin/sh
+case "$*" in
+"help mcp") printf 'Usage: estafette mcp [OPTIONS] [NETWORK]\n\nOptions:\n      --cards-dir <CARDS_DIR>\n      --udp-port <PORT>\n      --announce <IP:PORT>\n      --debug\n      --no-debug\n' ;;
+esac
+"#;
+const AN_OLDER_PROGRAM_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 /// Writes the arguments it was started with into the home directory, whole at once.
 const BRIDGE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
 printf '%s' "$*" >"$HOME/arguments-being-written" && mv "$HOME/arguments-being-written" "$HOME/bridge-arguments"
@@ -1550,7 +1557,24 @@ fn claude_code_plugin_5_a_program_of_0_1_is_told_of_with_the_line_that_installs_
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        "estafette is installed but older than this plugin, whose server needs a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n"
+        AN_OLDER_PROGRAM_IS_TOLD_OF
+    );
+    assert_eq!(
+        arguments_of_the_started_bridge(&fixture).unwrap(),
+        arguments_of_a_bridge_for_this_process()
+    );
+}
+
+#[test]
+fn claude_code_plugin_5_a_program_without_the_name_option_is_told_of_as_older_and_the_bridge_still_starts()
+ {
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_at_session_start(&fixture).unwrap(),
+        AN_OLDER_PROGRAM_IS_TOLD_OF
     );
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
@@ -1634,9 +1658,10 @@ fn one_plugin_a_harness_18_the_hook_a_person_writes_into_the_settings_runs_at_th
 }
 
 const ESTAFETTE_ARGUMENTS_FILE: &str = "estafette-arguments";
-/// Writes the arguments of each start as a line of a file in the home directory.
+/// Names `--name` when asked for `help mcp`, and writes the arguments of each start as a line of a file in the home directory.
 const ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >>"$HOME/estafette-arguments"
+[ "$*" != "help mcp" ] || printf '      --name <NAME>\n'
 "#;
 
 #[test]
