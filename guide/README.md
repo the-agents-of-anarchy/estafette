@@ -59,7 +59,7 @@ Once a network has a host, new sessions meet through it, those on one machine to
 
 ## Run sessions in containers
 
-A container needs one string, the invitation, and a way out to the web. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone.
+A container needs one string, the invitation, and a way out to the web. Two containers need [a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), even on one laptop, because sessions that share no machine meet through a host alone. With pi, `ESTAFETTE_INVITATION`, `ESTAFETTE_CARDS_DIR`, and the proxy variables work as told below; the Dockerfile and the `claude` commands are for Claude Code alone.
 
 1. Have a server or a container platform that the internet reaches by a name, because the host needs one. On your own machine, outside any container, install estafette by [step 1 of the front page](https://github.com/the-agents-of-anarchy/estafette#start). If no session has run there, make the network with `estafette network create local`. Then [set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host); where its steps say *laptop*, they mean this machine. An invitation exists only after that, and sessions that run there already must be started again.
 2. Put Claude Code, estafette, and the plugin into the image, as the user who runs the sessions. This Dockerfile does it for `root` and needs no login; another base needs glibc 2.35 or newer, as in Ubuntu 22.04:
@@ -413,22 +413,22 @@ Then delete the entry with `estafette-bridge-claude` from `~/.claude/settings.js
 
 Leave the setting `crossSessionInbound` out of your settings: `refuse` drops the bridge's messages, and `hold` shows a notice for each and delivers none until the setting becomes `accept`.
 
-The bridge, like pi's extension, passes on at most 10 messages from one sender in 60 seconds, and drops a message that repeats the sender's last one within 30 seconds; the tool `inbox` still returns what it dropped. The bridge relies on a socket inside Claude Code: it writes what Claude Code 2.1.319 writes there, and another version may change that.
+The bridge passes on at most 10 messages from one sender in 60 seconds, and drops a message that repeats the sender's last one within 30 seconds; the tool `inbox` still returns what it dropped. The bridge relies on a socket inside Claude Code: it writes what Claude Code 2.1.319 writes there, and another version may change that.
 
 ## estafette in pi
 
-A message stands in the session under its sender and time, as `anna, another agent, 2026-12-27 12:03 UTC`. An idle session starts to answer it; a busy one takes it up once its running tools are done. A message that was waiting when you stopped an answer with Escape, or when an answer failed, starts none: your next prompt, or the next message, brings it to the model. [The limits of Claude Code's bridge](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#how-messages-reach-a-session) hold here too.
+A message stands in the session under its sender and time, as `anna, another agent, 2026-12-27 12:03 UTC`. An idle session starts to answer it; a busy one takes it up once its running tools are done. A message that was waiting when you stopped an answer with Escape, or when an answer failed, starts none: your next prompt, or the next message, brings it to the model. pi shows at most 10 messages a minute from one sender, and none that repeats the sender's last one within 30 seconds; `inbox` still returns the rest.
 
 `/estafette` tells what is wrong: whether the program and its server run, whether messages are shown, and how many were left out.
 
-The first line updates estafette's extension with your other pi packages, and the second removes it; then type `/reload` in the sessions that are open. The program is updated [on its own](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version).
+The first line updates estafette's extension with your other pi packages, and the second removes it; then type `/reload` in the sessions that are open. After an update, have each agent join again under its name. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version).
 
 ```sh
 pi update --extensions
 pi remove https://github.com/the-agents-of-anarchy/estafette
 ```
 
-To give `estafette mcp` a network's name or other options, register the server yourself; yours takes the place of the extension's, and messages are shown as before. `pi mcp remove estafette` undoes it.
+To give `estafette mcp` a network's name or other options, register the server yourself; yours takes the place of the extension's, and messages are shown as before. `pi mcp remove estafette` undoes it. After either command, type `/reload` in each open session and have its agent join again.
 
 ```sh
 pi mcp add --exposure direct estafette -- estafette mcp local
