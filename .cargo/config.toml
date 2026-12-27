@@ -1,2 +1,10 @@
 [target.aarch64-apple-darwin]
 rustflags = ["-C", "link-arg=-Wl,-ld_classic"]
+
+[target.'cfg(unix)']
+runner = [
+    "/bin/sh",
+    "-c",
+    'open_files=1024; hard=$(ulimit -Hn); soft=$(ulimit -Sn); [ "$hard" != unlimited ] && [ "$hard" -lt "$open_files" ] && open_files=$hard; [ "$soft" != unlimited ] && [ "$soft" -lt "$open_files" ] && ulimit -Sn "$open_files"; exec "$@"',
+    "open-files-runner",
+]
