@@ -119,7 +119,7 @@ tell_a_session_under_whose_name_it_speaks() {
 }
 
 tell_a_named_session_to_join_as() {
-  printf 'Other agents reach this session as `%s` once you call the estafette tool `join` with the name `%s`.\n' "$1" "$1"
+  printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
 
 start_the_server() {

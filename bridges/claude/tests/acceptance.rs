@@ -2656,7 +2656,7 @@ fn told_of_a_server_that_speaks_as(name: &str) -> String {
 /// What a session that has a name is told whose server has none.
 fn told_to_join_as(name: &str) -> String {
     format!(
-        "Other agents reach this session as `{name}` once you call the estafette tool `join` with the name `{name}`.\n"
+        "Other agents reach this session once you call the estafette tool `join` with the name `{name}`.\n"
     )
 }
 
