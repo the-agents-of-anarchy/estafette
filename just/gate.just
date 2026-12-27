@@ -29,9 +29,9 @@ check-installer:
 check-heavy evidence_path="":
     python3 -I {{ quote(heavy_evidence_script) }} {{ quote(evidence_path) }}
 
-[doc("Run the tests of bridges/peers/ against the estafette program given, by name or path, with Python, pytest and uv held at their pinned versions; the commit hook runs it on a commit that changes bridges/peers/")]
+[doc("Run the tests of bridges/peers/ against the estafette program given, by name or path, else the one ESTAFETTE_PROGRAM names, else the installed one, with Python, pytest and uv held at their pinned versions; the commit hook runs it on a commit that changes bridges/peers/")]
 [group('verify')]
-check-peers program="estafette": uv-pin-held
+check-peers program=env("ESTAFETTE_PROGRAM", "estafette"): uv-pin-held
     ESTAFETTE_PROGRAM={{ quote(program) }} PYTHONDONTWRITEBYTECODE=1 uvx --no-config --python {{ peers_python_pin }} {{ peers_test_tool_pins }} pytest -p no:cacheprovider bridges/peers/tests
 
 [doc("Fail unless the installed uv is the pinned version")]
