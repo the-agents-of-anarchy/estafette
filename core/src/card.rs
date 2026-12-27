@@ -10,7 +10,6 @@ use yaml_rust2::Yaml;
 use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
 use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
 
-use crate::handle::HandleError;
 use crate::keys::{KeyError, parse_public_key};
 
 /// The most bytes a card's `public` mapping takes as compact JSON.
@@ -235,7 +234,6 @@ pub fn description_lines(description: &str) -> String {
 /// Why a card cannot be used on a network, mapped to `card_invalid` by the MCP server.
 #[derive(Debug)]
 pub enum CardUnusable {
-    Handle(HandleError),
     PublicKey(KeyError),
     OtherNetwork { named: String },
 }
@@ -243,7 +241,6 @@ pub enum CardUnusable {
 impl fmt::Display for CardUnusable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Handle(source) => write!(formatter, "handle refused: {source}"),
             Self::PublicKey(source) => {
                 write!(formatter, "public key refused: {source}")
             }

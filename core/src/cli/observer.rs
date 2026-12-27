@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinError;
 use tokio::time::Instant;
 
-use crate::card::{CardUnusable, PublicMapping};
+use crate::card::PublicMapping;
 use crate::cli::cards::{
     CardFailure, CardRegistryReader, CardsDirectoryArg, NewCard, SeedSource,
     create_card_in_registry, judge_card_text, key_file_refusal,
@@ -588,9 +588,9 @@ async fn claim_operator_card(
 /// Returns the operator card's name as a handle, refusing it for the path when it is no handle.
 fn operator_name(path: &Path) -> Result<Handle, Failure> {
     OPERATOR_CARD.parse::<Handle>().map_err(|source| {
-        Failure::Card(CardFailure::CardUnusable {
+        Failure::Card(CardFailure::CardNameRefused {
             path: path.to_path_buf(),
-            reason: CardUnusable::Handle(source),
+            source,
         })
     })
 }
