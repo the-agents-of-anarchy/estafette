@@ -2727,9 +2727,7 @@ impl PluginMachine {
     /// What the plugin tells the session as it reaches the moment.
     fn told_on_reaching(&self, moment: Moment, beside: Beside) -> io::Result<String> {
         match moment {
-            Moment::StartsNew => {
-                self.switched((SESSION_BEFORE, "clear"), (CLEARED_SESSION, NEW_SESSION))
-            }
+            Moment::StartsNew => self.told_at_the_start_of(SESSION, NEW_SESSION),
             Moment::Resumed => self.switched((SESSION_BEFORE, "resume"), (SESSION, "resume")),
             Moment::Forked => self.switched((SESSION, "resume"), (CLEARED_SESSION, "fork")),
             Moment::JoinAnswered => {
@@ -2806,7 +2804,7 @@ impl Told {
 }
 
 /// The list of what a session is told, a case for each moment and situation.
-const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 44] = {
+const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 43] = {
     use Beside::{
         AServerWithoutAName, AnothersServer, AnothersServerWithoutASocket, ItsOwnServer, NoSocket,
     };
@@ -2819,7 +2817,6 @@ const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 44] = {
     };
     [
         (StartsNew, NeverJoined, AServerWithoutAName, Nothing),
-        (StartsNew, NeverJoined, AnothersServer, ToReconnect),
         (StartsNew, NeverJoined, NoSocket, WhyNoneAppears),
         (Resumed, HasJoined, ItsOwnServer, Nothing),
         (Resumed, HasJoined, AServerWithoutAName, ToJoin),
@@ -2956,9 +2953,9 @@ impl PluginMachine {
 }
 
 /// What a session is told at a moment where what is installed falls short.
-const WHAT_IS_TOLD_WHERE_A_PROGRAM_FALLS_SHORT: [(Shortfall, Moment, Session, Beside, &str); 17] = {
+const WHAT_IS_TOLD_WHERE_A_PROGRAM_FALLS_SHORT: [(Shortfall, Moment, Session, Beside, &str); 16] = {
     use Beside::{AServerWithoutAName, AnothersServer, ItsOwnServer, NoSocket};
-    use Moment::{Cleared, Compacted, JoinAnswered, Resumed, StartsNew};
+    use Moment::{Cleared, Compacted, JoinAnswered, Resumed};
     use Session::{HasJoined, NeverJoined};
     use Shortfall::{BothMissing, BridgeMissing, ProgramOlder};
     [
@@ -2976,13 +2973,6 @@ const WHAT_IS_TOLD_WHERE_A_PROGRAM_FALLS_SHORT: [(Shortfall, Moment, Session, Be
         (BridgeMissing, Cleared, HasJoined, AServerWithoutAName, ""),
         (BridgeMissing, Compacted, HasJoined, ItsOwnServer, ""),
         (BridgeMissing, Compacted, HasJoined, AnothersServer, ""),
-        (
-            BridgeMissing,
-            StartsNew,
-            NeverJoined,
-            AnothersServer,
-            A_MISSING_BRIDGE_IS_TOLD_OF,
-        ),
         (
             BridgeMissing,
             Resumed,
@@ -3318,7 +3308,6 @@ fn claude_code_plugin_5_every_hook_that_asks_the_program_at_a_session_start_is_g
     assert_eq!(
         limits_of_the_asking_hooks,
         [
-            (NEW_SESSION, limit),
             (NEW_SESSION, limit),
             ("resume", limit),
             ("resume", limit),
