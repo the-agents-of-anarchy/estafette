@@ -2017,11 +2017,11 @@ fn two_members_that_joined_under_one_name(
     let card_of = |cards: &Path, name: &str| cards.join(NETWORK).join(name).with_extension("yaml");
 
     fixture.variables = vec![(CARDS_DIRECTORY, cards.clone().into())];
-    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])?;
+    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD])?;
     let first = fixture.spawn_claimed_member(NETWORK, CARD)?;
 
     fixture.variables = vec![(CARDS_DIRECTORY, other_cards.clone().into())];
-    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])?;
+    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD])?;
     fs::copy(card_of(&cards, CARD), card_of(&other_cards, OTHER_CARD))?;
     let second = fixture.spawn_claimed_member(NETWORK, CARD)?;
     Ok([first, second])
