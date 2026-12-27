@@ -1159,14 +1159,12 @@ const fn word_of(status: Status) -> &'static str {
 
 /// The fields of an answer that hold what a member says of itself: its whole card and when that was written, or the description alone of one that shows no card, each left out where it says none.
 fn said_by(member: CardOfAMember) -> JsonObject {
-    let told = match whole_card_of(&member) {
-        Some(card) => [(CARD_FIELD, Some(card)), (WRITTEN_FIELD, member.written)],
-        None => [
-            (DESCRIPTION_FIELD, member.description),
-            (WRITTEN_FIELD, None),
-        ],
+    let words = match whole_card_of(&member) {
+        Some(card) => (CARD_FIELD, Some(card)),
+        None => (DESCRIPTION_FIELD, member.description),
     };
-    told.into_iter()
+    [words, (WRITTEN_FIELD, member.written)]
+        .into_iter()
         .filter_map(|(field, said)| Some((field.to_owned(), Value::from(said?))))
         .collect()
 }
