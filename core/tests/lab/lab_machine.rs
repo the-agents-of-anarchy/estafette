@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use crate::file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
 use crate::live_network::LiveNetwork;
 use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments};
 use crate::member_events::MemberEvents;
-use crate::scratch_machine::ScratchMachine;
+use crate::scratch_machine::{Card, ScratchMachine};
 
 /// The trace directory of the server the machine started last.
 pub fn traces_directory_of_latest_member(machine: &ScratchMachine) -> PathBuf {
@@ -89,6 +90,17 @@ impl LabMachine {
     /// The events an observer command run on this machine records, in the trace directory the binary derives from the machine's own environment.
     pub fn observer_events(&self, label: &str) -> MemberEvents {
         MemberEvents::new(label, &self.observer_traces_directory())
+    }
+
+    /// Has the card show the text under the key of its public mapping, for a card that shows nothing yet.
+    pub fn show_in_public(&self, card: &Card, key: &str, text: &str) {
+        let scratch = self.scratch();
+        let card_file = scratch.directories().card_file(
+            &scratch.network().parse().unwrap(),
+            &card.name.parse().unwrap(),
+        );
+        let own = fs::read_to_string(&card_file).unwrap();
+        fs::write(card_file, format!("{own}public:\n  {key}: {text}\n")).unwrap();
     }
 
     /// Starts the binary's MCP server for the network, handshaken and with no card claimed.

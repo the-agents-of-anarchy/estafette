@@ -24,10 +24,10 @@ use crate::timed_step::timed;
 const PRESENCE_WAIT: Duration = Duration::from_secs(60);
 /// The handle base of the member a test starts.
 const MEMBER: &str = "amy";
-/// The description the member gives as it joins, which its card's public mapping then holds (spec 3.10).
+/// The description that the public mapping of the member's card shows.
 const DESCRIPTION: &str = "a member whose presence tail prints whole";
-/// The join tool's argument holding the description (spec 3.10).
-const DESCRIPTION_ARGUMENT: &str = "description";
+/// The key of the public mapping that holds a member's description.
+const DESCRIPTION_KEY: &str = "description";
 /// The observer command that prints each gossip payload as it arrives (spec 3.13).
 const TAIL_COMMAND: &str = "tail";
 /// The flag that keeps a command from writing a trace (spec/observability.md decision 3).
@@ -56,10 +56,9 @@ impl DescribedMember {
         let machine = LabMachine::joined("t13-member", network);
         let handle = unique_handle(MEMBER);
         let card = machine.scratch().create_card(&handle);
+        machine.show_in_public(&card, DESCRIPTION_KEY, DESCRIPTION);
         let mut server = machine.start_server();
-        let mut arguments = join_arguments(&card.name);
-        arguments[DESCRIPTION_ARGUMENT] = json!(DESCRIPTION);
-        let claim = server.call(JOIN_TOOL, &arguments);
+        let claim = server.call(JOIN_TOOL, &join_arguments(&card.name));
         assert!(call_succeeded(&claim), "{claim}");
         Self {
             _server: server,
@@ -77,7 +76,7 @@ impl DescribedMember {
 
 /// The `public` column a presence of the described member prints.
 fn printed_public() -> String {
-    json!({ (DESCRIPTION_ARGUMENT): DESCRIPTION }).to_string()
+    json!({ (DESCRIPTION_KEY): DESCRIPTION }).to_string()
 }
 
 /// The lines `tail` printed up to and including the first presence of the member, requiring it within the wait.

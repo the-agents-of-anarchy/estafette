@@ -862,16 +862,14 @@ mod spec_3_15_two_members_through_the_live_host {
     const PUBLIC_NOTES_KEY: &str = "notes";
     /// The bytes compact JSON spends on a mapping of one string key and one string value beyond the two strings.
     const COMPACT_JSON_MAPPING_FRAME_BYTES: usize = r#"{"":""}"#.len();
-    /// The description a member's first session gives as it joins.
-    const FIRST_SESSION: &str = "first session";
-    /// The description a member's second session on the same card gives as it joins, so its Presence differs from the first's.
-    const SECOND_SESSION: &str = "second session";
+    /// The description that the card of a member shows, so its Presence differs from an earlier one signed without it.
+    const DESCRIPTION: &str = "second session";
     /// Spec 3.15 test 11: the frames a client reads before it reconnects, its `since` on reconnecting.
     const MESSAGES_BEFORE_RECONNECT: u64 = 3;
     /// Spec 3.15 test 11: the frames sent in all.
     const MESSAGES_IN_ALL: u64 = 5;
-    /// The join tool's argument holding the description it inserts into the card's public mapping (spec 3.10).
-    const DESCRIPTION_ARGUMENT: &str = "description";
+    /// The key of the public mapping that holds a member's description.
+    const DESCRIPTION_KEY: &str = "description";
     /// The id of the Message the card off the topic sends in spec 3.15 test 8.
     const OFF_TOPIC_MESSAGE_ID: MessageId = [8; 16];
     /// The scratch tag of the machine whose `tail` reads the receiver's address in spec 3.15 test 8.
@@ -917,21 +915,13 @@ mod spec_3_15_two_members_through_the_live_host {
         );
     }
 
-    /// Claims a fresh card requesting the handle, with the description, on a fresh machine joined to the live network.
+    /// Claims a fresh card requesting the handle on a fresh machine joined to the live network.
     #[track_caller]
-    fn lab_member(
-        network: &LiveNetwork,
-        machine_tag: &str,
-        handle: &str,
-        description: &str,
-    ) -> LabMember {
+    fn lab_member(network: &LiveNetwork, machine_tag: &str, handle: &str) -> LabMember {
         let machine = LabMachine::joined(machine_tag, network);
         let card = machine.scratch().create_card(handle);
         let mut member = machine.start_server();
-        let claim = member.call(
-            JOIN_TOOL,
-            &join_arguments_describing(&card.name, description),
-        );
+        let claim = member.call(JOIN_TOOL, &join_arguments(&card.name));
         assert!(call_succeeded(&claim), "{claim}");
         LabMember {
             member,
@@ -940,13 +930,6 @@ mod spec_3_15_two_members_through_the_live_host {
             claim,
             machine,
         }
-    }
-
-    /// The join tool's arguments under that name with the description (spec 3.10).
-    fn join_arguments_describing(card: &str, description: &str) -> Value {
-        let mut arguments = join_arguments(card);
-        arguments[DESCRIPTION_ARGUMENT] = json!(description);
-        arguments
     }
 
     /// Waits until each member lists the other online.
@@ -1090,21 +1073,6 @@ mod spec_3_15_two_members_through_the_live_host {
         );
     }
 
-    /// Adds the public mapping, written as YAML, to the card's file.
-    fn add_public_mapping(
-        network: &LiveNetwork,
-        machine: &LabMachine,
-        card: &Card,
-        public_yaml: &str,
-    ) {
-        let card_file = machine.scratch().directories().card_file(
-            &network.name().parse().unwrap(),
-            &card.name.parse().unwrap(),
-        );
-        let text = fs::read_to_string(&card_file).unwrap();
-        fs::write(card_file, format!("{text}{public_yaml}")).unwrap();
-    }
-
     /// The card's secret key, read from the sidecar the binary wrote beside it.
     fn card_key(network: &LiveNetwork, machine: &LabMachine, card: &Card) -> SecretKey {
         let sidecar = machine.scratch().directories().card_sidecar_file(
@@ -1155,8 +1123,8 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t1-amy", &unique_handle("amy"), FIRST_SESSION);
-        let mut bob = lab_member(&network, "t1-bob", &unique_handle("bob"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t1-amy", &unique_handle("amy"));
+        let mut bob = lab_member(&network, "t1-bob", &unique_handle("bob"));
         meet(&mut amy, &mut bob);
         let mut inbox = InboxClient::connect(&bob.inbox_socket(), 0);
         amy.member.peer_within(&bob.handle, PRESENCE_WAIT, |bob| {
@@ -1184,8 +1152,8 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t2-amy", &unique_handle("amy"), FIRST_SESSION);
-        let mut bob = lab_member(&network, "t2-bob", &unique_handle("bob"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t2-amy", &unique_handle("amy"));
+        let mut bob = lab_member(&network, "t2-bob", &unique_handle("bob"));
         meet(&mut amy, &mut bob);
 
         let sent = send(&mut amy, &bob.handle.clone(), BODY);
@@ -1204,8 +1172,8 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t4-amy", &unique_handle("amy"), FIRST_SESSION);
-        let mut bob = lab_member(&network, "t4-bob", &unique_handle("bob"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t4-amy", &unique_handle("amy"));
+        let mut bob = lab_member(&network, "t4-bob", &unique_handle("bob"));
         meet(&mut amy, &mut bob);
 
         let input_closed = Instant::now();
@@ -1224,8 +1192,8 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t4f-amy", &unique_handle("amy"), FIRST_SESSION);
-        let mut bob = lab_member(&network, "t4f-bob", &unique_handle("bob"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t4f-amy", &unique_handle("amy"));
+        let mut bob = lab_member(&network, "t4f-bob", &unique_handle("bob"));
         meet(&mut amy, &mut bob);
         let recipient_key = SecretKey::generate();
         let recipient_handle = unique_handle("carol");
@@ -1280,8 +1248,8 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t5-amy", &unique_handle("amy"), FIRST_SESSION);
-        let mut bob = lab_member(&network, "t5-bob", &unique_handle("bob"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t5-amy", &unique_handle("amy"));
+        let mut bob = lab_member(&network, "t5-bob", &unique_handle("bob"));
         meet(&mut amy, &mut bob);
 
         let killed = Instant::now();
@@ -1302,11 +1270,9 @@ mod spec_3_15_two_members_through_the_live_host {
         let network = LiveNetwork::from_environment();
         let taken = unique_handle("amy");
         let second_effective = format!("{taken}-2");
-        let mut amy = timed("amy joins", || {
-            lab_member(&network, "t7-amy", &taken, FIRST_SESSION)
-        });
+        let mut amy = timed("amy joins", || lab_member(&network, "t7-amy", &taken));
         let mut bob = timed("bob joins", || {
-            lab_member(&network, "t7-bob", &unique_handle("bob"), FIRST_SESSION)
+            lab_member(&network, "t7-bob", &unique_handle("bob"))
         });
         timed("amy and bob list each other online", || {
             meet(&mut amy, &mut bob);
@@ -1314,7 +1280,7 @@ mod spec_3_15_two_members_through_the_live_host {
 
         let mut ann = timed(
             "ann joins and claims a card requesting amy's handle",
-            || lab_member(&network, "t7-ann", &taken, FIRST_SESSION),
+            || lab_member(&network, "t7-ann", &taken),
         );
         let at_amy = timed("amy lists ann online as <h>-2", || {
             amy.member
@@ -1370,7 +1336,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
         let mut amy = timed("amy joins", || {
-            lab_member(&network, "t8-amy", &unique_handle("amy"), FIRST_SESSION)
+            lab_member(&network, "t8-amy", &unique_handle("amy"))
         });
         let amy_address = timed("a tail prints amy's presence", || {
             address_tail_prints_for(&network, amy.card.id)
@@ -1431,8 +1397,8 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t11-amy", &unique_handle("amy"), FIRST_SESSION);
-        let mut bob = lab_member(&network, "t11-bob", &unique_handle("bob"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t11-amy", &unique_handle("amy"));
+        let mut bob = lab_member(&network, "t11-bob", &unique_handle("bob"));
         meet(&mut amy, &mut bob);
         let bob_handle = bob.handle.clone();
         let body_of = |seq: u64| format!("message {seq}");
@@ -1469,9 +1435,9 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t14-amy", &unique_handle("amy"), FIRST_SESSION);
-        let mut bob = lab_member(&network, "t14-bob", &unique_handle("bob"), FIRST_SESSION);
-        let mut cid = lab_member(&network, "t14-cid", &unique_handle("cid"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t14-amy", &unique_handle("amy"));
+        let mut bob = lab_member(&network, "t14-bob", &unique_handle("bob"));
+        let mut cid = lab_member(&network, "t14-cid", &unique_handle("cid"));
         meet(&mut amy, &mut bob);
         meet(&mut amy, &mut cid);
         let unknown = unique_handle("nobody");
@@ -1506,12 +1472,7 @@ mod spec_3_15_two_members_through_the_live_host {
         );
         let machine = LabMachine::joined("t17-amy", &network);
         let card = machine.scratch().create_card(&longest_handle);
-        add_public_mapping(
-            &network,
-            &machine,
-            &card,
-            &format!("public:\n  {PUBLIC_NOTES_KEY}: {notes}\n"),
-        );
+        machine.show_in_public(&card, PUBLIC_NOTES_KEY, &notes);
         let witness = Forger::join_through(
             SecretKey::generate(),
             *network.keys().gate_key(),
@@ -1520,7 +1481,7 @@ mod spec_3_15_two_members_through_the_live_host {
         );
         let mut amy = machine.start_server();
         let claim = amy.call(JOIN_TOOL, &join_arguments(&card.name));
-        let mut bob = lab_member(&network, "t17-bob", &unique_handle("bob"), FIRST_SESSION);
+        let mut bob = lab_member(&network, "t17-bob", &unique_handle("bob"));
 
         let at_bob = bob.member.peer_within(&longest_handle, PRESENCE_WAIT, here);
         let arrived = witness.wait_for_received(
@@ -1575,10 +1536,10 @@ mod spec_3_15_two_members_through_the_live_host {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
         let mut amy = timed("amy joins", || {
-            lab_member(&network, "t18-amy", &unique_handle("amy"), FIRST_SESSION)
+            lab_member(&network, "t18-amy", &unique_handle("amy"))
         });
         let mut bob = timed("bob joins", || {
-            lab_member(&network, "t18-bob", &unique_handle("bob"), FIRST_SESSION)
+            lab_member(&network, "t18-bob", &unique_handle("bob"))
         });
         timed("amy and bob list each other online", || {
             meet(&mut amy, &mut bob);
@@ -1620,7 +1581,7 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = lab_member(&network, "t20-amy", &unique_handle("amy"), FIRST_SESSION);
+        let mut amy = lab_member(&network, "t20-amy", &unique_handle("amy"));
         let bob_handle = unique_handle("bob");
         let bob_machine = LabMachine::joined("t20-bob", &network);
         let bob_card = bob_machine.scratch().create_card(&bob_handle);
@@ -1644,11 +1605,9 @@ mod spec_3_15_two_members_through_the_live_host {
             ),
             earlier_through_the_host_seq,
         );
+        bob_machine.show_in_public(&bob_card, DESCRIPTION_KEY, DESCRIPTION);
         let mut bob = bob_machine.start_server();
-        let claim = bob.call(
-            JOIN_TOOL,
-            &join_arguments_describing(&bob_card.name, SECOND_SESSION),
-        );
+        let claim = bob.call(JOIN_TOOL, &join_arguments(&bob_card.name));
         let before_replay = amy.member.peer_within(&bob_handle, PRESENCE_WAIT, here);
         let replayer = Forger::join_through(
             SecretKey::generate(),
@@ -1681,11 +1640,8 @@ mod spec_3_15_two_members_through_the_live_host {
             .peer_within(&bob_handle, PRESENCE_WAIT, |_bob| true);
 
         assert!(call_succeeded(&claim), "{claim}");
-        assert_eq!(
-            before_replay["public"],
-            json!({ "description": SECOND_SESSION })
-        );
-        assert_eq!(after_replay["public"], before_replay["public"]);
+        assert_eq!(before_replay[DESCRIPTION_KEY], json!(DESCRIPTION));
+        assert_eq!(after_replay[DESCRIPTION_KEY], json!(DESCRIPTION));
         assert_eq!(after_replay["status"], json!("here"));
         assert_eq!(after_departure_replay["status"], json!("gone"));
     }
