@@ -143,6 +143,14 @@ class Machine:
             assert 1 <= len(said) <= OUTPUT_LINE_LIMIT, said
         return completed
 
+    def trace(self, *arguments, **env_extra):
+        """Run link-card under `bash -x` and return what it printed, the trace included."""
+        completed = subprocess.run(
+            [BASH, "-x", str(LINK_CARD), *map(str, arguments)],
+            capture_output=True, text=True, env=self.env(**env_extra), timeout=RUN_LIMIT_SECONDS,
+        )
+        return completed.stdout + completed.stderr
+
     def network_the_server_puts_a_card_in(self, name):
         """Return the network in which a server started here puts a card of this name, or None where it refuses to serve."""
         with tempfile.TemporaryDirectory(dir=SHORT_DIRECTORY) as runtime:

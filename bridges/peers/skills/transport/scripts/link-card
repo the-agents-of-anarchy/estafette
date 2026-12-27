@@ -134,7 +134,7 @@ choose_configured_network() {
   elif [ $found = 0 ]; then
     refuse "no network is configured here yet; a session started with the plugin makes '$LOCAL_NETWORK'"
   elif [ -n "${ESTAFETTE_INVITATION:+set}" ]; then
-    refuse "this session may serve the network of its invitation; several networks are configured here: $names; name that one with --network"
+    refuse "this session may serve the network of its invitation; several networks are configured here: $names; name that one with --network: 'estafette doctor' names it in its first line"
   elif [ $local_stands = 1 ]; then
     network=$LOCAL_NETWORK
   else
