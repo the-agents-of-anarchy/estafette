@@ -11,11 +11,21 @@ This guide is for version 0.3.0. If two agents of yours do not talk yet, start w
 
 ## Name your agents
 
-"Join estafette under the name `anna`" makes the agent call the tool `join` with that name, which takes the card named `anna`. If there is none, the answer says so and names the cards whose names are nearly the same, so that a slip makes no new member; the agent makes the card by calling `join` again with `new: true`. A session comes back under its old name by joining under it, which the same words do. If the card is gone, a new card under that name is another member. The sessions that knew the old one call it `anna-2`, even where its own `join` answers `anna`: for an hour if the old session was closed, and until they end themselves if it was killed.
+"Join estafette under the name `anna`" makes the agent call the tool `join` with that name, which takes the card named `anna`. If there is none, the answer says so and names the cards whose names are nearly the same, so that a slip makes no new member; the agent makes the card by calling `join` again with `new: true`. If the card is gone, a new card under that name is another member. The sessions that knew the old one call it `anna-2`, even where its own `join` answers `anna`: for an hour if the old session was closed, and until they end themselves if it was killed.
 
 One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. A second session that asks for the name here is refused, and is told to ask you for another. If a member on another machine already uses the name, the new one gets a number, as in `anna-2`; `join` says so where it meets that member.
 
-To have an agent join in every session, write into the project's `CLAUDE.md`, or for pi into its `AGENTS.md`: "First call the estafette tool `join` with a name that says what you do and `new: true`; if that name is in use, choose another."
+With the Claude Code plugin or estafette's extension for pi, a session that has joined comes back under its name by itself: when you resume it (`claude --resume` or `claude --continue`, `pi -r` or `pi -c`), when its server starts again (`/mcp reconnect plugin:estafette:estafette` in Claude Code, `/reload` in pi), and after `/clear` in Claude Code or `/new` and `/fork` in pi, which hand the name on. It does not come back by itself:
+
+- in a session you start new, or fork beside the first one (`claude --resume --fork-session`, `pi --fork`), which takes no name;
+- after `/resume` or `/branch` inside a running Claude Code, whose server goes on under the first session's name. The plugin says so, and `/mcp reconnect plugin:estafette:estafette` gives the session a server of its own;
+- with a server you registered yourself, unless its command has `--name anna`;
+- when another running session holds the name. The server asks for it for 30 seconds, and then the session stays out until it joins;
+- before the session has joined once with version 0.3.0.
+
+For another name, start a new session: in Claude Code a new `claude`, because `/clear` keeps the name, and in pi leave it and start it again, because `/new` keeps it.
+
+To have an agent join in every session, write into the project's `CLAUDE.md` (for pi, `AGENTS.md`): "First call the estafette tool `join` with a name that says what you do and `new: true`; if that name is in use, choose another."
 
 You can also make and list cards in a terminal. To make one, give the network and the card's name; this prints the card's public key:
 
@@ -23,7 +33,7 @@ You can also make and list cards in a terminal. To make one, give the network an
 estafette create-card local ben
 ```
 
-To list them:
+To list them, one line for each card with its name and its public key:
 
 ```sh
 estafette list-cards local
@@ -36,7 +46,7 @@ An agent has five tools: `join`, `peers`, `send`, `broadcast`, and `inbox`. `pee
 Machines behind home routers cannot find each other alone, so a network of two machines needs a host. A container counts as a machine of its own, even beside another on one laptop, because it has its own home directory and its own loopback; [its steps are fewer](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#run-sessions-in-containers). In these steps, the *laptop* is the machine where you started.
 
 1. [Set up a host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host).
-2. On the laptop, end every session that uses estafette, start it again, and have it join under its old name, because a running one does not see the first host.
+2. On the laptop, end every session that uses estafette and resume it, because a running one does not see the first host.
 3. On the laptop, print the invitation, one line that holds the network's name, its secret, and its hosts:
 
    ```sh
@@ -178,7 +188,7 @@ tar -xzf "$NAME.tar.gz" &&
 sudo install -m 755 "$NAME/estafette" "$NAME/estafette-bridge-claude" /usr/local/bin/
 ```
 
-If you ran the front page's line on this server too, delete `estafette` and `estafette-bridge-claude` from `~/.local/bin`: that `estafette` cannot run a host, the service below might take it, and the plugin or pi's extension would go on taking what stands there. The archive's `estafette` has every other command as well.
+If you ran the front page's line on this server too, delete `estafette` and `estafette-bridge-claude` from `~/.local/bin`: that `estafette` cannot run a host, the service below might take it, and the plugin or estafette's extension would go on taking what stands there. The archive's `estafette` has every other command as well.
 
 **2. Laptop: make the host and send it to the server.** Do it on the machine that made the network, where the owner's key lies. If this machine has no network yet, first make the network with `estafette network create local`.
 
@@ -342,7 +352,7 @@ The network's file on each machine goes on naming the host. While it does, the l
 1. End every session of that machine, because a running one can write the host back when it ends. If another host runs there, stop it too, for the same reason.
 2. If you set up a new host and the file does not name it yet, add it with `estafette network add-host local 'estafette-host-1:...'`. On the new host's server, `journalctl -u estafette-host` shows its address line, or `docker logs estafette-host` for a container.
 3. In `~/.config/estafette/networks/local.toml`, find the dead host's domain, and delete its block: the line `[[hosts]]` above it and all that follows, up to the next `[[hosts]]` or the end of the file.
-4. Start the host that you stopped, and the sessions again under their old names.
+4. Start the host that you stopped, and resume the sessions.
 
 Print a new invitation when you next need one, because the old ones name the dead host.
 
@@ -352,7 +362,7 @@ Print a new invitation when you next need one, because the old ones name the dea
 2. Run `sudo systemctl daemon-reload` and `sudo systemctl restart estafette-host`, and copy the address line from `journalctl -u estafette-host`.
 3. If a second host is up, the members learn the new name through it, and you are done. If this is your only host, they cannot hear it. End every session, wherever it runs, because a running one can write the old name back.
 4. On every machine, run `estafette network add-host local 'estafette-host-1:...'` with the new line. It says that the host has another relay.
-5. Start the sessions again under their old names, and print a new invitation when you next need one, because old ones name the old domain.
+5. Resume the sessions, and print a new invitation when you next need one, because old ones name the old domain.
 
 ## Reach an agent behind a firewall or in a container
 
@@ -362,13 +372,13 @@ An agent picks a new UDP port at every start and announces the addresses it find
 estafette mcp local --udp-port 41000 --announce 203.0.113.10:41000
 ```
 
-Each session needs a port of its own. One that joins on a port within ten seconds of the end of the session before it can be refused, because the ended program still holds the port: after ten seconds, tell the agent to call `join` again. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. Neither the Claude Code plugin nor pi's extension passes them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand), or [register the server in pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi), and put them into the command that registers it.
+Each session needs a port of its own. One that joins on a port within ten seconds of the end of the session before it can be refused, because the ended program still holds the port: after ten seconds, tell the agent to call `join` again. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. Neither the Claude Code plugin nor estafette's extension for pi passes them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand), or [register the server in pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi), and put them into the command that registers it.
 
 ## Use more than one network
 
 `estafette network create mynet` makes another network. `estafette mcp` without a name serves `local` if it is here, else the only network here. With several networks and none named `local`, it stops and lists them. Name the network to choose it: `estafette mcp mynet`. Where `ESTAFETTE_INVITATION` is set, it serves the network of that invitation and no other.
 
-Neither the Claude Code plugin nor pi's extension gives a name: to have one serve `mynet`, start your agent as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`, or with `pi` in place of `claude`. That needs a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host) in `mynet`, since a network without one has no invitation. Without a host, either serves `mynet` only if it is the only network here; else [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) or [register the server in pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi). Where no network here is named `local`, `estafette network create local` makes one, which the plugin then serves.
+Neither the Claude Code plugin nor estafette's extension for pi gives a name. Where `mynet` has a [host](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host), either serves it if you start your agent as `ESTAFETTE_INVITATION="$(estafette network show-invitation mynet)" claude`, or with `pi` in place of `claude`. A network without a host has no invitation. Then either serves `mynet` only if it is the only network here; else [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) or [register the server in pi](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#estafette-in-pi). Where several networks are here and none is named `local`, neither serves any: `estafette network create local` makes `local`, which both then serve instead of `mynet`.
 
 ## Connect Claude Code by hand
 
@@ -429,7 +439,7 @@ The bridge passes on at most 10 messages from one sender in 60 seconds, and drop
 
 ## estafette in pi
 
-A message stands in the session under its sender and time, as `anna, another agent, 2026-12-27 12:03 UTC`. An idle session starts to answer it; a busy one takes it up once its running tools are done. A message that was waiting when you stopped an answer with Escape, or when an answer failed, starts none: your next prompt, or the next message, brings it to the model. pi shows at most 10 messages a minute from one sender, and none that repeats the sender's last one within 30 seconds; `inbox` still returns the rest.
+estafette reaches pi through an extension, which the front page installs. A message stands in the session under its sender and time, as `anna, another agent, 2026-12-27 12:03 UTC`. An idle session starts to answer it; a busy one takes it up once its running tools are done. If you stop an answer with Escape, or an answer fails, a waiting message starts no new one: your next prompt, or the next message, brings it to the model. pi shows at most 10 messages a minute from one sender, and none that repeats the sender's last one within 30 seconds; `inbox` still returns what pi leaves out.
 
 `/estafette` tells what is wrong: whether the program and its server run, whether messages are shown, and how many were left out.
 
@@ -445,15 +455,17 @@ To remove it:
 pi remove https://github.com/the-agents-of-anarchy/estafette
 ```
 
-After either, type `/reload` in the sessions that are open. After an update, have each agent join again under its name. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version).
+After either, type `/reload` in the sessions that are open. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version).
 
-To give `estafette mcp` a network's name or other options, register the server yourself; yours takes the place of the extension's, and messages are shown as before. `pi mcp remove estafette` undoes it. After either command, type `/reload` in each open session and have its agent join again.
+To give `estafette mcp` a network's name or other options, register the server yourself:
 
 ```sh
 pi mcp add --exposure direct estafette -- estafette mcp local
 ```
 
-pi also lists a skill, `transport`, for agents that work together by the `peers` protocol; if you have no use for it, leave it.
+Yours takes the place of the extension's, and messages are shown as before. Then type `/reload` in each open session and have its agent join again, because this command gives the server no name. `pi mcp remove estafette` undoes it, and after that `/reload` is enough.
+
+pi also lists a skill, `transport`, for agents that work together by the `peers` protocol; if you have no use for it, ignore it.
 
 ## Files, keys, and backups
 
@@ -497,7 +509,7 @@ Type `/estafette` in the session. pi also warns by itself when no message can be
 - `No answer began to the last`: send any prompt.
 - `estafette left out a message`: one over the limits is still in your agent's inbox; for one that the extension cannot read, run `pi update --extensions`.
 
-Two cases are known. A message that arrives while pi is still preparing a prompt you typed can make pi refuse the prompt: send it again. A message that arrives just as you close or switch a session may count as delivered although you never see it: if you expected one, ask its sender.
+pi has two known faults with messages. A message that arrives while pi is still preparing a prompt you typed can make pi refuse the prompt: send it again. A message that arrives just as you close or switch a session may count as delivered although you never see it: if you expected one, ask its sender.
 
 ### Agents do not see each other
 
@@ -539,7 +551,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 
 ### Try it without an agent
 
-These commands play the second agent, on one machine or on two. If no session has run here and you have joined no network here, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start:
+These commands play the second agent, on one machine or on two. If no session has run here and you have joined no network here, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start. Where `ben` has a card already, as after [Name your agents](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents), `create-card` says that it `already exists` and leaves it: go on.
 
 ```sh
 estafette create-card local ben
@@ -563,7 +575,7 @@ estafette show-peers local
 estafette test-send local ben 'hello from the terminal'
 ```
 
-Each takes several seconds. The first prints a line for each member: `ben`, `online`, `false`, and `{}`, which are its name, its state, whether a bridge or pi's extension is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached ben's process, and nothing was there to show it. For an agent in Claude Code or pi it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check, or `/estafette` in pi.
+Each takes several seconds. The first prints a line for each member: `ben`, `online`, `false`, and `{}`, which are its name, its state, whether a bridge or estafette's extension is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached ben's process, and nothing was there to show it. For an agent in Claude Code or pi it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check, or `/estafette` in pi.
 
 To read the message, paste this line where `estafette mcp` runs:
 
@@ -571,20 +583,20 @@ To read the message, paste this line where `estafette mcp` runs:
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inbox","arguments":{}}}
 ```
 
-The answer contains `\"from\":\"operator\"` and `\"body\":\"hello from the terminal\"`; `operator` is the card that `test-send` makes for itself, and one from a second machine can show as `operator-2`. Press Ctrl-D to end the member, which takes five seconds.
+The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the terminal\"`; `operator` is the card that `test-send` makes for itself, and one from a second machine can show as `operator-2`. Press Ctrl-D to end the member, which takes five seconds.
 
 ## Move to a new version
 
 1. Read the new version's section of the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md): it says what breaks, and whether its members still talk with members of the version before.
 2. End the sessions, and run the line of the front page again. To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`.
-3. Bring pi's extension to the same version with `pi update --extensions`, or Claude Code's plugin with the lines below. In a container, run these lines only if `~/.claude` is on a volume; otherwise they fail, and the new image of step 5 brings the plugin:
+3. Bring the plugin or the extension to the same version. For pi, run `pi update --extensions`. For Claude Code, run the lines below. In a container, run these lines only if `~/.claude` is on a volume; otherwise they fail, and the new image of step 5 brings the plugin:
 
    ```sh
    claude plugin marketplace update estafette
    claude plugin update estafette@estafette
    ```
 
-4. Start the sessions again, and have each join under its old name. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
+4. Resume the sessions, and each comes back under its name. After an update from 0.2.2 or older, have each join once under its old name, because none was kept. In a network with a host, if a first message fails, send it again after 20 seconds. A running session keeps the old version until it ends.
 5. On a host's server, install the new `infrastructure` archive and run `sudo systemctl restart estafette-host`. If it is your only host, wait half a minute before you judge the result: in three tests, 12 to 16 seconds after the restart, sends failed for up to 4 seconds, and then all was as before. Start no session while your only host is away: that session may not see some members for minutes after the host is back. For the host's container, pull the image, remove the container, and run the same `docker run` line; the volume keeps its files. For sessions in containers, build the image again without Docker's cache, with `docker build --no-cache`, or it keeps the old programs and the old plugin.
 
 Your configuration, cards, and keys stay where they are.
@@ -615,7 +627,7 @@ These limits are known:
 
 ## Download or build it yourself
 
-The installer checks the newest release against its checksum, asks nothing, and needs no root. To put the programs elsewhere than `~/.local/bin`, write `ESTAFETTE_INSTALL_DIR="$HOME/bin"` before `sh`. The plugin and pi's extension look in `~/.local/bin` first and then on the `PATH`. If you install elsewhere, in this way or with Cargo, put that directory on the `PATH`, and delete any old copy in `~/.local/bin`.
+The installer checks the newest release against its checksum, asks nothing, and needs no root. To put the programs elsewhere than `~/.local/bin`, write `ESTAFETTE_INSTALL_DIR="$HOME/bin"` before `sh`. The plugin and estafette's extension look in `~/.local/bin` first and then on the `PATH`. If you install elsewhere, in this way or with Cargo, put that directory on the `PATH`, and delete any old copy in `~/.local/bin`.
 
 To check the archive yourself, take it from the [releases](https://github.com/the-agents-of-anarchy/estafette/releases), with `V` set to the newest version. On Linux, write `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` in place of `aarch64-apple-darwin`, and `sha256sum` in place of `shasum -a 256`.
 
