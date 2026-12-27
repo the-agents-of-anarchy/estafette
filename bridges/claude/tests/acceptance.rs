@@ -3223,6 +3223,117 @@ fn one_plugin_a_harness_18_what_is_kept_of_a_claude_code_is_forgotten_once_that_
     assert_eq!(machine.files_of_claude_codes().unwrap(), remaining);
 }
 
+/// Names `--name` and `--card` when asked for `help mcp`, and writes each argument of a start, ended by a zero byte, into a file in the home directory.
+const ESTAFETTE_THAT_TAKES_A_CARD: &str = r#"#!/bin/sh
+[ "$*" != "help mcp" ] || exec printf '      --name <NAME>\n      --card <PATH>\n'
+printf '%s\0' "$@" >"$HOME/estafette-arguments"
+"#;
+const ANNAS_CARD: &str = "/work/anna.card.md";
+
+impl PluginMachine {
+    /// A machine whose `estafette` takes a card's path.
+    fn with_a_program_that_takes_a_card() -> io::Result<Self> {
+        let machine = Self::new()?;
+        install_program(
+            &machine.fixture,
+            ESTAFETTE_PROGRAM,
+            ESTAFETTE_THAT_TAKES_A_CARD,
+        )?;
+        Ok(machine)
+    }
+
+    /// Tells the plugin that the session joined under the name with the card at the path.
+    fn joined_with_card(&self, session: &str, name: &str, card: &str) -> io::Result<String> {
+        self.joined(
+            session,
+            &json!({"name": name, "card": card}).to_string(),
+            &json!({"joined": name}).to_string(),
+        )
+    }
+
+    /// The arguments, one by one, that the server of the session is started with.
+    fn words_of_the_server_of(&self, session: &str) -> io::Result<Vec<String>> {
+        Ok(self
+            .arguments_of_the_server_of(session)?
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect())
+    }
+}
+
+/// The arguments of a server that is started under the name and, where one is given, with the card.
+fn server_words(name: &str, card: Option<&str>) -> Vec<String> {
+    ["mcp", "--name", name]
+        .into_iter()
+        .chain(card.into_iter().flat_map(|card| ["--card", card]))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_member_shows_a_card_1_a_resumed_session_has_its_server_started_with_the_card_it_joined_with() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+
+    machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .unwrap();
+
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", Some(ANNAS_CARD))
+    );
+}
+
+/// Names `--name` and `--cards-dir` when asked for `help mcp` and no `--card`, and writes its arguments as the one above does.
+const ESTAFETTE_THAT_TAKES_NO_CARD: &str = r#"#!/bin/sh
+[ "$*" != "help mcp" ] || exec printf '      --cards-dir <CARDS_DIR>\n      --name <NAME>\n'
+printf '%s\0' "$@" >"$HOME/estafette-arguments"
+"#;
+
+#[test]
+fn a_member_shows_a_card_1_a_program_without_the_card_option_is_started_as_before() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD)
+        .unwrap();
+    install_program(
+        &machine.fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TAKES_NO_CARD,
+    )
+    .unwrap();
+
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", None)
+    );
+}
+
+/// Paths that hold what a file's name can hold and a shell, a JSON text or a line-wise reader could take for something else.
+const CARD_PATHS_HARD_TO_HAND_ON: [&str; 6] = [
+    "/work/my cards/anna's \"own\".card.md",
+    "/work/two\nlines\r\n\tand a tab.card.md",
+    "/work/back\\slash\\n \\\" \\u0041 /slash.card.md",
+    "/work/$(touch run)`touch run`;touch run|$HOME %s *?[a].card.md",
+    "/work/\u{1}\u{8}\u{c}\u{1b}\u{1f}\u{7f} é ü 名 \u{2028}.card.md",
+    "/work/a link to anna.card.md whose name ends in a line end\n\n",
+];
+
+#[test]
+fn a_member_shows_a_card_1_a_card_path_of_any_characters_reaches_the_server_byte_for_byte() {
+    for path in CARD_PATHS_HARD_TO_HAND_ON {
+        let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+
+        machine.joined_with_card(SESSION, "anna", path).unwrap();
+
+        assert_eq!(
+            machine.words_of_the_server_of(SESSION).unwrap(),
+            server_words("anna", Some(path)),
+            "{path:?}"
+        );
+    }
+}
+
 /// Answers nothing for as long as the standard input it was given stays open.
 const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
 const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;

@@ -3,10 +3,12 @@
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
 
 names_directory=${CLAUDE_PLUGIN_DATA:-}/names
+card_paths_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths
 servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 option_that_names_a_session=--name
+option_that_links_a_card=--card
 that_messages_appear_by_themselves='Messages appear here by themselves.'
 how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
@@ -29,8 +31,16 @@ session_has_a_messaging_socket_for_the_bridge() {
   [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -n "${CLAUDE_CODE_MESSAGING_TOKEN:-}" ]
 }
 
+estafette_names_in_the_help_of_its_server() {
+  estafette help mcp 2>/dev/null | grep -qF -- "$1"
+}
+
 estafette_is_older_than_this_plugin() {
-  ! estafette help mcp 2>/dev/null | grep -qF -- "$option_that_names_a_session"
+  ! estafette_names_in_the_help_of_its_server "$option_that_names_a_session"
+}
+
+estafette_takes_a_card() {
+  estafette_names_in_the_help_of_its_server "$option_that_links_a_card <"
 }
 
 kept_name_of() {
@@ -45,6 +55,26 @@ keep_whole_or_not_at_all() (
 
 keep_name_of_this_session() {
   [ -z "$1" ] || keep_whole_or_not_at_all "$names_directory/$CLAUDE_CODE_SESSION_ID" "$1"
+}
+
+kept_card_path_of() {
+  cat "$card_paths_directory/$1" 2>/dev/null
+}
+
+card_path_given_to_a_join() {
+  asked=${1#*'"tool_input":{'}
+  case "$asked" in
+  *'"card":"'*) printf '%s' "${asked#*'"card":"'}" | LC_ALL=C sed -E 's/^(([^"\\]|\\.)*)".*/\1/' ;;
+  esac
+}
+
+card_path_to_start_the_server_with() {
+  kept=$(kept_card_path_of "$1")
+  if [ -n "$kept" ] && estafette_takes_a_card; then printf '%s' "$kept"; fi
+}
+
+keep_card_path_of() {
+  [ -z "$2" ] || keep_whole_or_not_at_all "$card_paths_directory/$1" "$2"
 }
 
 claude_code_has_a_transcript() {
@@ -164,8 +194,32 @@ tell_beside_an_answered_join() {
   [ -z "$told" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$told"
 }
 
+text_of_a_json_string_then_a_full_stop() {
+  printf '%s' "$1" | LC_ALL=C awk '
+    function unescaped(escape, code, place) {
+      if (escape == "n") return "\n"
+      if (escape == "t") return "\t"
+      if (escape == "r") return "\r"
+      if (escape == "b") return "\b"
+      if (escape == "f") return "\f"
+      if (escape !~ /^u/) return escape
+      for (place = 2; place <= 5; place++) code = code * 16 + index("0123456789abcdef", tolower(substr(escape, place, 1))) - 1
+      return sprintf("%c", code)
+    }
+    {
+      while (match($0, /\\(u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|.)/)) {
+        printf "%s%s", substr($0, 1, RSTART - 1), unescaped(substr($0, RSTART + 1, RLENGTH - 1))
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+      printf "%s", $0
+    }'
+  printf .
+}
+
 start_the_server() {
-  exec estafette mcp ${1:+$option_that_names_a_session "$1"}
+  card=$(text_of_a_json_string_then_a_full_stop "${2:-}")
+  card=${card%.}
+  exec estafette mcp ${1:+$option_that_names_a_session "$1"} ${card:+$option_that_links_a_card "$card"}
 }
 
 if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
@@ -186,12 +240,13 @@ server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
   forget_claude_codes_that_are_gone
-  start_the_server "$name"
+  start_the_server "$name" "$(card_path_to_start_the_server_with "$name")"
   ;;
 keep-the-name-of-a-join)
   input=$(cat)
   name=$(card_name_of_a_successful_join "$input")
   if [ -n "$name" ]; then
+    keep_card_path_of "$name" "$(card_path_given_to_a_join "$input")"
     name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
     name_of_the_server=$(name_of_the_server_of_claude_code "$2")
     if [ "$name" != "$name_of_the_server" ]; then
