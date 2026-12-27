@@ -498,18 +498,28 @@ const NO_KEY_GIVEN: &str = "no key";
 /// A program that runs until its standard input closes, standing for the harness.
 #[cfg(target_os = "macos")]
 const STAND_IN_HARNESS: &str = "cat";
+#[cfg(target_os = "macos")]
+const STAND_INS_DIRECTORY: &str = "stand-ins";
+/// The name under which the bridge looks for the program that lists processes, and where the system keeps it.
+#[cfg(target_os = "macos")]
+const PROCESS_LISTER: &str = "ps";
+#[cfg(target_os = "macos")]
+const SYSTEM_PROCESS_LISTER: &str = "/bin/ps";
+/// What the stand-in adds to its own path to name its note.
+#[cfg(target_os = "macos")]
+const NOTE_EXTENSION: &str = "given";
 
 /// Writes a stand-in for `ps` that notes beside itself the member key it was given, and gives its directory and that note.
 #[cfg(target_os = "macos")]
 fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, PathBuf)> {
-    let directory = fixture.root.join("stand-ins");
+    let directory = fixture.root.join(STAND_INS_DIRECTORY);
     fs::create_dir(&directory)?;
-    let program = directory.join("ps");
-    let note = program.with_extension("given");
+    let program = directory.join(PROCESS_LISTER);
+    let note = program.with_extension(NOTE_EXTENSION);
     fs::write(
         &program,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"${{{}-{NO_KEY_GIVEN}}}\" >>\"$0.given\"\nexec /bin/ps \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"${{{}-{NO_KEY_GIVEN}}}\" >>\"$0.{NOTE_EXTENSION}\"\nexec {SYSTEM_PROCESS_LISTER} \"$@\"\n",
             Variable::MemberKey.name()
         ),
     )?;
@@ -518,6 +528,7 @@ fn ps_that_notes_the_key_it_is_given(fixture: &Fixture) -> io::Result<(PathBuf, 
     Ok((directory, note))
 }
 
+/// Point 5: the `ps` a serving bridge and its doctor start is given no member key, and neither output nor trace holds it.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_bridge_tells_none()
@@ -625,6 +636,7 @@ fn rust_sources_under(directory: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(sources)
 }
 
+/// Point 5: a source of the bridge that could start a process past the one function fails here.
 #[test]
 fn a_key_is_handed_in_point_5_no_source_of_the_bridge_but_one_can_start_a_process() {
     let sources = Path::new(BRIDGE_SOURCES);
