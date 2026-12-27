@@ -144,9 +144,17 @@ test("where pi declares no send tool of the extension's name to the model, as wi
 test("where pi has the send tool of another server, as of a person's own under another name, a message names none", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();
-  scene.pi.toolsOfOtherServers = ["mcp__mail__send"];
+  scene.pi.toolsOfOthers = ["mcp__mail__send"];
 
   assert.equal(await lastLineTheModelReads(scene, server), "Reply with the send tool.");
+});
+
+test("where another extension has a tool that ends alike and is no MCP server's, a message still names the send tool", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.toolsOfOthers = ["notes__send"];
+
+  assert.equal(await lastLineTheModelReads(scene, server), "Reply with the `mcp__estafette__send` tool.");
 });
 
 test("a message is drawn in a form of its own that names its sender and holds no control character", async (t) => {

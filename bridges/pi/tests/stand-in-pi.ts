@@ -75,8 +75,8 @@ export class StandInPi {
   serverInstructions: string | undefined = "Words of the server.";
   /** The tools pi declares to the model. */
   activeTools = ["read", "mcp__estafette__send"];
-  /** The tools pi has of further MCP servers. */
-  toolsOfOtherServers: string[] = [];
+  /** The tools pi has of further MCP servers and extensions. */
+  toolsOfOthers: string[] = [];
   /** Whether the extension asked pi to end the run. */
   isToldToAbort = false;
   /** Makes the next run fail before its first request. */
@@ -113,7 +113,7 @@ export class StandInPi {
         ? []
         : [
             { name: "read" },
-            ...this.toolsOfOtherServers.map((name) => ({ name })),
+            ...this.toolsOfOthers.map((name) => ({ name })),
             {
               name: "mcp__estafette__send",
               namespace: { name: "mcp__estafette", instructions: this.serverInstructions },
