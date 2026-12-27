@@ -1014,10 +1014,8 @@ enum ToolResult {
         here: Vec<MemberInBrief>,
         #[serde(skip_serializing_if = "Option::is_none")]
         away: Option<NonZeroUsize>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        not_attached: Vec<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
+        #[serde(flatten)]
+        unattached: Unattached,
     },
     Away {
         you: String,
@@ -1209,15 +1207,23 @@ struct Unattached {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     not_attached: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    note: Option<&'static str>,
+    note: Option<String>,
 }
 
 impl Unattached {
     /// The members of those names.
     fn of(names: Vec<String>) -> Self {
         Self {
-            note: (!names.is_empty()).then_some(NOTE_ON_THE_UNATTACHED),
+            note: (!names.is_empty()).then(|| NOTE_ON_THE_UNATTACHED.to_owned()),
             not_attached: names,
+        }
+    }
+
+    /// The same members, with the further note after what follows from them.
+    fn noting(self, further: Option<String>) -> Self {
+        Self {
+            note: in_one_note(self.note.into_iter().chain(further)),
+            ..self
         }
     }
 }
@@ -1367,20 +1373,17 @@ fn members_here(
     own_card: Option<CardRefused>,
 ) -> ToolResult {
     let here = || peers.iter().filter(|peer| peer.status == Status::Online);
-    let Unattached { not_attached, note } = Unattached::of(
+    let unattached = Unattached::of(
         here()
             .filter(|peer| !peer.attached)
             .map(|peer| peer.effective_handle.as_str().to_owned())
             .collect(),
     );
-    let on_the_unattached = note.map(str::to_owned);
-    let on_ones_own_card = own_card.map(|refusal| refusal.to_string());
     ToolResult::Here {
         you: you.as_str().to_owned(),
         here: here().map(MemberInBrief::here).collect(),
         away: NonZeroUsize::new(away),
-        not_attached,
-        note: in_one_note(on_the_unattached.into_iter().chain(on_ones_own_card)),
+        unattached: unattached.noting(own_card.map(|refusal| refusal.to_string())),
     }
 }
 
