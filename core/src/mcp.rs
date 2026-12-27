@@ -448,15 +448,21 @@ impl Server {
     /// The answer of a join that the agent calls for, refused for its own words before it touches the join at the start, whose end a join of the same name shares and a join of another brings about.
     async fn joined_by_a_call(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
         let name = self.name_to_join_under(&input.name)?;
+        let description = input.description.as_deref();
+        let asked = if input.new {
+            CardAsked::New
+        } else {
+            CardAsked::Standing
+        };
         if self.join_at_start.is_under_way_under(&name) {
-            self.card_to_join_with(&name, &input)?;
+            self.card_to_join_with(&name, asked, description)?;
             self.join_at_start.shared_end().await?;
         }
         let _one_call_at_a_time = self.join_gate.lock().await;
         match self.session.node() {
             Ok(node) => {
                 self.refuse_a_second_name(&name)?;
-                if let Some(description) = &input.description {
+                if let Some(description) = description {
                     node.show_description(description)
                         .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
                 }
@@ -464,7 +470,7 @@ impl Server {
                 Ok(self.answer_of_a_join(&name, &node))
             }
             Err(ErrorCode::NotJoined) => {
-                let card = self.card_to_join_with(&name, &input)?;
+                let card = self.card_to_join_with(&name, asked, description)?;
                 let lock = self.lock_sidecar(&card).await?;
                 self.join_at_start.make_way().await;
                 self.refuse_a_second_name(&name)?;
@@ -494,7 +500,7 @@ impl Server {
         asks_until: Instant,
     ) -> Result<ToolResult, JoinRefusal> {
         loop {
-            let card = self.card_to_join_with(name, &JoinInput::under(name))?;
+            let card = self.card_to_join_with(name, CardAsked::Standing, None)?;
             match self.lock_sidecar(&card).await {
                 Err(JoinRefusal::Refused(ErrorCode::NameInUse))
                     if self.effects.node.monotonic.now() < asks_until
@@ -545,16 +551,19 @@ impl Server {
         }
     }
 
-    /// The name's card with what it shows of this member, made first where the input asks for a new one, and all that a join is refused for before it takes anything.
+    /// The name's card with what it shows of this member, made first where a new one is asked for, and all that a join is refused for before it takes anything.
     fn card_to_join_with(
         &self,
         name: &Handle,
-        input: &JoinInput,
+        asked: CardAsked,
+        description: Option<&str>,
     ) -> Result<CardToJoinWith, ErrorCode> {
-        let description = input.description.as_deref();
-        if input.new {
-            described(PublicMapping::default(), description)?;
-            self.make_card(name, description)?;
+        match asked {
+            CardAsked::New => {
+                described(PublicMapping::default(), description)?;
+                self.make_card(name, description)?;
+            }
+            CardAsked::Standing => {}
         }
         let card = self.registry_card(name)?;
         let public_key = card
@@ -1034,6 +1043,13 @@ fn claim_refusal(doctor: DoctorCommand, refusal: &SidecarError) -> ErrorCode {
     }
 }
 
+/// Which card a join asks for: one that stands, or a new one to be made.
+#[derive(Clone, Copy)]
+enum CardAsked {
+    Standing,
+    New,
+}
+
 /// A card that a session can join with: its name, its key, and what the others are shown of the member.
 struct CardToJoinWith {
     name: Handle,
@@ -1049,17 +1065,6 @@ struct JoinInput {
     #[serde(default)]
     new: bool,
     description: Option<String>,
-}
-
-impl JoinInput {
-    /// The arguments of a join that names nothing but the name.
-    fn under(name: &Handle) -> Self {
-        Self {
-            name: name.as_str().to_owned(),
-            new: false,
-            description: None,
-        }
-    }
 }
 
 /// The arguments of `peers`, asking who is here when `name` is absent.
