@@ -1,12 +1,12 @@
 ---
 name: transport
 description: >
-  For a member of the peer society, to reach peers over estafette: open it, see whom it reaches, deliver to them, read the messages it kept, and carry its keys on a card.
-  "open the estafette transport", "link my card", or a peers skill calling for the skill `transport` of a transport you loaded.
+  For a member of the peer society, to reach peers over estafette: open it, see whom it reaches, deliver to them, read the messages it kept, and carry its keys on a member card.
+  "open the estafette transport", "link my member card", or a peers skill calling for the skill `transport` of a transport you loaded.
 ---
 
 <take-the-terms>
-Take `session`, `skill`, `plugin`, `member`, `society`, `member id`, `card`, `state`, `delivery`, `transport`, `message`, `kept message`, and `peer` as the skill `peers:ontology` defines them; never take them in another sense.
+Take `session`, `skill`, `plugin`, `member`, `society`, `member id`, `card` (the member card), `state`, `delivery`, `transport`, `message`, `kept message`, and `peer` as the skill `peers:ontology` defines them; never take them in another sense.
 </take-the-terms>
 
 <open-it>
@@ -18,7 +18,7 @@ Call the tool `join` with your member id as the name after that; never join unde
 </open-it>
 
 <know-whom-it-reaches>
-Count a member as reached while the tool `peers` lists it under `here`, by the `handle_in_use` on its card where it carries one and by its member id otherwise, and does not name it under `not_attached`; never count another as reached.
+Count a member as reached while the tool `peers` lists it under `here`, by the `handle_in_use` on its member card where it carries one and by its member id otherwise, and does not name it under `not_attached`; never count another as reached.
 
 Read from `peers` whom this transport reaches; never read a member's state from it.
 </know-whom-it-reaches>
@@ -42,7 +42,7 @@ Carry `public_key`, as `link-card` writes it; never edit it while you keep that 
 
 Carry `handle_in_use`, your own name, while the answer of `join` or `peers` shows one that is not your member id; never leave there a name those answers no longer show.
 
-Leave the keys `network` and `public` off your card, which this transport reads as its own; never write either.
+Leave the keys `network` and `public` off your member card, which this transport reads as its own; never write either.
 
 Leave the private key where estafette keeps it; never read, copy, or move it, since two sessions with one key are one member twice.
 </add-its-keys>

@@ -16,7 +16,7 @@ A_HARNESS_NAME = re.compile(r"claude|codex|cursor|gemini|opencode|\bpi\b", re.IG
 A_SOCIETY_NAME = re.compile(r"societ|agents of anarchy|(?<![\w-])peers:[a-z]|peers? (?:protocol|plugin|skill)|member card|(?<!the-)agents-of-anarchy", re.IGNORECASE)
 A_QUOTED_PHRASE = re.compile(r'"([^"]+)"')
 MEMBERS_OPENING = "For a member of the peer society"
-MEMBERS_PHRASES = ["open the estafette transport", "link my card"]
+MEMBERS_PHRASES = ["open the estafette transport", "link my member card"]
 MEMBERS_CALL = "a peers skill calling for the skill `transport`"
 JOINING = "join"
 
