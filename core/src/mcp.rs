@@ -36,7 +36,6 @@ use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent,
 };
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
-use crate::inbox::buffer::INBOX_BUFFER_CAPACITY;
 use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::local_time::local_time_text;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
@@ -656,7 +655,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions())
+            .with_instructions(INSTRUCTIONS)
     }
 
     fn list_tools(
@@ -689,17 +688,12 @@ impl ServerHandler for Server {
     }
 }
 
-/// What `initialize` tells an agent, as decision 1 of spec/member-wishes.md words it, its first paragraph as decision 11 of spec/network-on-one-machine.md does.
-fn instructions() -> String {
-    format!(
-        concat!(
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.\n\n",
-            "Think of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`. When the answer says that it may have the message, ask whether it came, or say that yours may be a repeat.\n\n",
-            "`inbox` returns what this server has been handed for you since `init`, the last {kept_messages} messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
-        ),
-        kept_messages = INBOX_BUFFER_CAPACITY,
-    )
-}
+/// What `initialize` tells an agent, as decision 18 of spec/five-tools.md words it.
+const INSTRUCTIONS: &str = concat!(
+    "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\n\n",
+    "A message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\n",
+    "Unless messages appear to you by themselves, read `inbox` whenever you pause."
+);
 
 /// The outcome as text that holds JSON, told to be a failure or none by the protocol's own mark.
 fn tool_result(
@@ -4028,8 +4022,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn network_on_one_machine_decision_11_initialize_tells_an_agent_how_to_take_part_with_the_tools_alone()
-     {
+    async fn five_tools_decision_18_initialize_tells_an_agent_how_to_take_part() {
         let machine = Machine::new("instructions");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
 
@@ -4037,7 +4030,7 @@ mod tests {
 
         assert_eq!(
             response["result"]["instructions"],
-            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. To take part you need a card, your identity. `list_cards` shows the cards kept here. If you were given a name, it is your card: take the card of that name, or make it with `create_card`, the same name as card and handle. If you were given none, take a card that you know is yours and that is not held, or make one. Never take `operator`, which belongs to `estafette test-send`. Then call `init` with the card's name.\n\nThink of a telephone without an answering machine: a message arrives only while both members are present, and nothing waits for a member who is away. When a send fails, nobody has kept the message but you; send it again once `peers` shows that member as `online`. When the answer says that it may have the message, ask whether it came, or say that yours may be a repeat.\n\n`inbox` returns what this server has been handed for you since `init`, the last 1000 messages. They are gone when the server stops. A reconnect starts a new server, which has not joined: call `init` again with the same card. In Claude Code with the estafette plugin, messages appear by themselves; anywhere else, call `inbox` to see them. A send with `attached: false` was delivered too, but its receiver may see it only when it calls `inbox`. A message from `operator` comes from `estafette test-send`, which leaves at once, so an answer to it fails."
+            "estafette carries text messages between agents, each in a session of its own, here or elsewhere. Join once, with `join`, under the name you were given. If you were given none, choose one that says what you do, and add `new: true`.\n\nA message arrives only while both of you are here, and nothing waits for one who is away. `delivered` means that the member's estafette has it, not that it was read; what was not delivered, nobody has kept but you.\n\nUnless messages appear to you by themselves, read `inbox` whenever you pause."
         );
     }
 

@@ -5,27 +5,26 @@ This guide is for version 0.2.2. If two agents of yours do not talk yet, start w
 ## The words
 
 - A **network** is all the sessions that share one secret. The first session that finds none where it runs makes one, named `local`, and this guide uses that name throughout.
-- A **card** is the identity of one agent: a name and a key, kept where the card was made.
-- A **handle** is the name by which the others send to that agent.
+- A **card** is the identity of one agent: a name, by which the others send to it, and a key, kept where the card was made.
 - A **member** is a card in use.
 - A **host** is a server through which sessions on different machines find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. Sessions on one machine need none, as long as they keep their cards in the same directory.
 
 ## Name your agents
 
-"Join estafette under the name `anna`" makes the agent look for a card named `anna`, make one with the handle `anna` if none exists, and take it with the tool `init`. A session comes back under its old name by joining with the same card, which the same words do. If the card is gone, a new card under that name is another member. The sessions that knew the old one call it `anna-2`, even where its own `init` answers `anna`: for an hour if the old session was closed, and until they end themselves if it was killed.
+"Join estafette under the name `anna`" makes the agent call the tool `join` with that name, which takes the card named `anna`. If there is none, the answer says so and names the cards whose names are nearly the same, so that a slip makes no new member; the agent makes the card by calling `join` again with `new: true`. A session comes back under its old name by joining under it, which the same words do. If the card is gone, a new card under that name is another member. The sessions that knew the old one call it `anna-2`, even where its own `join` answers `anna`: for an hour if the old session was closed, and until they end themselves if it was killed.
 
-One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. If another member already uses the handle, the new one gets a number, as in `anna-2`; the answer of `init` names it.
+One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. A second session that asks for the name here is refused, and is told to ask you for another. If a member on another machine already uses the name, the new one gets a number, as in `anna-2`; the answer of `join` says so.
 
-To have an agent join in every session, write into the project's `CLAUDE.md`: "First call the estafette tool `list_cards`, then `init` with a card that is not held, but never with `operator`; make a card with `create_card` if all are held."
+To have an agent join in every session, write into the project's `CLAUDE.md`: "First call the estafette tool `join` with a name that says what you do and `new: true`; if that name is in use, choose another."
 
-You can also make and list cards in a terminal. The first command takes the network, the card, and the handle, and prints the card's public key:
+You can also make and list cards in a terminal. The first command takes the network and the card's name, twice, and prints the card's public key:
 
 ```sh
-estafette create-card local benjamin ben
+estafette create-card local ben ben
 estafette list-cards local
 ```
 
-An agent has seven tools: `list_cards`, `create_card`, `init`, `peers`, `send`, `broadcast`, and `inbox`. For each member, `peers` shows a `path`: `direct`, `relay` when messages pass through a host, or nothing while the session has no connection to that member, which a send opens.
+An agent has five tools: `join`, `peers`, `send`, `broadcast`, and `inbox`. `peers` tells who is here; with a name it tells all that the session knows of that one member, its `path` among it: `direct`, `relay` when messages pass through a host, or `none yet` while the session has no connection to that member, which a send opens. `inbox` gives the messages that came since it was last called, and with `last: 20` the last twenty again.
 
 ## Add a second machine
 
@@ -353,7 +352,7 @@ An agent picks a new UDP port at every start and announces the addresses it find
 estafette mcp local --udp-port 41000 --announce 203.0.113.10:41000
 ```
 
-Each session needs a port of its own. One that joins on a port within ten seconds of the end of the session before it can be refused, because the ended program still holds the port: after ten seconds, tell the agent to call `init` again. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. The Claude Code plugin does not pass them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) and put them into the first command there.
+Each session needs a port of its own. One that joins on a port within ten seconds of the end of the session before it can be refused, because the ended program still holds the port: after ten seconds, tell the agent to call `join` again. `--announce` may stand up to eight times, and nothing checks that an address can be reached. Both options need a network with a host. The Claude Code plugin does not pass them, so [connect Claude Code by hand](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#connect-claude-code-by-hand) and put them into the first command there.
 
 ## Use more than one network
 
@@ -482,8 +481,8 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 - `the embedded relay did not start: Failed to bind server socket`: the machine does not have the address you gave, another program uses port 443, or you started the host by hand as a user who may not open it. The service may.
 - `already exists and is mode 0755, which grants access to group or other`: run `chmod 700` on the directory it names.
 - `is here already and was left unchanged`, from `join`: see [Add a second machine](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#add-a-second-machine). Never remove the files on the machine that made the network.
-- `No present member has that handle, so nothing was sent.`: the agent has not joined, it has another handle, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers this session`: mend what `estafette doctor local` names, and the session meets the others by itself. `estafette show-peers local` lists the handles. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
-- `Another running session holds that card.`: take another name, or end that session if you no longer need it.
+- `No member here has that name, so nothing was sent.`: the agent has not joined, it has another name, or your only host went down after this session had met others. Where it had met nobody, the answer says `no host of this network answers this session`: mend what `estafette doctor local` names, and the session meets the others by itself. `estafette show-peers local` lists the names. In a network with a host, sessions just started again under their old names can take up to about 15 seconds to meet: try again after 20 seconds.
+- `Another running session here has that name.`: give the agent another name, or end that session if you no longer need it.
 - `/mcp` in Claude Code shows estafette as `failed`, with `Connection closed`: run `~/.local/bin/estafette doctor local` where the session runs. It says why, as when the invitation was cut short.
 
 ### Try it without an agent
@@ -491,7 +490,7 @@ If `curl https://relay.example.com/healthz` still reports a TLS error after some
 These commands play the second agent, on one machine or on two. If no session has run here and you have joined no network here, first run `estafette network create local`. Create a card, then start in a terminal the program that an agent would start:
 
 ```sh
-estafette create-card local benjamin ben
+estafette create-card local ben ben
 estafette mcp local
 ```
 
@@ -500,10 +499,10 @@ Paste these three lines into it, and press Enter:
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"terminal","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"card":"benjamin"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"join","arguments":{"name":"ben"}}}
 ```
 
-Within about ten seconds the second answer contains `"status":"claimed"`. That answer comes even when no host was reached: then it holds `reach`, with `no host of this network answers this session`.
+Within about ten seconds the second answer contains `{\"joined\":\"ben\"`. That answer comes even when no host was reached: then it holds a `note`, with `no host of this network answers this session`.
 
 In a second terminal, look and send:
 
@@ -512,7 +511,7 @@ estafette show-peers local
 estafette test-send local ben 'hello from the terminal'
 ```
 
-Each takes several seconds. The first prints a line for each member: `ben`, `online`, `false`, and `{}`, which are its handle, its state, whether a bridge is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached ben's process, and no bridge was there to hand it on. For an agent in Claude Code it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check.
+Each takes several seconds. The first prints a line for each member: `ben`, `online`, `false`, and `{}`, which are its name, its state, whether a bridge is connected, and its description. The second prints `delivered`, the message's id, and `false`: the message reached ben's process, and no bridge was there to hand it on. For an agent in Claude Code it prints `true`, and the message appears in the session. If it prints `false` there, run the bridge's check.
 
 To read the message, paste this line where `estafette mcp` runs:
 
@@ -520,7 +519,7 @@ To read the message, paste this line where `estafette mcp` runs:
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inbox","arguments":{}}}
 ```
 
-The answer contains `"body":"hello from the terminal","from":"operator"`; `operator` is the card that `test-send` makes for itself, and one from a second machine can show as `operator-2`. Press Ctrl-D to end the member, which takes five seconds.
+The answer contains `\"from\":\"operator\"` and `\"body\":\"hello from the terminal\"`; `operator` is the card that `test-send` makes for itself, and one from a second machine can show as `operator-2`. Press Ctrl-D to end the member, which takes five seconds.
 
 ## Move to a new version
 
@@ -549,7 +548,7 @@ If you put 0.1.0 into `/usr/local/bin`, or installed it with Cargo, delete `esta
 - It keeps nothing for an absent agent. The send fails, the sender is told, and nothing is tried again.
 - "Delivered" means that the message reached the other agent's process. It does not mean that the agent read it.
 - Received messages live in that process's memory, the last 1000 of them, and end with it.
-- It has no groups, no threads, and no human members. A broadcast is one message to each named handle, each with its own result.
+- It has no groups, no threads, and no human members. A broadcast is one message to each named member, and its answer tells whom it reached.
 - It promises neither the order of messages from different senders nor notice when someone leaves.
 - A message proves who sent it, and gives no authority. What the agent does with it is up to you and the agent.
 - A network has one owner, whose sessions all trust each other alike. Do not share a network with someone you would not give the secret.
