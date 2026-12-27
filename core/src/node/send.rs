@@ -167,9 +167,9 @@ fn cards_named(peers: &[Peer], to: &str) -> Vec<wire::WirePublicKey> {
 /// The one card of the matches, or `name_unknown` for none and `name_ambiguous` for several.
 const fn only_card(matches: &[wire::WirePublicKey]) -> Result<wire::WirePublicKey, ErrorCode> {
     match matches {
-        [] => Err(ErrorCode::UnknownHandle),
+        [] => Err(ErrorCode::NameUnknown),
         [card] => Ok(*card),
-        _several => Err(ErrorCode::AmbiguousHandle),
+        _several => Err(ErrorCode::NameAmbiguous),
     }
 }
 
@@ -715,7 +715,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_send_to_a_handle_no_member_holds_is_unknown_handle() {
+    async fn spec_3_10_send_to_a_name_no_member_has_is_name_unknown() {
         let scratch = Scratch::new("send-unknown").await;
         let (first, _second) = start_pair(&scratch).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
@@ -726,7 +726,7 @@ mod tests {
 
         assert_eq!(
             refused.map_err(ErrorCode::from),
-            Err(ErrorCode::UnknownHandle)
+            Err(ErrorCode::NameUnknown)
         );
         drop(scratch);
     }
@@ -1168,7 +1168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_14_broadcast_to_three_handles_one_unknown_returns_two_delivered_and_one_unknown_handle()
+    async fn test_14_broadcast_to_three_names_one_unknown_returns_two_delivered_and_one_name_unknown()
      {
         let scratch = Scratch::new("send-t14").await;
         let (first, second) = start_pair(&scratch).await;
@@ -1196,7 +1196,7 @@ mod tests {
         );
         assert_eq!(
             results[1].outcome,
-            Err(Undelivered::BeforeMint(ErrorCode::UnknownHandle))
+            Err(Undelivered::BeforeMint(ErrorCode::NameUnknown))
         );
         let to_third = inbox_frames(&third, 1).await.remove(0);
         let to_second = inbox_frames(&second, 1).await.remove(0);
@@ -1224,7 +1224,7 @@ mod tests {
 
             let decided = only_card(&matches);
 
-            assert_eq!(decided, Err(ErrorCode::AmbiguousHandle));
+            assert_eq!(decided, Err(ErrorCode::NameAmbiguous));
         }
     }
 
@@ -1295,8 +1295,8 @@ mod tests {
             ErrorCode::SidecarInvalid {
                 doctor: doctor_of_the_default_cards("acme"),
             },
-            ErrorCode::UnknownHandle,
-            ErrorCode::AmbiguousHandle,
+            ErrorCode::NameUnknown,
+            ErrorCode::NameAmbiguous,
             ErrorCode::Unreachable,
             ErrorCode::AnswerLost,
             ErrorCode::AnswerUnreadable,

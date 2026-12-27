@@ -714,7 +714,7 @@ fn connect_once_listening(socket: &Path, within: Duration) -> io::Result<UnixStr
 #[test]
 fn binary_mcp_inbox_socket_accepts_a_client_before_any_card_is_claimed_of_spec_3_11() {
     let scratch = ScratchRemovedOnDrop {
-        path: short_scratch_root("mcp_inbox_before_init").unwrap(),
+        path: short_scratch_root("mcp_inbox_before_join").unwrap(),
     };
     let root = scratch.path.as_path();
     assert_eq!(create_network(root).unwrap().status.code(), Some(0));

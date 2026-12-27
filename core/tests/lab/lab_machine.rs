@@ -98,7 +98,7 @@ impl LabMachine {
         McpServer::handshaken(process, events)
     }
 
-    /// Starts the binary's MCP server for the network on this machine, which the member then holds, and claims the card through its init tool, requiring the claim to succeed.
+    /// Starts the binary's MCP server for the network on this machine, which the member then holds, and joins under the card's name, requiring the join to succeed.
     #[track_caller]
     pub fn start_member(self, card: &str) -> ClaimedMember {
         let mut server = self.start_server();

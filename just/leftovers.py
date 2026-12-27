@@ -20,18 +20,18 @@ NUMBERED_NAMES_TRIED = 100
 
 TAG = "[a-z0-9_-]+"
 MCP_TAGS = (
-    "bad-input before-init broadcast broadcast-once card-described card-gone"
+    "bad-input before-join broadcast broadcast-once card-described card-gone"
     " claim-failed-once claimed-counters every-tool fifo-sidecar handshake-record"
     " host-relays inbox-place input-ends instructions invalid join join-failed join-new"
     " join-new-standing join-with-host name-in-use name-unknown no-name no-peer non-object"
     " not-started one-ms-mints one-peer over-cap own-name path-both path-null path-relay"
-    " peer-gone peers peers-attached peers-unreachable port-stop result-form"
+    " peer-gone peers peers-attached peers-unreachable port-stop registry-keys result-form"
     " second-description second-join send-answered send-attached send-failed-answered"
     " send-left send-stopped send-unknown server-name sighup sigint sigterm test-12 test-16"
     " test-2 test-6 to-length tool-answered tool-list two-joins unclaimed-counters"
     " unclaimed-on-clock unknown-tool"
 ).split()
-FIFO_TAGS = "bound-ran-out bound-starts-late claim doctor init test-send worker-panicked".split()
+FIFO_TAGS = "bound-ran-out bound-starts-late claim doctor join test-send worker-panicked".split()
 
 
 def one_of(words):
@@ -111,7 +111,7 @@ FORMS = tuple(
         ("u27-*", f"u27-{TAG}"),
         # core/src/cli/doctor.rs:747
         ("u28-*", f"u28-{TAG}"),
-        # core/src/mcp.rs:1715
+        # core/src/mcp.rs:1702
         ("mcp-*", "mcp-(?:name-of-the-file-[0-9]+|" + one_of(MCP_TAGS) + ")"),
         # core/src/test_waits.rs:448
         ("fifo-*", "fifo-" + one_of(FIFO_TAGS)),

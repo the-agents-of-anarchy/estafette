@@ -901,8 +901,8 @@ impl Drop for KilledOnDrop {
     }
 }
 
-/// The answer of the MCP server of the network to the init tool call naming the card, its inbox socket in the short runtime directory, read within `MCP_ANSWERS_WITHIN`, failing with the condition's name when the server ends or stays silent first.
-fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::Result<Value> {
+/// The answer of the MCP server of the network to a join under the card's name, its inbox socket in the short runtime directory, read within `MCP_ANSWERS_WITHIN`, failing with the condition's name when the server ends or stays silent first.
+fn mcp_answer_to_a_join_of(root: &Path, short_runtime: &Path, card: &str) -> io::Result<Value> {
     let standard_error_file = root.join(MCP_STANDARD_ERROR_FILE);
     let mut server = KilledOnDrop(
         command_in_scratch_environment(BINARY, root)
@@ -945,7 +945,7 @@ fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::R
             .recv_timeout(MCP_ANSWERS_WITHIN)
             .map_err(|failure| {
                 io::Error::other(format!(
-                    "an answer to the init call within {MCP_ANSWERS_WITHIN:?}, the server ending or staying silent first: {failure}; its standard error: {}",
+                    "an answer to the join within {MCP_ANSWERS_WITHIN:?}, the server ending or staying silent first: {failure}; its standard error: {}",
                     std::fs::read_to_string(&standard_error_file).unwrap_or_default()
                 ))
             })??;
@@ -957,7 +957,7 @@ fn mcp_answer_to_init_of(root: &Path, short_runtime: &Path, card: &str) -> io::R
 }
 
 #[test]
-fn binary_mcp_init_refuses_a_public_nested_too_deep_for_the_parser_as_card_invalid_of_spec_3_5() {
+fn binary_mcp_join_refuses_a_public_nested_too_deep_for_the_parser_as_card_invalid_of_spec_3_5() {
     let root =
         root_with_card_extended_by("mcp_deep", &block_mapping_public(BLOCK_MAPPING_DEPTHS[1]))
             .unwrap();
@@ -971,7 +971,7 @@ fn binary_mcp_init_refuses_a_public_nested_too_deep_for_the_parser_as_card_inval
         .unwrap(),
     };
 
-    let answer = mcp_answer_to_init_of(&root, &short_runtime.path, "ana-card").unwrap();
+    let answer = mcp_answer_to_a_join_of(&root, &short_runtime.path, "ana-card").unwrap();
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
     let told: serde_json::Value = serde_json::from_str(text).unwrap();
 

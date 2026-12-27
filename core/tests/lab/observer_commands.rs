@@ -24,9 +24,9 @@ use crate::timed_step::timed;
 const PRESENCE_WAIT: Duration = Duration::from_secs(60);
 /// The handle base of the member a test starts.
 const MEMBER: &str = "amy";
-/// The description the member gives at init, which its card's public mapping then holds (spec 3.10).
+/// The description the member gives as it joins, which its card's public mapping then holds (spec 3.10).
 const DESCRIPTION: &str = "a member whose presence tail prints whole";
-/// The init tool's argument holding the description (spec 3.10).
+/// The join tool's argument holding the description (spec 3.10).
 const DESCRIPTION_ARGUMENT: &str = "description";
 /// The observer command that prints each gossip payload as it arrives (spec 3.13).
 const TAIL_COMMAND: &str = "tail";

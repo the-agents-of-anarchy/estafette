@@ -526,7 +526,7 @@ async fn send_as_operator(
     let delivery = node.send(to.as_str(), body).await;
     release_card(&session).await;
     delivery.map_err(|undelivered| {
-        if *undelivered.code() == ErrorCode::UnknownHandle {
+        if *undelivered.code() == ErrorCode::NameUnknown {
             Failure::NoPresentMember {
                 network: setup.name,
                 cards_directory_option: directories.cards_directory_option(),

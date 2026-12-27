@@ -162,7 +162,7 @@ pub enum ProcessEvent {
     FirstHostInvited { network: Handle },
     /// The machine's clock read a time before the Unix epoch.
     ClockBeforeUnixEpoch,
-    /// Init answered with the failure's own code.
+    /// A join answered with the failure's own code.
     ClaimFailed(ClaimFailure),
     /// The debug trace could not start, and the session goes on without it.
     TraceNotStarted(TraceRefused),
@@ -191,7 +191,7 @@ pub enum ProcessEvent {
     Panicked(PanicLocation),
     /// The session claimed the card, and the node assigned itself the handle.
     Claimed(ClaimedCard),
-    /// Init refused the claim with the code, whether its checks or the session refused it.
+    /// A join was refused with the code, whether its checks or the session refused it.
     ClaimRefused { code: ErrorCode },
     /// Standard input ended, which starts Stopping.
     InputEnded,
@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observability_decision_8_a_failed_lock_task_renders_the_init_line_with_its_code() {
+    async fn observability_decision_8_a_failed_lock_task_renders_the_join_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::LockTaskFailed(
             doctor_of_the_default_cards("acme"),
             cancelled_task_failure().await,
@@ -564,7 +564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observability_decision_8_an_unbound_endpoint_renders_the_init_line_with_its_code() {
+    async fn observability_decision_8_an_unbound_endpoint_renders_the_join_line_with_its_code() {
         let event: Event = ProcessEvent::ClaimFailed(ClaimFailure::EndpointUnbound(
             doctor_of_the_default_cards("acme"),
             bind_failure_on_a_taken_socket().await,

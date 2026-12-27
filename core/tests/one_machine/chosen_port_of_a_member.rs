@@ -55,7 +55,7 @@ fn member_wishes_decision_6_a_member_given_a_port_binds_it_on_ipv4_and_on_ipv6_w
     let port = udp_port_for_one_test();
     let mut amy = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
 
-    amy.init_through(&card, &host);
+    amy.join_through(&card, &host);
 
     assert_holds_the_port(&amy, port);
 }
@@ -138,10 +138,10 @@ fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_i
     let bob_card = network.create_card(BOB);
     let host = network.stand_in_host();
     let mut amy = network.start_member();
-    amy.init_through(&amy_card, &host);
+    amy.join_through(&amy_card, &host);
     let port = udp_port_for_one_test();
     let mut bob = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
-    bob.init_through(&bob_card, &host);
+    bob.join_through(&bob_card, &host);
     amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
     bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
     let sent_by_amy = amy.server_mut().send(BOB, "from amy");

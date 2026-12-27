@@ -1062,8 +1062,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_5_doctor_fails_the_cards_check_for_a_card_init_would_refuse_naming_both_files()
-    {
+    async fn spec_3_5_doctor_fails_the_cards_check_for_a_card_a_join_would_refuse_naming_both_files()
+     {
         let lab = Lab::healthy("unusable-cards").await;
         let public_key = render_public_key(&secret_key(UNRELATED_SEED[0]).public());
         let cards = lab

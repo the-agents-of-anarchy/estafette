@@ -272,7 +272,7 @@ fn host_from_one_line_decision_5_a_fresh_machine_given_the_line_serves_a_relay_a
     ));
     let amy_card = prepared.owner.create_card(AMY);
     let mut amy = prepared.owner.start_member();
-    amy.init_through(&amy_card, &stand_in);
+    amy.join_through(&amy_card, &stand_in);
     let host_named = Value::from(short_id_of_node(host_id));
     amy.wait_until("the host's record", RECORD_HEARD_WITHIN, |lines| {
         lines
@@ -800,7 +800,7 @@ fn host_from_one_line_decision_3_no_secret_part_of_the_line_stands_in_an_output_
     ));
     let amy_card = prepared.owner.create_card(AMY);
     let mut amy = prepared.owner.start_member();
-    amy.init_through(&amy_card, &stand_in);
+    amy.join_through(&amy_card, &stand_in);
     let mut printed_by_the_host = running.printed.recv().unwrap().1;
     require_clean_end_on_sigterm(running);
     printed_by_the_host.push_str(&fs::read_to_string(&standard_error).unwrap());

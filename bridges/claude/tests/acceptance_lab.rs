@@ -66,7 +66,7 @@ const TRACE_STOP_WAITS: Duration = Duration::from_secs(2);
 const SHOW_PEERS_RUN_TAKES_AT_MOST: Duration = SPEC_JOIN_TIMEOUT
     .saturating_add(SPEC_OBSERVER_WAIT)
     .saturating_add(TRACE_STOP_WAITS);
-/// What one `test-send` run takes at most: init's join timeout and observer wait, the send's connect and ack timeouts, the departure wait, and the trace's two stop waits (spec 3.10, 3.14, spec/observability.md decision 12).
+/// What one `test-send` run takes at most: the join timeout and observer wait of its start, the send's connect and ack timeouts, the departure wait, and the trace's two stop waits (spec 3.10, 3.14, spec/observability.md decision 12).
 const TEST_SEND_RUN_TAKES_AT_MOST: Duration = SPEC_JOIN_TIMEOUT
     .saturating_add(SPEC_OBSERVER_WAIT)
     .saturating_add(SPEC_CONNECT_TIMEOUT)

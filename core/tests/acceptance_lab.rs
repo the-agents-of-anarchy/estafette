@@ -862,15 +862,15 @@ mod spec_3_15_two_members_through_the_live_host {
     const PUBLIC_NOTES_KEY: &str = "notes";
     /// The bytes compact JSON spends on a mapping of one string key and one string value beyond the two strings.
     const COMPACT_JSON_MAPPING_FRAME_BYTES: usize = r#"{"":""}"#.len();
-    /// The description a member's first session gives at init.
+    /// The description a member's first session gives as it joins.
     const FIRST_SESSION: &str = "first session";
-    /// The description a member's second session on the same card gives at init, so its Presence differs from the first's.
+    /// The description a member's second session on the same card gives as it joins, so its Presence differs from the first's.
     const SECOND_SESSION: &str = "second session";
     /// Spec 3.15 test 11: the frames a client reads before it reconnects, its `since` on reconnecting.
     const MESSAGES_BEFORE_RECONNECT: u64 = 3;
     /// Spec 3.15 test 11: the frames sent in all.
     const MESSAGES_IN_ALL: u64 = 5;
-    /// The init tool's argument holding the description it inserts into the card's public mapping (spec 3.10).
+    /// The join tool's argument holding the description it inserts into the card's public mapping (spec 3.10).
     const DESCRIPTION_ARGUMENT: &str = "description";
     /// The id of the Message the card off the topic sends in spec 3.15 test 8.
     const OFF_TOPIC_MESSAGE_ID: MessageId = [8; 16];
@@ -960,7 +960,7 @@ mod spec_3_15_two_members_through_the_live_host {
             .peer_within(&first.handle, PRESENCE_WAIT, here);
     }
 
-    /// Sends the body to the handle through the member's send tool and returns the envelope.
+    /// Sends the body to the member of that name through the member's send tool and returns the answer.
     #[track_caller]
     fn send(from: &mut LabMember, to: &str, body: &str) -> Value {
         from.member.send(to, body)
@@ -1302,10 +1302,10 @@ mod spec_3_15_two_members_through_the_live_host {
         let network = LiveNetwork::from_environment();
         let taken = unique_handle("amy");
         let second_effective = format!("{taken}-2");
-        let mut amy = timed("amy joins and claims its card", || {
+        let mut amy = timed("amy joins", || {
             lab_member(&network, "t7-amy", &taken, FIRST_SESSION)
         });
-        let mut bob = timed("bob joins and claims its card", || {
+        let mut bob = timed("bob joins", || {
             lab_member(&network, "t7-bob", &unique_handle("bob"), FIRST_SESSION)
         });
         timed("amy and bob list each other online", || {
@@ -1332,7 +1332,7 @@ mod spec_3_15_two_members_through_the_live_host {
             .success()
         );
         let mut restarted = timed("the restarted amy starts", || amy.machine.start_server());
-        let restarted_claim = timed("the restarted amy claims its card", || {
+        let restarted_claim = timed("the restarted amy joins", || {
             restarted.call(JOIN_TOOL, &join_arguments(&amy.card.name))
         });
         let restarted_at_ann = timed("ann lists the restarted amy online as <h>", || {
@@ -1369,7 +1369,7 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = timed("amy joins and claims its card", || {
+        let mut amy = timed("amy joins", || {
             lab_member(&network, "t8-amy", &unique_handle("amy"), FIRST_SESSION)
         });
         let amy_address = timed("a tail prints amy's presence", || {
@@ -1574,10 +1574,10 @@ mod spec_3_15_two_members_through_the_live_host {
      {
         let _live_host = live_host_to_itself();
         let network = LiveNetwork::from_environment();
-        let mut amy = timed("amy joins and claims its card", || {
+        let mut amy = timed("amy joins", || {
             lab_member(&network, "t18-amy", &unique_handle("amy"), FIRST_SESSION)
         });
-        let mut bob = timed("bob joins and claims its card", || {
+        let mut bob = timed("bob joins", || {
             lab_member(&network, "t18-bob", &unique_handle("bob"), FIRST_SESSION)
         });
         timed("amy and bob list each other online", || {
@@ -1596,7 +1596,7 @@ mod spec_3_15_two_members_through_the_live_host {
         bob.member.kill();
         let killed_ms = wall_clock_reading();
         let mut restarted = timed("the restarted bob starts", || bob.machine.start_server());
-        let claim = timed("the restarted bob claims its card", || {
+        let claim = timed("the restarted bob joins", || {
             restarted.call(JOIN_TOOL, &join_arguments(&bob.card.name))
         });
         let new_presence = timed("amy accepts the restarted bob's new presence", || {

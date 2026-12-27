@@ -38,7 +38,7 @@ const SERVING_WAIT: Duration = Duration::from_secs(60);
 const RE_ASKS_ONCE_SPACED_BY: Duration = Duration::from_secs(1);
 /// The directory under a fresh scratch directory that the trace files of a running member are fetched into.
 const FETCHED_WHILE_RUNNING_DIRECTORY: &str = "traces";
-/// What separates the server's clock stamp from the envelope a remote tool call prints.
+/// What separates the server's clock stamp from the answer a remote tool call prints.
 const STAMP_SEPARATOR: char = '\t';
 
 /// A lab member serving a card on a lab server, configured as the live network's invitation describes, stopped when dropped with its run record and trace files kept when the test asks, searched for the secrets read where it started, a failed stop marked beside them, and its timeline printed when the test fails.
@@ -91,7 +91,7 @@ impl<'server> ServerMember<'server> {
         &self.card
     }
 
-    /// Calls the tool over the server's control socket and returns the envelope its answer carries.
+    /// Calls the tool over the server's control socket and returns the answer.
     #[track_caller]
     pub fn call(&self, tool: &str, arguments: &Value) -> Value {
         let printed = self.server.run(
@@ -100,19 +100,19 @@ impl<'server> ServerMember<'server> {
             arguments.to_string().as_bytes(),
             self.secrets.as_ref().ok(),
         );
-        let (_stamp, envelope) = printed
+        let (_stamp, answer) = printed
             .trim_end()
             .split_once(STAMP_SEPARATOR)
             .unwrap_or_else(|| {
                 panic!(
-                    "{tool} on {} printed no stamped envelope: {printed}",
+                    "{tool} on {} printed no stamped answer: {printed}",
                     self.server.label()
                 )
             });
-        serde_json::from_str(envelope).unwrap()
+        serde_json::from_str(answer).unwrap()
     }
 
-    /// Sends the body to the handle through the send tool and returns the envelope.
+    /// Sends the body to the member of that name through the send tool and returns the answer.
     #[track_caller]
     pub fn send(&self, to: &str, body: &str) -> Value {
         self.call(SEND_TOOL, &send_arguments(to, body))

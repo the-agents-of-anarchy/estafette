@@ -80,11 +80,11 @@ const NAME_ARGUMENT: &str = "name";
 const NEW_ARGUMENT: &str = "new";
 /// The argument carrying the member's description, spec 3.10.
 const DESCRIPTION_ARGUMENT: &str = "description";
-/// The argument naming the receiving handles, spec 3.10.
+/// The argument naming whom a text goes to, spec 3.10.
 const TO_ARGUMENT: &str = "to";
 /// The argument carrying the message body, spec 3.10.
 const BODY_ARGUMENT: &str = "body";
-/// The argument naming the sequence after which the inbox is read, spec 3.10.
+/// The argument telling how many of the newest messages to give again, spec/five-tools.md decision 12.
 const LAST_ARGUMENT: &str = "last";
 
 /// What `join` notes in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
@@ -343,9 +343,9 @@ impl Server {
     /// The cause of a message that did not arrive as its sender is told it: that no host answers, where that is why nobody of the name is known, that this session is ending, where its stop ended the dial, or that the member has left, where it has.
     fn why_not_arrived(&self, node: &Node, to: &str, code: ErrorCode) -> ErrorCode {
         match code {
-            ErrorCode::UnknownHandle => self
+            ErrorCode::NameUnknown => self
                 .no_host_answers(node)
-                .map_or(ErrorCode::UnknownHandle, ErrorCode::NoHostAnswers),
+                .map_or(ErrorCode::NameUnknown, ErrorCode::NoHostAnswers),
             ErrorCode::Unreachable if self.session.node().is_err() => ErrorCode::SendEndedByTheStop,
             ErrorCode::Unreachable | ErrorCode::Refused if has_left(node, to) => {
                 ErrorCode::MemberLeft
@@ -1639,7 +1639,7 @@ mod tests {
                 .move_forward(deadline.saturating_duration_since(self.standing.now()));
         }
 
-        /// Drives the clock through every wait the two inits make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout.
+        /// Drives the clock through every wait the two joins make on it, each by name, and fails the test naming any wake asked of the clock after the winner's join timeout.
         async fn moved_through_the_waits_of_the_two_joins(&self) -> Infallible {
             self.standing.moved_through_the_claim_pauses().await;
             self.moved_to_the_wake_asked_a_span_past_a_reading(
@@ -2511,7 +2511,7 @@ mod tests {
     #[tokio::test]
     async fn five_tools_decision_15_before_a_join_invalid_input_is_bad_request_and_valid_input_is_not_joined()
      {
-        let machine = Machine::new("before-init");
+        let machine = Machine::new("before-join");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
         let cases = [
@@ -2808,11 +2808,11 @@ mod tests {
     #[test]
     fn spec_864_a_sidecar_that_is_a_fifo_fails_a_join_with_sidecar_invalid_and_the_server_answers_the_next_call()
      {
-        let fifo = crate::test_waits::FifoWithNoWriter::made("init");
+        let fifo = crate::test_waits::FifoWithNoWriter::made("join");
         let fifo_path = fifo.path();
 
         let (refused, listed) = crate::test_waits::ended_on_a_thread_within(
-            "end of an init whose sidecar is a FIFO and of the call after it",
+            "end of a join whose sidecar is a FIFO and of the call after it",
             crate::test_waits::FIFO_WORK_ENDS_WITHIN,
             &fifo,
             async move || {
@@ -4235,7 +4235,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn member_wishes_decision_2_an_init_whose_join_fails_says_how_to_see_why() {
+    async fn member_wishes_decision_2_a_join_that_fails_says_how_to_see_why() {
         const CLAIM_EVENTS: &str = "process.claim";
         let not_a_curve_point = std::array::from_fn(|byte| if byte == 0 { 2 } else { 0 });
         let machine = Machine::new("join-failed");
@@ -4430,7 +4430,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_12_the_tool_list_is_identical_before_and_after_init() {
+    async fn spec_3_15_test_12_the_tool_list_is_identical_before_and_after_a_join() {
         let _slot = node_slot().await;
         let machine = Machine::new("test-12");
         machine.create_card("amy", AMY_SEED);

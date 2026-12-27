@@ -306,11 +306,11 @@ impl NetworkBehindAWebProxy {
     #[track_caller]
     fn member_and_its_claim(&self, card: &Card) -> (Member, Value) {
         let mut member = self.network.start_member();
-        let init = member
+        let join = member
             .server_mut()
             .start_call(JOIN_TOOL, &join_arguments(&card.name));
         self.admit(card);
-        let claim = member.server().answer(&init);
+        let claim = member.server().answer(&join);
         assert!(call_succeeded(&claim), "{claim}");
         (member, claim)
     }
@@ -565,11 +565,11 @@ fn session_from_what_it_is_handed_decision_8_a_member_behind_a_proxy_rebinds_on_
     let network = NetworkBehindAWebProxy::start("wp17").with_the_proxy_named();
     let card = network.network.create_card(AMY);
     let mut amy = network.network.start_member();
-    let init = amy
+    let join = amy
         .server_mut()
         .start_call(JOIN_TOOL, &join_arguments(&card.name));
     let ports_before = amy.bound_udp_ports();
-    let claim = amy.server().answer(&init);
+    let claim = amy.server().answer(&join);
     assert!(call_succeeded(&claim), "{claim}");
 
     amy.counters_snapshot_of_moment(REBOUND_MOMENT, PROBED_WITHIN);
@@ -1141,7 +1141,7 @@ fn told_that_no_host_answers(network: &LocalNetwork) -> String {
     )
 }
 
-/// What a send to a handle that nobody has is refused with.
+/// What a send to a name that nobody has is refused with.
 const NO_PRESENT_MEMBER: &str = "No member here has that name. `peers` tells who is here.";
 /// The time between two rebinds of a member that is alone (20 s, spec 3.14), the look at the relays and the join, with slack.
 const JOINED_THROUGH_ITS_HOST_AGAIN_WITHIN: Duration = Duration::from_secs(60);

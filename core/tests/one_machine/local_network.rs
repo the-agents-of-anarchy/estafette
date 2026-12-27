@@ -216,9 +216,9 @@ impl LocalNetwork {
         let amy_card = self.create_card(AMY);
         let bob_card = self.create_card(BOB);
         let mut amy = self.start_member();
-        amy.init_through(&amy_card, host);
+        amy.join_through(&amy_card, host);
         let mut bob = self.start_member();
-        bob.init_through(&bob_card, host);
+        bob.join_through(&bob_card, host);
         let bob_inbox_socket = self.inbox_socket_of(&mut bob);
         amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
         bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);

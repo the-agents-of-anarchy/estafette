@@ -624,7 +624,7 @@ fn trio_homed_on(
     (trio, announced)
 }
 
-/// One send from every member to every other, in a fixed order, each timed, with its sender, receiver and envelope.
+/// One send from every member to every other, in a fixed order, each timed, with its sender, receiver and answer.
 fn sweep_of_sends(members: &mut [Member]) -> Vec<(String, String, Value)> {
     let handles: Vec<String> = members.iter().map(|member| member.handle.clone()).collect();
     let mut sends = Vec::new();

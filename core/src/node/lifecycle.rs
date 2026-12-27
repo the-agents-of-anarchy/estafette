@@ -729,14 +729,14 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_9_before_init_the_session_is_unclaimed_and_every_tool_gets_not_claimed() {
+    fn spec_3_9_before_a_join_the_session_is_unclaimed_and_every_tool_gets_not_joined() {
         let session = session_on_a_standing_clock(record_dropping_every_event());
 
         assert_eq!(session.node().err(), Some(ErrorCode::NotJoined));
     }
 
     #[tokio::test]
-    async fn spec_3_9_init_in_claimed_is_bad_request_and_the_first_claim_stays() {
+    async fn spec_3_9_a_claim_in_claimed_is_bad_request_and_the_first_claim_stays() {
         let scratch = Scratch::new("claimed-twice").await;
         let (first, second) = start_pair(&scratch).await;
         let (_, first_lock) = scratch.locked_card(FIRST_SEED).await;

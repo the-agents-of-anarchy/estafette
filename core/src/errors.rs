@@ -95,16 +95,16 @@ pub enum ErrorCode {
     SidecarInvalid {
         doctor: DoctorCommand,
     },
-    UnknownHandle,
+    NameUnknown,
     /// This session knows no member of the name it was asked about.
     MemberUnknown,
     /// The name is this session's own, where another member's belongs.
     OwnName,
     /// This session's own name stands among those to send to.
     SentToOneself,
-    /// The handle is not listed, as none is in a session that has met no member while no host answers.
+    /// The name is not listed, as none is in a session that has met no member while no host answers.
     NoHostAnswers(NoHostAnswers),
-    AmbiguousHandle,
+    NameAmbiguous,
     /// Nobody is named where the members to send to belong.
     NobodyNamed,
     /// The member has left, so it does not have the message.
@@ -216,14 +216,14 @@ impl ErrorCode {
             Self::NotJoined => "not_joined",
             Self::CardNameUnknown { .. }
             | Self::CardsOutOfReach(_)
-            | Self::UnknownHandle
+            | Self::NameUnknown
             | Self::MemberUnknown
             | Self::NoHostAnswers(_) => "name_unknown",
             Self::NameInUse => "name_in_use",
             Self::CardInvalid { .. } => "card_invalid",
             Self::CardNotCreated { .. } => "card_not_created",
             Self::SidecarInvalid { .. } => "sidecar_invalid",
-            Self::AmbiguousHandle => "name_ambiguous",
+            Self::NameAmbiguous => "name_ambiguous",
             Self::MemberLeft
             | Self::Unreachable
             | Self::AnswerLost
@@ -270,7 +270,7 @@ impl ErrorCode {
             Self::SidecarInvalid { doctor } => Cow::Owned(format!(
                 "This card's key file is missing or cannot be used. {doctor} in a shell names the file and the fault."
             )),
-            Self::UnknownHandle => {
+            Self::NameUnknown => {
                 Cow::Borrowed("No member here has that name. `peers` tells who is here.")
             }
             Self::MemberUnknown => Cow::Borrowed(
@@ -285,7 +285,7 @@ impl ErrorCode {
             Self::NoHostAnswers(no_host_answers) => {
                 Cow::Owned(format!("Nothing was sent: {no_host_answers}."))
             }
-            Self::AmbiguousHandle => Cow::Borrowed(
+            Self::NameAmbiguous => Cow::Borrowed(
                 "More than one member has that name, so nothing was sent. Send it again shortly.",
             ),
             Self::NobodyNamed => Cow::Borrowed(
@@ -406,18 +406,18 @@ pub mod tests {
     }
 
     #[test]
-    fn member_wishes_decision_7_a_held_port_keeps_the_code_of_a_failed_init_and_names_the_port_and_both_ways_out()
+    fn member_wishes_decision_7_a_held_port_keeps_the_code_of_a_failed_join_and_names_the_port_and_both_ways_out()
      {
         let network: Handle = "acme".parse().unwrap();
         let held = ErrorCode::OwnPortHeld {
             network: network.clone(),
             held: HeldPort(NonZeroU16::new(4242).unwrap()),
         };
-        let failed_init = ErrorCode::NetworkUnopened {
+        let failed_join = ErrorCode::NetworkUnopened {
             doctor: doctor_of_the_default_cards(network.as_str()),
         };
 
-        assert_eq!(held.code(), failed_init.code());
+        assert_eq!(held.code(), failed_join.code());
         assert_eq!(
             held.to_string(),
             "This session did not join the network acme: another process holds UDP port 4242. If your own session on it just ended, call `join` again, without `new`, in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
@@ -518,12 +518,12 @@ pub mod tests {
                 "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault.",
             ),
             (
-                ErrorCode::UnknownHandle,
+                ErrorCode::NameUnknown,
                 "name_unknown",
                 "No member here has that name. `peers` tells who is here.",
             ),
             (
-                ErrorCode::AmbiguousHandle,
+                ErrorCode::NameAmbiguous,
                 "name_ambiguous",
                 "More than one member has that name, so nothing was sent. Send it again shortly.",
             ),
@@ -576,13 +576,13 @@ pub mod tests {
     }
 
     #[test]
-    fn told_at_a_refusal_decision_13_a_handle_unlisted_since_no_host_answers_keeps_its_code_and_is_told_of_the_host()
+    fn told_at_a_refusal_decision_13_a_name_unlisted_since_no_host_answers_keeps_its_code_and_is_told_of_the_host()
      {
         assert_renders(
             &ErrorCode::NoHostAnswers(NoHostAnswers {
                 doctor: doctor_of_the_default_cards("acme"),
             }),
-            ErrorCode::UnknownHandle.code(),
+            ErrorCode::NameUnknown.code(),
             "Nothing was sent: no host of this network answers this session, and this session has met no member since its start. It goes on trying by itself and sees the others once a host answers; `estafette doctor acme` in a shell tells more.",
         );
     }
@@ -601,8 +601,8 @@ pub mod tests {
             ErrorCode::NotJoined,
             ErrorCode::SessionEnding,
             ErrorCode::SendEndedByTheStop,
-            ErrorCode::UnknownHandle,
-            ErrorCode::AmbiguousHandle,
+            ErrorCode::NameUnknown,
+            ErrorCode::NameAmbiguous,
             ErrorCode::TooLarge,
             ErrorCode::Unreachable,
             ErrorCode::Refused,

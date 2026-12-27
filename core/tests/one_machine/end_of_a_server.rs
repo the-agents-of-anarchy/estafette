@@ -78,8 +78,8 @@ mod a_server_that_never_joined {
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         "\n",
     );
-    /// The call of the tool that lists the cards.
-    const LIST_CARDS_CALL: &str = concat!(
+    /// The call of the tool that tells who is here.
+    const PEERS_CALL: &str = concat!(
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"peers","arguments":{}}}"#,
         "\n",
     );
@@ -185,7 +185,7 @@ mod a_server_that_never_joined {
             });
         let inbox_socket = standing_inbox_socket(machine, server.child().id());
         fill(&mut server_output);
-        requests.write_all(LIST_CARDS_CALL.as_bytes()).unwrap();
+        requests.write_all(PEERS_CALL.as_bytes()).unwrap();
         wait_for_first_line_named(
             &MemberEvents::new(
                 UNREAD_SERVER,

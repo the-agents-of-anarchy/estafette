@@ -1184,8 +1184,7 @@ pub mod tests {
     }
 
     #[test]
-    fn with_description_inserts_under_public_description_and_replaces_an_existing_one_spec_3_10_init()
-     {
+    fn with_description_inserts_under_public_description_and_replaces_an_existing_one_spec_3_10() {
         let bare = PublicMapping::default();
         let described = bare.with_description("builds things").unwrap();
         assert_eq!(described.json(), br#"{"description":"builds things"}"#);
@@ -1222,7 +1221,7 @@ pub mod tests {
     }
 
     #[test]
-    fn with_description_caps_public_after_insertion_at_3072_bytes_spec_3_10_init() {
+    fn with_description_caps_public_after_insertion_at_3072_bytes_spec_3_10() {
         let json_overhead = br#"{"description":""}"#.len();
         let filler_bytes_at_cap = SPEC_PUBLIC_CAP_BYTES - json_overhead;
 

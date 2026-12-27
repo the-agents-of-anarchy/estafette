@@ -61,7 +61,7 @@ fn direct_addresses_of_a_member_started_with(test_tag: &str, flags: &[&str]) -> 
     let card = network.create_card(AMY);
     let host = network.stand_in_host();
     let mut amy = network.start_member_with(flags);
-    amy.init_through(&card, &host);
+    amy.join_through(&card, &host);
     let mut announced = None;
     host.wait_for_events("Presence of the member", PRESENCE_WITHIN, |events| {
         announced = events

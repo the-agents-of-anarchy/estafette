@@ -76,16 +76,16 @@ impl Member {
         )
     }
 
-    /// Claims the card while the node admits this process's endpoint, requiring the claim to succeed, and returns the init envelope.
+    /// Joins under the card's name while the node admits this process's endpoint, requiring the join to succeed, and returns the answer.
     #[track_caller]
-    pub fn init_through(&mut self, card: &Card, node: &ScriptedNode) -> Value {
-        let init = self
+    pub fn join_through(&mut self, card: &Card, node: &ScriptedNode) -> Value {
+        let join = self
             .server_mut()
             .start_call(JOIN_TOOL, &join_arguments(&card.name));
         node.admit(loopback_address(card.id, &self.bound_udp_ports()));
-        let claim = self.server().answer(&init);
-        assert!(call_succeeded(&claim), "{claim}");
-        claim
+        let joined = self.server().answer(&join);
+        assert!(call_succeeded(&joined), "{joined}");
+        joined
     }
 
     /// The first line of the member's events files that names the event, found already written or awaited until it is written, failing with the member's timeline so far when the bound runs out.
@@ -236,9 +236,9 @@ pub fn wait_for_first_line_named(
     events.wait_until(event, within, first_line_named(event))
 }
 
-/// The bodies of the messages an inbox tool envelope returns, in its order.
-fn bodies_in(envelope: &Value) -> Vec<Value> {
-    envelope[MESSAGES_KEY]
+/// The bodies of the messages an answer of the inbox tool holds, in its order.
+fn bodies_in(answer: &Value) -> Vec<Value> {
+    answer[MESSAGES_KEY]
         .as_array()
         .unwrap()
         .iter()
@@ -356,7 +356,7 @@ mod stopping_a_claimed_member {
         let card = network.create_card(AMY);
         let host = network.stand_in_host();
         let mut member = network.start_member();
-        member.init_through(&card, &host);
+        member.join_through(&card, &host);
         (member, network)
     }
 

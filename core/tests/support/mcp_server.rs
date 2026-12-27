@@ -19,17 +19,17 @@ const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const CLIENT_NAME: &str = "estafette-acceptance";
 /// The version the client gives in its handshake.
 const CLIENT_VERSION: &str = "0";
-/// How long the server may take to answer a request: chosen, not measured, far above its slowest answer, an init that waits out the join timeout and the observer wait (spec 3.14), so only a hung server fails it.
+/// How long the server may take to answer a request: chosen, not measured, far above its slowest answer, a join that waits out the join timeout and the observer wait (spec 3.14), so only a hung server fails it.
 const RESPONSE_WAIT: Duration = Duration::from_secs(60);
-/// The tool a member claims its card with (spec 3.10).
+/// The tool a member joins with (spec/five-tools.md decision 8).
 pub const JOIN_TOOL: &str = "join";
-/// The init tool's argument naming the card to claim (spec 3.10).
+/// The join tool's argument holding the name to join under (spec/five-tools.md decision 8).
 pub const NAME_ARGUMENT: &str = "name";
 /// The key that a failure alone holds, its code (spec/five-tools.md decision 3).
 const CODE_KEY: &str = "code";
 /// The tool a member sends a message with (spec 3.10).
 pub const SEND_TOOL: &str = "send";
-/// The send tool's argument naming the handle the message goes to (spec 3.10).
+/// The send tool's argument naming the member the message goes to (spec 3.10).
 const TO_ARGUMENT: &str = "to";
 /// The send tool's argument holding the message body (spec 3.10).
 const BODY_ARGUMENT: &str = "body";
@@ -267,7 +267,7 @@ fn names_the_peer(line: &TraceLine, handle: &str) -> bool {
     line.value(HANDLE_FIELD) == Some(&json!(handle))
 }
 
-/// The init tool's arguments claiming the card of that name (spec 3.10).
+/// The join tool's arguments under the name of that card.
 pub fn join_arguments(card: &str) -> Value {
     json!({ (NAME_ARGUMENT): card })
 }

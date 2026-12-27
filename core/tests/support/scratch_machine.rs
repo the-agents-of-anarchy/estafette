@@ -162,7 +162,7 @@ enum KeptAs {
     Evidence,
 }
 
-/// A card the binary created: the name init claims it by and the node id its key gives.
+/// A card the binary created: the name a member joins under and the node id its key gives.
 pub struct Card {
     pub name: String,
     pub id: EndpointId,
