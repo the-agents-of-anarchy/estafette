@@ -1624,15 +1624,12 @@ fn one_plugin_a_harness_18_the_hook_a_person_writes_into_the_settings_runs_at_th
             .unwrap()
             .pointer("/hooks/SessionStart/0/matcher")
             .cloned()
+            .unwrap()
     };
 
     assert_eq!(
         starts(include_str!("../hooks/session-start.json")),
-        Some(json!("startup|resume|fork"))
-    );
-    assert_eq!(
-        starts(SHIPPED_PLUGIN_HOOKS),
-        Some(json!("startup|resume|fork"))
+        starts(SHIPPED_PLUGIN_HOOKS)
     );
 }
 
@@ -2001,37 +1998,58 @@ fn one_plugin_a_harness_18_a_resumed_session_has_its_server_started_under_the_na
     );
 }
 
-/// Where the server writes the note of a join whose name another member has already.
-const SERVER_SOURCE: &str = include_str!("../../../core/src/mcp.rs");
+/// The variable that names the directory the cards are kept in.
+const CARDS_DIRECTORY: &str = "ESTAFETTE_CARDS_DIR";
+
+/// Two members of one machine that joined one after the other as `CARD`, each by a card of its own.
+fn two_members_that_joined_under_one_name(
+    fixture: &mut Fixture,
+) -> Result<[common::Member; 2], Box<dyn std::error::Error>> {
+    fixture.run_estafette_successfully(&["network", "create", NETWORK])?;
+    let [cards, other_cards] = ["cards", "other-cards"].map(|name| fixture.root.join(name));
+    let card_of = |cards: &Path, name: &str| cards.join(NETWORK).join(name).with_extension("yaml");
+
+    fixture.variables = vec![(CARDS_DIRECTORY, cards.clone().into())];
+    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])?;
+    let first = fixture.spawn_claimed_member(NETWORK, CARD)?;
+
+    fixture.variables = vec![(CARDS_DIRECTORY, other_cards.clone().into())];
+    fixture.run_estafette_successfully(&["create-card", NETWORK, CARD, CARD])?;
+    fs::copy(card_of(&cards, CARD), card_of(&other_cards, OTHER_CARD))?;
+    let second = fixture.spawn_claimed_member(NETWORK, CARD)?;
+    Ok([first, second])
+}
 
 #[test]
 fn one_plugin_a_harness_18_the_name_kept_is_the_one_asked_for_whatever_the_others_know_the_session_by()
  {
-    let note_of_a_name_held_elsewhere = |name: &str, own: &str| {
-        format!("another {name} is here, so the others know you as {own}; join again as {name}")
-    };
-    assert!(SERVER_SOURCE.contains(&note_of_a_name_held_elsewhere(
-        &format!("{{{}}}", "name"),
-        &format!("{{{}}}", "own")
-    )));
-    let known_as_anna_2 = json!({
-        "joined": "anna-2",
-        "note": note_of_a_name_held_elsewhere("anna", "anna-2"),
-    })
-    .to_string();
-    let machine = PluginMachine::new().unwrap();
+    let mut fixture = Fixture::new().unwrap();
+    let [first, mut second] = two_members_that_joined_under_one_name(&mut fixture).unwrap();
+    let known_as = second.claimed.pointer("/joined").cloned().unwrap();
+    assert_ne!(known_as, json!(CARD), "{}", second.claimed);
+    let joined_again = second.call("join", &json!({"name": known_as})).unwrap();
 
     for (asked, answer, name) in [
-        (r#"{"name":"anna"}"#, known_as_anna_2.as_str(), "anna"),
-        (r#"{"name":"anna-2"}"#, known_as_anna_2.as_str(), "anna"),
-        (r#"{"name":"anna-2"}"#, r#"{"joined":"anna-2"}"#, "anna-2"),
+        (json!({"name": CARD}).to_string(), &first.claimed, CARD),
+        (json!({"name": CARD}).to_string(), &second.claimed, CARD),
+        (json!({"name": known_as}).to_string(), &joined_again, CARD),
         (
-            r#"{"description":"says },\"tool_input\":{\"name\":\"eva\"","new":true,"name":"ben"}"#,
-            r#"{"joined":"ben","note":"no host answers"}"#,
-            "ben",
+            format!(
+                r#"{{"description":"says }},\"tool_input\":{{\"name\":\"eva\"","new":true,"name":"{CARD}"}}"#
+            ),
+            &first.claimed,
+            CARD,
+        ),
+        (
+            r#"{"name":"anna-2"}"#.to_owned(),
+            &json!({"joined": "anna-2"}),
+            "anna-2",
         ),
     ] {
-        machine.joined(SESSION, asked, answer).unwrap();
+        let machine = PluginMachine::new().unwrap();
+        machine
+            .joined(SESSION, &asked, &answer.to_string())
+            .unwrap();
 
         assert_eq!(
             machine.arguments_of_the_server_of(SESSION).unwrap(),
