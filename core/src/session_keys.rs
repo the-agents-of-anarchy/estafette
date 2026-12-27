@@ -31,7 +31,7 @@ impl SessionKeys {
         }
     }
 
-    /// The key of a member to be made, `key_was_handed` where one stands for this session already.
+    /// The key of a member to be made, `ErrorCode::KeyWasHanded` where this session has the one it was handed.
     pub(crate) const fn of_a_new_member(&self) -> Result<KeyAsked<'_>, ErrorCode> {
         match self {
             Self::CardFiles(files) => Ok(KeyAsked::OfANewCard(files)),
