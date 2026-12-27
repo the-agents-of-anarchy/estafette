@@ -1464,6 +1464,21 @@ fn put_into_any_other_variable_that_is_read_is_told_nowhere_and_refused_by_its_n
 }
 
 #[test]
+fn put_into_the_key_variable_is_told_by_the_doctor_in_no_line_and_no_trace() {
+    let secret = bytes_of(SECRET_SEED);
+    for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
+        let mut home = Home::empty("line-as-key");
+        home.variables = vec![(KEY_VARIABLE, text)];
+
+        let diagnosed = home.run(&["doctor"]);
+
+        assert_eq!(verdict_of(&diagnosed, "key").0, "fail", "text {case}");
+        assert!(!home.trace_texts().is_empty(), "text {case}: no trace");
+        home.assert_nothing_holds_the_secret(&secret, &diagnosed, &format!("text {case}"));
+    }
+}
+
+#[test]
 fn put_where_a_path_or_a_name_belongs_on_the_command_line_is_refused_by_its_place_decision_6() {
     for (case, text) in lines_put_where_a_path_belongs().into_iter().enumerate() {
         let home = Home::empty("line-as-argument");
