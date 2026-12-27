@@ -2,6 +2,9 @@
 # Starts estafette for Claude Code, from ~/.local/bin, where the installer puts it, or else from PATH.
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
 
+names_directory=${CLAUDE_PLUGIN_DATA:-}/names
+servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
+sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 
 give_claude_as_session_start_context() {
@@ -31,7 +34,7 @@ estafette_requires_a_network_name() {
 }
 
 kept_name_of() {
-  cat "$CLAUDE_PLUGIN_DATA/names/$1" 2>/dev/null
+  cat "$names_directory/$1" 2>/dev/null
 }
 
 keep_whole_or_not_at_all() (
@@ -41,7 +44,7 @@ keep_whole_or_not_at_all() (
 ) 2>/dev/null
 
 keep_name_of_this_session() {
-  [ -z "$1" ] || keep_whole_or_not_at_all "$CLAUDE_PLUGIN_DATA/names/$CLAUDE_CODE_SESSION_ID" "$1"
+  [ -z "$1" ] || keep_whole_or_not_at_all "$names_directory/$CLAUDE_CODE_SESSION_ID" "$1"
 }
 
 claude_code_has_a_transcript() {
@@ -54,7 +57,7 @@ forget_sessions_claude_code_has_deleted() {
   projects=${projects%%'"'*}
   projects=${projects%/*/*}
   claude_code_has_a_transcript "$projects" "$2" || return 0
-  find "$CLAUDE_PLUGIN_DATA/names" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
+  find "$names_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
     while read -r kept; do
       claude_code_has_a_transcript "$projects" "${kept##*/}" || rm -f "$kept" || :
     done
@@ -66,25 +69,32 @@ mark_of_claude_code() {
   printf '%s' "$(uname -n)-${process_namespace%']'}-$1"
 }
 
+server_file_of_claude_code() {
+  printf '%s' "$servers_directory/$(mark_of_claude_code "$1")"
+}
+
+session_left_file_of_claude_code() {
+  printf '%s' "$sessions_left_directory/$(mark_of_claude_code "$1")"
+}
+
 forget_claude_codes_that_are_gone() {
-  find "$CLAUDE_PLUGIN_DATA/servers" "$CLAUDE_PLUGIN_DATA/sessions-left" \
-    -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
+  find "$servers_directory" "$sessions_left_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
     while read -r kept; do
       kill -0 "${kept##*-}" || rm -f "$kept" || :
     done
 } 2>/dev/null
 
 take_the_session_left_by_claude_code() {
-  left=$CLAUDE_PLUGIN_DATA/sessions-left/$(mark_of_claude_code "$1")
+  left=$(session_left_file_of_claude_code "$1")
   id=$(cat "$left") && rm -f "$left" && printf '%s' "$id"
 } 2>/dev/null
 
 name_of_the_server_of_claude_code() {
-  cat "$CLAUDE_PLUGIN_DATA/servers/$(mark_of_claude_code "$1")" 2>/dev/null
+  cat "$(server_file_of_claude_code "$1")" 2>/dev/null
 }
 
 keep_name_of_the_server_of_claude_code() {
-  server=$CLAUDE_PLUGIN_DATA/servers/$(mark_of_claude_code "$1")
+  server=$(server_file_of_claude_code "$1")
   if [ -n "$2" ]; then keep_whole_or_not_at_all "$server" "$2"; else rm -f "$server" 2>/dev/null; fi
 }
 
@@ -136,7 +146,7 @@ keep-the-name-of-a-join)
   forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
   ;;
 note-the-session-left)
-  keep_whole_or_not_at_all "$CLAUDE_PLUGIN_DATA/sessions-left/$(mark_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
+  keep_whole_or_not_at_all "$(session_left_file_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
   ;;
 enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
