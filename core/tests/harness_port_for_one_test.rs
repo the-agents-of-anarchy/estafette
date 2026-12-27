@@ -41,6 +41,10 @@ mod a_port_for_one_test {
     const PROCESSES_AT_ONCE: usize = 16;
     /// How many ports each of them takes, more than lie between the first ports of processes whose ids follow each other in any arithmetic on the id.
     const PORTS_EACH_TAKES: usize = 128;
+    /// The lowest port a test may be given, above the ports of common services.
+    const LOWEST_PORT_A_TEST_IS_GIVEN: NonZeroU16 = NonZeroU16::new(10_000).unwrap();
+    /// The lowest port of a card, below which every port a test is given lies.
+    const LOWEST_PORT_OF_A_CARD: NonZeroU16 = NonZeroU16::new(20_000).unwrap();
     /// The variable that names the directory a child keeps its claim in.
     const CLAIM_DIRECTORY: &str = "ESTAFETTE_TEST_CLAIM_DIRECTORY";
     /// The variable that names the port a child claims.
@@ -239,7 +243,7 @@ mod a_port_for_one_test {
             .map(|_| this_test_started_beside(&[]))
             .collect();
         for child in &mut children {
-            writeln!(child.stdin.as_mut().unwrap(), "take").unwrap();
+            writeln!(child.stdin.as_mut().unwrap()).unwrap();
         }
 
         let taken: Vec<NonZeroU16> = children
@@ -255,8 +259,8 @@ mod a_port_for_one_test {
             0,
             "ports given to more than one taker"
         );
-        assert!(distinct.first() >= NonZeroU16::new(10_000).as_ref());
-        assert!(distinct.last() < NonZeroU16::new(20_000).as_ref());
+        assert!(distinct.first() >= Some(&LOWEST_PORT_A_TEST_IS_GIVEN));
+        assert!(distinct.last() < Some(&LOWEST_PORT_OF_A_CARD));
         let _bound: Vec<(UdpSocket, TcpListener)> = distinct
             .iter()
             .map(|port| {

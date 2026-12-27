@@ -18,7 +18,7 @@ static UNTRIED: Mutex<Range<u16>> = Mutex::new(PORTS_NOBODY_ELSE_HANDS_OUT);
 /// The locks this process holds on its ports until it ends.
 static HELD_UNTIL_THIS_PROCESS_ENDS: Mutex<Vec<File>> = Mutex::new(Vec::new());
 
-/// A port that can be bound over UDP and TCP and that no other call, in this or another running process, is given.
+/// A port that can be bound over UDP and TCP and that no other call, in this or another running process of this user, is given.
 pub fn port_for_one_test() -> NonZeroU16 {
     UNTRIED
         .lock()
