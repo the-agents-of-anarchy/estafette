@@ -49,7 +49,7 @@ pub fn trial_of_a_card(
                 .map_or_else(|| path.to_path_buf(), |stand_in| stand_in.path_for(path))
         },
     );
-    let tried = write_new_card(&place, filesystem, network.into(), seed);
+    let tried = write_new_card(&place, filesystem, None, seed);
     let taken_away = take_away(&place, stand_in.as_ref(), filesystem);
     Some(tried.and(taken_away))
 }

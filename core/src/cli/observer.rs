@@ -562,7 +562,7 @@ async fn claim_operator_card(
             network,
             NewCard {
                 file_name: &name,
-                contents: (&name).into(),
+                description: None,
             },
             |seed| {
                 fill_seed(seed);
@@ -2036,13 +2036,8 @@ pub(crate) mod tests {
             &OPERATOR_CARD.parse().unwrap(),
         );
         fs::create_dir_all(card_file.parent().unwrap()).unwrap();
-        crate::sidecar::create_card(
-            &card_file,
-            &sidecar_file,
-            &OPERATOR_CARD.parse().unwrap(),
-            [OPERATOR_SEED; SEED_BYTES],
-        )
-        .unwrap();
+        crate::sidecar::create_card(&card_file, &sidecar_file, None, [OPERATOR_SEED; SEED_BYTES])
+            .unwrap();
         sidecar_file
     }
 

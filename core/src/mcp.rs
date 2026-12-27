@@ -44,7 +44,7 @@ use crate::node::{
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::{Peer, Status};
-use crate::sidecar::{self, CardContents, HeldSidecar, SidecarError};
+use crate::sidecar::{self, HeldSidecar, SidecarError};
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -474,10 +474,7 @@ impl Server {
             &self.served.network,
             NewCard {
                 file_name: name,
-                contents: CardContents {
-                    handle: name,
-                    description,
-                },
+                description,
             },
             |seed| (self.effects.fill_card_seed)(seed),
         )
@@ -1726,7 +1723,7 @@ mod tests {
             sidecar::create_card(
                 &directories.card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
                 &directories.card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
-                &name.parse().unwrap(),
+                None,
                 [seed; KEY_BYTES],
             )
             .unwrap();

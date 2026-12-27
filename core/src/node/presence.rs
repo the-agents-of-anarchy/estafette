@@ -1570,7 +1570,7 @@ pub(super) mod tests {
             crate::sidecar::create_card(
                 &self.root.join(format!("{seed}-card.toml")),
                 &sidecar_path,
-                &"card".parse().unwrap(),
+                None,
                 [seed; KEY_LEN],
             )
             .unwrap();
