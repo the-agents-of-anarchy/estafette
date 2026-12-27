@@ -188,8 +188,8 @@ pub struct ObserverEffects {
     pub monotonic: MonotonicClock,
     pub fill_seed: SeedSource,
     pub bind_endpoint: BindEndpoint,
-    /// Reads the keys of this machine's cards of a network, which a node of a network without a host dials.
-    pub read_registry_keys: ReadKeysOfNetwork,
+    /// Reads the keys of this machine's cards of a network, which a node of a network without a host dials, none where it is to dial no card.
+    pub read_registry_keys: Option<ReadKeysOfNetwork>,
     pub report: RunRecord,
     pub interrupted: Interrupted,
 }
@@ -497,6 +497,7 @@ async fn send_as_operator(
     let card_key = operator.held.secret_key().clone();
     let endpoint = bind_for_network(bind_endpoint, &setup, card_key.clone(), &monotonic).await?;
     let inbox = start_inbox().map_err(Failure::Inbox)?;
+    let read_registry_keys = registry_reader_of(&setup, read_registry_keys);
     let node = Node::start(
         endpoint,
         Identity {
@@ -512,10 +513,7 @@ async fn send_as_operator(
             report: Arc::clone(&report),
             inbox,
             probe_relay,
-            read_registry_keys: registry_reader_at(
-                &setup.placement,
-                registry_keys_of(setup.name.clone(), read_registry_keys),
-            ),
+            read_registry_keys,
             doctor: DoctorCommand::of(&setup.name, directories),
         },
     )
@@ -653,9 +651,18 @@ fn served_network_setup(
     })
 }
 
-/// What reads the keys of the network's cards alone.
-fn registry_keys_of(network: Handle, read_registry_keys: ReadKeysOfNetwork) -> ReadRegistryKeys {
-    Arc::new(move || read_registry_keys(&network))
+/// What a node of the network reads the keys of its cards alone with, none where it dials no card.
+fn registry_reader_of(
+    setup: &NetworkSetup,
+    read_registry_keys: Option<ReadKeysOfNetwork>,
+) -> Option<ReadRegistryKeys> {
+    let network = setup.name.clone();
+    read_registry_keys.and_then(|read_registry_keys| {
+        registry_reader_at(
+            &setup.placement,
+            Arc::new(move || read_registry_keys(&network)),
+        )
+    })
 }
 
 /// Binds an endpoint under the key for the network's gate and the relays of its hosts, then seeds its lookup with those hosts.
@@ -738,18 +745,16 @@ async fn join_as_observer(
                 gossip,
                 topic,
                 neighbors: GossipNeighbors::default(),
-                registry_meeting: registry_reader_at(
-                    &setup.placement,
-                    registry_keys_of(setup.name.clone(), effects.read_registry_keys),
-                )
-                .map(|read_registry_keys| {
-                    Box::new(RegistryMeeting::starting_at(
-                        joined_at,
-                        read_registry_keys,
-                        keys.clone(),
-                        setup.network.owner(),
-                    ))
-                }),
+                registry_meeting: registry_reader_of(setup, effects.read_registry_keys).map(
+                    |read_registry_keys| {
+                        Box::new(RegistryMeeting::starting_at(
+                            joined_at,
+                            read_registry_keys,
+                            keys.clone(),
+                            setup.network.owner(),
+                        ))
+                    },
+                ),
                 from_loop,
                 monotonic: effects.monotonic,
                 report: effects.report,
@@ -1520,7 +1525,7 @@ pub(crate) mod tests {
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),
-                read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
+                read_registry_keys: Some(Arc::new(|_network| Ok(Vec::new()))),
                 bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, placement| {
                     Box::pin(async move {
                         let endpoint = NodeEndpoint::bind(
@@ -2485,7 +2490,7 @@ pub(crate) mod tests {
         );
         let (effects, operator_effects) = lab.effects(Vec::new(), never_interrupted());
         let effects = ObserverEffects {
-            read_registry_keys: Arc::new(move |_network| Ok(vec![sought])),
+            read_registry_keys: Some(Arc::new(move |_network| Ok(vec![sought]))),
             ..effects
         };
         let mut output = Vec::new();

@@ -5,7 +5,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use clap::Args;
 use iroh::{PublicKey, RelayUrl};
@@ -98,7 +97,7 @@ impl KeysOfASession {
         match self {
             Self::CardFiles => effects,
             Self::Handed(_) => ObserverEffects {
-                read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
+                read_registry_keys: None,
                 ..effects
             },
         }
@@ -695,6 +694,7 @@ mod tests {
     use std::net::SocketAddr;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -981,7 +981,7 @@ mod tests {
                 clock: Arc::new(wall_clock_ms),
                 monotonic: Arc::new(RuntimeClock),
                 fill_seed: Arc::new(|seed| *seed = [OBSERVER_SEED; SEED_BYTES]),
-                read_registry_keys: Arc::new(|_network| Ok(Vec::new())),
+                read_registry_keys: Some(Arc::new(|_network| Ok(Vec::new()))),
                 bind_endpoint: Box::new(move |key, gate_key, relays, monotonic, _placement| {
                     Box::pin(async move {
                         let endpoint = NodeEndpoint::bind(

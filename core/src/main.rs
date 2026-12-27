@@ -163,7 +163,12 @@ enum Command {
 impl Command {
     /// Whether the command reads the member's key it is handed, and judges by itself whatever else stands in the key's variable.
     const fn reads_a_handed_key(&self) -> bool {
-        matches!(self, Self::Mcp { .. } | Self::Doctor { .. })
+        match self {
+            Self::Mcp { .. } | Self::Doctor { .. } => true,
+            Self::Cards(_) | Self::Network { .. } | Self::Observer(_) => false,
+            #[cfg(feature = "relay")]
+            Self::Infrastructure(_) | Self::PreparedHost(_) => false,
+        }
     }
 }
 
@@ -1302,7 +1307,9 @@ fn observer_effects(
         }),
         read_registry_keys: {
             let directories = Arc::clone(&directories);
-            Arc::new(move |network| registry_keys(&directories, network, &filesystem))
+            Some(Arc::new(move |network: &Handle| {
+                registry_keys(&directories, network, &filesystem)
+            }))
         },
         report: record,
         interrupted,
