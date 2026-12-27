@@ -40,6 +40,17 @@ impl Undelivered {
             Self::AfterMint { id, .. } => Some(*id),
         }
     }
+
+    /// The same failure with the code its sender is told in place of the one the send ended with.
+    pub(crate) fn told_as(self, told: impl FnOnce(ErrorCode) -> ErrorCode) -> Self {
+        match self {
+            Self::BeforeMint(code) => Self::BeforeMint(told(code)),
+            Self::AfterMint { code, id } => Self::AfterMint {
+                code: told(code),
+                id,
+            },
+        }
+    }
 }
 
 impl From<Undelivered> for ErrorCode {

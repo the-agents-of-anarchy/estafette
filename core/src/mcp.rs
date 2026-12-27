@@ -320,20 +320,23 @@ impl Server {
         }
     }
 
-    /// How one send to the name ended, recorded with what the send itself reports.
+    /// How one send to the name ended, recorded with the cause its sender is told.
     fn ending_of(
         &self,
         node: &Node,
         to: &str,
         delivery: Result<Delivery, Undelivered>,
     ) -> SendEnding {
-        (self.effects.node.report)(InboxEvent::send_answered(to, &delivery).into());
-        match delivery.map_err(ErrorCode::from) {
+        let told = delivery.map_err(|undelivered| {
+            undelivered.told_as(|code| self.why_not_arrived(node, to, code))
+        });
+        (self.effects.node.report)(InboxEvent::send_answered(to, &told).into());
+        match told.map_err(ErrorCode::from) {
             Ok(delivery) => SendEnding::Arrived {
                 attached: delivery.attached,
             },
             Err(code) if code.may_follow_an_arrival() => SendEnding::NobodyKnows,
-            Err(code) => SendEnding::NotArrived(self.why_not_arrived(node, to, code)),
+            Err(cause) => SendEnding::NotArrived(cause),
         }
     }
 
@@ -3531,6 +3534,15 @@ mod tests {
         machine: &Machine,
         relays: Vec<RelayUrl>,
     ) -> (Client, iroh::EndpointAddr) {
+        claimed_amy_reachable_recording_to(machine, relays, record_dropping_every_event()).await
+    }
+
+    /// A server that claimed amy's card on the relays and records to the given record, and the address its endpoint is reached at.
+    async fn claimed_amy_reachable_recording_to(
+        machine: &Machine,
+        relays: Vec<RelayUrl>,
+        report: RunRecord,
+    ) -> (Client, iroh::EndpointAddr) {
         machine.create_card("amy", AMY_SEED);
         let (bound, mut addresses) = mpsc::unbounded_channel();
         let bind: BindEndpoint = Arc::new(move |card_key, gate_key, _relays, monotonic| {
@@ -3570,6 +3582,7 @@ mod tests {
             machine,
             ServerPlan {
                 bind_endpoint: bind,
+                report,
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
         );
@@ -3836,11 +3849,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn five_tools_decision_10_a_send_whose_dial_this_sessions_stop_ends_says_that_the_session_is_ending()
+    async fn five_tools_decision_10_a_send_whose_dial_this_sessions_stop_ends_says_and_records_that_the_session_is_ending()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("send-stopped");
-        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let (record, mut recorded) = recording_events_named("tool.send_answered");
+        let (mut amy, amy_address) =
+            claimed_amy_reachable_recording_to(&machine, Vec::new(), record).await;
         let endpoint = played_endpoint().bind().await.unwrap();
         let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
         let held = zed.answer(zed.dialed_by_amy().await).await;
@@ -3865,6 +3880,13 @@ mod tests {
                 "code": "refused",
                 "message": "This session is ending, so it was not sent. Once the server is started again, a new session joins by `join` with the same name."
             })
+        );
+        assert_eq!(
+            recorded_so_far(&mut recorded)
+                .iter()
+                .map(|(_name, fields)| field_text(fields, "code"))
+                .collect::<Vec<_>>(),
+            [Some("refused")]
         );
     }
 
