@@ -4578,6 +4578,7 @@ mod tests {
         assert_eq!(read["messages"][0]["message"], json!(MESSAGE_BODY));
     }
 
+    /// An agent's text given as `message` reaches the member, and a call that gives `body` is refused with nothing sent.
     #[tokio::test]
     async fn five_tools_decisions_10_and_11_a_text_is_sent_as_message_and_nothing_is_sent_for_a_body()
      {
