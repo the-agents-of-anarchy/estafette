@@ -849,11 +849,13 @@ mod tests {
         let scratch = Scratch::new("send-two-stranger").await;
         let (member, replaced) =
             ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
-        replaced.silent_process_gone().await;
+        replaced.end_the_silent_process().await;
         let node = Arc::new(member.node);
         let first_due = later_by(replaced.clock.now(), SPEC_CONNECT_TIMEOUT);
         let first = sending_to_the_second(&node);
-        replaced.dial_pausing_after_the_stranger().await;
+        replaced
+            .wait_until_the_dial_pauses_after_the_stranger()
+            .await;
         replaced.clock.move_forward(CALLED_LATER_BY);
         let later = sending_to_the_second(&node);
         let later_due = later_by(replaced.clock.now(), SPEC_CONNECT_TIMEOUT);
@@ -869,7 +871,9 @@ mod tests {
             .await
             .or_fail_the_test()
             .unwrap();
-        replaced.dial_pausing_after_the_stranger().await;
+        replaced
+            .wait_until_the_dial_pauses_after_the_stranger()
+            .await;
         let later_ended_early = later.is_finished();
         replaced
             .clock

@@ -2157,7 +2157,7 @@ pub(super) mod tests {
         }
 
         /// Gives the address to the stranger, then ends the silent process, which no dial of the member reaches any more, and returns once the member knows its connections to it closed.
-        pub(in crate::node) async fn silent_process_gone(&self) {
+        pub(in crate::node) async fn end_the_silent_process(&self) {
             self.way.hand_over();
             self.silent_process.shut_down_within_bound().await.unwrap();
             found_within(
@@ -2175,7 +2175,7 @@ pub(super) mod tests {
         }
 
         /// Returns once the dial that a Message has just begun pauses since the stranger answered it.
-        pub(in crate::node) async fn dial_pausing_after_the_stranger(&self) {
+        pub(in crate::node) async fn wait_until_the_dial_pauses_after_the_stranger(&self) {
             self.clock
                 .asked_to_wake(
                     "the pause of a Message's dial that the stranger answered",
@@ -8155,8 +8155,10 @@ pub(super) mod tests {
             Box::pin(async {
                 tokio::join!(first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
                     replaced.message_taken().await;
-                    replaced.silent_process_gone().await;
-                    replaced.dial_pausing_after_the_stranger().await;
+                    replaced.end_the_silent_process().await;
+                    replaced
+                        .wait_until_the_dial_pauses_after_the_stranger()
+                        .await;
                     let next = SpeakingDirectlyAsTheSecond::knowing(&first.endpoint.addr()).await;
                     next.introduce_itself_to(first.endpoint.id()).await;
                     replaced
@@ -8195,7 +8197,7 @@ pub(super) mod tests {
         let scratch = Scratch::new("no-going-on").await;
         let (record, mut events) = recorded_events();
         let (first, replaced) = ReplacedByAStranger::beside_a_member(&scratch, record).await;
-        replaced.silent_process_gone().await;
+        replaced.end_the_silent_process().await;
         contact_with_the_second_failed(&mut events).await;
 
         for (dials, request) in [

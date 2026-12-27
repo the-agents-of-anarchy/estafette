@@ -2263,7 +2263,7 @@ mod tests {
     const SENT_PAST_A_STRANGER: &str = "a send to a member whose address a stranger answers at";
 
     /// Stops the session by the end of its input, and returns once its departure wait has begun on the clock.
-    async fn waiting_to_depart(session: &Arc<Session>, session_clock: &StandingClock) {
+    async fn stop_by_the_end_of_input(session: &Arc<Session>, session_clock: &StandingClock) {
         run(session, DEPARTURE_WAIT).input_ended.send(()).unwrap();
         session_clock
             .asked_to_wake(
@@ -2302,8 +2302,8 @@ mod tests {
         }
 
         /// Stops the session, and returns once its departure wait has begun.
-        async fn stopped(&self) {
-            waiting_to_depart(&self.session, &self.session_clock).await;
+        async fn stop(&self) {
+            stop_by_the_end_of_input(&self.session, &self.session_clock).await;
         }
 
         /// The error the send ends with, which has to come at the stop.
@@ -2326,11 +2326,13 @@ mod tests {
         let scratch = Scratch::new("stop-past-stranger").await;
         let (member, replaced) =
             ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
-        replaced.silent_process_gone().await;
+        replaced.end_the_silent_process().await;
         let under_way = SendingInASession::begun_by(member, &scratch).await;
-        replaced.dial_pausing_after_the_stranger().await;
+        replaced
+            .wait_until_the_dial_pauses_after_the_stranger()
+            .await;
 
-        under_way.stopped().await;
+        under_way.stop().await;
         let failure = under_way.failure_at_the_stop().await;
 
         assert_eq!(failure, ErrorCode::Unreachable);
@@ -2345,10 +2347,12 @@ mod tests {
             ReplacedByAStranger::beside_a_member(&scratch, record_dropping_every_event()).await;
         let under_way = SendingInASession::begun_by(member, &scratch).await;
         replaced.message_taken().await;
-        replaced.silent_process_gone().await;
-        replaced.dial_pausing_after_the_stranger().await;
+        replaced.end_the_silent_process().await;
+        replaced
+            .wait_until_the_dial_pauses_after_the_stranger()
+            .await;
 
-        under_way.stopped().await;
+        under_way.stop().await;
         let failure = under_way.failure_at_the_stop().await;
 
         assert_eq!(failure, ErrorCode::AnswerLost);
@@ -2363,8 +2367,8 @@ mod tests {
         let under_way = SendingInASession::begun_by(member, &scratch).await;
         replaced.message_taken().await;
 
-        under_way.stopped().await;
-        replaced.silent_process_gone().await;
+        under_way.stop().await;
+        replaced.end_the_silent_process().await;
         let failure = under_way.failure_at_the_stop().await;
 
         assert_eq!(failure, ErrorCode::AnswerLost);
@@ -2397,9 +2401,9 @@ mod tests {
                 .claim(card_named(FIRST_CARD), member.node, lock)
                 .unwrap();
 
-            waiting_to_depart(&session, &session_clock).await;
+            stop_by_the_end_of_input(&session, &session_clock).await;
             match ending {
-                UnansweredAfterTheStop::ItsPeerEnds => replaced.silent_process_gone().await,
+                UnansweredAfterTheStop::ItsPeerEnds => replaced.end_the_silent_process().await,
                 UnansweredAfterTheStop::ItsTimeRunsOut => {
                     replaced.clock.move_forward(ClientTimeouts::SPEC.ack);
                 }
