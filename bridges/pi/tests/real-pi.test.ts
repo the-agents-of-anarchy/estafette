@@ -53,6 +53,12 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   const carol = await Member.joined("carol", program, environment, home);
   t.after(() => carol.end());
 
+  await t.test("one install brings the doctor and the skill, and no other command", async () => {
+    const { data } = (await pi.command("get_commands")) as { data: { commands: { name: string; source: string; sourceInfo: { origin: string } }[] } };
+    const installed = data.commands.filter(({ sourceInfo }) => sourceInfo.origin === "package");
+    assert.deepEqual(installed.map(({ name, source }) => [source, name]), [["extension", "estafette"], ["skill", "skill:transport"]]);
+  });
+
   await t.test("a message wakes the idle session, with its system prompt", async () => {
     const asked = model.requests.length;
     const after = pi.mark();
