@@ -30,7 +30,7 @@ The bridge exits when the session ends; while it cannot read the process table, 
 
 The plugin keeps the name a session joined with, one file per session under `names/` in the data directory that Claude Code gives it, readable by you alone, and starts the session's server with it: `estafette mcp --name <name>`. So a session resumed as Claude Code starts, or whose server is reconnected, joins again with that name without a word of its agent. A new session and a fork get none; `/clear` hands the name on to the new session id.
 
-A card is linked once and comes back with the name: the plugin keeps the path that a `join` gave for that member, readable by you alone, starts the member's server with `--card <path>` where the program knows the option, and tells a session that messages can be shown to, once, beside an answered `join` on its own server, where that server was not given the card.
+A card is linked once and comes back with the name: the plugin keeps the path that a `join` gave for that member, readable by you alone, and starts the member's server with `--card <path>` where the program knows the option. A session that can be shown messages is told once, beside an answered `join` on its own server, when that server knows the option and was not given the card.
 
 `/resume`, `/branch` and `/clear` inside a running Claude Code change the session and leave the server as it is. The plugin therefore keeps under `servers/`, for each running Claude Code, the name its server was started with or took by a `join`. A `join` under the name of another session's server is not kept as the session's own.
 
