@@ -114,8 +114,8 @@ card_name_of_a_successful_join() {
 
 tell_a_session_under_whose_name_it_speaks() {
   printf '%s %s\n' \
-    "On estafette this session now speaks as \`$1\`, another session's name." \
-    "Before you send anything or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it starts a server for this session, under this session's own name if it has one."
+    "From this switch on, estafette here serves another session: until a reconnect, messages shown and sent are \`$1\`'s." \
+    "Before you send or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it gives this session its own server."
 }
 
 tell_a_named_session_to_join_as() {

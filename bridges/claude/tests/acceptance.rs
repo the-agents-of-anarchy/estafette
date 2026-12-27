@@ -2649,7 +2649,7 @@ impl PluginMachine {
 /// What a session is told whose server speaks under another session's name.
 fn told_of_a_server_that_speaks_as(name: &str) -> String {
     format!(
-        "On estafette this session now speaks as `{name}`, another session's name. Before you send anything or call `join`, ask the user to type `/mcp reconnect plugin:estafette:estafette`: it starts a server for this session, under this session's own name if it has one.\n"
+        "From this switch on, estafette here serves another session: until a reconnect, messages shown and sent are `{name}`'s. Before you send or call `join`, ask the user to type `/mcp reconnect plugin:estafette:estafette`: it gives this session its own server.\n"
     )
 }
 
