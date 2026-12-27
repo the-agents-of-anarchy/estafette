@@ -17,10 +17,10 @@ mod remove_scratch;
 #[path = "common/this_process_directory.rs"]
 mod this_process_directory;
 
-/// The rule by which a test is given a port, held to in processes of their own and in every source.
+/// The rule by which a test is given a port, held to in processes of their own, with three ways of losing one searched for in every source.
 #[cfg(test)]
 mod a_port_for_one_test {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::io::{self, Write};
     use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
@@ -61,40 +61,206 @@ mod a_port_for_one_test {
 
     /// The directories, from this package's, beneath which every Rust source is searched.
     const SEARCHED_DIRECTORIES: [&str; 2] = [".", "../bridges/claude"];
-    /// The one source that may bind a socket to see whether it can be: the home of the rule, which then holds the port by a claim.
+    /// The one source that may probe a port, the home of the rule, which then holds the port by a claim.
     const HOME_OF_THE_RULE: &str = "tests/common/port_for_one_test.rs";
+    /// The rule a function breaks that binds port 0 and gives back a port or an address alone.
+    const GIVEN_BACK_WITHOUT_ITS_SOCKET: &str = "a function binds port 0 and gives back a bare port number or an address without the socket";
+    /// The rule a statement breaks that reads or probes a socket it binds.
+    const READ_OR_PROBED_WHERE_BOUND: &str =
+        "a socket is read or probed in the statement that binds it";
+    /// The rule a statement breaks that does arithmetic on the id of a process.
+    const MADE_FROM_A_PROCESS_ID: &str = "arithmetic is done on a process's id";
+    /// The characters that end a statement.
+    const ENDS_A_STATEMENT: [char; 3] = [';', '{', '}'];
     /// What binds a socket that has a port.
-    const BINDS_A_PORT: [&str; 2] = ["UdpSocket::bind(", "TcpListener::bind("];
-    /// What reads a socket's port in the statement that binds it, after which the socket is gone.
+    const BINDS_A_PORT: [&str; 3] = ["UdpSocket::bind(", "TcpListener::bind(", ".bind(SocketAddr"];
+    /// How a bind spells port 0, which asks for any port.
+    const ASKS_FOR_ANY_PORT: [&str; 4] = [",0))", ",0,)", "LOOPBACK_ANY_PORT", ":0\")"];
+    /// What reads a socket's port or address.
     const READS_THE_ADDRESS: &str = ".local_addr(";
     /// What asks only whether a socket could be bound.
     const ASKS_WHETHER_IT_BOUND: [&str; 2] = [".is_ok()", ".is_err()"];
-    /// The end of a bind that asks for any port, so that asking whether it bound learns none.
-    const OF_ANY_PORT: &str = ",0))";
-    /// What a number made up from the process's id is made of.
+    /// The words that may stand before `fn` where a function starts.
+    const BEFORE_A_FUNCTION: [&str; 4] = ["pub", "const", "async", "unsafe"];
+    /// The types that hold a port number or an address alone.
+    const A_PORT_OR_AN_ADDRESS: [&str; 10] = [
+        "u16",
+        "NonZeroU16",
+        "SocketAddr",
+        "SocketAddrV4",
+        "SocketAddrV6",
+        "String",
+        "RelayUrl",
+        "Url",
+        "EndpointAddr",
+        "TransportAddr",
+    ];
+    /// The types that are a socket.
+    const SOCKETS: [&str; 3] = ["UdpSocket", "TcpListener", "TcpSocket"];
+    /// What reads the id of this process.
     const PROCESS_ID: &str = "process::id()";
-    /// What a constant that holds ports is named with.
-    const NAMES_PORTS: &str = "PORT";
+    /// What may stand between an id and the arithmetic done on it.
+    const AFTER_AN_ID_AS_PART_OF_IT: [&str; 6] =
+        [")", ".unwrap()", ".into()", "asu16", "asu32", "asu64"];
+    /// What may stand between arithmetic and the id it is done on.
+    const BEFORE_AN_ID_AS_PART_OF_IT: [&str; 6] = [
+        "(",
+        "std::",
+        "u16::try_from",
+        "u32::from",
+        "u64::from",
+        "usize::try_from",
+    ];
+    /// The arithmetic that may follow a number.
+    const ARITHMETIC_AFTER_A_NUMBER: [&str; 14] = [
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "<<",
+        ">>",
+        ".wrapping_",
+        ".checked_",
+        ".saturating_",
+        ".overflowing_",
+        ".rem_euclid(",
+        ".div_euclid(",
+        ".pow(",
+    ];
+    /// The arithmetic operators that may precede a number.
+    const ARITHMETIC_BEFORE_A_NUMBER: [char; 5] = ['+', '-', '*', '/', '%'];
 
-    /// Whether the statement, written without blanks, takes a port and lets it go, or makes one up.
-    fn lets_a_port_go(statement: &str) -> bool {
-        let binds = BINDS_A_PORT.iter().any(|bind| statement.contains(bind));
-        let asks = ASKS_WHETHER_IT_BOUND
-            .iter()
-            .any(|ask| statement.contains(ask));
-        binds && (statement.contains(READS_THE_ADDRESS) || asks && !statement.contains(OF_ANY_PORT))
-            || statement.contains(PROCESS_ID) && statement.contains(NAMES_PORTS)
+    /// The statements of the lines, each written without blanks, with the number of the line it starts at.
+    fn statements_of(lines: &[&str]) -> Vec<(usize, String)> {
+        let mut statements = Vec::new();
+        let mut written = String::new();
+        let mut started_at = 0;
+        for (number, line) in (1..).zip(lines) {
+            for character in line.chars().filter(|character| !character.is_whitespace()) {
+                if ENDS_A_STATEMENT.contains(&character) {
+                    statements.push((started_at, std::mem::take(&mut written)));
+                } else {
+                    if written.is_empty() {
+                        started_at = number;
+                    }
+                    written.push(character);
+                }
+            }
+        }
+        statements.push((started_at, written));
+        statements
     }
 
-    /// The statements of the source that let a port go or make one up, each written without blanks.
-    fn statements_letting_a_port_go(source: &str) -> Vec<String> {
-        source
-            .split_whitespace()
-            .collect::<String>()
-            .split([';', '{', '}'])
-            .filter(|statement| lets_a_port_go(statement))
-            .map(str::to_owned)
-            .collect()
+    /// Whether the statement binds a socket that has a port.
+    fn binds_a_port(statement: &str) -> bool {
+        BINDS_A_PORT.iter().any(|bind| statement.contains(bind))
+    }
+
+    /// Whether the statement binds a socket and reads it, or asks whether a chosen port could be bound.
+    fn reads_or_probes_what_it_binds(statement: &str) -> bool {
+        binds_a_port(statement)
+            && (statement.contains(READS_THE_ADDRESS)
+                || ASKS_WHETHER_IT_BOUND
+                    .iter()
+                    .any(|ask| statement.contains(ask))
+                    && !ASKS_FOR_ANY_PORT.iter().any(|any| statement.contains(any)))
+    }
+
+    /// What is left of the text once each of the parts is taken off one of its ends for as long as one stands there.
+    fn without_the_parts<'text>(
+        mut text: &'text str,
+        parts: &[&str],
+        taken_off: fn(&'text str, &str) -> Option<&'text str>,
+    ) -> &'text str {
+        while let Some(rest) = parts.iter().find_map(|part| taken_off(text, part)) {
+            text = rest;
+        }
+        text
+    }
+
+    /// Whether the statement does arithmetic on the id of a process where it reads it.
+    fn does_arithmetic_on_a_process_id(statement: &str) -> bool {
+        let around: Vec<&str> = statement.split(PROCESS_ID).collect();
+        around.windows(2).any(|pair| {
+            let before = without_the_parts(pair[0], &BEFORE_AN_ID_AS_PART_OF_IT, |text, part| {
+                text.strip_suffix(part)
+            });
+            let after = without_the_parts(pair[1], &AFTER_AN_ID_AS_PART_OF_IT, |text, part| {
+                text.strip_prefix(part)
+            });
+            before.ends_with(ARITHMETIC_BEFORE_A_NUMBER)
+                || ARITHMETIC_AFTER_A_NUMBER
+                    .iter()
+                    .any(|arithmetic| after.starts_with(arithmetic))
+        })
+    }
+
+    /// The lines of the function that the first of the lines starts, none when it starts none.
+    fn function_started_by<'lines, 'source>(
+        lines: &'lines [&'source str],
+    ) -> Option<&'lines [&'source str]> {
+        let first = lines.first()?.trim_end();
+        let indented = first.trim_start();
+        let (before, _) = indented.split_once("fn ")?;
+        let starts_one = before.is_empty()
+            || BEFORE_A_FUNCTION
+                .iter()
+                .any(|word| before.starts_with(word));
+        if !starts_one {
+            return None;
+        }
+        if first.ends_with(['}', ';']) {
+            return lines.get(..1);
+        }
+        let indentation = first.strip_suffix(indented)?;
+        let closing = format!("{indentation}}}");
+        let closed_at = lines.iter().position(|line| line.trim_end() == closing)?;
+        lines.get(..=closed_at)
+    }
+
+    /// Whether the function binds port 0 and gives back a port number or an address with no socket beside it.
+    fn gives_back_without_its_socket(function: &[&str]) -> bool {
+        let binds_any_port = statements_of(function).iter().any(|(_, statement)| {
+            binds_a_port(statement) && ASKS_FOR_ANY_PORT.iter().any(|any| statement.contains(any))
+        });
+        let written: String = function
+            .iter()
+            .flat_map(|line| line.chars())
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        let signature = written
+            .split_once('{')
+            .map_or(&*written, |(start, _)| start);
+        let given_back = signature.rsplit_once(")->").map_or("", |(_, given)| given);
+        let named: Vec<&str> = given_back
+            .split(|character: char| !character.is_alphanumeric() && character != '_')
+            .collect();
+        binds_any_port
+            && named.iter().any(|name| A_PORT_OR_AN_ADDRESS.contains(name))
+            && !named.iter().any(|name| SOCKETS.contains(name))
+    }
+
+    /// The line and the rule of each place where a function binds port 0 and gives back a bare port number or an address without the socket, where a socket is read or probed in the statement that binds it, or where arithmetic is done on a process's id in the statement that reads it, and no other way of losing a port.
+    fn ports_let_go_in(source: &str) -> Vec<(usize, &'static str)> {
+        let lines: Vec<&str> = source.lines().collect();
+        let of_functions = (1..).zip(0..lines.len()).filter_map(|(number, at)| {
+            let function = function_started_by(lines.get(at..)?)?;
+            gives_back_without_its_socket(function)
+                .then_some((number, GIVEN_BACK_WITHOUT_ITS_SOCKET))
+        });
+        let of_statements = statements_of(&lines)
+            .into_iter()
+            .filter_map(|(number, statement)| {
+                if reads_or_probes_what_it_binds(&statement) {
+                    Some((number, READ_OR_PROBED_WHERE_BOUND))
+                } else if does_arithmetic_on_a_process_id(&statement) {
+                    Some((number, MADE_FROM_A_PROCESS_ID))
+                } else {
+                    None
+                }
+            });
+        of_functions.chain(of_statements).collect()
     }
 
     /// Every Rust source beneath the directory.
@@ -115,46 +281,80 @@ mod a_port_for_one_test {
     }
 
     #[test]
-    fn no_source_takes_a_port_and_lets_it_go_but_the_home_of_the_rule() {
+    fn no_source_loses_a_port_in_one_of_the_three_ways_the_search_refuses() {
         let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-
-        let found: BTreeMap<String, Vec<String>> = SEARCHED_DIRECTORIES
+        let sources = SEARCHED_DIRECTORIES
             .iter()
-            .flat_map(|searched| {
-                rust_sources_beneath(&package.join(searched))
-                    .into_iter()
-                    .map(|source| {
-                        let statements =
-                            statements_letting_a_port_go(&fs::read_to_string(&source).unwrap());
-                        let named = source.strip_prefix(package).unwrap().display();
-                        (named.to_string(), statements)
-                    })
-            })
-            .filter(|(_source, statements)| !statements.is_empty())
-            .collect();
+            .flat_map(|searched| rust_sources_beneath(&package.join(searched)));
 
-        assert_eq!(
-            found.keys().collect::<Vec<_>>(),
-            [HOME_OF_THE_RULE],
-            "take a port by port_for_one_test, or hold the socket you bound: {found:#?}"
+        let (at_home, elsewhere): (Vec<String>, Vec<String>) = sources
+            .flat_map(|source| {
+                let named = source.strip_prefix(package).unwrap().display().to_string();
+                ports_let_go_in(&fs::read_to_string(&source).unwrap())
+                    .into_iter()
+                    .map(move |(line, rule)| format!("{named}:{line}: {rule}"))
+            })
+            .partition(|found| found.starts_with(HOME_OF_THE_RULE));
+
+        assert!(
+            elsewhere.is_empty(),
+            "take a port by port_for_one_test of {HOME_OF_THE_RULE}, or keep the socket with its number:\n{}",
+            elsewhere.join("\n")
+        );
+        assert!(
+            !at_home.is_empty(),
+            "the search did not read {HOME_OF_THE_RULE}"
         );
     }
 
     #[test]
-    fn the_search_refuses_each_way_of_letting_a_port_go_and_no_socket_that_is_held() {
+    fn the_search_refuses_three_ways_of_losing_a_port_and_passes_what_is_near_each() {
         let refused = [
-            concat!(
-                "let port = UdpSocket::",
-                "bind((host, 0))?.local_addr()?.port();"
+            (
+                concat!(
+                    "fn free() -> u16 {\n let listener = TcpListener::",
+                    "bind((host, 0)).unwrap();\n listener.local_addr().unwrap().port()\n}"
+                ),
+                (1, GIVEN_BACK_WITHOUT_ITS_SOCKET),
             ),
-            concat!(
-                "ports.find(|port| TcpListener::",
-                "bind((host, *port)).is_ok());"
+            (
+                concat!(
+                    "async fn served() -> io::Result<RelayUrl> {\n let listener = TcpListener::",
+                    "bind((host, 0)).await?;\n serve(listener)\n}"
+                ),
+                (1, GIVEN_BACK_WITHOUT_ITS_SOCKET),
             ),
-            concat!("assert!(!UdpSocket::", "bind(socket).is_err());"),
-            concat!("let first = LOWEST_PORT + std::process::", "id() % SPREAD;"),
+            (
+                concat!(
+                    "\nlet port = UdpSocket::",
+                    "bind((host, 0))?.local_addr()?.port();"
+                ),
+                (2, READ_OR_PROBED_WHERE_BOUND),
+            ),
+            (
+                concat!(
+                    "ports.find(|port| TcpListener::",
+                    "bind((host, *port)).is_ok());"
+                ),
+                (1, READ_OR_PROBED_WHERE_BOUND),
+            ),
+            (
+                concat!(
+                    "let port = 20_000 + u16::try_from(std::process::",
+                    "id() % 100).unwrap();"
+                ),
+                (1, MADE_FROM_A_PROCESS_ID),
+            ),
+            (
+                concat!("let port = lowest + std::process::", "id();"),
+                (1, MADE_FROM_A_PROCESS_ID),
+            ),
         ];
-        let held = [
+        let passed = [
+            concat!(
+                "fn held() -> (u16, TcpListener) {\n let listener = TcpListener::",
+                "bind((host, 0)).unwrap();\n (listener.local_addr().unwrap().port(), listener)\n}"
+            ),
             concat!("let listener = TcpListener::", "bind((host, 0))?;"),
             concat!(
                 "let ipv6 = UdpSocket::",
@@ -166,11 +366,11 @@ mod a_port_for_one_test {
             ),
         ];
 
-        for source in refused {
-            assert_eq!(statements_letting_a_port_go(source).len(), 1, "{source}");
+        for (source, found) in refused {
+            assert_eq!(ports_let_go_in(source), [found], "{source}");
         }
-        for source in held {
-            assert_eq!(statements_letting_a_port_go(source), Vec::<String>::new());
+        for source in passed {
+            assert_eq!(ports_let_go_in(source), [], "{source}");
         }
     }
 

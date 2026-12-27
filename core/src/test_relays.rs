@@ -79,16 +79,20 @@ pub async fn web_server_certified_for(
     answer: &'static str,
 ) -> (RelayUrl, CertificateDer<'static>) {
     let (certificate, server) = certificate_for(name);
-    (web_server_presenting(server, answer).await, certificate)
+    (web_server_presenting(server, answer).await.0, certificate)
 }
 
-/// An HTTPS web server on this machine that gives every request the answer, presenting what the TLS server configuration holds.
-pub async fn web_server_presenting(server: rustls::ServerConfig, answer: &'static str) -> RelayUrl {
-    let listener = TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap();
+/// An HTTPS web server on this machine that gives every request the answer, presenting what the TLS server configuration holds, with the socket listening at it.
+pub async fn web_server_presenting(
+    server: rustls::ServerConfig,
+    answer: &'static str,
+) -> (RelayUrl, Arc<TcpListener>) {
+    let listener = Arc::new(TcpListener::bind((LOOPBACK_NAME, 0)).await.unwrap());
     let url = https_url_at(listener.local_addr().unwrap());
     let acceptor = TlsAcceptor::from(Arc::new(server));
+    let serving = Arc::clone(&listener);
     tokio::spawn(async move {
-        while let Ok((stream, _from)) = listener.accept().await {
+        while let Ok((stream, _from)) = serving.accept().await {
             if let Ok(mut secured) = acceptor.accept(stream).await {
                 let mut request = [0; REQUEST_READ_BYTES];
                 assert_ne!(secured.read(&mut request).await.unwrap(), 0);
@@ -97,7 +101,7 @@ pub async fn web_server_presenting(server: rustls::ServerConfig, answer: &'stati
             }
         }
     });
-    url
+    (url, listener)
 }
 
 #[cfg(feature = "relay")]

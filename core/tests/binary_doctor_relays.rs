@@ -38,23 +38,24 @@ fn run_binary(root: &Path, arguments: &[&str]) -> io::Result<Output> {
         .output_within(COMMAND_ENDS_WITHIN)
 }
 
-/// A port of this machine that answers every connection with a web page's plain answer.
-fn port_answering_as_a_web_server() -> io::Result<u16> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+/// A port of this machine that answers every connection with a web page's plain answer, with the socket listening at it.
+fn port_answering_as_a_web_server() -> io::Result<(u16, Arc<TcpListener>)> {
+    let listener = Arc::new(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
     let port = listener.local_addr()?.port();
+    let serving = Arc::clone(&listener);
     std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
+        for mut stream in serving.incoming().flatten() {
             let mut request = [0; REQUEST_READ_BYTES];
             if stream.read(&mut request).is_ok() {
                 drop(stream.write_all(PLAIN_WEB_ANSWER.as_bytes()));
             }
         }
     });
-    Ok(port)
+    Ok((port, listener))
 }
 
-/// A port of this machine that presents every connection a certificate for the relay's address, signed by an authority nobody named.
-fn port_with_a_certificate_of_an_unnamed_authority() -> io::Result<u16> {
+/// A port of this machine that presents every connection a certificate for the relay's address, signed by an authority nobody named, with the socket listening at it.
+fn port_with_a_certificate_of_an_unnamed_authority() -> io::Result<(u16, Arc<TcpListener>)> {
     let issued = rcgen::generate_simple_self_signed(vec![RELAY_ADDRESS.to_owned()])
         .map_err(io::Error::other)?;
     let key = PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
@@ -67,16 +68,17 @@ fn port_with_a_certificate_of_an_unnamed_authority() -> io::Result<u16> {
         })
         .map(Arc::new)
         .map_err(io::Error::other)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let listener = Arc::new(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
     let port = listener.local_addr()?.port();
+    let serving = Arc::clone(&listener);
     std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
+        for mut stream in serving.incoming().flatten() {
             if let Ok(mut handshake) = ServerConnection::new(Arc::clone(&presenting)) {
                 drop(handshake.complete_io(&mut stream));
             }
         }
     });
-    Ok(port)
+    Ok((port, listener))
 }
 
 /// Creates a network under the root whose one host has the relay.
@@ -111,7 +113,7 @@ fn relays_line_of_the_doctor(root_name: &str, relay: &str) -> io::Result<String>
 #[test]
 fn host_behind_a_proxy_decision_9_doctor_fails_the_relays_check_for_a_port_that_answers_but_is_no_relay()
  {
-    let port = port_answering_as_a_web_server().unwrap();
+    let (port, _listening) = port_answering_as_a_web_server().unwrap();
     let relay = format!("https://{RELAY_ADDRESS}:{port}/");
 
     let line = relays_line_of_the_doctor("estafette-binary-doctor-relays", &relay).unwrap();
@@ -127,7 +129,7 @@ fn host_behind_a_proxy_decision_9_doctor_fails_the_relays_check_for_a_port_that_
 #[test]
 fn told_after_an_update_decision_14_doctor_says_that_an_authority_is_not_trusted_and_which_variable_names_the_trusted_ones()
  {
-    let port = port_with_a_certificate_of_an_unnamed_authority().unwrap();
+    let (port, _listening) = port_with_a_certificate_of_an_unnamed_authority().unwrap();
     let relay = format!("https://{RELAY_ADDRESS}:{port}/");
 
     let line = relays_line_of_the_doctor("estafette-binary-doctor-authority", &relay).unwrap();
