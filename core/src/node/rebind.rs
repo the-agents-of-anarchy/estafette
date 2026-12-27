@@ -376,6 +376,7 @@ impl PresenceLoop {
         let down = self.relays_found_down(probed);
         self.strip_relays_from_members(&down);
         let mut rebound = self.on_a_fresh_endpoint().await?;
+        rebound.leave_queued_failures_unjudged();
         rebound.strip_relays_from_queued_addresses(&down);
         let hosts = rebound.known_hosts.addresses();
         rebound.seed_lookup_recording_each_entry(&hosts);
@@ -559,10 +560,27 @@ impl PresenceLoop {
         }
     }
 
+    /// Every event queued for the loop, in order.
+    fn queued_events(&mut self) -> Vec<LoopEvent> {
+        std::iter::from_fn(|| self.from_hosts.try_recv().ok()).collect()
+    }
+
+    /// Leaves each failure queued while the old endpoint still served unjudged, every other event queued as it was.
+    fn leave_queued_failures_unjudged(&mut self) {
+        for event in self.queued_events() {
+            if let LoopEvent::Answered { answer } = &event
+                && answer.failure().is_some()
+            {
+                self.leave_unjudged(answer);
+            } else {
+                self.state.hand_to_loop(event);
+            }
+        }
+    }
+
     /// Strips the relays found down from every other member's address queued while the old endpoint still served, so no event the loop takes on the fresh one puts such a relay back; the address of a host or an observer, which no table lists, stays as sent.
     fn strip_relays_from_queued_addresses(&mut self, down: &BTreeSet<RelayUrl>) {
-        let queued: Vec<LoopEvent> =
-            std::iter::from_fn(|| self.from_hosts.try_recv().ok()).collect();
+        let queued = self.queued_events();
         let now_ms = self.state.now_ms();
         let is_listed = |card: &wire::WirePublicKey| {
             self.state
@@ -5012,14 +5030,12 @@ pub(super) mod tests {
                 .await;
         }
 
-        /// The status the loop lists the peer with.
-        fn status_of_the_peer(&self) -> Status {
-            status_listed(&self.presence_loop.state.rows)
-        }
-
-        /// How many times the loop has told the others that a member is unreachable.
-        fn unreachable_told(&self) -> usize {
-            unreachable_told(&self.kept)
+        /// The status the loop lists the peer with, and how often it told the others that a member is unreachable.
+        fn said_of_the_peer(&self) -> (Status, usize) {
+            (
+                status_listed(&self.presence_loop.state.rows),
+                unreachable_told(&self.kept),
+            )
         }
     }
 
@@ -5067,8 +5083,7 @@ pub(super) mod tests {
             let outcomes = listing.answer_applied(kind).await;
 
             assert_eq!(outcomes, [DirectOutcome::Acknowledged], "{kind:?}");
-            assert_eq!(listing.status_of_the_peer(), Status::Online, "{kind:?}");
-            assert_eq!(listing.unreachable_told(), 0, "{kind:?}");
+            assert_eq!(listing.said_of_the_peer(), (Status::Online, 0), "{kind:?}");
             drop(scratch);
         }
     }
@@ -5091,18 +5106,12 @@ pub(super) mod tests {
         listing.pauses_after_a_failure().await;
         listing.asks_again();
         listing.awaits_the_answer_of_a_probe().await;
-        assert_eq!(
-            (listing.status_of_the_peer(), listing.unreachable_told()),
-            (Status::Online, 0)
-        );
+        assert_eq!(listing.said_of_the_peer(), (Status::Online, 0));
         listing.clock.move_forward(SPEC_PROBE_TIMEOUT);
         let outcomes = listing.answer_applied(DirectContact::Probe).await;
 
         assert_eq!(outcomes, [DirectOutcome::Failed]);
-        assert_eq!(
-            (listing.status_of_the_peer(), listing.unreachable_told()),
-            (Status::Unreachable, 1)
-        );
+        assert_eq!(listing.said_of_the_peer(), (Status::Unreachable, 1));
         drop(answers_nothing);
         drop(scratch);
     }
@@ -5213,6 +5222,43 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn d20_a_failure_queued_as_a_rebind_began_is_judged_from_the_fresh_endpoint() {
+        let scratch = Scratch::new("failure-queued").await;
+        let peer = QuietNode::answering(PEER_SEED, &[]).await;
+        let mut listing = LoopListingAPeer::at(&scratch, peer.introduction.clone()).await;
+        listing
+            .presence_loop
+            .state
+            .hand_to_loop(LoopEvent::Answered {
+                answer: DirectAnswer::Probe {
+                    card: card(PEER_SEED),
+                    answer: Err(DirectError::Unreachable),
+                },
+            });
+
+        listing.presence_loop = rebind_called_on(listing.presence_loop).await;
+        listing.answer_applied(DirectContact::Probe).await;
+        assert_eq!(listing.said_of_the_peer(), (Status::Online, 0));
+        listing.presence_loop.probe_the_unjudged().await;
+        let event = answered_within(
+            PAYLOAD_WAIT,
+            "answer of the probe from the fresh endpoint",
+            listing.presence_loop.from_hosts.recv(),
+        )
+        .await
+        .or_fail_the_test()
+        .unwrap();
+        listing.presence_loop.take_loop_event(event).await;
+
+        assert_eq!(
+            listing.answer_applied(DirectContact::Probe).await,
+            [DirectOutcome::Failed, DirectOutcome::Acknowledged]
+        );
+        assert_eq!(listing.said_of_the_peer(), (Status::Online, 0));
+        drop(scratch);
+    }
+
+    #[tokio::test]
     async fn d20_a_member_that_turns_a_probe_from_a_fresh_endpoint_away_is_asked_again_and_told_of_to_nobody_once_it_answers()
      {
         let scratch = Scratch::new("turned-away").await;
@@ -5229,7 +5275,7 @@ pub(super) mod tests {
         let outcomes = listing.answer_applied(DirectContact::Probe).await;
 
         assert_eq!(outcomes, [DirectOutcome::Acknowledged]);
-        assert_eq!(listing.unreachable_told(), 0);
+        assert_eq!(listing.said_of_the_peer(), (Status::Online, 0));
         drop(scratch);
     }
 
@@ -5247,7 +5293,7 @@ pub(super) mod tests {
         let outcomes = listing.answer_applied(DirectContact::Probe).await;
 
         assert_eq!(outcomes, [DirectOutcome::Failed]);
-        assert_eq!(listing.unreachable_told(), 1);
+        assert_eq!(listing.said_of_the_peer(), (Status::Unreachable, 1));
         drop(scratch);
     }
 
@@ -5273,7 +5319,7 @@ pub(super) mod tests {
         let outcomes = listing.answer_applied(DirectContact::Probe).await;
 
         assert_eq!(outcomes, [DirectOutcome::Acknowledged]);
-        assert_eq!(listing.unreachable_told(), 0);
+        assert_eq!(listing.said_of_the_peer(), (Status::Online, 0));
         drop(answers_nothing);
         drop(scratch);
     }

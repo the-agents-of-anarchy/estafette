@@ -1089,14 +1089,12 @@ impl PresenceLoop {
             LoopEvent::Depart { stopped_at_ms } => self.depart(stopped_at_ms).await,
             LoopEvent::Effects { effects } => self.perform(effects).await,
             LoopEvent::Answered { answer } => {
-                #[cfg(test)]
-                let answered = answer.answered();
                 if answer.failure().is_some() && self.is_rebind_due() {
-                    self.unjudged.extend(endpoint_id(answer.card()));
-                    #[cfg(test)]
-                    self.state.rows.note_direct_exchanges([answered]);
+                    self.leave_unjudged(&answer);
                     return;
                 }
+                #[cfg(test)]
+                let answered = answer.answered();
                 if let Some(record) = answer.failure_record() {
                     (self.report)(record);
                 }
@@ -1115,6 +1113,13 @@ impl PresenceLoop {
                 self.state.rows.note_direct_exchanges([answered]);
             }
         }
+    }
+
+    /// Leaves it open whether the peer of a failed request is there, until a probe tells once no rebind is due.
+    pub(super) fn leave_unjudged(&mut self, failed: &DirectAnswer) {
+        self.unjudged.extend(endpoint_id(failed.card()));
+        #[cfg(test)]
+        self.state.rows.note_direct_exchanges([failed.answered()]);
     }
 
     /// Probes each node whose failed request or lost neighborhood a rebind kept this member from judging, once no rebind is due.
