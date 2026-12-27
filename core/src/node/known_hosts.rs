@@ -5,12 +5,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
-use tokio::time::Instant;
 
 use super::addresses::{lookup_replaced_event, replace_lookup_entry};
 use super::node_error::NodeError;
 use super::payload_records::admission_record;
-use crate::clock::{MILLIS_PER_SECOND, later_by};
+use crate::clock::{MILLIS_PER_SECOND, WorldInstant};
 use crate::config::{ConfigError, Host, HostOrigin, NetworkConfig, UnixMillis, host_relay_url};
 use crate::event::{ConfigurationRewrite, Event, GossipEvent, ShortId};
 use crate::keys::render_key_bytes;
@@ -28,18 +27,18 @@ pub const INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const PARTED_AFTER_NO_HOST_FOR: Duration =
     INFRASTRUCTURE_RECORD_INTERVAL.saturating_mul(2);
 
-/// When a member last took the record of a host, of any.
+/// When a member last took the record of a host, of any, in the world's time, so that a silence its machine slept through counts.
 #[derive(Default)]
 pub(super) struct HostHeard {
-    at: Option<Instant>,
+    at: Option<WorldInstant>,
 }
 
 impl HostHeard {
     /// Notes a host's record taken, and tells whether it ends a silence of every host that parted this member from them; since no payload of a member begins such a silence, what a member sends at its end cannot bring it back.
-    pub(super) fn ends_a_silence(&mut self, now: Instant) -> bool {
+    pub(super) fn ends_a_silence(&mut self, now: WorldInstant) -> bool {
         self.at
             .replace(now)
-            .is_some_and(|last| now >= later_by(last, PARTED_AFTER_NO_HOST_FOR))
+            .is_some_and(|last| now >= last.later_by(PARTED_AFTER_NO_HOST_FOR))
     }
 }
 

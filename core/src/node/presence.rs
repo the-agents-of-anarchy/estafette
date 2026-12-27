@@ -1019,7 +1019,7 @@ impl PresenceLoop {
                     .known_hosts
                     .take_infrastructure(&record, now_ms, &self.endpoint, relay, &*self.report)
                     .await;
-                if is_taken && self.host_heard.ends_a_silence(self.monotonic.now()) {
+                if is_taken && self.host_heard.ends_a_silence(self.monotonic.world_now()) {
                     self.catch_up_after_a_separation().await;
                 }
             }
@@ -3977,6 +3977,34 @@ pub(super) mod tests {
             sent,
             [[0, 0], [0, 0], [1, 1], [0, 0], [0, 0], [0, 0], [1, 1]],
             "at the first record, one 5 s later, one 10 s later, two sooner than that, an old one 10 s later and a new one after it"
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn spec_d18_a_member_asks_for_presence_and_announces_itself_when_the_next_record_of_a_host_comes_10_s_later_by_a_sleep_of_its_machine_and_not_sooner()
+     {
+        let scratch = Scratch::new("host-after-a-nap").await;
+        let (_member, mut events, clock, witness) =
+            member_that_may_announce_at_once(&scratch).await;
+        let first_ts = FROZEN_CLOCK_MS / MILLIS_PER_SECOND;
+
+        let mut sent = Vec::new();
+        for (slept, ts) in [
+            (Duration::ZERO, first_ts),
+            (JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST, first_ts + 10),
+            (SPEC_RECORD_INTERVAL * 2, first_ts + 20),
+        ] {
+            clock.sleep_through(slept);
+            sent.push(
+                requests_and_presences_sent_for_a_host_record(&mut events, &witness, ts).await,
+            );
+        }
+
+        assert_eq!(
+            sent,
+            [[0, 0], [0, 0], [1, 1]],
+            "at the first record, at one after the machine slept just short of 10 s, at one after it slept 10 s"
         );
         drop(scratch);
     }
