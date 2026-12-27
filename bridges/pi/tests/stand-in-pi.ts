@@ -49,7 +49,7 @@ class Refusal extends Error {}
 
 /** Stands in for one pi session in every state a message can meet: its branch, what each request holds, and what a person is told. */
 export class StandInPi {
-  readonly #id = randomUUID();
+  readonly id = randomUUID();
   /** Where pi keeps the session, or nothing for one it keeps in memory alone. */
   readonly file: string | undefined;
   readonly requests: string[][] = [];
@@ -87,7 +87,7 @@ export class StandInPi {
   #loading: Loading = { isOver: false };
 
   constructor({ isInMemory = false, copiedFrom }: { isInMemory?: boolean; copiedFrom?: StandInPi } = {}) {
-    this.file = isInMemory ? undefined : `/sessions/${this.#id}.jsonl`;
+    this.file = isInMemory ? undefined : `/sessions/${this.id}.jsonl`;
     for (const { id: _, parentId: __, ...entry } of copiedFrom === undefined ? [] : copiedFrom.#entries) this.#place(entry);
   }
 
@@ -129,7 +129,7 @@ export class StandInPi {
     sessionManager: {
       getBranch: () => this.#branch(),
       getEntries: () => [...this.#entries],
-      getSessionId: () => this.#id,
+      getSessionId: () => this.id,
       getSessionFile: () => this.file,
     },
     ui: {

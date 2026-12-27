@@ -22,7 +22,7 @@ const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 /** What a server was handed on its command line. */
 type Handed = { readonly name?: string; readonly card?: string };
 /** What the tool `join` answered a call. */
-type JoinAnswer = { readonly answer: string; readonly isError: boolean };
+export type JoinAnswer = { readonly answer: string; readonly isError: boolean };
 type ServerEvent = { handed: Handed } | { listening: true } | { answered: JoinAnswer } | { clientSince: number } | { clientLeft: true } | { stoppedListening: true };
 
 /** One run of the stand-in for `estafette mcp`, started and ended as pi does. */
