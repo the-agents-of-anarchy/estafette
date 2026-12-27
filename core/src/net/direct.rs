@@ -2725,7 +2725,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// Dials the server under the client's card from a process of its own on a port no other test is given, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at.
+    /// Dials the server under the client's card from a process of its own on a port no other running test of this user is given, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at.
     async fn connection_from_a_process_that_vanished(
         server: iroh::EndpointAddr,
     ) -> iroh::EndpointAddr {

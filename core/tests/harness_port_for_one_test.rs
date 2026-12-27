@@ -42,7 +42,7 @@ mod a_port_for_one_test {
     const RUNS_AS_A_CHILD: &str = "ESTAFETTE_TEST_RUNS_AS_A_CHILD_THAT_TAKES_PORTS";
     /// How many processes take ports at once.
     const PROCESSES_AT_ONCE: usize = 16;
-    /// How many ports each of them takes, more than lie between the first ports of processes whose ids follow each other in any arithmetic on the id.
+    /// How many ports each of them takes, enough that the old helpers' arithmetic, which stood the first ports of neighboring ids 37 or 1 apart, gives a port twice to two ids at most three apart, though arithmetic that stands ids further apart passes.
     const PORTS_EACH_TAKES: usize = 128;
     /// The variable that names the directory a child keeps its claim in.
     const CLAIM_DIRECTORY: &str = "ESTAFETTE_TEST_CLAIM_DIRECTORY";
@@ -372,10 +372,10 @@ mod a_port_for_one_test {
         }
     }
 
-    /// Held by each test of this file, since a child one of them spawns holds a copy of every socket and lock of the others until it execs.
+    /// Held by each test of this file that takes a port, since a child one of them spawns holds a copy of every socket and lock of the others until it execs.
     static ONE_TEST_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    /// Waits until no other test of this file runs, and keeps the others waiting until the guard drops.
+    /// Waits until no other test of this file that holds the guard runs, and keeps them waiting until the guard drops.
     fn apart_from_the_other_tests() -> MutexGuard<'static, ()> {
         ONE_TEST_AT_A_TIME
             .lock()

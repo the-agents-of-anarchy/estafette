@@ -72,7 +72,7 @@ fn claim_of(directory: &Path, port: u16) -> Option<File> {
     }
 }
 
-/// Whether the port can be bound now over UDP on every address of both families, and over TCP on every IPv4 address and on 127.0.0.1.
+/// Whether the port can be bound now over UDP and TCP on every IPv4 address and over TCP on 127.0.0.1, and no socket holds it over UDP on IPv6.
 fn can_be_bound(port: u16) -> bool {
     UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok()
         && !UdpSocket::bind((Ipv6Addr::UNSPECIFIED, port))

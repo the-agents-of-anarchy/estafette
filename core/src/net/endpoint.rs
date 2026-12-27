@@ -2166,7 +2166,7 @@ pub(crate) mod tests {
         sockets
     }
 
-    /// A socket of the address on a port no other test is given and no operating system hands out by itself.
+    /// A socket of the address on a port no other running test of this user is given and no operating system hands out by itself.
     fn socket_of_its_own_on(address: IpAddr) -> SocketAddr {
         SocketAddr::from((address, port_for_one_test().get()))
     }

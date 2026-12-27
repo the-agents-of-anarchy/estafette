@@ -193,7 +193,7 @@ fn host_arguments(bind_address: IpAddr) -> [String; 4] {
     ]
 }
 
-/// The TCP port a test gives a host, which no other test is given.
+/// The TCP port a test gives a host, which no other running test of this user is given.
 #[track_caller]
 pub fn free_tcp_port() -> u16 {
     port_for_one_test().get()
