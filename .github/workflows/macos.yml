@@ -1,0 +1,67 @@
+name: macOS
+
+on:
+    push:
+        branches:
+            - main
+            - gate-on-macos/**
+        paths:
+            - "**"
+            - "!docs/**"
+            - "!spec/**"
+            - "!research/**"
+            - "!.manifestos/**"
+            - "!CLAUDE.md"
+            - "!.claude/**"
+            - ".claude/skills/**"
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+    cancel-in-progress: true
+
+env:
+    CARGO_INCREMENTAL: 0
+    CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+    other-checks:
+        runs-on: macos-15
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+              with:
+                  just-version: 1.43.1
+            - run: echo "UV_PIN=$(just --justfile just/gate.just --evaluate uv_pin)" >> "$GITHUB_ENV"
+            - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+              with:
+                  version: ${{ env.UV_PIN }}
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 22.19.0
+            - uses: cargo-bins/cargo-binstall@1800853f2578f8c34492ec76154caef8e163fbca # v1.17.7
+            - run: rustup toolchain install
+            - run: just gate::install-audit
+            - run: just check-light
+            - run: just check-installer
+            - run: just gate::audit
+            - run: just gate::check-bridges
+
+    test:
+        strategy:
+            fail-fast: false
+            matrix:
+                part: [1, 2]
+        runs-on: macos-15
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+              with:
+                  just-version: 1.43.1
+            - uses: cargo-bins/cargo-binstall@1800853f2578f8c34492ec76154caef8e163fbca # v1.17.7
+            - run: rustup toolchain install
+            - run: just gate::install-nextest
+            - run: just gate::test-part ${{ matrix.part }} ${{ strategy.job-total }}
+            - if: matrix.part == 1
+              run: just gate::test-parts-hold-every-test ${{ strategy.job-total }}
