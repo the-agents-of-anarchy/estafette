@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { Scene } from "./scene.ts";
+import { StandInPi } from "./stand-in-pi.ts";
+
+const JOIN = "mcp__estafette__join";
+
+/** The parameters the session's server is started with. */
+function serverParameters({ pi }: Scene): readonly string[] {
+  const server = pi.mcpServers.get("estafette");
+  assert.ok(server !== undefined && "command" in server);
+  return server.args ?? [];
+}
+
+test("a session that joined is reloaded under the name the answer of join gave", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
+  await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+});
+
+for (const [ending, answer, isError] of [
+  ["was refused", '{"code":"name_unknown","message":"No card here is named ben."}', true],
+  ["gives what is no answer of estafette's", "ben", false],
+  ["gives no name", '{"code":"joined"}', false],
+] as const) {
+  test(`a join that ${ending} leaves the name the session had`, async (t) => {
+    const scene = await Scene.of(t);
+    await scene.startSession();
+    await scene.pi.answerCall(JOIN, '{"joined":"anna"}');
+    await scene.pi.answerCall(JOIN, answer, { isError });
+
+    await scene.reload();
+
+    assert.deepEqual(serverParameters(scene), ["mcp", "--name", "anna"]);
+  });
+}
+
+test("another tool's answer keeps no name", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall("mcp__estafette-test__join", '{"joined":"ben"}');
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
+});
+
+test("a session forked from another beside it takes no name, and keeps its own once it has joined", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
+
+  scene.pi = new StandInPi({ copiedFrom: scene.pi });
+  await scene.startSession();
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
+
+  await scene.pi.answerCall(JOIN, '{"joined":"anna"}');
+  await scene.reload();
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "anna"]);
+});
+
+for (const [reason, successor] of [
+  ["new", () => new StandInPi()],
+  ["fork", (replaced: StandInPi) => new StandInPi({ copiedFrom: replaced })],
+] as const) {
+  test(`the name goes on with the window over /${reason}, again and again, and stays the name of the session left`, async (t) => {
+    const scene = await Scene.of(t);
+    const first = scene.pi;
+    await scene.startSession();
+    await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
+
+    await scene.replaceSession(reason, successor(scene.pi));
+    assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+    await scene.replaceSession(reason, successor(scene.pi));
+    assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+    await scene.reload();
+    assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+
+    await scene.replaceSession("resume", first);
+    assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+  });
+}
+
+test("the name goes on over /new in a pi that keeps no session file", async (t) => {
+  const scene = await Scene.of(t);
+  scene.pi = new StandInPi({ isInMemory: true });
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
+
+  await scene.replaceSession("new", new StandInPi({ isInMemory: true }));
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+});
+
+test("a session that is resumed has its own name or none, whatever the one it replaces was called", async (t) => {
+  const scene = await Scene.of(t);
+  const ben = scene.pi;
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, '{"joined":"ben"}');
+
+  await scene.replaceSession("resume", new StandInPi());
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
+  await scene.pi.answerCall(JOIN, '{"joined":"anna"}');
+  await scene.replaceSession("resume", ben);
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+});
+
+test("a session without a name leaves none over /new", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+
+  await scene.replaceSession("new");
+
+  assert.deepEqual(serverParameters(scene), ["mcp"]);
+});

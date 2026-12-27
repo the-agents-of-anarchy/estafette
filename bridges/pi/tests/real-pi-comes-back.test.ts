@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import { test } from "node:test";
+
+import { RealHome } from "./real-home.ts";
+import type { RealPi } from "./real-pi.ts";
+
+const JOIN = "call mcp__estafette__join";
+const ASK_WHO_IS_HERE = "call mcp__estafette__peers {}";
+const HAPPENS_WITHIN_MS = 30_000;
+
+/** Asks again and again until there is an answer, and fails naming what was asked for. */
+async function until<Answer>(description: string, ask: () => Promise<Answer | undefined>): Promise<Answer> {
+  const patience = AbortSignal.timeout(HAPPENS_WITHIN_MS);
+  for (;;) {
+    const answer = await ask();
+    if (answer !== undefined) return answer;
+    if (patience.aborted) throw new Error(`not within ${HAPPENS_WITHIN_MS} ms: ${description}`);
+  }
+}
+
+/** Waits for the server that `/estafette` names, and gives its process id. */
+function serverOf(pi: RealPi): Promise<number> {
+  return until("/estafette names the server", async () => {
+    const [, pid] = /^server: runs as process (\d+)$/m.exec((await pi.askDoctor()).message) ?? [];
+    return pid === undefined ? undefined : Number(pid);
+  });
+}
+
+/** Waits until a process that is no child of this one has ended. */
+function endOf(pid: number): Promise<true> {
+  const look = () =>
+    new Promise<true | undefined>((resolve) => {
+      execFile("/bin/ps", ["-p", String(pid)], (failure) => resolve(failure === null ? undefined : true));
+    });
+  return until(`process ${pid} has ended`, look);
+}
+
+/** The command line of a process. */
+function commandOf(pid: number): string {
+  return execFileSync("/bin/ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" }).trim();
+}
+
+test("ben is known to the others under his name however pi starts his session again, with no act of his agent", async (t) => {
+  const home = await RealHome.of(t);
+  const { model } = home;
+  const nameless = home.startPi();
+  await nameless.prompt("work alone");
+  const namelessFile = await nameless.sessionFile();
+  await nameless.end();
+  let pi = home.startPi();
+  await pi.prompt(`${JOIN} {"name":"ben","new":true}`);
+  const file = await pi.sessionFile();
+  const anna = await home.member("anna");
+
+  /** Wants ben here, and a message of anna's in his session, which his agent had no turn before. */
+  const wantBenBack = async (body: string) => {
+    const asked = model.requests.length;
+    const after = pi.mark();
+    await until("ben is here and has the message", async () => {
+      if (!(await anna.here()).includes("ben")) return undefined;
+      return anna.send("ben", body).then(() => true, () => undefined);
+    });
+    await after("message_end", ({ message }) => String((message as { content: unknown }).content).split("\n")[1] === body);
+    await after("agent_settled");
+    assert.equal(model.requests.length, asked + 1);
+  };
+  const wantBenGone = () => until("ben is gone", async () => ((await anna.here()).includes("ben") ? undefined : true));
+
+  await t.test("after /reload", async () => {
+    await pi.command("prompt", { message: "/reload-now" });
+    await wantBenBack("after the reload");
+  });
+
+  await t.test("after pi ended and `pi --continue`", async () => {
+    await pi.end();
+    await wantBenGone();
+    pi = home.startPi("--continue");
+    await wantBenBack("after the end");
+  });
+
+  await t.test("not in another session he resumes, and again when he is back", async () => {
+    await pi.command("switch_session", { sessionPath: namelessFile });
+    await wantBenGone();
+    await pi.command("switch_session", { sessionPath: file });
+    await wantBenBack("after the resume");
+  });
+
+  await t.test("after /new, twice without a word between", async () => {
+    await pi.command("new_session");
+    await pi.command("new_session");
+    await wantBenBack("after the new session");
+    assert.notEqual(await pi.sessionFile(), file);
+  });
+
+  await t.test("after /fork and /clone", async () => {
+    await pi.command("switch_session", { sessionPath: file });
+    const { data } = (await pi.command("get_fork_messages")) as { data: { messages: { entryId: string }[] } };
+    await pi.command("fork", { entryId: data.messages.at(-1)!.entryId });
+    await wantBenBack("after the fork");
+    await pi.command("clone");
+    await wantBenBack("after the clone");
+  });
+
+  await t.test("beside a session forked from his by `pi --fork`, which has no name", async () => {
+    const beside = home.startPi("--fork", await pi.sessionFile());
+    const after = beside.mark();
+    await beside.prompt(ASK_WHO_IS_HERE);
+    const { message } = await after("message_end", (event) => (event["message"] as { role: string }).role === "toolResult");
+    assert.match(JSON.stringify(message), /not_joined.*Join first, with the name you were given\./);
+    await wantBenBack("beside the fork");
+    await beside.end();
+  });
+
+  await t.test("after a kill of pi and a start at once", async () => {
+    const server = await serverOf(pi);
+    await pi.kill();
+    pi = home.startPi("--continue");
+    await endOf(server);
+    await wantBenBack("after the kill");
+  });
+
+  await t.test("and his name is in pi's file of his session and in no request to the model", async () => {
+    assert.match(await readFile(file, "utf8"), /"type":"custom","customType":"estafette-name"/);
+    assert.ok(!JSON.stringify(model.requests).includes("estafette-name"));
+  });
+
+  await t.test("and after a compaction the model reads in its request which tool gives earlier messages again", async () => {
+    const holdsTheMessage = () => model.requests.at(-1)!.messages.some(({ text }) => text.includes("after the kill\nReply"));
+    assert.ok(holdsTheMessage());
+    await pi.command("compact");
+    await pi.prompt("go on");
+    assert.ok(!holdsTheMessage());
+    const { messages, tools } = model.requests.at(-1)!;
+    assert.match(messages.map(({ role, text }) => (role === "user" ? "" : text)).join("\n"), /estafette carries text messages .* read `inbox` whenever you pause\./s);
+    assert.match(tools.get("mcp__estafette__inbox") ?? "", /If you lost your memory of them, `last: 20` gives the last twenty again\./);
+  });
+
+  await t.test("but a server that he registered himself is started as he wrote it", async () => {
+    assert.match(commandOf(await serverOf(pi)), / mcp --name ben$/);
+    await pi.end();
+    const own = { mcpServers: { estafette: { command: home.program, args: ["mcp"], exposure: "direct" } } };
+    await writeFile(`${home.path}/.pi/agent/mcp.json`, JSON.stringify(own));
+    pi = home.startPi("--continue");
+    await pi.prompt("answer me");
+    assert.match(commandOf(await serverOf(pi)), / mcp$/);
+  });
+});

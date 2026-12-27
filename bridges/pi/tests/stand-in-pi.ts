@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { promisify } from "node:util";
 
@@ -32,6 +33,7 @@ export interface Notice {
 type Entry =
   | ({ readonly type: "custom_message" } & SentMessage)
   | { readonly type: "message"; readonly message: { readonly role: "user" | "assistant" | "bashExecution"; readonly content: string; readonly stopReason?: Answer } }
+  | { readonly type: "custom"; readonly customType: string; readonly data: unknown }
   | { readonly type: "compaction" | "branch_summary" | "context_edit" };
 type Answer = "stop" | "toolUse" | "error" | "aborted";
 /** What pi does about an answer that failed for good, where a person stops with Escape what it does to try again. */
@@ -47,6 +49,9 @@ class Refusal extends Error {}
 
 /** Stands in for one pi session in every state a message can meet: its branch, what each request holds, and what a person is told. */
 export class StandInPi {
+  readonly #id = randomUUID();
+  /** Where pi keeps the session, or nothing for one it keeps in memory alone. */
+  readonly file: string | undefined;
   readonly requests: string[][] = [];
   readonly notices: Notice[] = [];
   /** What pi prints of the prompts it refuses. */
@@ -77,6 +82,11 @@ export class StandInPi {
 
   #loading: Loading = { isOver: false };
 
+  constructor({ isInMemory = false, copiedFrom }: { isInMemory?: boolean; copiedFrom?: StandInPi } = {}) {
+    this.file = isInMemory ? undefined : `/sessions/${this.#id}.jsonl`;
+    for (const { id: _, parentId: __, ...entry } of copiedFrom === undefined ? [] : copiedFrom.#entries) this.#place(entry);
+  }
+
   /** The part of pi's API the extension is handed. */
   readonly #api = {
     on: (name: string, handler: Handler) => {
@@ -86,6 +96,7 @@ export class StandInPi {
     registerCommand: (name: string, command: Omit<RegisteredCommand, "name" | "sourceInfo">) =>
       this.#commands.set(name, command),
     registerMessageRenderer: (type: string, renderer: MessageRenderer<unknown>) => this.#renderers.set(type, renderer),
+    appendEntry: (customType: string, data: unknown) => this.#place({ type: "custom", customType, data: structuredClone(data) }),
     sendMessage: (message: SentMessage, options?: SendOptions) => this.#take(message, options),
     exec: (command: string, args: string[]) =>
       promisify(execFile)(command, args).then(
@@ -109,7 +120,12 @@ export class StandInPi {
     abort: () => {
       this.isToldToAbort = true;
     },
-    sessionManager: { getBranch: () => this.#branch() },
+    sessionManager: {
+      getBranch: () => this.#branch(),
+      getEntries: () => [...this.#entries],
+      getSessionId: () => this.#id,
+      getSessionFile: () => this.file,
+    },
     ui: {
       notify: (text: string, level?: string) => {
         this.notices.push({ text, level });
@@ -157,12 +173,18 @@ export class StandInPi {
     (failure instanceof Refusal ? this.refusals : this.failures).push((failure as Error).message);
   }
 
-  /** Tells the extensions that their session ends or that they are loaded afresh, and lets go of them, though what is under way in one goes on. */
-  async unload(reason: string): Promise<void> {
-    await this.fire("session_shutdown", { reason });
+  /** Tells the extensions that their session ends, for another in its place where there is one, or that they are loaded afresh, and lets go of them, though what is under way in one goes on. */
+  async unload(reason: string, targetSessionFile?: string): Promise<void> {
+    await this.fire("session_shutdown", { reason, targetSessionFile });
     this.#loading.isOver = true;
     this.#loading = { isOver: false };
     this.#handlers = new Map();
+    this.mcpServers.clear();
+  }
+
+  /** Has a tool answer a call of the model. */
+  async answerCall(toolName: string, answer: string, { isError = false }: { isError?: boolean } = {}): Promise<void> {
+    await this.fire("tool_result", { toolName, input: {}, content: [{ type: "text", text: answer }], isError });
   }
 
   /** Runs a command as a person types it. */

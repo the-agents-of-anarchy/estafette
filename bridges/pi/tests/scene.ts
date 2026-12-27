@@ -7,6 +7,8 @@ import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 
+import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
+
 import { estafetteInPi } from "../extension.ts";
 import type { Machine } from "../machine.ts";
 import { StandInPi, textOf } from "./stand-in-pi.ts";
@@ -110,6 +112,7 @@ export class Scene {
       uid: process.getuid?.(),
       environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home },
       processTree: process.platform === "linux" ? "/proc" : undefined,
+      leftNames: new Map(),
       now: () => this.#now,
       pause: async (milliseconds) => {
         this.pass(milliseconds);
@@ -155,24 +158,23 @@ export class Scene {
   }
 
   /** Loads the extension and starts a session, as pi does. */
-  async startSession(): Promise<void> {
+  async startSession(reason: SessionStartEvent["reason"] = "startup"): Promise<void> {
     estafetteInPi(this.pi.api, this.machine);
-    await this.pi.fire("session_start", { reason: "startup" });
+    await this.pi.fire("session_start", { reason });
   }
 
   /** Ends the session and starts the one that follows it in the same process, as pi does with a fresh extension. */
-  async replaceSession(reason: "new" | "resume" | "fork"): Promise<void> {
-    await this.pi.unload(reason);
+  async replaceSession(reason: "new" | "resume" | "fork", successor = new StandInPi()): Promise<void> {
+    await this.pi.unload(reason, successor.file);
     this.#left.push(this.pi);
-    this.pi = new StandInPi();
-    await this.startSession();
+    this.pi = successor;
+    await this.startSession(reason);
   }
 
   /** Reloads the extension within its session, as pi does with a fresh one. */
   async reload(): Promise<void> {
     await this.pi.unload("reload");
-    estafetteInPi(this.pi.api, this.machine);
-    await this.pi.fire("session_start", { reason: "reload" });
+    await this.startSession("reload");
   }
 
   /** Starts the server the extension registered with pi, and waits until it listens. */

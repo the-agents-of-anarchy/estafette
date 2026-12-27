@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { faultOfPi, NOT_INSTALLED } from "./doctor.ts";
 import { Instructions } from "./instructions.ts";
+import { KeptName } from "./kept-name.ts";
 import type { Machine } from "./machine.ts";
 import { MESSAGE_TYPE } from "./message.ts";
 import { findProgram } from "./program.ts";
@@ -9,6 +10,7 @@ import { drawMessage } from "./screen.ts";
 import { Session } from "./session.ts";
 
 const SERVER_NAME = "estafette";
+const JOIN_TOOL = `mcp__${SERVER_NAME}__join`;
 const SECTION_NAME = "estafette";
 const RUN_ENDS_WITHIN_MS = 5_000;
 const ASK_EVERY_MS = 50;
@@ -39,18 +41,25 @@ function tellFault(pi: ExtensionAPI, fault: string): void {
 function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   let session: Session | undefined;
   const instructions = new Instructions(pi, SERVER_NAME, machine);
-  pi.registerMcpServer(SERVER_NAME, { command: program, args: ["mcp"], exposure: "direct" });
+  const keptName = new KeptName(pi, machine.leftNames);
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   pi.on("session_start", (_, context) => {
+    const name = keptName.take(context.sessionManager);
+    const args = name === undefined ? ["mcp"] : ["mcp", "--name", name];
+    pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
     session?.close();
     session = new Session(pi, context, machine);
   });
-  pi.on("session_shutdown", async ({ reason }, context) => {
+  pi.on("tool_result", (result, { sessionManager }) => {
+    if (result.toolName === JOIN_TOOL) keptName.keep(result, sessionManager);
+  });
+  pi.on("session_shutdown", async (end, context) => {
     session?.close();
     session?.delivery.show();
-    if (reason !== "reload") session?.delivery.leave();
+    if (end.reason !== "reload") session?.delivery.leave();
     session = undefined;
-    if (reason === "quit") await endRun(context, machine);
+    keptName.leave(end, context.sessionManager);
+    if (end.reason === "quit") await endRun(context, machine);
   });
   pi.on("before_agent_start", async (run) => {
     const section = await instructions.section();

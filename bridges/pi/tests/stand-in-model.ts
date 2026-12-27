@@ -2,10 +2,10 @@ import { once } from "node:events";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-/** One request of pi to the model: each message as its role and text, and the names of the declared tools. */
+/** One request of pi to the model: each message as its role and text, and the declared tools' descriptions by their names. */
 export interface ModelRequest {
   readonly messages: readonly { readonly role: string; readonly text: string }[];
-  readonly tools: readonly string[];
+  readonly tools: ReadonlyMap<string, string>;
 }
 
 /** A request the model holds back, to be answered or refused when the test says so. */
@@ -97,12 +97,12 @@ export class StandInModel {
 
 function requestOf(body: {
   messages: { role: string; content?: string | { text?: string }[] | null }[];
-  tools?: { function: { name: string } }[];
+  tools?: { function: { name: string; description: string } }[];
 }): ModelRequest {
   const textOf = (content: string | { text?: string }[] | null | undefined) =>
     typeof content === "string" ? content : (content ?? []).map(({ text }) => text ?? "").join("");
   return {
     messages: body.messages.map(({ role, content }) => ({ role, text: textOf(content) })),
-    tools: (body.tools ?? []).map((tool) => tool.function.name),
+    tools: new Map((body.tools ?? []).map((tool) => [tool.function.name, tool.function.description])),
   };
 }

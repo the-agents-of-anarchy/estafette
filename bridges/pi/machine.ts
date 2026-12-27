@@ -1,3 +1,5 @@
+import type { LeftNames } from "./kept-name.ts";
+
 /** What the extension takes from the machine it runs on. */
 export interface Machine {
   readonly piVersion: string;
@@ -6,6 +8,8 @@ export interface Machine {
   readonly environment: Readonly<Record<string, string | undefined>>;
   /** Where the system shows each process as files, by its id, or nothing where `ps` tells of them. */
   readonly processTree: string | undefined;
+  /** What sessions leave to those that replace them in this process. */
+  readonly leftNames: LeftNames;
   /** Gives a time in milliseconds that only grows. */
   now(): number;
   pause(milliseconds: number): Promise<void>;
