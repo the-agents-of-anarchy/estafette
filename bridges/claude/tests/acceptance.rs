@@ -3647,6 +3647,95 @@ fn a_member_shows_a_card_1_a_join_counts_as_answered_by_its_field_joined_alone()
     );
 }
 
+const BENS_CARD_PATH: &str = "/work/ben.card.md";
+
+impl PluginMachine {
+    /// A machine on which anna and ben have linked cards in another Claude Code, and this one's server was started with anna's.
+    fn with_a_server_given_annas_card() -> io::Result<Self> {
+        let mut machine = Self::with_a_program_that_takes_a_card()?;
+        machine.claude_code = ClaudeCode::AnotherProcess;
+        machine.joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)?;
+        machine.joined_with_card(OTHER_SESSION, "ben", BENS_CARD_PATH)?;
+        machine.claude_code = ClaudeCode::ThisProcess;
+        machine.arguments_of_the_server_of(SESSION)?;
+        Ok(machine)
+    }
+}
+
+/// What an answered `join` tells where messages appear and the kept card at the path is not shown.
+fn beside_a_join_whose_card_is_not_shown(card_path: &str) -> String {
+    beside_an_answered_join(&[
+        TOLD_THAT_MESSAGES_APPEAR,
+        TOLD_HOW_TO_ANSWER,
+        &told_that_the_card_is_not_shown(card_path),
+    ])
+}
+
+/// A server that was given one member's card path is silent about that member and path alone.
+#[test]
+fn a_member_shows_a_card_1_a_server_given_a_card_is_silent_of_that_member_and_path_alone() {
+    let annas = PluginMachine::with_a_server_given_annas_card().unwrap();
+    assert_eq!(
+        annas.joined_as(SESSION, "anna").unwrap(),
+        beside_an_answered_join(&SHOWN_AND_ANSWERED),
+        "anna joins"
+    );
+
+    let bens = PluginMachine::with_a_server_given_annas_card().unwrap();
+    assert_eq!(
+        bens.joined_as(SESSION, "ben").unwrap(),
+        beside_a_join_whose_card_is_not_shown(BENS_CARD_PATH),
+        "ben joins"
+    );
+
+    let mut newer = PluginMachine::with_a_server_given_annas_card().unwrap();
+    newer.claude_code = ClaudeCode::AnotherProcess;
+    newer
+        .joined_with_card(FOURTH_SESSION, "anna", ANNAS_NEWER_CARD_PATH)
+        .unwrap();
+    newer.claude_code = ClaudeCode::ThisProcess;
+    assert_eq!(
+        newer.joined_as(SESSION, "anna").unwrap(),
+        beside_a_join_whose_card_is_not_shown(ANNAS_NEWER_CARD_PATH),
+        "anna joins after another session kept a newer path"
+    );
+
+    let with_his_own = PluginMachine::with_a_server_given_annas_card().unwrap();
+    assert_eq!(
+        with_his_own
+            .joined_with_card(SESSION, "ben", BENS_CARD_PATH)
+            .unwrap(),
+        beside_an_answered_join(&SHOWN_AND_ANSWERED),
+        "ben joins with a card"
+    );
+}
+
+/// A card given at a `join` counts for its member, and not for the next one.
+#[test]
+fn a_member_shows_a_card_1_a_card_given_at_a_join_silences_that_member_alone() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    machine
+        .joined_with_card(OTHER_SESSION, "ben", BENS_CARD_PATH)
+        .unwrap();
+    machine.claude_code = ClaudeCode::ThisProcess;
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+    machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+        .unwrap();
+
+    assert_eq!(
+        machine.joined_as(SESSION, "anna").unwrap(),
+        beside_an_answered_join(&SHOWN_AND_ANSWERED),
+        "anna joins again without it"
+    );
+    assert_eq!(
+        machine.joined_as(SESSION, "ben").unwrap(),
+        beside_a_join_whose_card_is_not_shown(BENS_CARD_PATH),
+        "then ben joins"
+    );
+}
+
 /// Answers nothing for as long as the standard input it was given stays open.
 const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
 const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;

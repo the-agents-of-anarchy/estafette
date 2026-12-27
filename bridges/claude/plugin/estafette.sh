@@ -105,7 +105,7 @@ server_file_of_claude_code() {
   printf '%s' "$servers_directory/$(mark_of_claude_code "$1")"
 }
 
-server_card_file_of_claude_code() {
+member_and_card_path_file_of_claude_code() {
   printf '%s' "$servers_with_a_card_directory/$(mark_of_claude_code "$1")"
 }
 
@@ -137,8 +137,18 @@ keep_name_of_the_server_of_claude_code() {
   keep_or_forget "$(server_file_of_claude_code "$1")" "$2"
 }
 
-keep_card_of_the_server_of_claude_code() {
-  keep_or_forget "$(server_card_file_of_claude_code "$1")" "$2"
+member_and_card_path_in_json() {
+  printf '%s %s' "$1" "$2"
+}
+
+keep_member_and_card_path_in_json_of_the_server_of_claude_code() {
+  keep_or_forget "$(member_and_card_path_file_of_claude_code "$1")" "${3:+$(member_and_card_path_in_json "$2" "$3")}"
+}
+
+card_path_in_json_the_server_lacks() {
+  kept=$(kept_card_path_in_json_the_program_takes "$2")
+  given_to_the_server=$(cat "$(member_and_card_path_file_of_claude_code "$1")" 2>/dev/null)
+  [ "$given_to_the_server" = "$(member_and_card_path_in_json "$2" "$kept")" ] || printf '%s' "$kept"
 }
 
 session_starts_after_a_clear() {
@@ -206,7 +216,7 @@ what_a_session_is_told() {
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
-  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "${4:-}")" ;;
+  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$4")" ;;
   'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
@@ -215,7 +225,7 @@ what_a_session_is_told() {
 }
 
 tell_beside_an_answered_join() {
-  told=$(what_a_session_is_told join "$1" "$2" "${3:-}")
+  told=$(what_a_session_is_told join "$1" "$2" "$3")
   [ -z "$told" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$told"
 }
 
@@ -244,7 +254,7 @@ text_of_a_json_string_then_a_full_stop() {
 }
 
 start_the_server() {
-  card_path=$(text_of_a_json_string_then_a_full_stop "${2:-}")
+  card_path=$(text_of_a_json_string_then_a_full_stop "$2")
   card_path=${card_path%.}
   exec estafette mcp ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
 }
@@ -267,7 +277,7 @@ server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
   card_path_in_json=$(kept_card_path_in_json_the_program_takes "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
-  keep_card_of_the_server_of_claude_code "$PPID" "$card_path_in_json"
+  keep_member_and_card_path_in_json_of_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
   forget_claude_codes_that_are_gone
   start_the_server "$name" "$card_path_in_json"
   ;;
@@ -276,12 +286,11 @@ keep-the-name-of-a-join)
   name=$(name_of_a_successful_join "$input")
   if [ -n "$name" ]; then
     card_path_in_json_given=$(card_path_in_json_given_to_a_join "$input")
-    card_path_in_json_not_shown=
     if [ -n "$card_path_in_json_given" ]; then
       keep_card_path_in_json_of "$name" "$card_path_in_json_given"
-      keep_card_of_the_server_of_claude_code "$2" "$card_path_in_json_given"
-    elif [ ! -e "$(server_card_file_of_claude_code "$2")" ]; then
-      card_path_in_json_not_shown=$(kept_card_path_in_json_the_program_takes "$name")
+      keep_member_and_card_path_in_json_of_the_server_of_claude_code "$2" "$name" "$card_path_in_json_given"
+    else
+      card_path_in_json_not_shown=$(card_path_in_json_the_server_lacks "$2" "$name")
     fi
     name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
     name_of_the_server=$(name_of_the_server_of_claude_code "$2")
