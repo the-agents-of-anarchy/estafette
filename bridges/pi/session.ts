@@ -10,7 +10,6 @@ import { peerMessage } from "./message.ts";
 import { ServerWatch } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;
-const ANY_SERVERS_SEND_TOOL = /^mcp__.+__send$/;
 
 /** What a person is told when the limits leave out a message. */
 function leftOutByLimits(from: string): string {
@@ -81,7 +80,8 @@ export class Session {
 
   /** Tells whether pi declares the extension's send tool to the model and has no send tool of another MCP server. */
   #isOnlySendTool(): boolean {
-    const isAnother = ({ name }: { name: string }) => name !== this.#sendTool && ANY_SERVERS_SEND_TOOL.test(name);
+    const underAnyServer = this.#sendTool.slice(this.#sendTool.lastIndexOf("__"));
+    const isAnother = ({ name }: { name: string }) => name !== this.#sendTool && name.startsWith("mcp__") && name.endsWith(underAnyServer);
     return this.#pi.getActiveTools().includes(this.#sendTool) && !this.#pi.getAllTools().some(isAnother);
   }
 
