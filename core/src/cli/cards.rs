@@ -50,7 +50,7 @@ fn cards_directory_description() -> String {
 fn create_card_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
-        "Create the card of a name, which is a member's only one: a session passes it to `join`, and the others send to it. Its key is fresh unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <name>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <name>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network or a name that breaks this rule: {}; a second name; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds 64 or more hexadecimal characters that are not a key alone, or is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, leaving it as it is.",
+        "Create the card of a name, which is a member's only one: a session passes it to `join`. Its key is fresh unless its key file already stands.\n\nReads: the cards directory of the network, which is {cards_directory}, and the key file of that name in it; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; the card file <name>.{CARD_EXTENSION} with mode {CARD_FILE_MODE:04o} and the key file <name>.{KEY_EXTENSION}, readable by you alone, in that directory, created when missing; a key file of that name whose card is missing is kept and given its card, and one that holds no key is replaced; the card's public key, as lowercase hexadecimal, on stdout.\nRefuses: a network or a name that breaks this rule: {}; a second name; a card of that name that already exists, never overwriting it; a key file whose card is missing and that is no regular file, cannot be read, has another mode than {OWNER_ONLY_FILE_MODE:04o}, holds 64 or more hexadecimal characters that are not a key alone, or is {SIDECAR_READ_LIMIT_BYTES} bytes long or longer, leaving it as it is.",
         HandleError::NotAHandle
     )
 }
@@ -59,7 +59,7 @@ fn create_card_long_about() -> String {
 fn list_cards_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
-        "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name, which others send to, and the public key, separated by a tab; nothing more when the cards directory does not exist.\nRefuses: a network or a card file name that breaks this rule: {}; a card file whose content is not a valid card; a directory that cannot be read.",
+        "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name and the public key, separated by a tab; nothing more when the cards directory does not exist.\nRefuses: a network or a card file name that breaks this rule: {}; a card file whose content is not a valid card; a directory that cannot be read.",
         HandleError::NotAHandle
     )
 }
@@ -96,7 +96,7 @@ pub enum CardCommand {
     CreateCard {
         #[command(flatten)]
         registry: RegistryArgs,
-        /// The member's one name, which a session joins under and the others send to
+        /// The member's one name, which a session joins under
         name: Handle,
         /// A second name, which is refused, since a member has one
         #[arg(hide = true)]

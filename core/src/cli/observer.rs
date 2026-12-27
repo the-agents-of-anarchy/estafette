@@ -117,7 +117,7 @@ pub enum ObserverCommand {
         #[command(flatten)]
         debug: DebugArgs,
     },
-    /// Send one test message to a member, from the name `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network that has no file here and no invitation, and a card `operator` that another process holds
+    /// Send one test message to a member, from the card `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network that has no file here and no invitation, and a card `operator` that another process holds
     #[command(name = TEST_SEND_COMMAND)]
     TestSend {
         #[arg(help = network_to_send_on_help())]

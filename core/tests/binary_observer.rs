@@ -895,7 +895,7 @@ fn binary_help_describes_each_observer_command_and_leaves_the_program_descriptio
     assert!(described("tail", "print each gossip payload"));
     assert!(described(
         "test-send",
-        "Send one test message to a member, from the name `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network that has no file here and no invitation, and a card `operator` that another process holds"
+        "Send one test message to a member, from the card `operator`, whose card is made here when missing, and print a line with the message's id once it is delivered. Refuses a network that has no file here and no invitation, and a card `operator` that another process holds"
     ));
     assert!(!help_text.contains("The operator commands"));
     assert!(

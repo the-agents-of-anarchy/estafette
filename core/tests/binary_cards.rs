@@ -211,15 +211,13 @@ fn binary_help_of_create_card_speaks_of_one_name_and_of_join_long_and_short_of_f
     );
     assert!(short.starts_with(about), "{short}");
     assert!(
-        long.starts_with("Create the card of a name, which is a member's only one: a session passes it to `join`, and the others send to it. Its key is fresh unless its key file already stands.\n"),
+        long.starts_with("Create the card of a name, which is a member's only one: a session passes it to `join`. Its key is fresh unless its key file already stands.\n"),
         "{long}"
     );
     for help in [&short, &long] {
         assert!(help.contains("<NETWORK> <NAME>\n"), "{help}");
         assert!(
-            help.contains(
-                "The member's one name, which a session joins under and the others send to"
-            ),
+            help.contains("The member's one name, which a session joins under\n"),
             "{help}"
         );
         assert!(!help.contains("SECOND_NAME"), "{help}");
@@ -340,7 +338,7 @@ fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refus
             &[
                 "List the cards",
                 "Reads: ",
-                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name, which others send to, and the public key, separated by a tab; nothing more when the cards directory does not exist.",
+                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name and the public key, separated by a tab; nothing more when the cards directory does not exist.",
                 "Refuses: a network or a card file name that breaks this rule: ",
                 "; a card file whose content is not a valid card; a directory that cannot be read.",
             ],
