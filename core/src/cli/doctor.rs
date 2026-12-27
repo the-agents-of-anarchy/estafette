@@ -819,7 +819,7 @@ mod tests {
                 &self
                     .directories
                     .card_sidecar_file(&NETWORK_NAME.parse().unwrap(), &name.parse().unwrap()),
-                None,
+                &name.parse().unwrap(),
                 seed,
             )
             .unwrap();

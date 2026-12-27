@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::card::{HANDLE_FIELD, PUBLIC_KEY_FIELD, description_lines};
 use crate::clock::{MonotonicTime, paused_for};
 use crate::crypto::KEY_LEN;
+use crate::handle::Handle;
 use crate::keys::{HEX_CHARS_PER_KEY, parse_secret_key, render_public_key, render_secret_key};
 use estafette_private_entry::{
     OWNER_ONLY_FILE_MODE, PERMISSION_BITS_MASK, remove_file_if_present, same_entry, shell_word,
@@ -241,14 +242,30 @@ pub(crate) fn is_held(sidecar_path: &Path) -> Result<bool, SidecarError> {
     }
 }
 
-/// Writes a card named as its file for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
+/// The name of a new card's member, and what the card says of that member where that is given.
+#[derive(Clone, Copy)]
+pub struct CardContents<'a> {
+    pub name: &'a Handle,
+    pub description: Option<&'a str>,
+}
+
+impl<'a> From<&'a Handle> for CardContents<'a> {
+    fn from(name: &'a Handle) -> Self {
+        Self {
+            name,
+            description: None,
+        }
+    }
+}
+
+/// Writes a card of the contents for the key that stands at the sidecar path, else for the key of the seed, written there first, 0600 and durable, in place of a file that holds no key.
 ///
 /// # Errors
 /// `AlreadyExists` when the card or, met on writing, a key of another creation exists; `StandingKeyUnusable` when the standing key is no regular file, cannot be read, is not 0600, may hold a key among other bytes or is being replaced by another creation; `Io` when a path names no directory or a write fails, which leaves no key it wrote.
-pub fn create_card(
+pub fn create_card<'a>(
     card_path: &Path,
     sidecar_path: &Path,
-    description: Option<&str>,
+    contents: impl Into<CardContents<'a>>,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CreationError> {
     create_card_removing_files_with(
@@ -257,7 +274,7 @@ pub fn create_card(
         sync_to_disk,
         card_path,
         sidecar_path,
-        description,
+        contents.into(),
         seed,
     )
 }
@@ -269,7 +286,7 @@ fn create_card_removing_files_with(
     sync: impl Fn(&File) -> io::Result<()>,
     card_path: &Path,
     sidecar_path: &Path,
-    description: Option<&str>,
+    contents: CardContents<'_>,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CreationError> {
     require_directory_of(card_path)?;
@@ -286,7 +303,7 @@ fn create_card_removing_files_with(
     };
     let public_key = secret_key.public();
     sync_key(sidecar_path, sidecar_directory, sync)
-        .and_then(|()| write_card(card_path, description, &public_key, remove_temporary))
+        .and_then(|()| write_card(card_path, contents, &public_key, remove_temporary))
         .map_err(|failure| match origin {
             KeyOrigin::StoodAlone => creation_failure(failure, card_path),
             KeyOrigin::Minted => failed_creation(failure, card_path, sidecar_path, remove_sidecar),
@@ -402,18 +419,20 @@ fn sync_to_disk(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Writes the card of the public key atomically, its handle the name of its file, never over an existing file.
+/// Writes the card of the contents and public key atomically, never over an existing file.
 fn write_card(
     card_path: &Path,
-    description: Option<&str>,
+    contents: CardContents<'_>,
     public_key: &PublicKey,
     remove_temporary: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let text = format!(
         "{HANDLE_FIELD}: {}{LINE_TERMINATOR}{PUBLIC_KEY_FIELD}: {}{LINE_TERMINATOR}{}",
-        card_path.file_stem().unwrap_or_default().display(),
+        contents.name.as_str(),
         render_public_key(public_key),
-        description.map_or_else(String::new, description_lines)
+        contents
+            .description
+            .map_or_else(String::new, description_lines)
     );
     write_new_file_atomically(card_path, &text, CARD_FILE_MODE, remove_temporary)
 }
@@ -531,7 +550,6 @@ mod tests {
     use super::*;
     use crate::clock::later_by;
     use crate::dirs::scratch::{self, ScratchDirectory, names_in, scratch_directory};
-    use crate::handle::Handle;
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{CLAIM_LOOK_WAITER, CLAIM_PAUSE_WAITER, StandingClock};
     use crate::test_waits::{
@@ -567,6 +585,10 @@ mod tests {
 
     fn fresh_directory(test_name: &str) -> ScratchDirectory {
         scratch_directory("sidecar", test_name)
+    }
+
+    fn scout_handle() -> Handle {
+        "scout".parse().unwrap()
     }
 
     fn seed_of(index: u8) -> [u8; SEED_BYTES] {
@@ -1037,13 +1059,16 @@ mod tests {
         let card = directory.join("k.yaml");
         let sidecar = directory.join("k.key");
 
-        let returned_key = create_card(&card, &sidecar, None, seed).unwrap();
+        let returned_key = create_card(&card, &sidecar, &scout_handle(), seed).unwrap();
 
         let public_key = public_key_of(&seed);
         assert_eq!(returned_key.as_bytes(), &public_key);
         assert_eq!(
             std::fs::read_to_string(&card).unwrap(),
-            format!("handle: k\npublic_key: {}\n", HEXLOWER.encode(&public_key))
+            format!(
+                "handle: scout\npublic_key: {}\n",
+                HEXLOWER.encode(&public_key)
+            )
         );
         assert_eq!(
             std::fs::read_to_string(&sidecar).unwrap(),
@@ -1065,7 +1090,7 @@ mod tests {
             create_card(
                 &directory.join("w.yaml"),
                 &directory.join("w.key"),
-                None,
+                &scout_handle(),
                 seed_of(15),
             )
             .unwrap();
@@ -1093,7 +1118,7 @@ mod tests {
         let sidecar = directory.join("l.key");
         std::fs::write(&card, "handle: old\n").unwrap();
 
-        let outcome = create_card(&card, &sidecar, None, seed_of(12));
+        let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(12));
 
         assert!(matches!(outcome, Err(CreationError::AlreadyExists { .. })));
         assert_eq!(std::fs::read_to_string(&card).unwrap(), "handle: old\n");
@@ -1107,7 +1132,7 @@ mod tests {
         let card = directory.join("m.yaml");
         let sidecar = sidecar_of(&directory, "m.key", &seed_of(13));
 
-        let returned_key = create_card(&card, &sidecar, None, seed_of(14)).unwrap();
+        let returned_key = create_card(&card, &sidecar, &scout_handle(), seed_of(14)).unwrap();
 
         let held = claim(&sidecar, returned_key.as_bytes(), &unmoved_clock())
             .await
@@ -1126,7 +1151,7 @@ mod tests {
         let held_by_another_creation = File::open(&sidecar).unwrap();
         held_by_another_creation.try_lock().unwrap();
 
-        let outcome = create_card(&card, &sidecar, None, seed_of(20));
+        let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(20));
 
         assert_eq!(
             outcome.unwrap_err().to_string(),
@@ -1165,7 +1190,7 @@ mod tests {
         let card = directory.join("absent-directory").join("o.yaml");
         let sidecar = directory.join("o.key");
 
-        let outcome = create_card(&card, &sidecar, None, seed_of(16));
+        let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(16));
 
         assert!(matches!(outcome, Err(CreationError::Io(_))));
         assert!(!sidecar.exists());
@@ -1179,7 +1204,12 @@ mod tests {
         let directory = fresh_directory("create_bare_name");
         let card = directory.join("p.yaml");
 
-        let outcome = create_card(&card, Path::new(BARE_FILE_NAME), None, seed_of(17));
+        let outcome = create_card(
+            &card,
+            Path::new(BARE_FILE_NAME),
+            &scout_handle(),
+            seed_of(17),
+        );
 
         assert!(matches!(
             &outcome,
@@ -1195,7 +1225,7 @@ mod tests {
         let card = directory.join("q.yaml");
         let sidecar = directory.join("q.key");
 
-        create_card(&card, &sidecar, None, seed_of(18)).unwrap();
+        create_card(&card, &sidecar, &scout_handle(), seed_of(18)).unwrap();
 
         assert_eq!(
             std::fs::metadata(&card).unwrap().permissions().mode() & PERMISSION_BITS_MASK,
@@ -1224,7 +1254,7 @@ mod tests {
             record_sync,
             &card,
             &sidecar,
-            None,
+            (&scout_handle()).into(),
             seed_of(19),
         )
         .unwrap();
@@ -1240,7 +1270,12 @@ mod tests {
         let sidecar = directory.join("e.key");
         std::os::unix::fs::symlink(directory.join("nothing-here"), &sidecar).unwrap();
 
-        let outcome = create_card(&directory.join("e.yaml"), &sidecar, None, seed_of(29));
+        let outcome = create_card(
+            &directory.join("e.yaml"),
+            &sidecar,
+            &scout_handle(),
+            seed_of(29),
+        );
 
         assert_eq!(
             outcome.unwrap_err().to_string(),
@@ -1260,7 +1295,7 @@ mod tests {
             sync_that_fails,
             &directory.join("a.yaml"),
             &directory.join("a.key"),
-            None,
+            (&scout_handle()).into(),
             seed_of(22),
         );
 
@@ -1280,7 +1315,7 @@ mod tests {
         let outcome = create_card(
             &directory.join("absent-directory").join("c.yaml"),
             &sidecar,
-            None,
+            &scout_handle(),
             seed_of(26),
         );
 
@@ -1309,7 +1344,7 @@ mod tests {
             record_sync,
             &card,
             &sidecar,
-            None,
+            (&scout_handle()).into(),
             seed_of(28),
         )
         .unwrap();
@@ -1325,9 +1360,9 @@ mod tests {
         let sidecar = directory.join("b.key");
         let completed_by_the_other = RefCell::new(None);
         let other_creation_comes_once_the_key_stands = |synced: &File| {
-            completed_by_the_other
-                .borrow_mut()
-                .get_or_insert_with(|| create_card(&card, &sidecar, None, seed_of(24)).unwrap());
+            completed_by_the_other.borrow_mut().get_or_insert_with(|| {
+                create_card(&card, &sidecar, &scout_handle(), seed_of(24)).unwrap()
+            });
             sync_to_disk(synced)
         };
 
@@ -1337,7 +1372,7 @@ mod tests {
             other_creation_comes_once_the_key_stands,
             &card,
             &sidecar,
-            Some("first"),
+            (&"first".parse::<Handle>().unwrap()).into(),
             seed_of(23),
         );
 
@@ -1352,7 +1387,7 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&card).unwrap(),
             format!(
-                "handle: b\npublic_key: {}\n",
+                "handle: scout\npublic_key: {}\n",
                 HEXLOWER.encode(&public_key_of(&seed_of(23)))
             )
         );
@@ -1429,7 +1464,10 @@ mod tests {
                 sync_to_disk,
                 &card,
                 &sidecar,
-                Some(&description),
+                CardContents {
+                    name: &scout_handle(),
+                    description: Some(&description),
+                },
                 seed_of(u8::try_from(case).unwrap()),
             );
 
@@ -1505,8 +1543,8 @@ mod tests {
             let failure_kind = draws.pick(&LEFTOVER_REMOVAL_FAILURE_KINDS);
             let removal_reason = format!("removal refused in case {case}");
             let directory = fresh_directory(&format!("create_card_leftover_{case}"));
-            let card = directory.join(format!("{}.yaml", handle.as_str()));
-            let sidecar = directory.join(format!("{}.key", handle.as_str()));
+            let card = directory.join("s.yaml");
+            let sidecar = directory.join("s.key");
             let seed = seed_of(u8::try_from(case).unwrap());
             let failing_removal =
                 |_leftover: &Path| Err(io::Error::new(failure_kind, removal_reason.clone()));
@@ -1517,7 +1555,7 @@ mod tests {
                 sync_to_disk,
                 &card,
                 &sidecar,
-                None,
+                (&handle).into(),
                 seed,
             );
 
@@ -1559,10 +1597,8 @@ mod tests {
             let failure_kind = draws.pick(&LEFTOVER_REMOVAL_FAILURE_KINDS);
             let removal_reason = format!("sidecar removal refused in case {case}");
             let directory = fresh_directory(&format!("create_card_orphaned_sidecar_{case}"));
-            let card = directory
-                .join("no-such-directory")
-                .join(format!("{}.yaml", handle.as_str()));
-            let sidecar = directory.join(format!("{}.key", handle.as_str()));
+            let card = directory.join("no-such-directory").join("t.yaml");
+            let sidecar = directory.join("t.key");
             let failing_sidecar_removal =
                 |_sidecar: &Path| Err(io::Error::new(failure_kind, removal_reason.clone()));
 
@@ -1572,7 +1608,7 @@ mod tests {
                 sync_to_disk,
                 &card,
                 &sidecar,
-                None,
+                (&handle).into(),
                 seed_of(u8::try_from(case).unwrap()),
             );
 
@@ -1601,7 +1637,7 @@ mod tests {
         let card = directory.join("no-such-directory").join("u.yaml");
         let sidecar = directory.join("u.key");
 
-        let outcome = create_card(&card, &sidecar, None, seed_of(13));
+        let outcome = create_card(&card, &sidecar, &scout_handle(), seed_of(13));
 
         let missing_directory_failure = File::create(&card).unwrap_err();
         let failure = outcome.unwrap_err();
@@ -1632,7 +1668,7 @@ mod tests {
             writes_the_card_once_the_sidecar_is_durable,
             &card,
             &sidecar,
-            None,
+            (&scout_handle()).into(),
             seed_of(14),
         );
 

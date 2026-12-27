@@ -1723,7 +1723,7 @@ mod tests {
             sidecar::create_card(
                 &directories.card_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
                 &directories.card_sidecar_file(&NETWORK.parse().unwrap(), &name.parse().unwrap()),
-                None,
+                &name.parse().unwrap(),
                 [seed; KEY_BYTES],
             )
             .unwrap();

@@ -28,8 +28,8 @@ use crate::event::ExitStatus;
 use crate::handle::{Handle, HandleError};
 use crate::keys::render_public_key;
 use crate::sidecar::{
-    CARD_FILE_MODE, CreationError, InvalidSidecar, SEED_BYTES, SIDECAR_READ_LIMIT_BYTES,
-    SidecarError, create_card,
+    CARD_FILE_MODE, CardContents, CreationError, InvalidSidecar, SEED_BYTES,
+    SIDECAR_READ_LIMIT_BYTES, SidecarError, create_card,
 };
 
 const CREATE_CARD_ABOUT: &str =
@@ -456,7 +456,11 @@ pub(crate) fn create_card_in_registry(
     );
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
-    write_new_card(&place, filesystem, new_card.description, seed)
+    let contents = CardContents {
+        name: new_card.file_name,
+        description: new_card.description,
+    };
+    write_new_card(&place, filesystem, contents, seed)
 }
 
 /// A directory a card needs, by the path a failure names, and where it is made, which is elsewhere in a trial alone.
@@ -522,14 +526,14 @@ impl CardPlace {
 pub(crate) fn write_new_card(
     place: &CardPlace,
     filesystem: &(impl DirectoryFilesystem + ?Sized),
-    description: Option<&str>,
+    contents: CardContents<'_>,
     seed: [u8; SEED_BYTES],
 ) -> Result<PublicKey, CardFailure> {
     for directory in place.data.iter().chain([&place.cards]) {
         directory.make(filesystem)?;
     }
-    create_card(&place.card_file, &place.key_file, description, seed).map_err(|failure| {
-        match failure {
+    create_card(&place.card_file, &place.key_file, contents, seed).map_err(
+        |failure| match failure {
             CreationError::Io(source) => CardFailure::CardUnwritable {
                 directory: place.cards.named.clone(),
                 source,
@@ -537,8 +541,8 @@ pub(crate) fn write_new_card(
             CreationError::AlreadyExists { .. } | CreationError::StandingKeyUnusable { .. } => {
                 CardFailure::Sidecar(failure)
             }
-        }
-    })
+        },
+    )
 }
 
 /// Returns one line per card of the network, in card name order.
