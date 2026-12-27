@@ -87,6 +87,11 @@ test("ben is known to the others under his name however pi starts his session ag
     await wantBenReached("after the kill");
   });
 
+  await t.test("and `inbox` gives him again what came since that start, and nothing from before it", async () => {
+    const { messages } = JSON.parse(await pi.call("mcp__estafette__inbox", { last: 20 })) as { messages: { message: string }[] };
+    assert.deepEqual(messages.map(({ message }) => message), ["after the kill"]);
+  });
+
   await t.test("and his name is in pi's file of his session, by an entry whose session id is in no request to the model", async () => {
     const entry = /"type":"custom","customType":"estafette-name","data":\{"name":"ben","session":"([^"]+)"/;
     const [, id] = entry.exec(await readFile(file, "utf8")) ?? [];
@@ -105,7 +110,7 @@ test("ben is known to the others under his name however pi starts his session ag
     assert.match(tools.get("mcp__estafette__inbox") ?? "", /If you lost your memory of them, `last: 20` gives the last twenty again; those from before a restart are gone\./);
   });
 
-  await t.test("but a server that he registered himself is started as he wrote it, without the name and the card that are kept", async () => {
+  await t.test("but a server that he registered himself is started as he wrote it, without the name and the card that are kept, and a message there names a tool the model has", async () => {
     assert.match(await commandOf(await pi.server()), / mcp --name ben$/);
     const session = await pi.sessionFile();
     const serverEnded = await pi.serverEndedBy(() => pi.end());
