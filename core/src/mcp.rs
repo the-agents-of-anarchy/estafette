@@ -731,18 +731,6 @@ fn json_text(answer: &impl Serialize) -> Result<Vec<ContentBlock>, serde_json::E
     Ok(vec![ContentBlock::text(serde_json::to_string(answer)?)])
 }
 
-/// The cards of the network's registry whose name and text are valid, none when its directory does not exist, a failure when it cannot be read.
-fn registry_cards(
-    directories: &Directories,
-    network: &Handle,
-    registry: &(dyn CardRegistryReader + Send + Sync),
-) -> Result<Vec<(Handle, PublicKey)>, RegistryFailure> {
-    Ok(card_files_in(directories, network, registry)?
-        .iter()
-        .filter_map(|path| registry_card_at(registry, path, network.as_str()))
-        .collect())
-}
-
 /// The card files of the network's registry, none when its directory does not exist, a failure when it cannot be read.
 fn card_files_in(
     directories: &Directories,
@@ -762,26 +750,25 @@ pub fn registry_keys(
     network: &Handle,
     registry: &(dyn CardRegistryReader + Send + Sync),
 ) -> Result<Vec<PublicKey>, RegistryFailure> {
-    let cards = match registry_cards(directories, network, registry) {
+    let card_files = match card_files_in(directories, network, registry) {
         Err(_) if is_out_of_reach(&directories.cards_directory(network), registry) => Vec::new(),
         read => read?,
     };
-    Ok(cards
-        .into_iter()
-        .map(|(_name, public_key)| public_key)
+    Ok(card_files
+        .iter()
+        .filter_map(|path| registry_key_at(registry, path, network.as_str()))
         .collect())
 }
 
-/// The name and the public key of the card in the file, when the file's stem is a card name and its text is a card usable on the network.
-fn registry_card_at(
+/// The public key of the card in the file, when the file's stem is a card name and its text is a card usable on the network.
+fn registry_key_at(
     registry: &(dyn CardRegistryReader + Send + Sync),
     path: &Path,
     network: &str,
-) -> Option<(Handle, PublicKey)> {
-    let name = card_name_of(path)?;
+) -> Option<PublicKey> {
+    card_name_of(path)?;
     let card: Card = registry.read_text(path).ok()?.parse().ok()?;
-    let public_key = card.check_usable_on(network).ok()?;
-    Some((name, public_key))
+    card.check_usable_on(network).ok()
 }
 
 /// The card name the file's own name gives, none where it is no name.
@@ -2726,6 +2713,35 @@ mod tests {
             })
         );
         assert_eq!(result["isError"], json!(true));
+    }
+
+    #[test]
+    fn network_on_one_machine_decision_3_the_registry_gives_the_key_of_every_card_a_join_would_take_and_no_other()
+     {
+        let machine = Machine::new("registry-keys");
+        machine.create_card("amy", AMY_SEED);
+        let key_text = render_public_key(&SecretKey::from_bytes(&[BOB_SEED; KEY_BYTES]).public());
+        machine.write_card_text("bob", &format!("public_key: {key_text}\nnetwork: other\n"));
+        machine.write_card_text("carol", NOT_A_KEY);
+        machine.write_card_text("dan", &format!("public_key: {NOT_A_KEY}\n"));
+        let whole = fs::read_to_string(machine.card_path("amy")).unwrap();
+        fs::write(
+            machine.card_path("amy").with_file_name("No Name.yaml"),
+            whole,
+        )
+        .unwrap();
+
+        let keys = registry_keys(
+            &machine.directories(),
+            &NETWORK.parse().unwrap(),
+            &OperatingSystemFilesystem::of_this_process().unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            keys,
+            [SecretKey::from_bytes(&[AMY_SEED; KEY_BYTES]).public()]
+        );
     }
 
     #[tokio::test]
