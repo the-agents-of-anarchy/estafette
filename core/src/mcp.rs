@@ -110,9 +110,9 @@ const NOTE_ON_THE_UNATTACHED: &str =
     "a member under `not_attached` reads its messages only when it next looks";
 /// The field of an answer that tells what is unusual about it.
 const NOTE_FIELD: &str = "note";
-/// The field of an answer that holds the whole text of a member's card.
+/// The field of a public mapping that holds what follows the first line of a member's card.
 const CARD_FIELD: &str = "card";
-/// The field of an answer that tells when a member's card was last changed.
+/// The field of a public mapping that tells when a member's card was last changed.
 const WRITTEN_FIELD: &str = "written";
 /// What stands between the first line of a card and what follows it.
 const LINE_BREAK: &str = "\n";
@@ -1092,7 +1092,7 @@ struct KnownMember {
     while_here: Option<WhileHere>,
     last_heard: String,
     #[serde(flatten)]
-    said_of_itself: JsonObject,
+    said_of_itself: SaidOfItself,
     #[serde(skip_serializing_if = "JsonObject::is_empty")]
     public: JsonObject,
 }
@@ -1112,12 +1112,12 @@ impl KnownMember {
         path_kind: Option<LocationKind>,
         zone: TimeZone,
     ) -> Self {
-        let mut public = public_mapping_of(peer);
-        let said_of_itself = said_by(said.unwrap_or_else(|| CardOfAMember {
-            description: description_in(&public),
+        let shown = public_mapping_of(peer);
+        let said_of_itself = SaidOfItself::by(said.unwrap_or_else(|| CardOfAMember {
+            description: description_in(&shown),
             ..CardOfAMember::default()
         }));
-        public.retain(|field, _shown| !is_told_in(&said_of_itself, field));
+        let public = said_of_itself.left_untold_of(shown);
         Self {
             name: peer.effective_handle.as_str().to_owned(),
             status: word_of(peer.status),
@@ -1141,7 +1141,7 @@ impl KnownMember {
             status: word_of(met.status),
             while_here: None,
             last_heard: local_time_text(met.last_heard, zone),
-            said_of_itself: said_by(met.card),
+            said_of_itself: SaidOfItself::by(met.card),
             public: JsonObject::new(),
         }
     }
@@ -1155,21 +1155,47 @@ const fn word_of(status: Status) -> &'static str {
     }
 }
 
-/// The fields of an answer that hold what a member says of itself: its whole card and when that was written, or the description alone of one that shows no card, each left out where it says none.
-fn said_by(member: CardOfAMember) -> JsonObject {
-    let words = match whole_card_of(&member) {
-        Some(card) => (CARD_FIELD, Some(card)),
-        None => (DESCRIPTION_FIELD, member.description),
-    };
-    [words, (WRITTEN_FIELD, member.written)]
-        .into_iter()
-        .filter_map(|(field, said)| Some((field.to_owned(), Value::from(said?))))
-        .collect()
+/// What a member says of itself: its whole card and when that was written, or, of one that shows no card, its description.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SaidOfItself {
+    Card {
+        card: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        written: Option<String>,
+    },
+    Description {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
 }
 
-/// Whether the fields hold what a public mapping shows under the field, a whole card holding the description as its first line.
-fn is_told_in(said: &JsonObject, field: &str) -> bool {
-    said.contains_key(field) || (field == DESCRIPTION_FIELD && said.contains_key(CARD_FIELD))
+impl SaidOfItself {
+    /// What the member shows, by its card where it shows one.
+    fn by(member: CardOfAMember) -> Self {
+        match whole_card_of(&member) {
+            Some(card) => Self::Card {
+                card,
+                written: member.written,
+            },
+            None => Self::Description {
+                description: member.description,
+            },
+        }
+    }
+
+    /// The public mapping without what is told here, a card holding the description as its first line.
+    fn left_untold_of(&self, mut public: JsonObject) -> JsonObject {
+        let told: &[&str] = match self {
+            Self::Card { .. } => &[DESCRIPTION_FIELD, CARD_FIELD, WRITTEN_FIELD],
+            Self::Description {
+                description: Some(_),
+            } => &[DESCRIPTION_FIELD],
+            Self::Description { description: None } => &[],
+        };
+        public.retain(|field, _shown| !told.contains(&field.as_str()));
+        public
+    }
 }
 
 /// The whole text of the card a member shows, its first line and all that follows it, none where the member shows a description alone.
