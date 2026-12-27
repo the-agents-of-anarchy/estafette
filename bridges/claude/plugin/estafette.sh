@@ -4,10 +4,10 @@ export LC_ALL=C
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
 
 names_directory=${CLAUDE_PLUGIN_DATA:-}/names
-card_paths_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths
+card_paths_in_json_of_members_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths
 sessions_told_of_a_card_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-told-of-a-card
 servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
-servers_with_a_card_directory=${CLAUDE_PLUGIN_DATA:-}/servers-with-a-card
+card_paths_in_json_given_to_servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers-with-a-card
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 option_that_names_a_session=--name
@@ -60,8 +60,8 @@ keep_name_of_this_session() {
   [ -z "$1" ] || keep_whole_or_not_at_all "$names_directory/$CLAUDE_CODE_SESSION_ID" "$1"
 }
 
-kept_card_path_in_json_of() {
-  cat "$card_paths_directory/$1" 2>/dev/null
+kept_card_path_in_json_of_member() {
+  cat "$card_paths_in_json_of_members_directory/$1" 2>/dev/null
 }
 
 card_path_in_json_given_to_a_join() {
@@ -72,13 +72,13 @@ card_path_in_json_given_to_a_join() {
   esac
 }
 
-kept_card_path_in_json_the_program_takes() {
-  kept_path_in_json=$(kept_card_path_in_json_of "$1")
+kept_card_path_in_json_of_member_the_program_takes() {
+  kept_path_in_json=$(kept_card_path_in_json_of_member "$1")
   if [ -n "$kept_path_in_json" ] && estafette_takes_a_card; then printf '%s' "$kept_path_in_json"; fi
 }
 
-keep_card_path_in_json_of() {
-  keep_whole_or_not_at_all "$card_paths_directory/$1" "$2"
+keep_card_path_in_json_of_member() {
+  keep_whole_or_not_at_all "$card_paths_in_json_of_members_directory/$1" "$2"
 }
 
 claude_code_has_a_transcript() {
@@ -107,8 +107,8 @@ server_file_of_claude_code() {
   printf '%s' "$servers_directory/$(mark_of_claude_code "$1")"
 }
 
-member_and_card_path_file_of_claude_code() {
-  printf '%s' "$servers_with_a_card_directory/$(mark_of_claude_code "$1")"
+member_and_card_path_in_json_given_to_server_file_of_claude_code() {
+  printf '%s' "$card_paths_in_json_given_to_servers_directory/$(mark_of_claude_code "$1")"
 }
 
 session_left_file_of_claude_code() {
@@ -116,7 +116,7 @@ session_left_file_of_claude_code() {
 }
 
 forget_claude_codes_that_are_gone() {
-  find "$servers_directory" "$servers_with_a_card_directory" "$sessions_left_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
+  find "$servers_directory" "$card_paths_in_json_given_to_servers_directory" "$sessions_left_directory" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
     while read -r kept; do
       kill -0 "${kept##*-}" || rm -f "$kept" || :
     done
@@ -143,14 +143,14 @@ member_and_card_path_in_json() {
   printf '%s %s' "$1" "$2"
 }
 
-keep_member_and_card_path_in_json_of_the_server_of_claude_code() {
-  keep_or_forget "$(member_and_card_path_file_of_claude_code "$1")" "${3:+$(member_and_card_path_in_json "$2" "$3")}"
+keep_member_and_card_path_in_json_given_to_the_server_of_claude_code() {
+  keep_or_forget "$(member_and_card_path_in_json_given_to_server_file_of_claude_code "$1")" "${3:+$(member_and_card_path_in_json "$2" "$3")}"
 }
 
 card_path_in_json_the_server_lacks() {
-  kept_path_in_json=$(kept_card_path_in_json_the_program_takes "$2")
-  member_and_path_in_json_of_the_server=$(cat "$(member_and_card_path_file_of_claude_code "$1")" 2>/dev/null)
-  [ "$member_and_path_in_json_of_the_server" = "$(member_and_card_path_in_json "$2" "$kept_path_in_json")" ] || printf '%s' "$kept_path_in_json"
+  kept_path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$2")
+  member_and_card_path_in_json_given_to_the_server=$(cat "$(member_and_card_path_in_json_given_to_server_file_of_claude_code "$1")" 2>/dev/null)
+  [ "$member_and_card_path_in_json_given_to_the_server" = "$(member_and_card_path_in_json "$2" "$kept_path_in_json")" ] || printf '%s' "$kept_path_in_json"
 }
 
 session_starts_after_a_clear() {
@@ -192,10 +192,10 @@ print_as_one_line() {
 }
 
 tell_a_session_once_that_its_card_is_not_shown() {
-  told_file=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
-  [ -n "$1" ] && [ ! -e "$told_file" ] || return 0
-  keep_whole_or_not_at_all "$told_file" "$1"
-  [ ! -e "$told_file" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
+  told_file_of_this_session=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
+  [ -n "$1" ] && [ ! -e "$told_file_of_this_session" ] || return 0
+  keep_whole_or_not_at_all "$told_file_of_this_session" "$1"
+  [ ! -e "$told_file_of_this_session" ] || printf ' Your card %s is not shown yet; call `join` again with `card` to show it.' "$1"
 }
 
 state_beside_the_session() {
@@ -276,9 +276,9 @@ fi
 case "$1" in
 server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
-  card_path_in_json=$(kept_card_path_in_json_the_program_takes "$name")
+  card_path_in_json=$(kept_card_path_in_json_of_member_the_program_takes "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
-  keep_member_and_card_path_in_json_of_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
+  keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$PPID" "$name" "$card_path_in_json"
   forget_claude_codes_that_are_gone
   start_the_server "$name" "$card_path_in_json"
   ;;
@@ -288,8 +288,8 @@ keep-the-name-of-a-join)
   if [ -n "$name" ]; then
     card_path_in_json_given=$(card_path_in_json_given_to_a_join "$input")
     if [ -n "$card_path_in_json_given" ]; then
-      keep_card_path_in_json_of "$name" "$card_path_in_json_given"
-      keep_member_and_card_path_in_json_of_the_server_of_claude_code "$2" "$name" "$card_path_in_json_given"
+      keep_card_path_in_json_of_member "$name" "$card_path_in_json_given"
+      keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$2" "$name" "$card_path_in_json_given"
     else
       card_path_in_json_not_shown=$(card_path_in_json_the_server_lacks "$2" "$name")
     fi
