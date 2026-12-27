@@ -1418,6 +1418,8 @@ case "$*" in
 "help mcp") printf 'Usage: estafette mcp [OPTIONS] [NETWORK]\n\nOptions:\n      --cards-dir <CARDS_DIR>\n      --udp-port <PORT>\n      --announce <IP:PORT>\n      --debug\n      --no-debug\n' ;;
 esac
 "#;
+/// Fails at every command, so its help names nothing.
+const ESTAFETTE_THAT_FAILS: &str = "#!/bin/sh\nexit 1\n";
 const AN_OLDER_PROGRAM_IS_TOLD_OF: &str = "estafette is installed but older than this plugin, which is made for a newer one; the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 /// Writes the arguments it was started with into the home directory, whole at once.
 const BRIDGE_THAT_TELLS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
@@ -1579,6 +1581,18 @@ fn claude_code_plugin_5_a_program_without_the_name_option_is_told_of_as_older_an
     assert_eq!(
         arguments_of_the_started_bridge(&fixture).unwrap(),
         arguments_of_a_bridge_for_this_process()
+    );
+}
+
+#[test]
+fn claude_code_plugin_5_a_program_that_fails_at_help_is_told_of_as_older() {
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_THAT_FAILS).unwrap();
+    install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS).unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_at_session_start(&fixture).unwrap(),
+        AN_OLDER_PROGRAM_IS_TOLD_OF
     );
 }
 
