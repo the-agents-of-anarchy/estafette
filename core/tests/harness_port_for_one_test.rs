@@ -25,6 +25,7 @@ mod a_port_for_one_test {
     use std::io::{self, Write};
     use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
     use std::num::NonZeroU16;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -51,6 +52,12 @@ mod a_port_for_one_test {
     const CLAIMED_PORT: &str = "ESTAFETTE_TEST_CLAIMED_PORT";
     /// What a child says once its port is claimed.
     const CLAIMED: &str = "claimed\n";
+    /// The mode of a directory its owner alone may use.
+    const OWNER_ALONE: u32 = 0o700;
+    /// The mode of a directory every user may write to.
+    const OPEN_TO_ALL: u32 = 0o777;
+    /// The bits of a mode that say who may do what.
+    const PERMISSION_BITS: u32 = 0o7777;
 
     /// The directories, from this package's, beneath which every Rust source is searched.
     const SEARCHED_DIRECTORIES: [&str; 2] = [".", "../bridges/claude"];
@@ -215,10 +222,13 @@ mod a_port_for_one_test {
             .status
     }
 
-    /// A directory for claims that no other test reads.
+    /// A directory for claims that is private to the user and that no other test reads.
     #[track_caller]
     fn claims_of_its_own() -> PathBuf {
-        fresh_directory_of_this_process_in(&std::env::temp_dir(), "port-claims").unwrap()
+        let claims =
+            fresh_directory_of_this_process_in(&std::env::temp_dir(), "port-claims").unwrap();
+        fs::set_permissions(&claims, fs::Permissions::from_mode(OWNER_ALONE)).unwrap();
+        claims
     }
 
     /// The part of a child that takes its ports once told to, says each, and keeps them until its standard input closes.
@@ -373,6 +383,58 @@ mod a_port_for_one_test {
             });
         }
 
+        remove_scratch(&claims).unwrap();
+    }
+
+    /// What is said when a claim of the port is refused outright for the directory the claims would be kept in.
+    #[track_caller]
+    fn refusal_of_the_claims_directory(claims: &Path, port: u16) -> String {
+        let refused =
+            std::panic::catch_unwind(|| ports_claimed_in(claims, &BTreeSet::from([port])))
+                .expect_err("a claim was answered");
+        refused.downcast_ref::<String>().unwrap().clone()
+    }
+
+    #[test]
+    fn claims_are_kept_in_no_directory_that_others_may_write_to_and_behind_no_link() {
+        let _apart = apart_from_the_other_tests();
+        let port = port_for_one_test().get();
+        let scratch = claims_of_its_own();
+        let open_to_all = scratch.join("open-to-all");
+        fs::create_dir(&open_to_all).unwrap();
+        fs::set_permissions(&open_to_all, fs::Permissions::from_mode(OPEN_TO_ALL)).unwrap();
+        let private = scratch.join("private");
+        assert!(ports_claimed_in(&private, &BTreeSet::from([port])));
+        let linked = scratch.join("linked");
+        symlink(&private, &linked).unwrap();
+
+        let of_the_open_one = refusal_of_the_claims_directory(&open_to_all, port);
+        let of_the_link = refusal_of_the_claims_directory(&linked, port);
+
+        assert_eq!(
+            fs::metadata(&private).unwrap().permissions().mode() & PERMISSION_BITS,
+            OWNER_ALONE
+        );
+        assert!(
+            of_the_open_one.contains("grants access to group or other"),
+            "{of_the_open_one}"
+        );
+        assert!(of_the_link.contains("a symbolic link"), "{of_the_link}");
+        remove_scratch(&scratch).unwrap();
+    }
+
+    #[test]
+    fn a_claim_leaves_what_stands_in_the_ports_file_as_it_was() {
+        let _apart = apart_from_the_other_tests();
+        let [first, second] = [(); 2].map(|()| port_for_one_test().get());
+        let claims = claims_of_its_own();
+        assert!(ports_claimed_in(&claims, &BTreeSet::from([first])));
+        let file = claims.join(second.to_string());
+        fs::write(&file, "what stood here").unwrap();
+
+        assert!(ports_claimed_in(&claims, &BTreeSet::from([second])));
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "what stood here");
         remove_scratch(&claims).unwrap();
     }
 }
