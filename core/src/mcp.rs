@@ -3901,7 +3901,7 @@ mod tests {
             joined,
             json!({
                 "joined": "amy",
-                "note": "this network names no host, and a session that was handed its key meets others through a host alone. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again"
+                "note": "this network names no host, and a session that was handed its key meets others through a host. To meet them, a person joins their network by its invitation, or gives this one a host; once a host is added, every session of this network must be started again"
             })
         );
     }

@@ -92,7 +92,7 @@ mod a_session_that_names_no_network {
     /// What a session says when it is given a port or an address to announce in a network that names no host.
     fn flags_refused_without_a_host(network: &str) -> String {
         format!(
-            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`\n"
+            "{SERVES_OTHER_MACHINES}, and the network {network} names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#set-up-a-host shows, and add it with `estafette network add-host {network} {HOST_LINE_PLACEHOLDER}`\n"
         )
     }
 

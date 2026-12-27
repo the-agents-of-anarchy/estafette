@@ -125,7 +125,7 @@ impl fmt::Display for FlagsWithoutAHost {
         match self {
             Self::NoHostIn(network) => write!(
                 formatter,
-                "the network {network} names no host, so its sessions meet only here: leave them out, or give the network a host first: set one up as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `{}`",
+                "the network {network} names no host, so nobody elsewhere can meet its sessions: leave them out, or give the network a host first: set one up as {GUIDE_ADDRESS}#set-up-a-host shows, and add it with `{}`",
                 add_host_command(network),
                 network = network.as_str()
             ),
