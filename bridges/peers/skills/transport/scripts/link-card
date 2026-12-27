@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# link-card: make a member card serve as that member's estafette card.
+#
+# It writes the member id as handle and leaves handle_in_use to the member. Once
+# the card stands, it removes each *.yaml link in the network directory whose target
+# is gone, since one such link makes estafette list-cards fail for every member.
+#
+# It asks only whether a .key file exists and never opens one; it removes one only
+# when this run made it and estafette then refused the card. estafette judges every
+# change in a scratch directory before it is installed, and each install is one
+# rename, so a run that dies at any step leaves a card that a second run completes, with
+# --adopt where the dead run left its identity as a plain estafette card.
+set -u
+export LC_ALL=C
+unset CDPATH
+
+readonly USAGE="usage: link-card [--network <name>] [--adopt] <card path>"
+readonly NAME_PATTERN='^[a-z][a-z0-9-]*$'
+readonly NAME_LIMIT=32
+readonly KEY_PATTERN='^[0-9a-fA-F]{64}$'
+readonly EXIT_REFUSED=1
+readonly EXIT_USAGE=2
+
+network="" card="" id=""
+entry="" key_file="" own_key=""
+scratch="" candidate="" card_backup="" entry_backup="" staged_link=""
+adopt=0 created=0 network_made=0 card_changed=0 entry_changed=0
+entry_was="" old_target="" verdict=""
+
+refuse() {
+  echo "link-card: $1" >&2
+  exit $EXIT_REFUSED
+}
+
+misused() {
+  echo "link-card: $1; $USAGE" >&2
+  exit $EXIT_USAGE
+}
+
+cleanup() {
+  rm -f "$candidate" "$card_backup" "$entry_backup" "$staged_link"
+  [ -n "$scratch" ] && rm -rf "$scratch"
+}
+
+is_name() {
+  [ "${#1}" -le $NAME_LIMIT ] && [[ $1 =~ $NAME_PATTERN ]]
+}
+
+lower() {
+  printf '%s' "$1" | tr 'A-F' 'a-f'
+}
+
+one_line() {
+  printf '%s' "$1" | tr '\n\t' '  '
+}
+
+# Prints `=<value>` for each top-level `<key>:` line of a file, unquoted and without its comment.
+values_of() {
+  awk -v key="$1" '
+    index($0, key ":") == 1 {
+      value = substr($0, length(key) + 2)
+      if (value != "" && value !~ /^[ \t\r]/) next
+      sub(/\r$/, "", value)
+      sub(/[ \t]+#.*$/, "", value)
+      gsub(/^[ \t]+|[ \t]+$/, "", value)
+      if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value = substr(value, 2, length(value) - 2)
+      print "=" value
+    }' "$2"
+}
+
+count_of() {
+  printf '%s' "$1" | grep -c '^='
+}
+
+holds_only_card_keys() {
+  awk '
+    /^[ \t\r]*(#.*)?$/ { next }
+    !/^(handle|public_key):([ \t].*)?$/ { further = 1 }
+    END { exit further }' "$1"
+}
+
+parse_arguments() {
+  local paths=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -h|--help) echo "$USAGE"; exit 0 ;;
+      --network)
+        [ $# -ge 2 ] || misused "--network needs a value"
+        is_name "$2" || misused "'$2' is no network name"
+        network=$2
+        shift 2 ;;
+      --adopt) adopt=1; shift ;;
+      -*) misused "unknown option $1" ;;
+      *) card=$1; paths=$((paths + 1)); shift ;;
+    esac
+  done
+  [ $paths = 1 ] || misused "give one card path"
+}
+
+read_member_id() {
+  local base lines
+  [ -L "$card" ] && refuse "$card is a symbolic link; pass the member card itself"
+  [ -f "$card" ] || refuse "$card is not a card file"
+  base=$(basename -- "$card")
+  id=${base%.yaml}
+  [ "$base" = "$id.yaml" ] && is_name "$id" ||
+    refuse "$base does not name a member: <member id>.yaml, the id matching $NAME_PATTERN, at most $NAME_LIMIT characters"
+  card="$(cd -- "$(dirname -- "$card")" && pwd)/$base"
+  lines=$(values_of member "$card")
+  [ "$lines" = "=$id" ] || refuse "$card has no one line 'member: $id', as its file name requires"
+  [ -r "$card" ] && [ -w "$card" ] && [ -w "$(dirname -- "$card")" ] || refuse "$card cannot be rewritten"
+}
+
+find_network() {
+  local dir found=0 names=""
+  cards_root=${ESTAFETTE_CARDS_DIR:-${XDG_DATA_HOME:-${HOME:?}/.local/share}/estafette/cards}
+  case $cards_root in /*) ;; *) cards_root="$PWD/$cards_root" ;; esac
+  if [ -z "$network" ]; then
+    for dir in "$cards_root"/*/; do
+      [ -d "$dir" ] || continue
+      network=$(basename -- "$dir")
+      names="$names $network"
+      found=$((found + 1))
+    done
+    [ $found = 0 ] && refuse "no network directory in $cards_root; name one with --network"
+    [ $found = 1 ] || refuse "several network directories in $cards_root:$names; name one with --network"
+    is_name "$network" || refuse "$cards_root/$network is no network directory"
+  elif [ ! -d "$cards_root/$network" ]; then
+    [ -f "${XDG_CONFIG_HOME:-${HOME:?}/.config}/estafette/networks/$network.toml" ] ||
+      refuse "estafette knows no network '$network': no cards directory and no configuration of that name"
+  fi
+  [ "$(dirname -- "$card")" -ef "$cards_root/$network" ] || [ "$(dirname -- "$card")/.." -ef "$cards_root" ] &&
+    refuse "$card is estafette's own card file; pass the member card"
+  entry="$cards_root/$network/$id.yaml"
+  key_file="$cards_root/$network/$id.key"
+}
+
+# True for a link whose target does not exist; a loop or a target that may not be reached is not gone.
+# The trailing /. makes ls resolve the link and say why it cannot, which `ls -L` on macOS does not.
+is_gone() {
+  [ -L "$1" ] && [ ! -e "$1" ] && ls -d -- "$1/." 2>&1 | grep -q 'No such file or directory'
+}
+
+# Sets entry_was to what stands at estafette's card file: linked, dangling, own, or none.
+read_entry() {
+  if [ -L "$entry" ]; then
+    if [ "$entry" -ef "$card" ]; then entry_was=linked
+    elif is_gone "$entry"; then entry_was=dangling; old_target=$(readlink "$entry")
+    else refuse "$entry links to another file; link-card leaves it as it is"
+    fi
+  elif [ -e "$entry" ]; then
+    [ -f "$entry" ] || refuse "$entry is not a file"
+    entry_was=own
+  else
+    entry_was=none
+  fi
+  [ -L "$key_file" ] && [ ! -e "$key_file" ] && refuse "$key_file is a dangling link"
+}
+
+# Sets verdict and fails unless estafette, reading this file alone, lists the member id as handle with this key.
+# Alone, because estafette refuses a whole directory for one broken or dangling card of another member.
+estafette_reads() {
+  local file=$1 expected="$id	$id	$2" staged="$scratch/$network/$id.yaml" said
+  rm -f "$staged"
+  ln -s "$file" "$staged" || { verdict="cannot stage $file"; return 1; }
+  if ! estafette list-cards "$network" --cards-dir "$scratch" > "$scratch/said" 2>&1; then
+    said=$(one_line "$(cat "$scratch/said")")
+    verdict=${said//"$staged"/$card}
+    return 1
+  fi
+  said=$(cat "$scratch/said")
+  [ "$(lower "$said")" = "$(lower "$expected")" ] && return 0
+  verdict="estafette lists $(one_line "$said")"
+  return 1
+}
+
+# Removes each link to a card that is gone and prints their names; touches nothing else.
+take_away_departed_links() {
+  local link
+  for link in "$cards_root/$network"/*.yaml "$cards_root/$network"/.*.yaml; do
+    is_gone "$link" && rm -f "$link" 2> /dev/null && printf ' %s' "$(basename -- "$link")"
+  done
+}
+
+# Restores what this run changed, and removes the identity it made only once the rest is restored.
+put_back() {
+  local failed=0
+  if [ $entry_changed = 1 ]; then
+    case $entry_was in
+      own) mv -f "$entry_backup" "$entry" || failed=1 ;;
+      none) rm -f "$entry" || failed=1 ;;
+      dangling) ln -s "$old_target" "$staged_link" && mv -f "$staged_link" "$entry" || failed=1 ;;
+    esac
+  fi
+  if [ $card_changed = 1 ]; then
+    mv -f "$card_backup" "$card" || failed=1
+  fi
+  if [ $failed = 0 ]; then
+    remove_new_identity || failed=1
+  fi
+  return $failed
+}
+
+# True once another run uses the identity this run made: the card holds its key, or estafette's card file is a link.
+taken_up() {
+  [ -L "$entry" ] || values_of public_key "$card" | tr 'A-F' 'a-f' | grep -qx "=$(lower "$own_key")"
+}
+
+# Takes away the identity this run made, unless taken up, and the network directory if making it made that too.
+remove_new_identity() {
+  [ $created = 1 ] || return 0
+  taken_up && return 0
+  rm -f "$entry" "$key_file" || return 1
+  [ $network_made = 0 ] || rmdir "$cards_root/$network" 2> /dev/null
+  return 0
+}
+
+make_identity() {
+  [ -d "$cards_root/$network" ] || network_made=1
+  estafette create-card "$network" "$id" "$id" --cards-dir "$cards_root" > "$scratch/said" 2>&1 ||
+    refuse "estafette made no identity, nothing changed: $(one_line "$(cat "$scratch/said")")"
+  created=1
+  entry_was=own
+}
+
+main() {
+  local lines card_key card_handle own_handle="" old_handle=""
+  local write_handle="" write_key="" key
+
+  parse_arguments "$@"
+  read_member_id
+  find_network
+  command -v estafette > /dev/null 2>&1 || refuse "estafette is not on PATH; nothing changed"
+
+  lines=$(values_of public_key "$card")
+  card_key=${lines#=}
+  [ "$(count_of "$lines")" = 0 ] || [[ $card_key =~ $KEY_PATTERN ]] ||
+    refuse "$card must hold at most one public_key line, of 64 hex characters"
+  lines=$(values_of handle "$card")
+  card_handle=${lines#=}
+  [ "$(count_of "$lines")" -le 1 ] || refuse "$card holds more than one handle line"
+
+  read_entry
+  case $entry_was in
+    linked|dangling)
+      [ -e "$key_file" ] || refuse "no key file stands beside $entry; nothing changed"
+      [ -n "$card_key" ] || refuse "$card holds no public_key for the identity at $entry; put the line back" ;;
+    none)
+      if [ -n "$card_key" ]; then
+        [ -e "$key_file" ] ||
+          refuse "$card holds a public_key but network $network holds no identity '$id'; link-card never replaces a public_key"
+      else
+        [ -e "$key_file" ] &&
+          refuse "$key_file stands without its card, and link-card cannot learn its public_key without opening it"
+      fi ;;
+  esac
+
+  trap cleanup EXIT
+  trap 'exit 130' HUP INT TERM
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/link-card.XXXXXX") && mkdir "$scratch/$network" ||
+    refuse "cannot make a scratch directory"
+  [ "$entry_was" = none ] && [ -z "$card_key" ] && make_identity
+
+  if [ "$entry_was" = own ]; then
+    [ -e "$key_file" ] || refuse "no key file stands beside $entry; nothing changed"
+    holds_only_card_keys "$entry" ||
+      refuse "$entry holds more than handle and public_key; move the rest to your member card first"
+    lines=$(values_of public_key "$entry")
+    own_key=${lines#=}
+    [[ $own_key =~ $KEY_PATTERN ]] || refuse "$entry holds no one public_key"
+    lines=$(values_of handle "$entry")
+    [ "$(count_of "$lines")" -le 1 ] || refuse "$entry holds more than one handle line"
+    own_handle=${lines#=}
+    [ -z "$card_key" ] || [ "$(lower "$card_key")" = "$(lower "$own_key")" ] ||
+      refuse "$card holds another public_key than $entry; nothing changed"
+    [ -n "$card_key" ] || [ $created = 1 ] || [ $adopt = 1 ] ||
+      refuse "$entry is an estafette card this run did not make, and $card does not hold its public_key; pass --adopt if it is your own"
+  fi
+
+  [ "$card_handle" = "$id" ] || write_handle=$id
+  [ -n "$card_key" ] || write_key=$own_key
+  key=${card_key:-$own_key}
+  [ -n "$own_handle" ] && [ "$own_handle" != "$id" ] && old_handle=$own_handle
+  [ -z "$old_handle" ] && [ -n "$write_handle" ] && old_handle=$card_handle
+
+  if [ -n "$write_handle$write_key" ]; then
+    card_backup=$(mktemp "$(dirname -- "$card")/.$id.link-card.XXXXXX") &&
+      candidate=$(mktemp "$(dirname -- "$card")/.$id.link-card.XXXXXX") &&
+      cp -p "$card" "$card_backup" && cp -p "$card" "$candidate" &&
+      awk -v handle="$write_handle" -v key="$write_key" '
+        handle != "" && /^handle:([ \t\r]|$)/ { print "handle: " handle; handle = ""; next }
+        { print }
+        END {
+          if (handle != "") print "handle: " handle
+          if (key != "") print "public_key: " key
+        }' "$card_backup" > "$candidate" ||
+      { remove_new_identity; refuse "cannot write beside $card; nothing changed"; }
+  fi
+
+  estafette_reads "${candidate:-$card}" "$key" ||
+    { remove_new_identity; refuse "estafette refuses the card, nothing changed: $verdict"; }
+
+  if [ -n "$candidate" ]; then
+    cmp -s "$card" "$card_backup" && mv -f "$candidate" "$card" ||
+      { remove_new_identity; refuse "$card changed or could not be replaced; run link-card again"; }
+    card_changed=1
+  fi
+
+  if [ "$entry_was" != linked ]; then
+    staged_link="$cards_root/$network/.$id.link-card.$$"
+    if [ "$entry_was" = own ]; then
+      entry_backup=$(mktemp "$cards_root/$network/.$id.link-card.XXXXXX") && cp -p "$entry" "$entry_backup" ||
+        { put_back; refuse "cannot write in $cards_root/$network; everything put back"; }
+    fi
+    ln -s "$card" "$staged_link" && mv -f "$staged_link" "$entry" ||
+      { put_back; refuse "cannot link $entry; everything put back"; }
+    entry_changed=1
+  fi
+
+  if ! estafette_reads "$entry" "$key"; then
+    if put_back; then
+      refuse "the check of the result failed, everything put back: $verdict"
+    fi
+    echo "link-card: the check failed and putting back failed too; kept: $card_backup $entry_backup" >&2
+    card_backup="" entry_backup=""
+    refuse "$verdict"
+  fi
+
+  report "$entry_was" "$old_handle" "$write_handle$write_key" "$(take_away_departed_links)"
+}
+
+# Says what this run did in at most three lines.
+report() {
+  local was=$1 old=$2 wrote=$3 taken=$4 identity=kept last=""
+  [ $created = 1 ] && identity=made
+  if [ "$was" = linked ] && [ -z "$wrote" ]; then
+    if [ -z "$taken" ]; then
+      echo "nothing to change: $entry already links to $card"
+    else
+      echo "$entry already links to $card"
+    fi
+  elif [ "$was" = linked ]; then
+    echo "wrote handle $id${old:+ (was $old)} to $card, which $entry already links to"
+  else
+    echo "linked $entry to $card"
+    echo "identity $identity on network $network; handle $id${old:+ (was $old)}"
+  fi
+  [ -z "$taken" ] || last="took away links whose target is gone:$taken"
+  estafette list-cards "$network" --cards-dir "$cards_root" > "$scratch/said" 2>&1 ||
+    last="${last:+$last; }note: estafette list-cards fails on this network: $(one_line "$(cat "$scratch/said")")"
+  [ -z "$last" ] || echo "$last"
+}
+
+main "$@"
