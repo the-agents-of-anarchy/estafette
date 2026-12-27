@@ -27,6 +27,7 @@ use crate::node::presence::{
     record_counters, serve, snapshot_due_after,
 };
 use crate::node::relay_loss::RelayLossWatch;
+use crate::payload::OpenedPayload;
 use crate::peers::{Effect, Status};
 use crate::stream_items::join_all;
 use crate::wire::{self, Addr, IntroduceAck};
@@ -181,10 +182,18 @@ impl Rebinding {
         }
     }
 
-    /// Notes a gossip payload heard, after which the member is deaf no more and no rebind is held back.
-    pub(super) const fn heard(&mut self, now: Instant) {
-        self.schedule.heard(now);
-        self.held_back_at = None;
+    /// Notes a gossip payload heard, after which the member is deaf no more and no rebind is held back, but for a report that a card is unreachable, which members cut off together tell each other as long as they send in vain.
+    pub(super) const fn heard(&mut self, payload: &OpenedPayload, now: Instant) {
+        match payload {
+            OpenedPayload::Presence(_)
+            | OpenedPayload::Departure(_)
+            | OpenedPayload::Infrastructure(_)
+            | OpenedPayload::PresenceRequest(_) => {
+                self.schedule.heard(now);
+                self.held_back_at = None;
+            }
+            OpenedPayload::Unreachable(_) => {}
+        }
     }
 
     /// Notes that the look at `looked_at` held the rebind back.
@@ -791,7 +800,7 @@ pub(super) mod tests {
     };
     use crate::node::presence::{LoopEvent, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
-    use crate::peers::Status;
+    use crate::peers::{Effect, Status};
     use crate::seeded_draws::Draws;
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::{
@@ -805,7 +814,9 @@ pub(super) mod tests {
         secret_key, wall_clock_ms,
     };
     use crate::udp_port_for_one_test::udp_port_for_one_test;
-    use crate::wire::{Addr, Introduce, IntroduceAck, Message, Payload, Presence, Version};
+    use crate::wire::{
+        Addr, Introduce, IntroduceAck, Message, Payload, Presence, PresenceRequest, Version,
+    };
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
     /// The bound of a look, for the whole question put to a relay (decision 7 of spec/members-without-a-host.md).
@@ -996,7 +1007,7 @@ pub(super) mod tests {
                         ordinal = next_broadcast(&mut broadcasts) => {
                             drop(topic.broadcast(
                                 &secret_key(seed),
-                                unreachable_about(MARKER_SEED, seed, wall_clock_ms().saturating_add(ordinal)),
+                                infrastructure_of(seed, LIVE_RELAY, (wall_clock_ms() / MILLIS_PER_SECOND).saturating_add(ordinal)),
                             ).await);
                             continue;
                         }
@@ -1118,7 +1129,7 @@ pub(super) mod tests {
         }
     }
 
-    /// When a stand-in host broadcasts its next report: every span on the clock, counting the reports sent.
+    /// When a stand-in host broadcasts its next record: every span on the clock, counting the records sent.
     struct BroadcastSchedule {
         clock: MonotonicClock,
         every: Duration,
@@ -1126,7 +1137,7 @@ pub(super) mod tests {
         sent: u64,
     }
 
-    /// The ordinal of the next report, once the clock reads its instant, the one after it scheduled a span later; never, for a node that does not broadcast.
+    /// The ordinal of the next host record, once the clock reads its instant, the one after it scheduled a span later; never, for a node that does not broadcast.
     async fn next_broadcast(broadcasts: &mut Option<BroadcastSchedule>) -> u64 {
         match broadcasts {
             Some(schedule) => {
@@ -1253,51 +1264,120 @@ pub(super) mod tests {
         }
     }
 
+    /// A member whose host broadcasts its record at every record interval of the clock both stand on, the events the member records, and those among them that a wait has passed.
+    struct HearingItsHost {
+        member: Member,
+        clock: StandingClock,
+        events: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        recorded: Vec<RecordedEvent>,
+        _host: QuietNode,
+    }
+
+    impl HearingItsHost {
+        /// Starts the member through its running host and returns once the member is past its observer wait.
+        async fn started(scratch: &Scratch) -> Self {
+            let clock = StandingClock::standing_now();
+            let host =
+                QuietNode::broadcasting(HOST_SEED, SPEC_RECORD_INTERVAL, clock.monotonic()).await;
+            let (record, mut events) = recorded_events();
+            let running_host = [(HOST_SEED, host.addr())];
+            let (mut members, recorded) = tokio::join!(
+                start_members_reaching(
+                    scratch,
+                    vec![
+                        MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                            .with_hosts(&[HOST_SEED])
+                            .with_report(record)
+                            .with_monotonic(clock.monotonic()),
+                    ],
+                    &running_host,
+                ),
+                async {
+                    let joined = joined_and_asked_for_presence(&mut events).await;
+                    clock.move_forward(SPEC_OBSERVER_WAIT);
+                    joined
+                }
+            );
+            Self {
+                member: members.pop().unwrap(),
+                clock,
+                events,
+                recorded,
+                _host: host,
+            }
+        }
+
+        /// Moves the clock by the record interval and returns once the member has taken the host's next record.
+        async fn hears_the_next_record(&mut self) {
+            self.clock.move_forward(SPEC_RECORD_INTERVAL);
+            let (before_the_record, _record) = recorded_until(
+                &mut self.events,
+                PAYLOAD_ACCEPTED,
+                |fields| fields.contains(&(PEER, short_peer_id(HOST_SEED))),
+                RECORD_HEARD_WITHIN,
+            )
+            .await
+            .or_fail_the_test();
+            self.recorded.extend(before_the_record);
+        }
+
+        /// Fails the test when a rebind is among what the member recorded.
+        fn assert_never_rebound(&self) {
+            assert_eq!(
+                rebinds_among(&self.recorded),
+                0,
+                "the member rebound while hearing its host: {:?}",
+                self.recorded
+            );
+        }
+    }
+
     #[tokio::test]
     async fn spec_3_15_test_24_logic_a_member_whose_host_broadcasts_every_5_s_records_no_rebind_past_the_deaf_timeout()
      {
         let scratch = Scratch::new("hearing").await;
-        let clock = StandingClock::standing_now();
-        let host =
-            QuietNode::broadcasting(HOST_SEED, SPEC_RECORD_INTERVAL, clock.monotonic()).await;
-        let (record, mut events) = recorded_events();
-        let running_host = [(HOST_SEED, host.addr())];
+        let mut hearing = HearingItsHost::started(&scratch).await;
 
-        let (_member, mut before_the_last_report) = tokio::join!(
-            start_members_reaching(
-                &scratch,
-                vec![
-                    MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                        .with_hosts(&[HOST_SEED])
-                        .with_report(record)
-                        .with_monotonic(clock.monotonic()),
-                ],
-                &running_host,
-            ),
-            async {
-                let joined = joined_and_asked_for_presence(&mut events).await;
-                clock.move_forward(SPEC_OBSERVER_WAIT);
-                joined
-            }
-        );
-        for _report in 0..REPORTS_PAST_THE_DEAF_TIMEOUT {
-            clock.move_forward(SPEC_RECORD_INTERVAL);
-            let (before_the_report, _report) = recorded_until(
-                &mut events,
-                DROPPED_PAYLOAD,
-                |fields| fields.contains(&(PEER, short_peer_id(HOST_SEED))),
-                REPORT_HEARD_WITHIN,
-            )
-            .await
-            .or_fail_the_test();
-            before_the_last_report.extend(before_the_report);
+        for _record in 0..RECORDS_PAST_THE_DEAF_TIMEOUT {
+            hearing.hears_the_next_record().await;
         }
 
-        assert_eq!(
-            rebinds_among(&before_the_last_report),
-            0,
-            "the member rebound while hearing its host: {before_the_last_report:?}"
-        );
+        hearing.assert_never_rebound();
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d46_a_member_that_hears_its_host_records_no_rebind_beside_a_neighbor_that_tells_it_of_sends_that_fail()
+     {
+        let scratch = Scratch::new("hearing-vain").await;
+        let mut hearing = HearingItsHost::started(&scratch).await;
+        let sends_in_vain =
+            Witness::joined_through(WITNESS_SEED, Some(WITNESS_HANDLE), &hearing.member.endpoint)
+                .await;
+        status_within(
+            &hearing.member,
+            WITNESS_SEED,
+            "neighbor listed online",
+            |status| status == Status::Online,
+            PAYLOAD_WAIT,
+        )
+        .await
+        .or_fail_the_test();
+
+        for _record in 0..RECORDS_PAST_THE_DEAF_TIMEOUT {
+            hearing.hears_the_next_record().await;
+            sends_in_vain
+                .broadcast_as(
+                    WITNESS_SEED,
+                    unreachable_about(MARKER_SEED, WITNESS_SEED, wall_clock_ms()),
+                )
+                .await;
+            let before_the_report =
+                recorded_until_about(&mut hearing.events, DROPPED_PAYLOAD, WITNESS_SEED).await;
+            hearing.recorded.extend(before_the_report);
+        }
+
+        hearing.assert_never_rebound();
         drop(scratch);
     }
 
@@ -1955,13 +2035,13 @@ pub(super) mod tests {
     const SNAPSHOT_FIELDS: usize = 1 + SOCKET_COUNTERS + GOSSIP_COUNTERS;
     const REBIND_MOMENT: &str = "rebind";
     const STOP_MOMENT: &str = "stop";
-    /// The longest a host's report takes to reach the member that hears it.
-    const REPORT_HEARD_WITHIN: Duration = Duration::from_secs(10);
-    /// How many reports, an interval apart on the clock, move it past the deaf timeout and its slack.
-    const REPORTS_PAST_THE_DEAF_TIMEOUT: u32 = 4;
+    /// The longest a host's record takes to reach the member that hears it.
+    const RECORD_HEARD_WITHIN: Duration = Duration::from_secs(10);
+    /// How many records, an interval apart on the clock, move it past the deaf timeout and its slack.
+    const RECORDS_PAST_THE_DEAF_TIMEOUT: u32 = 4;
     const _: () = assert!(
         SPEC_RECORD_INTERVAL
-            .saturating_mul(REPORTS_PAST_THE_DEAF_TIMEOUT)
+            .saturating_mul(RECORDS_PAST_THE_DEAF_TIMEOUT)
             .as_millis()
             >= SPEC_DEAF_TIMEOUT.saturating_add(REBIND_SLACK).as_millis()
     );
@@ -3394,6 +3474,54 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// The time from one failed send to the next, too short for a member that hears of each to be silent for the deaf timeout, and no divisor of it, so that no wait begun at a failed send ends when a look is due.
+    const SENDS_FAIL_EVERY: Duration = Duration::from_secs(4);
+    const FAILED_SENDS_SHORT_OF_THE_DEAF_TIMEOUT: u32 = 2;
+    const DEAF_TIMEOUT_LEFT_AFTER_THE_FAILED_SENDS: Duration = SPEC_DEAF_TIMEOUT
+        .saturating_sub(SENDS_FAIL_EVERY.saturating_mul(FAILED_SENDS_SHORT_OF_THE_DEAF_TIMEOUT));
+
+    /// Has the second member tell everybody that it cannot reach a card, as after a send that failed, and returns what the first recorded before it took that report.
+    async fn second_tells_of_a_failed_send(
+        second: &MemberOnItsClock,
+        first: &mut MemberOnItsClock,
+    ) -> Vec<RecordedEvent> {
+        second.member.node.state.hand_to_loop(LoopEvent::Effects {
+            effects: vec![Effect::BroadcastUnreachable(card(MARKER_SEED))],
+        });
+        recorded_until_about(&mut first.events, DROPPED_PAYLOAD, SECOND_SEED).await
+    }
+
+    #[tokio::test]
+    async fn members_without_a_host_2_a_member_finds_the_host_that_is_back_though_its_neighbor_keeps_telling_it_of_sends_that_fail()
+     {
+        let scratch = Scratch::new("vain-sends").await;
+        let (probe_relay, relay_up) = relay_down_until_switched_on();
+        let (mut first, second) =
+            two_members_whose_only_host_has_gone(&scratch, &probe_relay).await;
+        for _failed_send in 0..FAILED_SENDS_SHORT_OF_THE_DEAF_TIMEOUT {
+            first.clock.move_forward(SENDS_FAIL_EVERY);
+            second_tells_of_a_failed_send(&second, &mut first).await;
+        }
+        first
+            .clock
+            .move_forward(DEAF_TIMEOUT_LEFT_AFTER_THE_FAILED_SENDS);
+        first
+            .waits_for("the next look at the rebind held back", SPEC_LOOK_INTERVAL)
+            .await;
+
+        let mut before_the_rebind = second_tells_of_a_failed_send(&second, &mut first).await;
+        relay_up.store(true, std::sync::atomic::Ordering::SeqCst);
+        first.clock.move_forward(SPEC_LOOK_INTERVAL);
+        before_the_rebind.extend(first.rebinds_deaf().await);
+
+        let holds_begun = before_the_rebind
+            .iter()
+            .filter(|(name, _fields)| *name == REBIND_HELD)
+            .count();
+        assert_eq!(holds_begun, 1, "{before_the_rebind:?}");
+        drop(scratch);
+    }
+
     /// A session started while the only host was away and the returned host it joined through, neither known to anybody else, the session's handle assigned on the clock it stands on.
     async fn session_beside_the_returned_host(scratch: &Scratch) -> (Member, Witness) {
         let clock = StandingClock::standing_an_hour_ahead();
@@ -3579,10 +3707,10 @@ pub(super) mod tests {
         witness
             .broadcast_as(
                 WITNESS_SEED,
-                unreachable_about(MARKER_SEED, WITNESS_SEED, wall_clock_ms()),
+                presence_request(card(WITNESS_SEED), wall_clock_ms()),
             )
             .await;
-        recorded_until_about(&mut first.events, DROPPED_PAYLOAD, WITNESS_SEED).await;
+        recorded_until_about(&mut first.events, PAYLOAD_ACCEPTED, WITNESS_SEED).await;
         first
             .waits_for("the deaf timeout after the payload", SPEC_DEAF_TIMEOUT)
             .await;
@@ -4534,7 +4662,14 @@ pub(super) mod tests {
         .await;
         let hearing = recorded_by_a_look_during_which("look-hearing", |presence_loop| {
             let now = presence_loop.monotonic.now();
-            presence_loop.rebinding.heard(now);
+            let asked_for_presence = OpenedPayload::PresenceRequest(PresenceRequest {
+                v: Version::CURRENT,
+                requester: card(PEER_SEED),
+                seq: FROZEN_CLOCK_MS,
+                mac: ZERO_MAC,
+                sig: ZERO_SIGNATURE,
+            });
+            presence_loop.rebinding.heard(&asked_for_presence, now);
         })
         .await;
 

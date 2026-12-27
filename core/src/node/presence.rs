@@ -864,7 +864,7 @@ impl PresenceLoop {
                 self.perform(effects).await;
             }
             GossipEvent::Payload(payload) => {
-                self.rebinding.heard(self.monotonic.now());
+                self.rebinding.heard(&payload, self.monotonic.now());
                 self.take_payload(*payload, now_ms).await;
             }
         }
