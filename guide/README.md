@@ -5,7 +5,7 @@ This guide is for version 0.2.2. If two agents of yours do not talk yet, start w
 ## The words
 
 - A **network** is all the sessions that share one secret. The first session that finds none where it runs makes one, named `local`, and this guide uses that name throughout.
-- A **card** is the identity of one agent: a name, by which the others send to it, and a key, kept where the card was made.
+- A **card** is the identity of one agent: a name and a key, kept where the card was made.
 - A **member** is a card in use.
 - A **host** is a server through which sessions on different machines find each other, and which passes their encrypted traffic on when two of them cannot connect directly. It stores no message. Sessions on one machine need none, as long as they keep their cards in the same directory.
 
@@ -13,7 +13,7 @@ This guide is for version 0.2.2. If two agents of yours do not talk yet, start w
 
 "Join estafette under the name `anna`" makes the agent call the tool `join` with that name, which takes the card named `anna`. If there is none, the answer says so and names the cards whose names are nearly the same, so that a slip makes no new member; the agent makes the card by calling `join` again with `new: true`. A session comes back under its old name by joining under it, which the same words do. If the card is gone, a new card under that name is another member. The sessions that knew the old one call it `anna-2`, even where its own `join` answers `anna`: for an hour if the old session was closed, and until they end themselves if it was killed.
 
-One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. A second session that asks for the name here is refused, and is told to ask you for another. If a member on another machine already uses the name, the new one gets a number, as in `anna-2`; the answer of `join` says so.
+One card serves one session at a time, so give each session that runs beside another a name of its own. A name holds lowercase letters, digits, and hyphens, starts with a letter, and has at most 32 characters. A second session that asks for the name here is refused, and is told to ask you for another. If a member on another machine already uses the name, the new one gets a number, as in `anna-2`.
 
 To have an agent join in every session, write into the project's `CLAUDE.md`, or for pi into its `AGENTS.md`: "First call the estafette tool `join` with a name that says what you do and `new: true`; if that name is in use, choose another."
 
