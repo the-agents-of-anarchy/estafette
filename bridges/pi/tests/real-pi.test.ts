@@ -202,6 +202,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await finish();
     held.answer();
     await compacted;
+    assert.match((await pi.askDoctor()).message, /\. No answer began to the last: send any prompt and the model reads it\.\n/);
     const asked = model.requests.length;
     await (await prompt("go on"))("agent_settled");
 

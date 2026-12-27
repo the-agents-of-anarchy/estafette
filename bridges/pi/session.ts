@@ -14,7 +14,7 @@ const LOOK_EVERY_MS = 2_000;
 /** One pi session while it is open: the servers watched for it, and what became of their messages. */
 export class Session {
   readonly delivery: Delivery;
-  readonly #ui: ExtensionContext["ui"];
+  readonly #context: ExtensionContext;
   readonly #machine: Machine;
   readonly #limits = new Limits();
   readonly #leftOut = { byLimits: 0, unreadable: 0 };
@@ -22,7 +22,7 @@ export class Session {
   readonly #watch: ServerWatch;
 
   constructor(pi: ExtensionAPI, context: ExtensionContext, machine: Machine) {
-    this.#ui = context.ui;
+    this.#context = context;
     this.#machine = machine;
     this.delivery = new Delivery(pi, context);
     this.#watch = new ServerWatch(
@@ -30,7 +30,7 @@ export class Session {
       { frame: (frame) => this.#take(frame), unreadable: () => this.#leaveOut("unreadable", leftOutUnreadable) },
       this.#closing.signal,
     );
-    const alarm = new Alarm((fault) => this.#ui.notify(fault, "warning"));
+    const alarm = new Alarm((fault) => this.#context.ui.notify(fault, "warning"));
     const stopDelivering = machine.every(LOOK_EVERY_MS, async () => this.delivery.deliver());
     const stopLooking = machine.every(LOOK_EVERY_MS, async () => {
       await this.#watch.look();
@@ -43,8 +43,9 @@ export class Session {
 
   /** Reports how the messages fare, with the program that was found and its version. */
   report({ program, version }: Pick<Findings, "program" | "version">): void {
-    const { text, allIsWell } = report({ program, version, reach: this.#watch.reach(), leftOut: this.#leftOut });
-    this.#ui.notify(text, allIsWell ? "info" : "warning");
+    const isUnanswered = this.#context.isIdle() && this.delivery.isUnanswered;
+    const { text, allIsWell } = report({ program, version, reach: this.#watch.reach(), isUnanswered, leftOut: this.#leftOut });
+    this.#context.ui.notify(text, allIsWell ? "info" : "warning");
   }
 
   /** Lets go of every server and stops looking. */
@@ -60,6 +61,6 @@ export class Session {
   /** Counts a message that is not shown, telling the first of its kind. */
   #leaveOut(kind: "byLimits" | "unreadable", notice: string): void {
     this.#leftOut[kind] += 1;
-    if (this.#leftOut[kind] === 1) this.#ui.notify(notice, "warning");
+    if (this.#leftOut[kind] === 1) this.#context.ui.notify(notice, "warning");
   }
 }

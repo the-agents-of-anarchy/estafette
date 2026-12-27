@@ -6,6 +6,7 @@ const HOW_TO_INSTALL =
 const LOWEST_PI = { major: 1, minor: 2 };
 const START_ANEW =
   "`/reload` starts a new server, and the agent has to join again afterwards; `/mcp` shows why the last one ended.";
+const NO_ANSWER_BEGAN = ". No answer began to the last: send any prompt and the model reads it.";
 const HOW_TO_BE_SEEN =
   "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
 
@@ -59,16 +60,18 @@ export interface Findings {
   readonly program: string;
   readonly version: string | undefined;
   readonly reach: Reach;
+  /** Whether pi is idle though the model gave no answer since the last message. */
+  readonly isUnanswered: boolean;
   readonly leftOut: { readonly byLimits: number; readonly unreadable: number };
 }
 
 /** Words the doctor's findings, a line each, and tells whether all is well. */
-export function report({ program, version, reach, leftOut }: Findings): { text: string; allIsWell: boolean } {
+export function report({ program, version, reach, isUnanswered, leftOut }: Findings): { text: string; allIsWell: boolean } {
   const unreadable = leftOut.unreadable === 0 ? "" : `${leftOut.unreadable} that this version cannot read; `;
   const lines = [
     version === undefined ? `program: does not run, at ${program}; ${HOW_TO_INSTALL}` : `program: ${version}, at ${program}`,
     `server: ${stateOfServer(reach)}`,
-    reach.kind === "shown" ? "messages: shown as they arrive" : `messages: not shown. ${adviceFor(reach)}`,
+    reach.kind === "shown" ? `messages: shown as they arrive${isUnanswered ? NO_ANSWER_BEGAN : ""}` : `messages: not shown. ${adviceFor(reach)}`,
     `left out: ${unreadable}${leftOut.byLimits} by the limits (${LIMITS_IN_WORDS})`,
   ];
   return { text: lines.join("\n"), allIsWell: version !== undefined && reach.kind === "shown" };

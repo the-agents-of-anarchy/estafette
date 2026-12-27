@@ -140,6 +140,8 @@ test("a tool running: the messages wait for it and reach the model together in i
   assert.deepEqual(m.scene.bodies(), []);
   await m.scene.pi.finishTools();
   assert.equal(m.scene.pi.requests[1]!.length, 3);
+  await m.scene.pi.type("estafette");
+  assert.match(m.scene.pi.notices[0]!.text, /^messages: shown as they arrive$/m);
   await m.scene.pi.finishAnswer();
 
   await wantShown(m, ["one", "two"], 2);
@@ -382,7 +384,7 @@ test("a prompt typed while a run's end is handled and stopped by Escape after a 
   await wantShown(m, ["one", "two"], 3);
 });
 
-test("a wake that pi drops behind a prompt it refuses: the message is shown, and answered with the next", async (t) => {
+test("a wake that pi drops behind a prompt it refuses: the message is shown, and /estafette says that no answer began and what to do", async (t) => {
   const m = await meeting(t);
   const { finish, finished } = await arriveBehindAPrompt(m);
   const compacted = await m.scene.pi.compact();
@@ -391,8 +393,13 @@ test("a wake that pi drops behind a prompt it refuses: the message is shown, and
   await compacted();
   await wantShown(m, ["one"], 1, ["pi takes no prompt during a compaction"]);
 
+  await m.scene.pi.type("estafette");
+  assert.match(m.scene.pi.notices[0]!.text, /^messages: shown as they arrive\. No answer began to the last: send any prompt and the model reads it\.$/m);
   await arrive(m, "two");
   await m.scene.pi.finishAnswer();
+  await m.scene.pi.type("estafette");
+  assert.match(m.scene.pi.notices[1]!.text, /^messages: shown as they arrive$/m);
+
   await wantShown(m, ["one", "two"], 2, ["pi takes no prompt during a compaction"]);
 });
 
