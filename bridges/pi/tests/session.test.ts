@@ -116,6 +116,30 @@ test("a new server that starts before the old one ended is followed from its own
   assert.equal(await second.tells("clientSince"), 0);
 });
 
+/** Has a server deliver a message and gives the last line of what the model reads of it. */
+async function lastLineTheModelReads(scene: Scene, server: StandInServer): Promise<string | undefined> {
+  server.deliver("anna", "one");
+  await scene.pi.until("a request to the model", () => scene.pi.requests.length === 1);
+  return scene.pi.requests[0]![0]!.split("\n").at(-1);
+}
+
+test("where this pi runs a second server, as under another name a person gave, a message names no tool that may be the wrong one", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.connected();
+  const second = await scene.startServer();
+  await scene.look();
+
+  assert.equal(await lastLineTheModelReads(scene, second), "Reply with the send tool.");
+});
+
+test("where pi declares no send tool of the extension's name to the model, as with a person's own server in its place, a message names none", async (t) => {
+  const scene = await Scene.of(t);
+  const server = await scene.connected();
+  scene.pi.activeTools = ["read", "mcp__mail__send"];
+
+  assert.equal(await lastLineTheModelReads(scene, server), "Reply with the send tool.");
+});
+
 test("a message is drawn in a form of its own that names its sender and holds no control character", async (t) => {
   const scene = await Scene.of(t);
   const server = await scene.connected();

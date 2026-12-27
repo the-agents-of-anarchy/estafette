@@ -11,9 +11,10 @@ export const OPENING = "Message from peer";
 /** A frame as pi is handed it. */
 export type PeerMessage = Parameters<ExtensionAPI["sendMessage"]>[0] & { readonly details: Frame };
 
-/** Words a frame for the model by the template of spec 3.12, since the model sees the text alone and in the role of the user. */
-export function peerMessage(frame: Frame): PeerMessage {
+/** Words a frame for the model by the template of spec 3.12, with the answering tool by its whole name where that is known, since the model sees the text alone and in the role of the user. */
+export function peerMessage(frame: Frame, sendTool: string | undefined): PeerMessage {
+  const answeringTool = sendTool === undefined ? "the send tool" : `the \`${sendTool}\` tool`;
   const sentAt = new Date(frame.sent_at).toISOString();
-  const content = `${OPENING} ${frame.from} (verified member of your network), sent ${sentAt}.\n${frame.body}\nReply with the send tool.`;
+  const content = `${OPENING} ${frame.from} (verified member of your network), sent ${sentAt}.\n${frame.body}\nReply with ${answeringTool}.`;
   return { customType: MESSAGE_TYPE, content, display: true, details: frame };
 }

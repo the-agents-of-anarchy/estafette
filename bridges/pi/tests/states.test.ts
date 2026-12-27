@@ -10,7 +10,7 @@ const WAKE =
   "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.";
 const FROM_ANNA = `Message from peer anna (verified member of your network), sent 2026-12-27T12:03:04.000Z.
 The build is green.
-Reply with the send tool.`;
+Reply with the \`mcp__estafette__send\` tool.`;
 
 const NO_ANSWER_BEGAN = /^messages: shown as they arrive\. No answer began to the last: send any prompt and the model reads it\.$/m;
 

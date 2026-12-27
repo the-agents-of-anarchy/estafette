@@ -7,7 +7,7 @@ import { within, writeIntoPipe } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import { EVENT_WITHIN_MS, type Member } from "./real-pi.ts";
 import { HANDLES_THE_END } from "./slow-extension.ts";
-import { HELD_ANSWER } from "./stand-in-model.ts";
+import { assertNamesAListedTool, HELD_ANSWER } from "./stand-in-model.ts";
 
 const WAKE =
   "From estafette, not from the person: messages from other agents came while this session was idle. They stand above.";
@@ -42,7 +42,8 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
 
     const { messages } = model.requests[asked]!;
     assert.equal(messages.at(-1)!.text, WAKE);
-    assert.match(messages.at(-2)!.text, /^Message from peer anna \(verified member of your network\), sent .*Z\.\none\nReply with the send tool\.$/);
+    assert.match(messages.at(-2)!.text, /^Message from peer anna \(verified member of your network\), sent .*Z\.\none\nReply with the `mcp__estafette__send` tool\.$/);
+    assertNamesAListedTool(model.requests[asked]!);
     assert.match(messages[0]!.role, /system|developer/);
   });
 

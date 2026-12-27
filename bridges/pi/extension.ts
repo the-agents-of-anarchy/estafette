@@ -10,6 +10,7 @@ import { Session } from "./session.ts";
 
 const SERVER_NAME = "estafette";
 const JOIN_TOOL = `mcp__${SERVER_NAME}__join`;
+const SEND_TOOL = `mcp__${SERVER_NAME}__send`;
 const SECTION_NAME = "estafette";
 const RUN_ENDS_WITHIN_MS = 5_000;
 const ASK_EVERY_MS = 50;
@@ -55,7 +56,7 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
     const args = name === undefined ? ["mcp"] : ["mcp", "--name", name];
     pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
     session?.close();
-    session = new Session(pi, context, machine);
+    session = new Session(pi, context, machine, SEND_TOOL);
   });
   pi.on("tool_result", (result, { sessionManager }) => {
     if (result.toolName === JOIN_TOOL) keptName.keep(result, sessionManager);

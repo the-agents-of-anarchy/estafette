@@ -73,6 +73,8 @@ export class StandInPi {
   #endsUnderWay = 0;
   #putOff: (() => void | Promise<void>)[] = [];
   serverInstructions: string | undefined = "Words of the server.";
+  /** The tools pi declares to the model. */
+  activeTools = ["read", "mcp__estafette__send"];
   /** Whether the extension asked pi to end the run. */
   isToldToAbort = false;
   /** Makes the next run fail before its first request. */
@@ -103,6 +105,7 @@ export class StandInPi {
         (output) => ({ ...output, code: 0, killed: false }),
         () => ({ stdout: "", stderr: "", code: 1, killed: false }),
       ),
+    getActiveTools: () => [...this.activeTools],
     getAllTools: () =>
       this.serverInstructions === undefined
         ? []

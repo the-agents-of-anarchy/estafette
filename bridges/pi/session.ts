@@ -23,16 +23,20 @@ const leftOutUnreadable =
 /** One pi session while it is open: the servers watched for it, and what became of their messages. */
 export class Session {
   readonly delivery: Delivery;
+  readonly #pi: Pick<ExtensionAPI, "getActiveTools">;
   readonly #context: ExtensionContext;
   readonly #machine: Machine;
+  readonly #sendTool: string;
   readonly #limits = new Limits();
   readonly #leftOut = { byLimits: 0, unreadable: 0 };
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
 
-  constructor(pi: Pick<ExtensionAPI, "sendMessage">, context: ExtensionContext, machine: Machine) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools">, context: ExtensionContext, machine: Machine, sendTool: string) {
+    this.#pi = pi;
     this.#context = context;
     this.#machine = machine;
+    this.#sendTool = sendTool;
     this.delivery = new Delivery(pi, context);
     this.#watch = new ServerWatch(
       machine,
@@ -64,8 +68,14 @@ export class Session {
 
   /** Takes a frame of a server, to be shown if the limits admit it. */
   #take(frame: Frame): void {
-    if (this.#limits.admit(frame.from, frame.body, this.#machine.now())) this.delivery.arrive(peerMessage(frame));
+    if (this.#limits.admit(frame.from, frame.body, this.#machine.now())) this.delivery.arrive(peerMessage(frame, this.#answeringTool()));
     else this.#leaveOut("byLimits", leftOutByLimits(frame.from));
+  }
+
+  /** Gives the name of the tool that answers a message, or nothing where the message may have come from a server under another name. */
+  #answeringTool(): string | undefined {
+    const isKnown = this.#watch.followsOneServer && this.#pi.getActiveTools().includes(this.#sendTool);
+    return isKnown ? this.#sendTool : undefined;
   }
 
   /** Counts a message that is not shown, telling the first of its kind. */

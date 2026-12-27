@@ -1,11 +1,21 @@
+import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+
+import { OPENING } from "../message.ts";
 
 /** One request of pi to the model: each message as its role and text, and the declared tools' descriptions by their names. */
 export interface ModelRequest {
   readonly messages: readonly { readonly role: string; readonly text: string }[];
   readonly tools: ReadonlyMap<string, string>;
+}
+
+/** Wants the newest message of another agent in a request to name, as the tool that answers it, one in the list of that request. */
+export function assertNamesAListedTool({ messages, tools }: ModelRequest): void {
+  const message = messages.findLast(({ text }) => text.startsWith(OPENING))?.text ?? "";
+  const [, named = ""] = /\nReply with the `(\S+)` tool\.$/.exec(message) ?? [];
+  assert.ok(tools.has(named), message);
 }
 
 /** A request the model holds back, to be answered or refused when the test says so. */

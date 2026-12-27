@@ -40,6 +40,11 @@ export class ServerWatch {
     await Promise.all(running.map(({ pid, socket }) => this.#connect(pid, socket)));
   }
 
+  /** Tells whether one server alone is followed, so that no message can have come from another. */
+  get followsOneServer(): boolean {
+    return this.#followed.size === 1;
+  }
+
   /** Tells how the last look left the servers, naming one that is not connected before one that is, and what the look could not see before both unless all are connected. */
   reach(): Reach {
     let reach: Reach = this.#unseen === undefined ? { kind: "no server" } : { kind: "unseen", cause: this.#unseen };

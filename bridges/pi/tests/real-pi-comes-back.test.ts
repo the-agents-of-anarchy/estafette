@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { until } from "./bounded.ts";
 import { RealHome } from "./real-home.ts";
 import type { RealPi } from "./real-pi.ts";
+import { assertNamesAListedTool } from "./stand-in-model.ts";
 
 const HAPPENS_WITHIN_MS = 30_000;
 
@@ -133,6 +134,10 @@ test("ben is known to the others under his name however pi starts his session ag
     pi = home.startPi("--continue");
     await pi.prompt("answer me");
     assert.match(commandOf(await serverOf(pi)), / mcp$/);
+    await pi.call("mcp__estafette__join", { name: "ben" });
+    const asked = model.requests.length;
+    await wantBenBack("to his own server");
+    assertNamesAListedTool(model.requests[asked]!);
   });
 });
 
