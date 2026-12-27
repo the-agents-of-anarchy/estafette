@@ -17,10 +17,15 @@ One card serves one session at a time, so give each session that runs beside ano
 
 To have an agent join in every session, write into the project's `CLAUDE.md`, or for pi into its `AGENTS.md`: "First call the estafette tool `join` with a name that says what you do and `new: true`; if that name is in use, choose another."
 
-You can also make and list cards in a terminal. The first command takes the network and the card's name, twice, and prints the card's public key:
+You can also make and list cards in a terminal. To make one, give the network and the card's name, twice; this prints the card's public key:
 
 ```sh
 estafette create-card local ben ben
+```
+
+To list them:
+
+```sh
 estafette list-cards local
 ```
 
@@ -105,10 +110,15 @@ The invitation holds the network's name, its secret, and its hosts, and whoever 
 
 To judge a container before a session starts in it, run `~/.local/bin/estafette doctor local` inside. `estafette show-peers` and `estafette test-send` read the variable there too. If the container already holds another network of that name, the start is refused and nothing is written; the message names both ways out.
 
-With the invitation, estafette starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to `docker run` the first of these lines for `root`, or the second for the user `dev`:
+With the invitation, estafette starts wherever it can write into `/tmp`; where it cannot write into `~/.config/estafette`, it holds the network in memory, and where it cannot write into `~/.local/share/estafette`, it writes no debug file and makes no card unless `ESTAFETTE_CARDS_DIR` names another directory. Claude Code starts the plugin only where it can write into `~/.claude/plugins/data`. With `--dangerously-skip-permissions` it must also write into `~/.claude/sessions` and `~/.claude/projects`, or it holds each message until you allow it. For a container whose disk cannot be written, add to `docker run` this line for `root`:
 
 ```
 --tmpfs /root/.config/estafette:mode=700 --tmpfs /root/.local/share/estafette:mode=700 --tmpfs /root/.claude/plugins/data --tmpfs /tmp
+```
+
+Or this one for the user `dev`:
+
+```
 --tmpfs /home/dev/.config/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.local/share/estafette:mode=700,uid=1000,gid=1000 --tmpfs /home/dev/.claude/plugins/data:uid=1000,gid=1000 --tmpfs /home/dev/.claude/sessions:uid=1000,gid=1000 --tmpfs /home/dev/.claude/projects:uid=1000,gid=1000 --tmpfs /tmp
 ```
 
@@ -421,12 +431,19 @@ A message stands in the session under its sender and time, as `anna, another age
 
 `/estafette` tells what is wrong: whether the program and its server run, whether messages are shown, and how many were left out.
 
-The first line updates estafette's extension with your other pi packages, and the second removes it; then type `/reload` in the sessions that are open. After an update, have each agent join again under its name. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version).
+To update estafette's extension, with your other pi packages:
 
 ```sh
 pi update --extensions
+```
+
+To remove it:
+
+```sh
 pi remove https://github.com/the-agents-of-anarchy/estafette
 ```
+
+After either, type `/reload` in the sessions that are open. After an update, have each agent join again under its name. The program is updated separately, by [these steps](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#move-to-a-new-version).
 
 To give `estafette mcp` a network's name or other options, register the server yourself; yours takes the place of the extension's, and messages are shown as before. `pi mcp remove estafette` undoes it. After either command, type `/reload` in each open session and have its agent join again.
 
