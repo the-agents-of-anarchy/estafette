@@ -96,6 +96,16 @@ def test_a_linked_card_with_another_handle_gets_the_member_id_again(machine):
     assert assert_linked(machine, card) == key
 
 
+def test_what_a_run_says_calls_the_member_by_name(machine):
+    machine.network()
+    card = machine.card()
+    first = machine.link(card).stdout
+    card.write_text(card.read_text().replace("handle: anna", "handle: anna-2"))
+    again = machine.link(card).stdout
+    assert "; name anna\n" in first
+    assert "wrote name anna (was anna-2) to " in again
+
+
 def test_a_handle_in_use_is_left_where_the_member_wrote_it(machine):
     machine.network()
     card = machine.card()

@@ -370,10 +370,10 @@ report() {
       echo "$entry already links to $card"
     fi
   elif [ "$was" = linked ]; then
-    echo "wrote handle $id${old:+ (was $old)} to $card, which $entry already links to"
+    echo "wrote name $id${old:+ (was $old)} to $card, which $entry already links to"
   else
     echo "linked $entry to $card"
-    echo "identity $identity on network $network; handle $id${old:+ (was $old)}"
+    echo "identity $identity on network $network; name $id${old:+ (was $old)}"
   fi
   [ -z "$taken" ] || last="took away links whose target is gone:$taken"
   estafette list-cards "$network" --cards-dir "$cards_root" > "$scratch/said" 2>&1 ||
