@@ -113,7 +113,13 @@ read_member_id() {
 }
 
 choose_configured_network() {
-  local file name only="" names="" found=0 local_stands=0
+  local file name only="" names="" found=0 local_stands=0 unlisted
+  if ! unlisted=$(ls -- "$1/." 2>&1 > /dev/null); then
+    case $unlisted in
+      *"No such file or directory"*) ;;
+      *) refuse "$(one_line "$unlisted")" ;;
+    esac
+  fi
   for file in "$1"/*.toml; do
     [ -e "$file" ] || [ -L "$file" ] || continue
     name=$(basename -- "$file" .toml)

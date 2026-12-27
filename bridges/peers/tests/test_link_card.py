@@ -498,6 +498,18 @@ def test_a_cards_directory_in_another_network_does_not_take_the_card_from_local(
     assert not os.path.lexists(machine.entry(network="work"))
 
 
+def test_an_unreadable_networks_directory_is_refused_in_the_systems_words(machine):
+    networks = machine.configure("work").parent
+    card = machine.card()
+    networks.chmod(0)
+    try:
+        said = refused(machine, card)
+    finally:
+        networks.chmod(0o700)
+    assert "Permission denied" in said and str(networks) in said
+    assert "no network is configured" not in said
+
+
 def test_a_file_that_no_network_name_names_is_no_network(machine):
     machine.configure("field")
     machine.configure("Old_Field")
