@@ -70,7 +70,7 @@ card_path_given_to_a_join() {
   esac
 }
 
-card_path_to_start_the_server_with() {
+kept_card_path_the_program_takes() {
   kept=$(kept_card_path_of "$1")
   if [ -n "$kept" ] && estafette_takes_a_card; then printf '%s' "$kept"; fi
 }
@@ -148,7 +148,7 @@ session_starts_after_a_clear() {
   esac
 }
 
-card_name_of_a_successful_join() {
+name_of_a_successful_join() {
   asked=${1#*'"tool_input":{'}
   asked=${asked#*'"name":"'}
   answer=${1#*'"tool_response":'}
@@ -175,7 +175,7 @@ print_as_one_line() {
   printf '%s\n' "$*"
 }
 
-that_a_card_is_not_shown_once_a_session() {
+tell_a_session_once_that_its_card_is_not_shown() {
   told_file=$sessions_told_of_a_card_directory/$CLAUDE_CODE_SESSION_ID
   [ -n "$1" ] && [ ! -e "$told_file" ] || return 0
   keep_whole_or_not_at_all "$told_file" "$1"
@@ -202,7 +202,7 @@ what_a_session_is_told() {
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
-  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(that_a_card_is_not_shown_once_a_session "${4:-}")" ;;
+  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "${4:-}")" ;;
   'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
@@ -248,7 +248,7 @@ if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   server) start_the_server ;;
   bridge | tell-of-an-older-estafette) ;;
   keep-the-name-of-a-join)
-    name=$(card_name_of_a_successful_join "$(cat)")
+    name=$(name_of_a_successful_join "$(cat)")
     [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
     exit 0
     ;;
@@ -259,7 +259,7 @@ fi
 case "$1" in
 server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
-  card=$(card_path_to_start_the_server_with "$name")
+  card=$(kept_card_path_the_program_takes "$name")
   keep_name_of_the_server_of_claude_code "$PPID" "$name"
   keep_card_of_the_server_of_claude_code "$PPID" "$card"
   forget_claude_codes_that_are_gone
@@ -267,7 +267,7 @@ server)
   ;;
 keep-the-name-of-a-join)
   input=$(cat)
-  name=$(card_name_of_a_successful_join "$input")
+  name=$(name_of_a_successful_join "$input")
   if [ -n "$name" ]; then
     card_given=$(card_path_given_to_a_join "$input")
     card_not_shown=
@@ -275,7 +275,7 @@ keep-the-name-of-a-join)
       keep_card_path_of "$name" "$card_given"
       keep_card_of_the_server_of_claude_code "$2" "$card_given"
     elif [ ! -e "$(server_card_file_of_claude_code "$2")" ]; then
-      card_not_shown=$(card_path_to_start_the_server_with "$name")
+      card_not_shown=$(kept_card_path_the_program_takes "$name")
     fi
     name_of_the_session=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
     name_of_the_server=$(name_of_the_server_of_claude_code "$2")
