@@ -1965,7 +1965,7 @@ mod network_commands {
         assert_eq!(String::from_utf8(joined.stdout).unwrap(), "");
         assert_eq!(
             String::from_utf8(joined.stderr).unwrap(),
-            "joined network home-lab, but a session started without a name serves network local, which is here too. To serve home-lab in Claude Code with the estafette plugin, start it as `ESTAFETTE_INVITATION=\"$(estafette network show-invitation home-lab)\" claude`. Elsewhere, name it, as in `estafette mcp home-lab`\n"
+            "joined network home-lab, but a session started without a name serves network local, which is here too. Where the environment of a session started without a name holds `ESTAFETTE_INVITATION=\"$(estafette network show-invitation home-lab)\"`, it serves home-lab; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that. Where you start the server yourself, name it, as in `estafette mcp home-lab`\n"
         );
         assert!(
             String::from_utf8(judged_without_a_name.stdout)
@@ -1975,32 +1975,31 @@ mod network_commands {
     }
 
     #[test]
-    fn claude_code_started_as_join_says_hands_its_programs_the_joined_network() {
-        let machine = Machine::fresh("join-then-claude");
+    fn a_program_started_with_the_setting_join_shows_serves_the_joined_network() {
+        let machine = Machine::fresh("join-then-serve");
         stdout_of(&machine.run(&["network", "create", LOCAL]));
         let joined = machine.run(&[
             "network",
             "join",
-            &invitation_to(NETWORK, "join-then-claude-owner"),
+            &invitation_to(NETWORK, "join-then-serve-owner"),
         ]);
         let told = String::from_utf8(joined.stderr).unwrap();
-        let start = told
+        let setting = told
             .split('`')
-            .find(|quoted| quoted.ends_with(" claude"))
+            .find(|quoted| quoted.starts_with("ESTAFETTE_INVITATION="))
             .unwrap();
-        let claude = machine.root.join("claude");
-        fs::write(&claude, "#!/bin/sh\nexec estafette doctor\n").unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+        let start = format!("{setting} estafette doctor");
         let mut shell = machine.command(&[]);
         let environment: Vec<_> = shell
             .get_envs()
             .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
             .collect();
         shell = Command::new("/bin/sh");
-        shell.args(["-c", start]).env_clear().envs(environment).env(
-            "PATH",
-            std::env::join_paths([&machine.root, Path::new(BINARY).parent().unwrap()]).unwrap(),
-        );
+        shell
+            .args(["-c", &start])
+            .env_clear()
+            .envs(environment)
+            .env("PATH", Path::new(BINARY).parent().unwrap());
 
         let started = shell.output_within(COMMAND_ENDS_WITHIN).unwrap();
 

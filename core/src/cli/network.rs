@@ -58,6 +58,8 @@ const REFUSAL_AND_LEFT_BEHIND_JOINER: &str = "; ";
 /// Where the guide is read, before the name of one of its sections.
 pub(super) const GUIDE_ADDRESS: &str =
     "https://github.com/the-agents-of-anarchy/estafette/tree/main/guide";
+/// The guide's section that tells how a session comes to serve one of several networks.
+const GUIDE_SECTION_ON_SEVERAL_NETWORKS: &str = "#use-more-than-one-network";
 
 /// What a refusal of the invitation typed names in place of a file, since none stands.
 const THE_INVITATION: &str = "the invitation";
@@ -657,16 +659,16 @@ impl NetworkToServe {
     }
 }
 
-/// How the Claude Code plugin, which gives no name, comes to serve a network among several of which none is `local`.
+/// How a session started without a name comes to serve a network among several of which none is `local`.
 #[derive(Debug)]
-pub enum PluginWay {
+pub enum WayWithoutAName {
     /// By the invitation of this network, which has one.
     InvitationTo(Handle),
     /// By a new network `local`, since none here has an invitation.
     NewLocalNetwork,
 }
 
-impl PluginWay {
+impl WayWithoutAName {
     /// The way open here: the invitation of the first network that has one, else a new network.
     fn among(
         networks: &[Handle],
@@ -682,13 +684,13 @@ impl PluginWay {
     }
 }
 
-impl fmt::Display for PluginWay {
+impl fmt::Display for WayWithoutAName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvitationTo(network) => formatter.write_str(&served_through_the_plugin(network)),
+            Self::InvitationTo(network) => formatter.write_str(&served_by_its_invitation(network)),
             Self::NewLocalNetwork => write!(
                 formatter,
-                "The Claude Code plugin gives no name: for it, make a network `{LOCAL_NETWORK}` with {}",
+                "A session started without a name serves `{LOCAL_NETWORK}` once you make it with {}; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to have it serve another",
                 create_network_command(LOCAL_NETWORK)
             ),
         }
@@ -706,10 +708,10 @@ fn has_an_invitation(
         .is_ok_and(|config| invitation_line(network, &config, &config_file).is_ok())
 }
 
-/// How a person has the Claude Code plugin serve the network, which has an invitation, whichever a session without a name serves.
-fn served_through_the_plugin(network: &Handle) -> String {
+/// What has a session started without a name serve the network, which has an invitation, whichever it serves otherwise.
+fn served_by_its_invitation(network: &Handle) -> String {
     format!(
-        "To serve {network} in Claude Code with the estafette plugin, start it as `{INVITATION_VARIABLE}=\"$(estafette network show-invitation {network})\" claude`",
+        "Where the environment of a session started without a name holds `{INVITATION_VARIABLE}=\"$(estafette network show-invitation {network})\"`, it serves {network}; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
         network = network.as_str()
     )
 }
@@ -717,8 +719,8 @@ fn served_through_the_plugin(network: &Handle) -> String {
 /// A command that several networks leave in need of a name, with what it alone has to say.
 #[derive(Debug)]
 pub enum NamelessCommand {
-    /// `mcp`, which the plugin starts without a name.
-    Mcp(PluginWay),
+    /// `mcp`, which a plugin starts without a name.
+    Mcp(WayWithoutAName),
     Doctor,
     ShowPeers,
     TestSend,
@@ -781,7 +783,7 @@ impl fmt::Display for NetworkToServeError {
                     first.as_str()
                 )?;
                 match command {
-                    NamelessCommand::Mcp(plugin_way) => write!(formatter, ". {plugin_way}"),
+                    NamelessCommand::Mcp(way) => write!(formatter, ". {way}"),
                     NamelessCommand::Doctor
                     | NamelessCommand::ShowPeers
                     | NamelessCommand::TestSend => Ok(()),
@@ -906,9 +908,11 @@ fn network_of_this_machine(
         several if several.contains(&local) => Ok(SettledNetwork::standing(local)),
         [first, others @ ..] => Err(NetworkToServeError::NameNeeded {
             command: match command {
-                ServingCommand::Mcp => {
-                    NamelessCommand::Mcp(PluginWay::among(&configured, directories, filesystem))
-                }
+                ServingCommand::Mcp => NamelessCommand::Mcp(WayWithoutAName::among(
+                    &configured,
+                    directories,
+                    filesystem,
+                )),
                 ServingCommand::Doctor => NamelessCommand::Doctor,
                 ServingCommand::ShowPeers => NamelessCommand::ShowPeers,
                 ServingCommand::TestSend => NamelessCommand::TestSend,
@@ -1335,8 +1339,8 @@ fn write_joined_beside_local_line(
 ) -> Result<(), Failure> {
     writeln!(
         record,
-        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Elsewhere, name it, as in `estafette {} {network}`",
-        served_through_the_plugin(network),
+        "joined network {network}, but a session started without a name serves network {LOCAL_NETWORK}, which is here too. {}. Where you start the server yourself, name it, as in `estafette {} {network}`",
+        served_by_its_invitation(network),
         ServingCommand::Mcp.name(),
         network = network.as_str()
     )

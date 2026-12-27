@@ -461,12 +461,12 @@ mod a_session_that_names_no_network {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. The Claude Code plugin gives no name: for it, make a network `local` with `estafette network create local`\n"
+            "there are several networks here and none is named local: garden, society, work; name one, as in `estafette mcp garden`. A session started without a name serves `local` once you make it with `estafette network create local`; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to have it serve another\n"
         );
         assert_eq!(home.network_file_names(), files_before);
     }
     #[test]
-    fn on_a_machine_with_several_networks_and_no_local_hands_the_plugin_the_first_that_has_an_invitation()
+    fn on_a_machine_with_several_networks_and_no_local_shows_the_setting_that_serves_the_first_with_an_invitation()
      {
         let home = Home::empty("several-hosted");
         for network in ["damaged", "garden", "society", "work"] {
@@ -482,12 +482,11 @@ mod a_session_that_names_no_network {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. To serve society in Claude Code with the estafette plugin, start it as `ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\" claude`\n"
+            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. Where the environment of a session started without a name holds `ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\"`, it serves society; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that\n"
         );
     }
     #[test]
-    fn on_a_machine_with_several_networks_and_no_local_hands_the_plugin_a_line_that_serves_the_network()
-     {
+    fn on_a_machine_with_several_networks_and_no_local_shows_a_setting_that_serves_the_network() {
         let home = Home::empty("several-served");
         for network in ["garden", "work"] {
             home.create_network_told_by_its_card(network);
@@ -499,7 +498,7 @@ mod a_session_that_names_no_network {
         fs::write(home.network_file("garden"), config_of_garden.to_string()).unwrap();
 
         let refused = first_line_told(&home.run(&["mcp", NO_DEBUG]));
-        let with_a_stand_in = refused.replace(" claude`", &format!(" {BINARY} doctor {NO_DEBUG}`"));
+        let with_a_stand_in = refused.replace("\"`", &format!("\" {BINARY} doctor {NO_DEBUG}`"));
         let served = run_as_pasted(&home, &with_a_stand_in, "ESTAFETTE_INVITATION=");
 
         let told = String::from_utf8(served.stdout).unwrap();
