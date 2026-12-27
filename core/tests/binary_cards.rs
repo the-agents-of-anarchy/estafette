@@ -265,6 +265,18 @@ fn binary_make_key_prints_one_key_alone_needing_no_home_and_writing_no_file_of_a
 }
 
 #[test]
+fn binary_make_key_prints_another_key_at_each_run_of_a_key_is_handed_in_decision_4() {
+    let root = common::scratch_root(SCRATCH_PREFIX, "make_key_twice").unwrap();
+
+    let first = run_binary(&root, &[MAKE_KEY]).unwrap();
+    let second = run_binary(&root, &[MAKE_KEY]).unwrap();
+
+    assert!(is_one_key_line(&first.stdout), "{}", stderr_text(&first));
+    assert!(is_one_key_line(&second.stdout), "{}", stderr_text(&second));
+    assert!(first.stdout != second.stdout, "two runs printed one key");
+}
+
+#[test]
 fn binary_help_of_make_key_says_who_holds_the_key_and_where_it_goes_and_lists_it_after_create_card_of_a_key_is_handed_in_decision_4()
  {
     let root = common::scratch_root(SCRATCH_PREFIX, "make_key_help").unwrap();
