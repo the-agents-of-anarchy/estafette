@@ -62,6 +62,8 @@ mod a_session_that_names_no_network {
     /// The mode of a directory whose owner may neither list it nor reach anything in it, as nobody may in another user's.
     const CLOSED_DIRECTORY_MODE: u32 = 0o000;
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
+    /// The mode of a file its owner may not read.
+    const CLOSED_FILE_MODE: u32 = 0o000;
     const LOCAL_CREATED: &str = "created network local: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation\n";
 
     mod given_its_name_at_the_start;
@@ -819,6 +821,25 @@ mod a_session_that_names_no_network {
         );
         home.assert_owner_key_belongs_to(LOCAL);
     }
+    #[test]
+    fn after_a_start_that_left_an_owner_key_its_user_cannot_read_is_refused_and_makes_no_network_decision_9()
+     {
+        let home = Home::empty("left-owner-key-closed");
+        home.create_network_told_by_its_card(LOCAL);
+        remove_scratch(&home.network_file(LOCAL)).unwrap();
+        let owner_key = home.owner_key_file(LOCAL);
+        fs::set_permissions(&owner_key, Permissions::from_mode(CLOSED_FILE_MODE)).unwrap();
+
+        let refused = home.run(&["mcp", NO_DEBUG]);
+
+        assert_eq!(refused.status.code(), Some(FAILURE_CODE), "{refused:?}");
+        assert_eq!(
+            String::from_utf8(refused.stderr).unwrap(),
+            format!("{}: Permission denied (os error 13)\n", owner_key.display())
+        );
+        assert!(!home.network_file(LOCAL).exists());
+    }
+
     #[test]
     fn joins_with_new_under_a_name_whose_card_the_command_then_lists_five_tools_decision_8() {
         let home = Home::empty("join-new");
