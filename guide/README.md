@@ -588,7 +588,14 @@ The answer contains `\"from\":\"operator\"` and `\"message\":\"hello from the te
 ## Move to a new version
 
 1. Read the new version's section of the [changelog](https://github.com/the-agents-of-anarchy/estafette/blob/main/CHANGELOG.md): it says what breaks, and whether its members still talk with members of the version before.
-2. End the sessions, and run the line of the front page again. To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`.
+2. End the sessions, and run the installer's line again:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh
+   ```
+
+   To take one version instead of the newest, write `ESTAFETTE_VERSION=0.2.0` before `sh`.
+
 3. Bring the plugin or the extension to the same version. For pi, run `pi update --extensions`. For Claude Code, run the lines below. In a container, run these lines only if `~/.claude` is on a volume; otherwise they fail, and the new image of step 5 brings the plugin:
 
    ```sh
