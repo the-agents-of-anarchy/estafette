@@ -76,6 +76,7 @@ super::event_names! {
         Panicked => "process.panicked",
         Claimed => "process.claimed",
         ClaimRefused => "process.claim_refused",
+        JoinAtStartRefused => "process.join_at_start_refused",
         InputEnded => "process.input_ended",
         SignalReceived => "process.signal_received",
         DepartureHandedOver => "process.departure_handed_over",
@@ -193,6 +194,8 @@ pub enum ProcessEvent {
     Claimed(ClaimedCard),
     /// A join was refused with the code, whether its checks or the session refused it.
     ClaimRefused { code: ErrorCode },
+    /// The join under the name the server was started with was refused with the code, which no call awaits.
+    JoinAtStartRefused { name: Handle, code: ErrorCode },
     /// Standard input ended, which starts Stopping.
     InputEnded,
     /// A signal arrived: the first starts Stopping, a second exits at once.
@@ -374,6 +377,7 @@ impl AreaEvent for ProcessEvent {
             Self::Panicked(_) => ProcessEventName::Panicked,
             Self::Claimed(_) => ProcessEventName::Claimed,
             Self::ClaimRefused { .. } => ProcessEventName::ClaimRefused,
+            Self::JoinAtStartRefused { .. } => ProcessEventName::JoinAtStartRefused,
             Self::InputEnded => ProcessEventName::InputEnded,
             Self::SignalReceived { .. } => ProcessEventName::SignalReceived,
             Self::DepartureHandedOver => ProcessEventName::DepartureHandedOver,
@@ -399,6 +403,10 @@ impl AreaEvent for ProcessEvent {
             | Self::HeldConnectionsDropped
             | Self::DepartureWaitOver { .. } => None,
             Self::CommandFailed(failure) => Some(failure.to_string()),
+            Self::JoinAtStartRefused { name, code } => Some(format!(
+                "did not join as {} at the start: {code}",
+                name.as_str()
+            )),
             Self::NetworkCreated { network } => Some(format!(
                 "created network {network}: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation",
                 network = network.as_str()
@@ -509,7 +517,7 @@ impl AreaEvent for ProcessEvent {
                 (CARD_FIELD, Value::from(claimed.card.as_str())),
                 (HANDLE_FIELD, Value::from(claimed.handle.as_str())),
             ],
-            Self::ClaimRefused { code } => answered(code),
+            Self::ClaimRefused { code } | Self::JoinAtStartRefused { code, .. } => answered(code),
             Self::ConfigurationRewriteDecided(rewrite) => {
                 vec![(OUTCOME_FIELD, Value::from(rewrite.word()))]
             }

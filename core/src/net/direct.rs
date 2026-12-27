@@ -39,7 +39,7 @@ const SERVER_READ_TIMEOUT: Duration = Duration::from_millis(10_000);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(5000);
 /// How long a path may go unanswered before it is doubted, the one a dial's first flight went to or the next one of a connection that lost its last, less than the 999 ms after which QUIC repeats a dial's flight.
 const PATH_ANSWERED_WITHIN: Duration = Duration::from_millis(900);
-const ACK_TIMEOUT: Duration = Duration::from_millis(10_000);
+pub(crate) const ACK_TIMEOUT: Duration = Duration::from_millis(10_000);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(3000);
 const RESET_CODE_OVER_WIRE_LIMIT: u32 = 1;
 const RESET_CODE_READ_TIMEOUT: u32 = 2;

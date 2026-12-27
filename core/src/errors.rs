@@ -1,6 +1,7 @@
 use crate::card::PUBLIC_MAX_BYTES;
 use crate::dirs::{Directories, FileTextReader, InTheWay};
 use crate::handle::{Handle, HandleError};
+use crate::join_at_start::ASKS_FOR_A_NAME_FOR;
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
@@ -79,6 +80,19 @@ impl fmt::Display for CardsKeptAway {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorCode {
     NotJoined,
+    /// The join under the name this server was started with goes on.
+    StillJoining {
+        name: Handle,
+    },
+    /// The join under the name this server was started with goes on, and has found the name in use.
+    NameStillInUse {
+        name: Handle,
+    },
+    /// The join under the name this server was started with was refused for the reason.
+    NotJoinedAtStart {
+        name: Handle,
+        reason: String,
+    },
     /// No card here has the name, which the cards of the near ones resemble.
     CardNameUnknown {
         name: Handle,
@@ -213,7 +227,10 @@ impl ErrorCode {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::NotJoined => "not_joined",
+            Self::NotJoined
+            | Self::StillJoining { .. }
+            | Self::NameStillInUse { .. }
+            | Self::NotJoinedAtStart { .. } => "not_joined",
             Self::CardNameUnknown { .. }
             | Self::CardsOutOfReach(_)
             | Self::NameUnknown
@@ -258,6 +275,19 @@ impl ErrorCode {
     fn message(&self) -> Cow<'static, str> {
         match self {
             Self::NotJoined => Cow::Borrowed("Join first, with the name you were given."),
+            Self::StillJoining { name } => Cow::Owned(format!(
+                "This session has not joined yet: it is joining as {}, the name it was started with. Call this again shortly.",
+                name.as_str()
+            )),
+            Self::NameStillInUse { name } => Cow::Owned(format!(
+                "This session has not joined yet: it was started to join as {} and found that name in use by another running session here, as one that was just closed keeps it until it ends. It joins once the name is free, and asks for {} seconds from its start. Call this again shortly, or call `join` with another name.",
+                name.as_str(),
+                ASKS_FOR_A_NAME_FOR.as_secs()
+            )),
+            Self::NotJoinedAtStart { name, reason } => Cow::Owned(format!(
+                "This session was started to join as {} and did not: {reason} `join` is open to you.",
+                name.as_str()
+            )),
             Self::CardNameUnknown { name, near } => Cow::Owned(name_unknown_message(name, near)),
             Self::NameInUse => Cow::Borrowed(
                 "Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name.",

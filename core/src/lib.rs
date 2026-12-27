@@ -17,6 +17,7 @@ mod fresh_directory;
 pub mod handle;
 pub mod inbox;
 pub mod invite;
+mod join_at_start;
 pub mod keys;
 mod local_time;
 pub mod mcp;

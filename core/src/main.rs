@@ -916,6 +916,7 @@ fn serve_mcp(
             tokio::io::stdout(),
             signals,
             served,
+            None,
             effects,
         )
         .await)

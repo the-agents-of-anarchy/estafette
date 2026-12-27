@@ -258,7 +258,7 @@ mod tests {
 
     const RELAY_PORT: u16 = 443;
     const DEFERRED_MS: u64 = 2000;
-    const PINNED_EVENT_NAMES: [&str; 81] = [
+    const PINNED_EVENT_NAMES: [&str; 82] = [
         "process.command_failed",
         "process.network_created",
         "process.host_prepared",
@@ -276,6 +276,7 @@ mod tests {
         "process.trace_loss_unreported",
         "process.claimed",
         "process.claim_refused",
+        "process.join_at_start_refused",
         "process.input_ended",
         "process.signal_received",
         "process.departure_handed_over",

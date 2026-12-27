@@ -353,6 +353,11 @@ impl BoundEndpoint {
         .await;
     }
 
+    /// Closes the endpoint and lets its sockets go, so its ports are free for the next one once nobody else holds it.
+    pub(crate) async fn let_go(self) {
+        ending_the_look(self.session_finder.as_ref(), let_go(self.iroh)).await;
+    }
+
     /// Spawns a gossip instance that runs on this endpoint.
     #[must_use]
     pub fn spawn_gossip(&self) -> Gossip {
