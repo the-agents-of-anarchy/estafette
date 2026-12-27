@@ -6355,6 +6355,51 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    #[tokio::test]
+    async fn five_tools_decision_8_a_description_given_to_a_member_that_has_announced_itself_is_announced()
+     {
+        let scratch = Scratch::new("described").await;
+        let clock = StandingClock::standing_an_hour_ahead();
+        let (record, mut events) = recorded_events();
+        let (member, ()) = tokio::join!(
+            start_member(
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_monotonic(clock.monotonic())
+                    .with_report(record),
+                bind(FIRST_SEED).await,
+                (
+                    scratch.inbox(FIRST_SEED),
+                    scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
+                ),
+                scratch.network_file(FIRST_SEED),
+            ),
+            async {
+                next_recorded_meeting(&mut events, STATE_COUNTERS, |_fields| true, PAYLOAD_WAIT)
+                    .await
+                    .or_fail_the_test();
+                clock.move_forward(SPEC_JOIN_TIMEOUT);
+            }
+        );
+        let mut next_presence = async || {
+            next_recorded_meeting(
+                &mut events,
+                PAYLOAD_BROADCAST,
+                |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test()
+        };
+        let _client = client_asking_for_every_frame(&member.inbox_path).await;
+        next_presence().await;
+        clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
+
+        member.node.show_description("retired").unwrap();
+
+        next_presence().await;
+        drop(scratch);
+    }
+
     /// A member alone on the standing clock whose init is done and whose Presence went out once a client attached to its inbox, with the local relay it may gain and the events it records.
     #[cfg(feature = "relay")]
     struct AnnouncedMember {
