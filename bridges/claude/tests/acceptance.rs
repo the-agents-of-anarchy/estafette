@@ -1392,6 +1392,7 @@ fn spec_3_3_the_bridge_keeps_its_state_files_in_the_system_temporary_directory_w
 const PLUGIN_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin");
 const SHIPPED_PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
 const SHIPPED_PLUGIN_HOOKS: &str = include_str!("../plugin/hooks/hooks.json");
+const SHIPPED_PLUGIN_SCRIPT: &str = include_str!("../plugin/estafette.sh");
 const SESSION_START: &str = "SessionStart";
 const NEW_SESSION: &str = "startup";
 const MESSAGING_SOCKET: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
@@ -3962,6 +3963,52 @@ fn a_member_shows_a_card_1_a_session_whose_telling_cannot_be_kept_is_not_told_of
     let told = machine.joined_as(OTHER_SESSION, "anna").unwrap();
 
     assert_eq!(told, beside_an_answered_join(&SHOWN_AND_ANSWERED));
+}
+
+const FROM_THE_ENVIRONMENT: &str = "/from/the/environment";
+
+/// Every name in lower case that the shipped script gives a value to.
+fn names_the_script_gives_a_value_to() -> impl Iterator<Item = &'static str> {
+    SHIPPED_PLUGIN_SCRIPT
+        .split_whitespace()
+        .filter_map(|word| Some(word.split_once('=')?.0))
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|letter| letter.is_ascii_lowercase() || letter == '_')
+        })
+}
+
+/// What the person's environment holds under the script's own names is told and given nowhere.
+#[test]
+fn a_member_shows_a_card_1_what_the_environment_holds_is_not_taken_for_what_the_script_found_out() {
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.persons_variables = names_the_script_gives_a_value_to()
+        .map(|name| (name, FROM_THE_ENVIRONMENT.into()))
+        .collect();
+
+    let giving_a_card = machine
+        .joined_with_card(SESSION, "anna", ANNAS_CARD_PATH)
+        .unwrap();
+    let giving_none = machine.joined_as(SESSION, "anna").unwrap();
+    let cleared = machine
+        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .unwrap();
+    let server_words_after = machine.words_of_the_server_of(CLEARED_SESSION).unwrap();
+
+    assert_eq!(
+        [giving_a_card, giving_none, cleared],
+        [
+            beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            one_line(&SHOWN_AND_ANSWERED)
+        ]
+    );
+    assert_eq!(
+        server_words_after,
+        server_words("anna", Some(ANNAS_CARD_PATH))
+    );
 }
 
 /// Answers nothing for as long as the standard input it was given stays open.

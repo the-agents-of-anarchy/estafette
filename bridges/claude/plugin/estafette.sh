@@ -287,6 +287,7 @@ keep-the-name-of-a-join)
   name=$(name_of_a_successful_join "$input")
   if [ -n "$name" ]; then
     card_path_in_json_given=$(card_path_in_json_given_to_a_join "$input")
+    card_path_in_json_not_shown=
     if [ -n "$card_path_in_json_given" ]; then
       keep_card_path_in_json_of_member "$name" "$card_path_in_json_given"
       keep_member_and_card_path_in_json_given_to_the_server_of_claude_code "$2" "$name" "$card_path_in_json_given"
