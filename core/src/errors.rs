@@ -125,6 +125,8 @@ pub enum ErrorCode {
     Refused,
     /// This session is stopping, so it does nothing more and claims no card.
     SessionEnding,
+    /// The stop of this session ended the send before its message left.
+    SendEndedByTheStop,
     TooLarge,
     BadRequest {
         fault: String,
@@ -227,7 +229,10 @@ impl ErrorCode {
             | Self::NetworkUnopened { .. }
             | Self::OwnPortHeld { .. } => "unreachable",
             Self::Timeout => "timeout",
-            Self::Refused | Self::SessionEnding | Self::AnswerUnreadable => "refused",
+            Self::Refused
+            | Self::SessionEnding
+            | Self::SendEndedByTheStop
+            | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
             Self::BadRequest { .. }
             | Self::OwnName
@@ -309,6 +314,9 @@ impl ErrorCode {
             ),
             Self::SessionEnding => Cow::Borrowed(
                 "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name.",
+            ),
+            Self::SendEndedByTheStop => Cow::Borrowed(
+                "This session is ending, so it was not sent. Once the server is started again, a new session joins by `join` with the same name.",
             ),
             Self::TooLarge => Cow::Owned(format!(
                 "The message is over the limit of {MESSAGE_BODY_LIMIT_BYTES} bytes, so nothing was sent. Send it in parts."
@@ -591,6 +599,7 @@ pub mod tests {
         for certain in [
             ErrorCode::NotJoined,
             ErrorCode::SessionEnding,
+            ErrorCode::SendEndedByTheStop,
             ErrorCode::UnknownHandle,
             ErrorCode::AmbiguousHandle,
             ErrorCode::TooLarge,

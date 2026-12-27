@@ -343,7 +343,7 @@ impl Server {
             ErrorCode::UnknownHandle => self
                 .no_host_answers(node)
                 .map_or(ErrorCode::UnknownHandle, ErrorCode::NoHostAnswers),
-            ErrorCode::Unreachable if self.session.node().is_err() => ErrorCode::SessionEnding,
+            ErrorCode::Unreachable if self.session.node().is_err() => ErrorCode::SendEndedByTheStop,
             ErrorCode::Unreachable | ErrorCode::Refused if has_left(node, to) => {
                 ErrorCode::MemberLeft
             }
@@ -3863,7 +3863,7 @@ mod tests {
             json_of(&sent),
             json!({
                 "code": "refused",
-                "message": "This session is ending, so nothing was done. Once the server is started again, a new session joins by `join` with the same name."
+                "message": "This session is ending, so it was not sent. Once the server is started again, a new session joins by `join` with the same name."
             })
         );
     }
