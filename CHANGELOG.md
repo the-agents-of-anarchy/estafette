@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.2
+
+At the upgrade: update the programs on every machine, the host's too, and then start each running session and host again, because a running one keeps the old program.
+
+Members of this version, of 0.2.1, 0.2.0, and 0.1.0 talk to each other, and your network, cards, and keys stay as they are. Beside a session of 0.2.0 or older that was stopped for some seconds, a message may appear twice.
+
+### Fixed
+
+- After a host had gone and come back, `peers` could go on missing some members for a minute or more. Sessions now ask each other anew, also after one of them was asleep.
+- A session that was stopped while it was sending to a member that did not answer took up to 10 seconds to end; it now takes about 5, and the waiting `send` answers at once.
+- When a member did not answer, a `send` to it waited for a later `send` to the same member as well; each now answers within its own time.
+- `estafette doctor` and a host that cannot reach itself blamed the name of a certificate for every fault. They now tell a certificate for another name from one of an authority that is not trusted and from one out of its time, and say what to do, also behind a web proxy that opens TLS.
+- `estafette test-send` now takes the network from `ESTAFETTE_INVITATION`, as the other commands do, and names the directory and the way out where it cannot keep its card.
+
 ## 0.2.1
 
 At the upgrade: update the programs on every machine, the host's too, and then start each running session and host again, because a running one keeps the old program and some fixes need the new one at both ends.
