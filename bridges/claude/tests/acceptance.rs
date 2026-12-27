@@ -1408,15 +1408,70 @@ const BRIDGE_ARGUMENTS_DEADLINE: Duration = Duration::from_secs(30);
 /// Answers as the released `estafette` 0.1.0 does, whose help shows the network's name as required and whose server refuses to start without it.
 const ESTAFETTE_0_1_0: &str = r#"#!/bin/sh
 case "$*" in
-"mcp --help" | "help mcp") printf 'Usage: estafette mcp [OPTIONS] <NETWORK>\n\nArguments:\n  <NETWORK>\n' ;;
+"mcp --help" | "help mcp") cat <<'HELP'
+Serve the six MCP tools of one network on standard input and output, reading its configuration and cards; refuses a network whose configuration is missing or invalid
+
+Usage: estafette mcp [OPTIONS] <NETWORK>
+
+Arguments:
+  <NETWORK>
+
+
+Options:
+      --cards-dir <CARDS_DIR>
+          The cards directory, replacing the default one
+
+      --debug
+          Write the debug trace of this run, the default until v1.0.0.
+
+          Writes two files per run, readable by you alone, in traces/ under the data directory ($XDG_DATA_HOME/estafette, or ~/.local/share/estafette): <start>-<run>-estafette.events.jsonl, the run's typed events, which is the file safe to post; and <start>-<run>-estafette.raw.jsonl, iroh's own lines with real addresses and full ids, which is not safe to post. The first line on standard error names both files.
+
+          Bounds: each file rolls over once at 64 MiB into a .1 file that replaces any earlier one, so a run keeps at most 128 MiB per file; at each start the oldest runs are removed, both files together, until the directory holds at most 1 GiB, keeping every run whose events file was written in the last 10 minutes.
+
+      --no-debug
+          Write no debug trace for this run: create no trace file and start no trace writer
+
+  -h, --help
+          Print help (see a summary with '-h')
+HELP
+;;
 *) printf 'error: the following required arguments were not provided:\n  <NETWORK>\n' >&2; exit 2 ;;
 esac
 "#;
 /// Answers `help mcp` as the released `estafette` 0.2.2 does, whose server runs without `--name` and whose help names no such option.
 const ESTAFETTE_0_2_2: &str = r#"#!/bin/sh
-case "$*" in
-"help mcp") printf 'Usage: estafette mcp [OPTIONS] [NETWORK]\n\nOptions:\n      --cards-dir <CARDS_DIR>\n      --udp-port <PORT>\n      --announce <IP:PORT>\n      --debug\n      --no-debug\n' ;;
-esac
+[ "$*" != "help mcp" ] || cat <<'HELP'
+Serve one network to an agent over MCP, on standard input and output
+
+Usage: estafette mcp [OPTIONS] [NETWORK]
+
+Arguments:
+  [NETWORK]
+          The network to serve, which must exist. Without a name: `local`, else the only network here, else a new network `local`. With several and none named `local`, name one. Where ESTAFETTE_INVITATION holds an invitation: the network it invites to and no other, joined here first
+
+Options:
+      --cards-dir <CARDS_DIR>
+          The cards directory, replacing the default one
+
+      --udp-port <PORT>
+          The UDP port this member's endpoint binds, 1 to 65535, on IPv4 and, where this machine has it, on IPv6, kept for the life of the process; init fails while another process holds it; any free port when left out; refused in a network that names no host
+
+      --announce <IP:PORT>
+          An address other members can reach this member at, announced as given, before every address its endpoint finds by itself; up to 8, one a flag, each an IP address and a port such as 203.0.113.7:4242, the IPv6 ones in square brackets; refused: a host name, an unspecified or link-local IPv6 address, port 0, and any address in a network that names no host; nothing checks that it is reachable
+
+      --debug
+          Write the debug trace of this run, the default until v1.0.0.
+
+          Writes two files per run, readable by you alone, in traces/ under the data directory ($XDG_DATA_HOME/estafette, or ~/.local/share/estafette): <start>-<run>-estafette.events.jsonl, the run's typed events, which is the file safe to post; and <start>-<run>-estafette.raw.jsonl, iroh's own lines with real addresses and full ids, which is not safe to post. The first line on standard error names both files.
+
+          Bounds: each file rolls over once at 64 MiB into a .1 file that replaces any earlier one, so a run keeps at most 128 MiB per file; at each start the oldest runs are removed, both files together, until the directory holds at most 1 GiB, keeping every run whose events file was written in the last 10 minutes.
+
+      --no-debug
+          Write no debug trace for this run: create no trace file and start no trace writer
+
+  -h, --help
+          Print help (see a summary with '-h')
+HELP
 "#;
 /// Fails at every command, so its help names nothing.
 const ESTAFETTE_THAT_FAILS: &str = "#!/bin/sh\nexit 1\n";
@@ -2260,6 +2315,39 @@ fn claude_code_plugin_5_a_session_with_an_older_program_is_told_that_it_is_older
         [beside_the_named_server, beside_an_unnamed_server],
         [AN_OLDER_PROGRAM_IS_TOLD_OF; 2]
     );
+}
+
+#[test]
+fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_and_a_compaction_only_what_a_new_one_does()
+ {
+    let mut machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    for program in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
+        fs::remove_file(
+            installed_programs_of(&machine.fixture)
+                .unwrap()
+                .join(program),
+        )
+        .unwrap();
+    }
+    let what_a_new_session_hears = machine
+        .told_at_the_start_of(OTHER_SESSION, NEW_SESSION)
+        .unwrap();
+
+    let beside_the_named_server = machine
+        .switched((SESSION, "resume"), (OTHER_SESSION, "resume"))
+        .unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    let beside_an_unnamed_server = machine
+        .switched((OTHER_SESSION, "resume"), (SESSION, "resume"))
+        .unwrap();
+    let after_a_compaction = machine.told_at_the_start_of(SESSION, "compact").unwrap();
+
+    assert_eq!(
+        [beside_the_named_server, beside_an_unnamed_server],
+        [what_a_new_session_hears.clone(), what_a_new_session_hears]
+    );
+    assert_eq!(after_a_compaction, "");
 }
 
 #[test]
