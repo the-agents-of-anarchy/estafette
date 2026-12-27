@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::future::{Future, pending};
 use std::num::{NonZeroU64, NonZeroUsize};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -47,7 +48,7 @@ use crate::node::{
 };
 use crate::peers::{MetMember, Peer, Status};
 use crate::session_start::{SessionNetwork, SessionStart};
-use crate::shown_card::{CardOfAMember, CardRefused};
+use crate::shown_card::{CardOfAMember, CardRefused, LinkedCard, TimeZoneNow};
 use crate::sidecar::HeldSidecar;
 
 /// The server name of spec 3.10, given to the harness in the server info.
@@ -86,6 +87,8 @@ const AWAY_ARGUMENT: &str = "away";
 const NAME_BESIDE_AWAY: &str = "`name` and `away` do not go together; give the name of one member, or `away: true` for all who are away.";
 /// The argument by which a session asks for a card of a new name, spec/five-tools.md decision 8.
 const NEW_ARGUMENT: &str = "new";
+/// The argument carrying the path of the text file that a member links as its card.
+const CARD_ARGUMENT: &str = "card";
 /// The argument carrying the member's description, spec 3.10.
 const DESCRIPTION_ARGUMENT: &str = "description";
 /// The argument naming whom a text goes to, spec 3.10.
@@ -129,7 +132,7 @@ pub struct ServerEffects {
     /// Binds the node's endpoint at the join.
     pub bind_endpoint: BindEndpoint,
     /// The zone this machine tells its time in now.
-    pub time_zone: Arc<dyn Fn() -> TimeZone + Send + Sync>,
+    pub time_zone: TimeZoneNow,
 }
 
 /// Serves the five tools over the standard streams until the end of standard input or a signal, joining at once under the name it starts with where there is one, then says how the session ended.
@@ -412,6 +415,10 @@ impl Server {
     /// The answer of a join that the agent calls for, refused for its own words before it touches the join at the start, whose end a join of the same name shares and a join of another brings about.
     async fn joined_by_a_call(&self, input: JoinInput) -> Result<ToolResult, JoinRefusal> {
         let name = self.name_to_join_under(&input.name)?;
+        let linked = match input.card {
+            Some(path) => Some(self.good_card_at(path).await?),
+            None => None,
+        };
         let description = input.description.as_deref();
         let asked = if input.new {
             CardAsked::New
@@ -430,6 +437,9 @@ impl Server {
                     node.show_description(description)
                         .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
                 }
+                if let Some(linked) = linked {
+                    node.show_card(linked);
+                }
                 self.join_at_start.settle();
                 Ok(self.answer_of_a_join(&name, &node))
             }
@@ -442,8 +452,12 @@ impl Server {
                     .await?;
                 self.join_at_start.make_way().await;
                 self.refuse_a_second_name(&name)?;
+                let linked = match linked {
+                    Some(linked) => Some(linked),
+                    None => self.card_of_the_start().await,
+                };
                 let Ok(node) = self
-                    .joined_with(card, lock, pending::<Infallible>())
+                    .joined_with(card, linked, lock, pending::<Infallible>())
                     .await?;
                 Ok(self.answer_of_a_join(&name, &node))
             }
@@ -487,23 +501,53 @@ impl Server {
                 }
                 taken => {
                     return self
-                        .joined_with(card, taken?, self.join_at_start.overruled())
+                        .joined_with(
+                            card,
+                            self.card_of_the_start().await,
+                            taken?,
+                            self.join_at_start.overruled(),
+                        )
                         .await;
                 }
             }
         }
     }
 
-    /// The node of a join by the card whose lock is held, started for the life of this session, or why the join was given up first.
+    /// The file at the path linked as this member's card, refused with what that leaves undone.
+    async fn good_card_at(&self, path: PathBuf) -> Result<LinkedCard, ErrorCode> {
+        LinkedCard::good_at(
+            path,
+            Arc::clone(&self.effects.time_zone),
+            &*self.effects.node.monotonic,
+        )
+        .await
+        .map_err(|refusal| {
+            if self.session.node().is_ok() {
+                ErrorCode::CardNotReplaced(refusal)
+            } else {
+                ErrorCode::CardRefused(refusal)
+            }
+        })
+    }
+
+    /// The card this server was started with, whatever stands at its path, none where it was started with none.
+    async fn card_of_the_start(&self) -> Option<LinkedCard> {
+        let path = self.start.card.clone()?;
+        let time_zone = Arc::clone(&self.effects.time_zone);
+        Some(LinkedCard::whatever_stands_at(path, time_zone, &*self.effects.node.monotonic).await)
+    }
+
+    /// The node of a join by the card whose lock is held, showing the others the linked one, started for the life of this session, or why the join was given up first.
     async fn joined_with<GivenUp>(
         &self,
         card: MemberCard,
+        linked: Option<LinkedCard>,
         lock: HeldSidecar,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Arc<Node>, GivenUp>, JoinRefusal> {
         let MemberCard { name, public, .. } = card;
         match self
-            .start_node(&lock, name.clone().into(), public, given_up)
+            .start_node(&lock, name.clone().into(), public, linked, given_up)
             .await?
         {
             Ok(node) => Ok(Ok(self.session.claim(name, node, lock)?)),
@@ -591,6 +635,7 @@ impl Server {
         lock: &HeldSidecar,
         requested_handle: AnnouncedHandle,
         public: PublicMapping,
+        linked: Option<LinkedCard>,
         given_up: impl Future<Output = GivenUp>,
     ) -> Result<Result<Node, GivenUp>, JoinRefusal> {
         let SessionNetwork { config, keeping } = &self.start.network;
@@ -620,7 +665,13 @@ impl Server {
         let started = tokio::select! {
             biased;
             given_up = given_up => Ok(Err(given_up)),
-            started = Node::start(endpoint, identity, network, self.effects.node.clone()) => {
+            started = Node::start_showing(
+                endpoint,
+                identity,
+                network,
+                self.effects.node.clone(),
+                linked,
+            ) => {
                 started.map(Ok).map_err(|not_started| {
                     ClaimFailure::NodeNotStarted(self.doctor_command(), not_started).into()
                 })
@@ -875,6 +926,7 @@ struct JoinInput {
     #[serde(default)]
     new: bool,
     description: Option<String>,
+    card: Option<PathBuf>,
 }
 
 /// The arguments of `peers`, asking who is here when both are absent.
@@ -1387,7 +1439,9 @@ impl ToolName {
     /// The description given to the harness.
     const fn description(self) -> &'static str {
         match self {
-            Self::Join => "Join the network under your name. Call it once, before the others.",
+            Self::Join => {
+                "Join the network under your name. Call it once, before the others. `card` is the whole path of a text file whose name ends in `card.md`: every member of the network can read it from then on, and it need be given once."
+            }
             Self::Peers => {
                 "Who is here, and your own name. With a name: what that member says of itself, its status and the path to it. With `away: true`: those you met who are not here."
             }
@@ -1410,6 +1464,7 @@ impl ToolName {
                         ToolInput::required(NAME_ARGUMENT, InputKind::Text),
                         ToolInput::optional(NEW_ARGUMENT, InputKind::Switch),
                         ToolInput::optional(DESCRIPTION_ARGUMENT, InputKind::Text),
+                        ToolInput::optional(CARD_ARGUMENT, InputKind::Text),
                     ]
                 }
             }
@@ -1624,7 +1679,6 @@ mod tests {
     use std::convert::Infallible;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
@@ -1913,6 +1967,13 @@ mod tests {
         fn drop(&mut self) {
             crate::scratch_removal::remove_when_the_test_ends(&self.root);
         }
+    }
+
+    /// Writes a text file that a member can link as its card, and gives its path.
+    fn write_linkable_card(machine: &Machine, name: &str, text: &str) -> PathBuf {
+        let path = machine.root.join(format!("{name}.card.md"));
+        fs::write(&path, text).unwrap();
+        path
     }
 
     /// Makes the name's card on the machine, with the description as its own.
@@ -3155,6 +3216,31 @@ mod tests {
             joined,
             json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
         );
+    }
+
+    #[tokio::test]
+    async fn peers_shows_cards_join_takes_the_path_of_a_card_at_the_first_call_and_at_a_later_one_and_answers_both_alike()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("join-with-a-card");
+        machine.create_card("amy", AMY_SEED);
+        let first = write_linkable_card(&machine, "amy", "# amy, tests\n\nAsk me about: tests\n");
+        let second = write_linkable_card(&machine, "amy-again", "amy, retired\n");
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+
+        let joined = client
+            .answer("join", json!({ "name": "amy", "card": first }))
+            .await;
+        let again = client
+            .answer("join", json!({ "name": "amy", "card": second }))
+            .await;
+
+        assert_eq!(
+            joined,
+            json!({ "joined": "amy", "note": NOTE_WITHOUT_A_HOST })
+        );
+        assert_eq!(again, joined);
     }
 
     #[tokio::test]
@@ -5980,13 +6066,14 @@ mod tests {
             json!([
                 {
                     "name": "join",
-                    "description": "Join the network under your name. Call it once, before the others.",
+                    "description": "Join the network under your name. Call it once, before the others. `card` is the whole path of a text file whose name ends in `card.md`: every member of the network can read it from then on, and it need be given once.",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "name": { "type": "string" },
                             "new": { "type": "boolean" },
-                            "description": { "type": "string" }
+                            "description": { "type": "string" },
+                            "card": { "type": "string" }
                         },
                         "required": ["name"],
                         "additionalProperties": false
