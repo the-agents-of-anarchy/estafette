@@ -535,6 +535,20 @@ def test_several_networks_without_local_are_refused_by_name_until_one_is_named(m
     assert not machine.entry(network="lab").exists()
 
 
+@pytest.mark.parametrize("networks", [("field",), ("local", "work"), ("work", "field")])
+def test_the_card_is_linked_where_the_running_server_puts_its_cards(machine, networks):
+    for network in networks:
+        created = machine.estafette("network", "create", network)
+        assert created.returncode == 0, created.stderr
+    served = machine.network_the_server_puts_a_card_in("ben")
+    card = machine.card()
+    if served is None:
+        refused(machine, card)
+    else:
+        machine.link(card)
+        assert_linked(machine, card, network=served)
+
+
 INVITATION_SECRET = "5ec5e7" * 8
 AN_INVITATION = f"estafette-invite-1:{INVITATION_SECRET}"
 

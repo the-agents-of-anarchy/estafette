@@ -1,8 +1,11 @@
 """One scratch machine for link-card tests, on the real estafette binary."""
 
+import json
 import os
+import select
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 PEERS = Path(__file__).resolve().parent.parent
@@ -11,6 +14,15 @@ BASH = "/bin/bash"
 OUTPUT_LINE_LIMIT = 3
 BASE_PATH = "/usr/bin:/bin"
 RUN_LIMIT_SECONDS = 30
+SHORT_DIRECTORY = "/tmp"
+PROTOCOL_VERSION = "2025-06-18"
+GREETING = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "link-card-test", "version": "0"}},
+}
+GREETED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 
 CARD_TEXT = """member: anna
 focus: "review: the card format"
@@ -18,6 +30,37 @@ writes:
   - /a/path
   - this card
 """
+
+
+def tell(server, message):
+    """Write one message to the server, and say whether it still listens."""
+    try:
+        server.stdin.write((json.dumps(message) + "\n").encode())
+    except BrokenPipeError:
+        return False
+    return True
+
+
+def answer_to(server, message):
+    """Return the server's answer to a request, or None where the server ends without one."""
+    if not tell(server, message):
+        return None
+    ready, _, _ = select.select([server.stdout], [], [], RUN_LIMIT_SECONDS)
+    assert ready, f"no answer of the server to {message['method']} within {RUN_LIMIT_SECONDS}s"
+    line = server.stdout.readline()
+    return json.loads(line) if line else None
+
+
+def card_made_by(server, name):
+    """Have the server make a card of this name, and say whether it did."""
+    if answer_to(server, GREETING) is None or not tell(server, GREETED):
+        return False
+    call = {"name": "create_card", "arguments": {"card": name, "handle": name}}
+    answer = answer_to(server, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call})
+    if answer is None:
+        return False
+    assert not answer["result"].get("isError"), answer
+    return True
 
 
 class Machine:
@@ -99,6 +142,26 @@ class Machine:
             assert completed.returncode == returncode, said
             assert 1 <= len(said) <= OUTPUT_LINE_LIMIT, said
         return completed
+
+    def network_the_server_puts_a_card_in(self, name):
+        """Return the network in which a server started here puts a card of this name, or None where it refuses to serve."""
+        with tempfile.TemporaryDirectory(dir=SHORT_DIRECTORY) as runtime:
+            server = subprocess.Popen(
+                [str(self.bin / "estafette"), "mcp"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=self.env(XDG_RUNTIME_DIR=runtime), bufsize=0,
+            )
+            try:
+                made = card_made_by(server, name)
+            finally:
+                server.stdin.close()
+                server.wait(timeout=RUN_LIMIT_SECONDS)
+                server.stdout.close()
+        if not made:
+            assert server.returncode != 0, "the server ended well and made no card"
+            return None
+        (card,) = self.cards.glob(f"*/{name}.yaml")
+        return card.parent.name
 
     def reads(self, card_path, member="anna", network="lab"):
         """Return the line estafette lists for this card judged alone, or None when it refuses it."""
