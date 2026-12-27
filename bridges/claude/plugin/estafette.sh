@@ -12,6 +12,7 @@ how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`
 how_a_shown_message_comes_and_is_answered="$that_messages_appear_by_themselves $how_a_message_is_answered"
 how_a_message_inbox_gives_is_answered="What \`inbox\` gives came over estafette: answer it with \`mcp__plugin_estafette_estafette__send\`, to the name in \`from\`."
 what_a_compaction_may_have_lost="Messages from other agents may have come that you no longer remember after this compaction. The estafette tool \`inbox\` with \`last: 20\` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came."
+why_no_message_appears_by_itself='Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.'
 
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
@@ -26,13 +27,6 @@ missing_programs() {
 
 session_has_a_messaging_socket_for_the_bridge() {
   [ -n "${CLAUDE_CODE_MESSAGING_SOCKET:-}" ] && [ -n "${CLAUDE_CODE_MESSAGING_TOKEN:-}" ]
-}
-
-tell_claude_that_no_message_appears_by_itself() {
-  printf '%s %s %s\n' \
-    'Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched.' \
-    'If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`.' \
-    'Meanwhile, call the estafette tool `inbox` to see what came.'
 }
 
 estafette_is_older_than_this_plugin() {
@@ -130,22 +124,43 @@ tell_a_session_under_whose_name_it_speaks() {
     "Before you send or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it gives this session its own server."
 }
 
-tell_beside_an_answered_join_how_a_message_is_answered() {
-  [ -z "$1" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$how_a_shown_message_comes_and_is_answered"
-}
-
 tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
 
-tell_a_session_beside_a_server_that_is_not_its_own() {
-  if estafette_is_older_than_this_plugin; then
-    :
+print_as_one_line() {
+  printf '%s\n' "$*"
+}
+
+state_beside_the_session() {
+  if ! session_has_a_messaging_socket_for_the_bridge; then
+    printf 'no-socket%s' "${1:+-joined}"
+  elif [ "$1" = "$2" ]; then
+    printf '%s' "${1:+own}"
   elif [ -n "$2" ]; then
-    tell_a_session_under_whose_name_it_speaks "$2"
+    printf 'another'
   else
-    tell_a_named_session_to_join_as "$1"
+    printf 'nameless'
   fi
+}
+
+what_a_session_is_told() {
+  [ "$1" = start ] || [ "$1" = join ] || ! estafette_is_older_than_this_plugin || return 0
+  case "$1 $(state_beside_the_session "$2" "$3")" in
+  'start no-socket'* | 'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
+  'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
+  'join no-socket'*) print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
+  'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
+  'join own' | 'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
+  'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
+  *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
+  *' nameless') tell_a_named_session_to_join_as "$2" ;;
+  esac
+}
+
+tell_beside_an_answered_join() {
+  told=$(what_a_session_is_told join "$1" "$2")
+  [ -z "$told" ] || printf '{"hookSpecificOutput":{"additionalContext":"%s","hookEventName":"PostToolUse"}}\n' "$told"
 }
 
 start_the_server() {
@@ -157,7 +172,8 @@ if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   server) start_the_server ;;
   bridge | tell-of-an-older-estafette) ;;
   keep-the-name-of-a-join)
-    tell_beside_an_answered_join_how_a_message_is_answered "$(card_name_of_a_successful_join "$(cat)")"
+    name=$(card_name_of_a_successful_join "$(cat)")
+    [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
     exit 0
     ;;
   *) exit 0 ;;
@@ -174,7 +190,7 @@ server)
 keep-the-name-of-a-join)
   input=$(cat)
   name=$(card_name_of_a_successful_join "$input")
-  tell_beside_an_answered_join_how_a_message_is_answered "$name"
+  [ -z "$name" ] || tell_beside_an_answered_join "$name" "$name"
   if [ -n "$name" ] && [ "$name" != "$(name_of_the_server_of_claude_code "$2")" ]; then
     keep_name_of_this_session "$name"
     keep_name_of_the_server_of_claude_code "$2" "$name"
@@ -188,35 +204,23 @@ enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
   [ -n "$left" ] || exit 0
   input=$(cat)
+  moment=switch
   if session_starts_after_a_clear "$input"; then
+    moment=clear
     keep_name_of_this_session "$(kept_name_of "$left")"
     forget_sessions_claude_code_has_deleted "$input" "$left"
   fi
-  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
-  name_of_the_server=$(name_of_the_server_of_claude_code "$2")
-  if [ "$name" = "$name_of_the_server" ]; then
-    if [ -n "$name" ] && session_starts_after_a_clear "$input" && ! estafette_is_older_than_this_plugin; then
-      printf '%s\n' "$how_a_shown_message_comes_and_is_answered"
-    fi
-  else
-    tell_a_session_beside_a_server_that_is_not_its_own "$name" "$name_of_the_server"
-  fi
+  what_a_session_is_told "$moment" "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
   ;;
 tell-of-messages-before-a-compaction)
-  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
-  name_of_the_server=$(name_of_the_server_of_claude_code "$2")
-  if [ "$name" != "$name_of_the_server" ]; then
-    tell_a_session_beside_a_server_that_is_not_its_own "$name" "$name_of_the_server"
-  elif [ -n "$name" ] && ! estafette_is_older_than_this_plugin; then
-    printf '%s %s %s\n' "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered"
-  fi
+  what_a_session_is_told compaction "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" "$(name_of_the_server_of_claude_code "$2")"
   ;;
 bridge)
   missing=$(missing_programs)
   if [ -n "$missing" ]; then
     give_claude_as_session_start_context "estafette is not installed (missing:$missing)"
   elif ! session_has_a_messaging_socket_for_the_bridge; then
-    tell_claude_that_no_message_appears_by_itself
+    what_a_session_is_told start
   else
     nohup estafette-bridge-claude run "$2" >/dev/null 2>&1 </dev/null &
   fi
