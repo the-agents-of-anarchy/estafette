@@ -1052,17 +1052,20 @@ pub(super) mod tests {
             self.endpoint.endpoint().addr()
         }
 
-        async fn introduce_to(&self, member: &BoundEndpoint) {
+        /// Introduces the node to the member and returns the client that holds its connection there open.
+        async fn introduce_to(&self, member: &BoundEndpoint) -> DirectClient {
             self.endpoint.replace_address(member.addr());
-            DirectClient::new(
+            let client = DirectClient::new(
                 self.endpoint.endpoint().clone(),
                 keys(),
                 ClientTimeouts::SPEC,
                 crate::net::direct::tests::unrecorded_register(),
-            )
-            .introduce(member.id(), peer_introduction(self.introduction.clone()))
-            .await
-            .unwrap();
+            );
+            client
+                .introduce(member.id(), peer_introduction(self.introduction.clone()))
+                .await
+                .unwrap();
+            client
         }
 
         async fn first_neighbor_up_of(
@@ -3494,13 +3497,14 @@ pub(super) mod tests {
             .or_fail_the_test();
         }
 
-        /// Starts the peer's next process and returns once the member has learned from it where it is reached.
-        async fn peer_is_back(&mut self) -> QuietNode {
+        /// Starts the peer's next process and returns it, with the client that holds its connection to the member open, once the member has learned from it where it is reached.
+        async fn peer_is_back(&mut self) -> (QuietNode, DirectClient) {
             let peer = QuietNode::answering(PEER_SEED, &[]).await;
-            peer.introduce_to(&self.node.client.endpoint().unwrap())
+            let connected = peer
+                .introduce_to(&self.node.client.endpoint().unwrap())
                 .await;
             recorded_until_about(&mut self.events, LOOKUP_REPLACED, PEER_SEED).await;
-            peer
+            (peer, connected)
         }
     }
 
@@ -3515,7 +3519,7 @@ pub(super) mod tests {
 
         sending.rebinds_under_the_dial().await;
         sending.dial_pauses_after_the_stranger().await;
-        let peer = sending.peer_is_back().await;
+        let (peer, _connected) = sending.peer_is_back().await;
         sending.dial_goes_on();
         let sent = answered_within(PAYLOAD_WAIT, "answer of the send", sent)
             .await
