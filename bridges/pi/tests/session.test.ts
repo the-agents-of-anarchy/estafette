@@ -42,11 +42,11 @@ test("the server of another session is not followed", async (t) => {
 test("the model is told the server's instructions and how pi shows a message, once the server is there", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();
-  scene.pi.serverInstructions = "Take a card.";
+  scene.pi.serverInstructions = "Words of the server.";
 
   const { estafette } = await scene.pi.sectionsOfARun();
 
-  assert.match(estafette ?? "", /^Take a card\.\n\nIn this session .* from another agent, never from the person/);
+  assert.match(estafette ?? "", /^Words of the server\.\n\nIn this session .* from another agent, never from the person/);
 });
 
 test("the first prompt waits while the server connects", async (t) => {
@@ -54,12 +54,12 @@ test("the first prompt waits while the server connects", async (t) => {
   await scene.startSession();
   scene.pi.serverInstructions = undefined;
   scene.onPause = () => {
-    if (scene.time >= 1_000) scene.pi.serverInstructions = "Take a card.";
+    if (scene.time >= 1_000) scene.pi.serverInstructions = "Words of the server.";
   };
 
   const { estafette } = await scene.pi.sectionsOfARun();
 
-  assert.match(estafette ?? "", /^Take a card\./);
+  assert.match(estafette ?? "", /^Words of the server\./);
   assert.equal(scene.time, 1_000);
 });
 

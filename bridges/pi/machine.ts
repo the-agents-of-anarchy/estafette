@@ -1,6 +1,8 @@
 /** What the extension takes from the machine it runs on. */
 export interface Machine {
   readonly piVersion: string;
+  readonly pid: number;
+  readonly uid: number | undefined;
   readonly environment: Readonly<Record<string, string | undefined>>;
   /** Where the system shows each process as files, by its id, or nothing where `ps` tells of them. */
   readonly processTree: string | undefined;

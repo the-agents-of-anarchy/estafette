@@ -105,6 +105,8 @@ export class Scene {
     this.home = home;
     this.machine = {
       piVersion: "1.12.0",
+      pid: process.pid,
+      uid: process.getuid?.(),
       environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home },
       processTree: process.platform === "linux" ? "/proc" : undefined,
       now: () => this.#now,
@@ -210,7 +212,7 @@ export class Scene {
   async #showInOwnTree({ pid }: StandInServer): Promise<void> {
     const directory = this.shownAt(pid);
     await mkdir(directory, { recursive: true });
-    await writeFile(`${directory}/stat`, `${pid} (node) S ${process.pid} 1 1`);
+    await writeFile(`${directory}/stat`, `${pid} (node) S ${this.machine.pid} 1 1`);
     await writeFile(`${directory}/cmdline`, ["node", `${this.home}/.local/bin/estafette`, "mcp", ""].join("\0"));
   }
 
@@ -221,7 +223,7 @@ export class Scene {
 
   /** The directory of the servers' sockets. */
   get socketDirectory(): string {
-    return `${this.home}/estafette-${process.getuid?.()}`;
+    return `${this.home}/estafette-${this.machine.uid}`;
   }
 
   /** Starts a server as another session does, so that it is no child of this process. */

@@ -8,6 +8,8 @@ import { estafetteInPi } from "./extension.ts";
 export default function (pi: ExtensionAPI): void {
   estafetteInPi(pi, {
     piVersion: VERSION,
+    pid: process.pid,
+    uid: process.getuid?.(),
     environment: process.env,
     processTree: process.platform === "linux" ? "/proc" : undefined,
     now: () => performance.now(),

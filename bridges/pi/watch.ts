@@ -1,8 +1,6 @@
 import { type Frame, followInbox, type InboxEvents } from "./inbox.ts";
 import { lookForServers, type MachineOfServers } from "./servers.ts";
 
-const NOT_TRIED = "not tried yet";
-
 /** Whether the messages of this pi's servers reach the session. */
 export type Reach =
   | { readonly kind: "shown"; readonly pid: number }
@@ -10,7 +8,7 @@ export type Reach =
   | { readonly kind: "unseen"; readonly cause: string }
   | { readonly kind: "not connected"; readonly pid: number; readonly cause: string };
 
-/** One server, by the number of the last message taken from it and, while no connection stands, why. */
+/** One server, by the number of the last message taken from it and, once its connection closed, why. */
 interface Followed {
   lastSeq: number;
   brokenBy: string | undefined;
@@ -39,7 +37,7 @@ export class ServerWatch {
       this.#followed.get(pid)?.ended.abort();
       this.#followed.delete(pid);
     }
-    await Promise.all(running.map(({ pid, socket }) => this.#connect(socket, this.#followedAs(pid))));
+    await Promise.all(running.map(({ pid, socket }) => this.#connect(pid, socket)));
   }
 
   /** Tells how the last look left the servers, naming one that is not connected before one that is, and what the look could not see before both unless all are connected. */
@@ -54,15 +52,11 @@ export class ServerWatch {
     return reach;
   }
 
-  #followedAs(pid: number): Followed {
-    const followed = this.#followed.get(pid) ?? { lastSeq: 0, brokenBy: NOT_TRIED, ended: new AbortController() };
+  async #connect(pid: number, socket: string): Promise<void> {
+    const before = this.#followed.get(pid);
+    if (before !== undefined && before.brokenBy === undefined) return;
+    const followed: Followed = { lastSeq: before?.lastSeq ?? 0, brokenBy: undefined, ended: new AbortController() };
     this.#followed.set(pid, followed);
-    return followed;
-  }
-
-  async #connect(socket: string, followed: Followed): Promise<void> {
-    if (followed.brokenBy === undefined) return;
-    followed.brokenBy = undefined;
     const events: InboxEvents = {
       unreadable: this.#events.unreadable,
       frame: (frame: Frame) => {

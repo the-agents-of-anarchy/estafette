@@ -24,7 +24,7 @@ interface Process {
 type Answers = ReadonlyMap<number, Process | "ended">;
 
 /** What looking for servers takes from the machine. */
-export type MachineOfServers = Pick<Machine, "environment" | "processTree" | "giveUpAfter">;
+export type MachineOfServers = Pick<Machine, "pid" | "uid" | "environment" | "processTree" | "giveUpAfter">;
 
 /** One `estafette mcp` that this pi started, and the socket its messages come from. */
 export interface Server {
@@ -53,12 +53,12 @@ export async function lookForServers(machine: MachineOfServers, known: Iterable<
 }
 
 /** Takes one look, failing where the system tells nothing. */
-async function sightOf({ environment, processTree }: MachineOfServers, known: Iterable<number>, patience: AbortSignal): Promise<Sight> {
-  const directory = runtimeDirectory(environment);
+async function sightOf(machine: MachineOfServers, known: Iterable<number>, patience: AbortSignal): Promise<Sight> {
+  const directory = runtimeDirectory(machine);
   const pids = [...new Set([...(await pidsWithASocket(directory)), ...known])];
   if (pids.length === 0) return { running: [], ended: [], unseen: undefined };
-  const answers = processTree === undefined ? await askPs(environment, pids, patience) : await readTree(processTree, pids);
-  const pidsThat = (are: "running" | "ended" | undefined) => pids.filter((pid) => stateOfServer(answers.get(pid)) === are);
+  const answers = machine.processTree === undefined ? await askPs(machine, pids, patience) : await readTree(machine.processTree, pids);
+  const pidsThat = (are: "running" | "ended" | undefined) => pids.filter((pid) => stateOfServer(answers.get(pid), machine.pid) === are);
   const [unseen] = pidsThat(undefined);
   return {
     running: pidsThat("running").map((pid) => ({ pid, socket: join(directory, `${pid}.sock`) })),
@@ -67,17 +67,17 @@ async function sightOf({ environment, processTree }: MachineOfServers, known: It
   };
 }
 
-/** Tells from what the system says of an id whether a server of this pi has it, or nothing where that cannot be told. */
-function stateOfServer(answer: Process | "ended" | undefined): "running" | "ended" | undefined {
+/** Tells from what the system says of an id whether a server of the pi with that id has it, or nothing where that cannot be told. */
+function stateOfServer(answer: Process | "ended" | undefined, pi: number): "running" | "ended" | undefined {
   if (answer === undefined || answer === "ended") return answer;
-  if (answer.parent !== process.pid) return "ended";
+  if (answer.parent !== pi) return "ended";
   if (COMMAND_PS_COULD_NOT_READ.test(answer.command)) return undefined;
   return SERVER_COMMAND.test(answer.command) ? "running" : "ended";
 }
 
 /** Names the directory of the sockets, by spec 3.3. */
-function runtimeDirectory({ XDG_RUNTIME_DIR, TMPDIR }: Machine["environment"]): string {
-  return join(XDG_RUNTIME_DIR || TMPDIR || SYSTEM_TEMPORARY_DIRECTORY, `estafette-${process.getuid?.()}`);
+function runtimeDirectory({ uid, environment: { XDG_RUNTIME_DIR, TMPDIR } }: MachineOfServers): string {
+  return join(XDG_RUNTIME_DIR || TMPDIR || SYSTEM_TEMPORARY_DIRECTORY, `estafette-${uid}`);
 }
 
 /** Reads which process ids have a socket, giving none while the directory does not exist. */
@@ -108,8 +108,8 @@ async function readTree(tree: string, pids: readonly number[]): Promise<Answers>
 }
 
 /** Asks `ps` for processes and for this one too, without which its list is no answer, as with a line that cannot be read. */
-async function askPs(environment: Machine["environment"], pids: readonly number[], patience: AbortSignal): Promise<Answers> {
-  const parameters = ["-o", "pid=,ppid=,args=", "-p", [process.pid, ...pids].join(",")];
+async function askPs({ pid: pi, environment }: MachineOfServers, pids: readonly number[], patience: AbortSignal): Promise<Answers> {
+  const parameters = ["-o", "pid=,ppid=,args=", "-p", [pi, ...pids].join(",")];
   const { stdout } = await promisify(execFile)("ps", parameters, { env: environment, signal: patience, killSignal: "SIGKILL" }).catch(
     (failure: Error & { stderr?: string }) => {
       throw new Error(failure.stderr?.trim() || failure.message.trim());
@@ -117,7 +117,7 @@ async function askPs(environment: Machine["environment"], pids: readonly number[
   );
   const lines = stdout.split("\n").filter((line) => line !== "");
   const listed = new Map<number | undefined, Process>(lines.map(processOf));
-  if (listed.has(undefined) || !listed.has(process.pid)) throw new Error("`ps` gave no list that can be read");
+  if (listed.has(undefined) || !listed.has(pi)) throw new Error("`ps` gave no list that can be read");
   return new Map(pids.map((pid) => [pid, listed.get(pid) ?? "ended"]));
 }
 

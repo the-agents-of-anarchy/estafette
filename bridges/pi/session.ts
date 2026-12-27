@@ -21,7 +21,7 @@ export class Session {
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
 
-  constructor(pi: ExtensionAPI, context: ExtensionContext, machine: Machine) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage">, context: ExtensionContext, machine: Machine) {
     this.#context = context;
     this.#machine = machine;
     this.delivery = new Delivery(pi, context);

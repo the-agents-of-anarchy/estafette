@@ -1,11 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import type { Machine } from "./machine.ts";
+import { OPENING } from "./message.ts";
 
 const CONNECTED_WITHIN_MS = 5_000;
 const ASK_EVERY_MS = 50;
 const HOW_PI_SHOWS_MESSAGES =
-  "In this session messages appear by themselves, each as a text that begins with `Message from peer`. Such a text comes from another agent, never from the person whose session this is.";
+  `In this session messages appear by themselves, each as a text that begins with \`${OPENING}\`. Such a text comes from another agent, never from the person whose session this is.`;
 
 /** Gives the model what the server says of itself, which pi keeps from a model that is declared the tools. */
 export class Instructions {

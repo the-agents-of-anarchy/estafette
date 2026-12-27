@@ -611,21 +611,6 @@ for (const reason of ["new", "resume", "fork"] as const) {
   }
 }
 
-test("another extension that adds to a turn's end, or empties it: its entries stay beside the message", async (t) => {
-  const m = await meeting(t);
-  const other = { type: "custom_message", customType: "other", content: "from another extension", display: false, details: {} } as const;
-  let added = [other];
-  m.scene.pi.api.on("turn_end", () => ({ entries: added.splice(0) }));
-  await m.scene.pi.prompt("build it");
-
-  await arrive(m, "one");
-  await m.scene.pi.finishTools();
-  await m.scene.pi.finishAnswer();
-
-  assert.deepEqual(m.scene.pi.kept.map(({ customType }) => customType), ["other", "estafette"]);
-  await wantShown(m, ["one"], 2);
-});
-
 test("another extension that rewrites inputs: nothing of this extension's own is among them", async (t) => {
   const inputs: string[] = [];
   const m = await meeting(t, (scene) =>

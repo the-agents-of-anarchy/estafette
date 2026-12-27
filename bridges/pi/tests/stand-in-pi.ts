@@ -12,7 +12,6 @@ import type {
   InputEventResult,
   MessageRenderer,
   RegisteredCommand,
-  SessionBoundaryDraft,
   TurnEndEvent,
   TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
@@ -63,7 +62,7 @@ export class StandInPi {
   #isSettling = false;
   #endsUnderWay = 0;
   #putOff: (() => void | Promise<void>)[] = [];
-  serverInstructions: string | undefined = "Take a card.";
+  serverInstructions: string | undefined = "Words of the server.";
   /** Whether the extension asked pi to end the run. */
   isToldToAbort = false;
   /** Makes the next run fail before its first request. */
@@ -83,7 +82,6 @@ export class StandInPi {
       this.#commands.set(name, command),
     registerMessageRenderer: (type: string, renderer: MessageRenderer<unknown>) => this.#renderers.set(type, renderer),
     sendMessage: (message: SentMessage, options?: SendOptions) => this.#take(message, options),
-    sendUserMessage: (text: string) => void this.prompt(text, "extension"),
     exec: (command: string, args: string[]) =>
       promisify(execFile)(command, args).then(
         (output) => ({ ...output, code: 0, killed: false }),
@@ -124,14 +122,9 @@ export class StandInPi {
     return whileLoaded(this.#contextOfPi, this.#loading);
   }
 
-  /** The messages of extensions on the branch the session goes on with. */
-  get kept(): SentMessage[] {
-    return this.#branch().filter(isMessage);
-  }
-
-  /** What a person sees of them. */
+  /** The messages of extensions that a person sees on the branch the session goes on with. */
   get shown(): SentMessage[] {
-    return this.kept.filter(({ display }) => display);
+    return this.#branch().filter(isMessage).filter(({ display }) => display);
   }
 
   /** How often a text of extensions stands in the session's file, on whatever branch. */
@@ -177,12 +170,12 @@ export class StandInPi {
   }
 
   /** Takes a prompt as a person types it: put off while a run's end is handled, prepared by each extension, and refused beside a run or a compaction. */
-  async prompt(text: string, source: InputEvent["source"] = "interactive"): Promise<void> {
+  async prompt(text: string): Promise<void> {
     if (this.#isSettling) {
-      this.#putOff.push(() => this.#prepare(text, source));
+      this.#putOff.push(() => this.#prepare(text));
       return;
     }
-    await this.#prepare(text, source).catch((refusal: Error) => this.errors.push(refusal.message));
+    await this.#prepare(text).catch((refusal: Error) => this.errors.push(refusal.message));
   }
 
   /** Keeps the output of a command a person runs with `!` in an idle session. */
@@ -305,12 +298,12 @@ export class StandInPi {
     }
   }
 
-  async #prepare(text: string, source: InputEvent["source"]): Promise<void> {
+  async #prepare(text: string): Promise<void> {
     if (this.#isMovingBranch) throw new Error("pi takes no prompt during a compaction");
     let input = text;
     const context = this.#context;
     for (const handler of this.#handlers.get("input") ?? []) {
-      const answer = (await handler({ type: "input", text: input, source } satisfies InputEvent, context)) as InputEventResult | undefined;
+      const answer = (await handler({ type: "input", text: input, source: "interactive" } satisfies InputEvent, context)) as InputEventResult | undefined;
       if (answer?.action === "handled") return;
       if (answer?.action === "transform") input = answer.text;
     }
@@ -346,17 +339,14 @@ export class StandInPi {
     return this.#boundary("turn_end", outcome);
   }
 
-  /** Asks each extension at an end inside a run what to add and whether to go on, which pi can only where something stands behind the last answer, and after an error at the run's end alone. */
+  /** Asks each extension at an end inside a run whether to go on, which pi can only where something stands behind the last answer, and after an error at the run's end alone. */
   async #boundary(name: "turn_end" | "agent_before_settle", outcome: TurnEndEvent["outcome"]): Promise<boolean> {
-    let entries: readonly SessionBoundaryDraft[] = [];
     let goesOn = false;
     const context = this.#context;
     for (const handler of this.#handlers.get(name) ?? []) {
-      const answer = (await handler({ type: name, outcome, entries, continue: goesOn }, context)) as TurnEndEventResult | undefined;
-      entries = answer?.entries ?? entries;
+      const answer = (await handler({ type: name, outcome, entries: [], continue: goesOn }, context)) as TurnEndEventResult | undefined;
       goesOn = answer?.continue ?? goesOn;
     }
-    for (const draft of entries) if (isMessage(draft)) this.#place(draft);
     this.#keepShownDuringRun();
     const last = this.#branch().findLast(({ type }) => type === "message" || type === "custom_message");
     const canGoOn = last?.type === "custom_message" || last === undefined;
