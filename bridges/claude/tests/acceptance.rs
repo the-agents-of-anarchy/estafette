@@ -1760,7 +1760,7 @@ fn claude_code_plugin_5_where_no_program_is_installed_both_are_told_of_as_missin
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        "estafette is not installed (missing: estafette estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n"
+        BOTH_MISSING_PROGRAMS_ARE_TOLD_OF
     );
 }
 
@@ -1775,6 +1775,7 @@ fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_
     );
 }
 
+const BOTH_MISSING_PROGRAMS_ARE_TOLD_OF: &str = "estafette is not installed (missing: estafette estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 const A_MISSING_BRIDGE_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
 
 /// Writes the arguments it was started with among the words of the hook that started it.
@@ -2366,7 +2367,7 @@ fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_an
  {
     let machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
-    machine.fall_short(Shortfall::BothMissing).unwrap();
+    machine.install(Programs::Absent).unwrap();
     let what_a_new_session_hears = machine
         .told_at_the_start_of(OTHER_SESSION, NEW_SESSION)
         .unwrap();
@@ -2663,12 +2664,8 @@ const TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES: &str = "What `inbox` gives came over 
 const TOLD_WHAT_A_COMPACTION_LOST: &str = "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives up to twenty that came since this session's server started; an empty answer may mean that the server was started again, not that none came.";
 const TOLD_WHY_NONE_APPEARS: &str = "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.";
 const SHOWN_AND_ANSWERED: [&str; 2] = [TOLD_THAT_MESSAGES_APPEAR, TOLD_HOW_TO_ANSWER];
-const LOST_AND_INBOX_IS_ANSWERED: [&str; 2] = [
-    TOLD_WHAT_A_COMPACTION_LOST,
-    TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
-];
 
-/// The moments at which the plugin may tell a session something.
+/// The moments of the list, one a row.
 #[derive(Clone, Copy, Debug)]
 enum Moment {
     StartsNew,
@@ -2680,66 +2677,229 @@ enum Moment {
     Compacted,
 }
 
-/// Whether the session, or the one it was forked from, joined under a name.
+const MOMENTS: [Moment; 7] = [
+    Moment::StartsNew,
+    Moment::Resumed,
+    Moment::Forked,
+    Moment::JoinAnswered,
+    Moment::JoinRefused,
+    Moment::Cleared,
+    Moment::Compacted,
+];
+
+/// What is installed of the programs this plugin needs.
 #[derive(Clone, Copy, Debug)]
-enum Session {
-    HasJoined,
-    NeverJoined,
+enum Programs {
+    OfThisPlugin,
+    Older,
+    WithoutTheBridge,
+    Absent,
 }
 
-/// The server beside the session, and whether Claude Code gave the session a messaging socket.
+const INSTALLATIONS: [Programs; 4] = [
+    Programs::OfThisPlugin,
+    Programs::Older,
+    Programs::WithoutTheBridge,
+    Programs::Absent,
+];
+
+/// Whose name the server beside the session has, before the moment.
 #[derive(Clone, Copy, Debug)]
-enum Beside {
-    ItsOwnServer,
-    AServerWithoutAName,
-    AnothersServer,
-    NoSocket,
-    AnothersServerWithoutASocket,
-    AServerWithoutANameWithoutASocket,
+enum Server {
+    ItsOwn,
+    Anothers,
+    Unnamed,
+}
+
+const SERVERS: [Server; 3] = [Server::ItsOwn, Server::Anothers, Server::Unnamed];
+
+/// Whether Claude Code gave the session a messaging socket.
+#[derive(Clone, Copy, Debug)]
+enum Socket {
+    Given,
+    Withheld,
+}
+
+const SOCKETS: [Socket; 2] = [Socket::Given, Socket::Withheld];
+
+/// Whether a name is kept for the session, or for the one it was forked from.
+#[derive(Clone, Copy, Debug)]
+enum KeptName {
+    Kept,
+    Unkept,
+}
+
+const KEPT_NAMES: [KeptName; 2] = [KeptName::Kept, KeptName::Unkept];
+
+/// One combination of everything the list chooses by.
+#[derive(Clone, Copy, Debug)]
+struct Situation {
+    moment: Moment,
+    programs: Programs,
+    server: Server,
+    socket: Socket,
+    name: KeptName,
+}
+
+/// Every combination at the moment, those that cannot happen among them.
+fn situations_at(moment: Moment) -> impl Iterator<Item = Situation> {
+    INSTALLATIONS.into_iter().flat_map(move |programs| {
+        SERVERS.into_iter().flat_map(move |server| {
+            SOCKETS.into_iter().flat_map(move |socket| {
+                KEPT_NAMES.into_iter().map(move |name| Situation {
+                    moment,
+                    programs,
+                    server,
+                    socket,
+                    name,
+                })
+            })
+        })
+    })
 }
 
 const OWN_NAME: &str = "anna";
 const ANOTHERS_NAME: &str = "ben";
 const SESSION_BEFORE: &str = "0c1d2e3f-5a6b-4c7d-8e9f-a0b1c2d3e4f5";
 
+impl Situation {
+    /// Why Claude Code and the plugin never meet in this combination, where they never do.
+    const fn why_it_cannot_happen(self) -> Option<&'static str> {
+        match (self.moment, self.programs, self.server, self.name) {
+            (_, _, Server::ItsOwn, KeptName::Unkept) => {
+                Some("a named server beside an unnamed session is another's")
+            }
+            (Moment::StartsNew, _, _, KeptName::Kept) => Some("a new session has no name yet"),
+            (Moment::StartsNew, _, Server::Anothers, _) => Some("its server is its own"),
+            (Moment::Forked, _, _, KeptName::Kept) => Some("a fork keeps no name"),
+            (Moment::JoinAnswered | Moment::JoinRefused, Programs::Absent, _, _) => {
+                Some("without estafette there is no join")
+            }
+            _ => None,
+        }
+    }
+
+    /// What the list has the session read in this combination.
+    fn told_by_the_list(self) -> String {
+        let at_a_start = matches!(
+            self.moment,
+            Moment::StartsNew | Moment::Resumed | Moment::Forked
+        );
+        let none_appears_at_a_start = match self.socket {
+            Socket::Withheld if at_a_start => one_line(&[TOLD_WHY_NONE_APPEARS]),
+            Socket::Withheld | Socket::Given => String::new(),
+        };
+        match self.programs {
+            Programs::OfThisPlugin => none_appears_at_a_start + &self.told_by_its_column(),
+            Programs::Older if at_a_start => none_appears_at_a_start + AN_OLDER_PROGRAM_IS_TOLD_OF,
+            Programs::WithoutTheBridge if at_a_start => A_MISSING_BRIDGE_IS_TOLD_OF.to_owned(),
+            Programs::Absent if at_a_start => BOTH_MISSING_PROGRAMS_ARE_TOLD_OF.to_owned(),
+            Programs::Older | Programs::WithoutTheBridge | Programs::Absent => String::new(),
+        }
+    }
+
+    /// What the one column that holds has the session read at the moment.
+    fn told_by_its_column(self) -> String {
+        let column = match (self.moment, self.server, self.name, self.socket) {
+            (_, Server::Anothers, _, _) => Column::AnothersServer,
+            (Moment::JoinAnswered, _, _, Socket::Withheld) => Column::NoSocket,
+            (Moment::JoinAnswered, _, _, Socket::Given) => Column::OwnServer,
+            (_, Server::Unnamed, KeptName::Kept, _) => Column::ServerWithoutAName,
+            (_, _, _, Socket::Withheld) => Column::NoSocket,
+            (_, _, _, Socket::Given) => Column::OwnServer,
+        };
+        let joined = matches!(self.name, KeptName::Kept);
+        let another = told_of_a_server_that_speaks_as(ANOTHERS_NAME);
+        let lost = [
+            TOLD_WHAT_A_COMPACTION_LOST,
+            TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES,
+        ];
+        match (self.moment, column) {
+            (Moment::JoinRefused, _) => String::new(),
+            (Moment::JoinAnswered, Column::AnothersServer) => {
+                beside_an_answered_join(&[another.trim_end()])
+            }
+            (Moment::JoinAnswered, Column::NoSocket) => {
+                beside_an_answered_join(&[TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
+            }
+            (Moment::JoinAnswered, _) => beside_an_answered_join(&SHOWN_AND_ANSWERED),
+            (_, Column::AnothersServer) => another,
+            (_, Column::ServerWithoutAName) => told_to_join_as(OWN_NAME),
+            (Moment::Cleared, Column::NoSocket) if joined => {
+                one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
+            }
+            (Moment::Cleared, Column::NoSocket) => one_line(&[TOLD_WHY_NONE_APPEARS]),
+            (Moment::Cleared, Column::OwnServer) if joined => one_line(&SHOWN_AND_ANSWERED),
+            (Moment::Compacted, Column::NoSocket) if joined => one_line(&lost),
+            (Moment::Compacted, Column::OwnServer) if joined => {
+                one_line(&[lost, SHOWN_AND_ANSWERED].concat())
+            }
+            (
+                Moment::StartsNew
+                | Moment::Resumed
+                | Moment::Forked
+                | Moment::Cleared
+                | Moment::Compacted,
+                Column::NoSocket | Column::OwnServer,
+            ) => String::new(),
+        }
+    }
+}
+
+/// The columns of the list, in the order in which the first that fits holds.
+#[derive(Clone, Copy, Debug)]
+enum Column {
+    AnothersServer,
+    ServerWithoutAName,
+    NoSocket,
+    OwnServer,
+}
+
 impl PluginMachine {
-    /// A machine on which the session stands beside the server so, with the programs of this plugin.
-    fn in_the_situation(session: Session, beside: Beside) -> io::Result<Self> {
+    /// Leaves installed what the situation has of the programs.
+    fn install(&self, programs: Programs) -> io::Result<()> {
+        let installed = installed_programs_of(&self.fixture)?;
+        match programs {
+            Programs::OfThisPlugin => Ok(()),
+            Programs::Older => install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2),
+            Programs::WithoutTheBridge => fs::remove_file(installed.join(BRIDGE_PROGRAM)),
+            Programs::Absent => {
+                fs::remove_file(installed.join(ESTAFETTE_PROGRAM))?;
+                fs::remove_file(installed.join(BRIDGE_PROGRAM))
+            }
+        }
+    }
+
+    /// A machine on which everything stands as the situation has it before its moment.
+    fn in_the_situation(situation: Situation) -> io::Result<Self> {
         let mut machine = Self::new()?;
-        if matches!(session, Session::HasJoined) {
+        if matches!(situation.name, KeptName::Kept) {
             machine.joined_as(SESSION, OWN_NAME)?;
         }
-        match beside {
-            Beside::ItsOwnServer | Beside::NoSocket => {}
-            Beside::AServerWithoutAName | Beside::AServerWithoutANameWithoutASocket => {
-                machine.arguments_of_the_server_of(FOURTH_SESSION)?;
-            }
-            Beside::AnothersServer | Beside::AnothersServerWithoutASocket => {
+        match situation.server {
+            Server::ItsOwn => {}
+            Server::Anothers => {
                 machine.joined_as(OTHER_SESSION, ANOTHERS_NAME)?;
             }
+            Server::Unnamed => {
+                machine.arguments_of_the_server_of(FOURTH_SESSION)?;
+            }
         }
-        machine.has_a_messaging_socket = !matches!(
-            beside,
-            Beside::NoSocket
-                | Beside::AnothersServerWithoutASocket
-                | Beside::AServerWithoutANameWithoutASocket
-        );
+        machine.has_a_messaging_socket = matches!(situation.socket, Socket::Given);
+        machine.install(situation.programs)?;
         Ok(machine)
     }
 
-    /// What the plugin tells the session as it reaches the moment.
-    fn told_on_reaching(&self, moment: Moment, beside: Beside) -> io::Result<String> {
-        match moment {
+    /// What the plugin tells the session as it reaches the situation's moment.
+    fn told_on_reaching(&self, situation: Situation) -> io::Result<String> {
+        match situation.moment {
             Moment::StartsNew => self.told_at_the_start_of(SESSION, NEW_SESSION),
             Moment::Resumed => self.switched((SESSION_BEFORE, "resume"), (SESSION, "resume")),
             Moment::Forked => self.switched((SESSION, "resume"), (CLEARED_SESSION, "fork")),
             Moment::JoinAnswered => {
-                let name = match beside {
-                    Beside::AnothersServer | Beside::AnothersServerWithoutASocket => ANOTHERS_NAME,
-                    Beside::ItsOwnServer
-                    | Beside::AServerWithoutAName
-                    | Beside::NoSocket
-                    | Beside::AServerWithoutANameWithoutASocket => OWN_NAME,
+                let name = match situation.server {
+                    Server::Anothers => ANOTHERS_NAME,
+                    Server::ItsOwn | Server::Unnamed => OWN_NAME,
                 };
                 self.joined_as(SESSION, name)
             }
@@ -2759,297 +2919,99 @@ fn one_line(sentences: &[&str]) -> String {
     format!("{}\n", sentences.join(" "))
 }
 
-/// What the list has a session told.
-#[derive(Clone, Copy, Debug)]
-enum Told {
-    Nothing,
-    ToReconnect,
-    ToJoin,
-    HowShownIsAnswered,
-    HowInboxIsAnswered,
-    WhyNoneAppears,
-    WhyNoneAppearsAndHowInboxIsAnswered,
-    WhyNoneAppearsAndToReconnect,
-    WhyNoneAppearsAndToJoin,
-    HowToReadAgain,
-    HowToReadAgainAndAnswer,
-}
-
-impl Told {
-    /// What the plugin writes at the moment to say this.
-    fn written_at(self, moment: Moment) -> String {
-        let line = match self {
-            Self::Nothing => return String::new(),
-            Self::ToReconnect => told_of_a_server_that_speaks_as(ANOTHERS_NAME),
-            Self::ToJoin => told_to_join_as(OWN_NAME),
-            Self::HowShownIsAnswered => one_line(&SHOWN_AND_ANSWERED),
-            Self::HowInboxIsAnswered => one_line(&[TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES]),
-            Self::WhyNoneAppears => one_line(&[TOLD_WHY_NONE_APPEARS]),
-            Self::WhyNoneAppearsAndHowInboxIsAnswered => {
-                one_line(&[TOLD_WHY_NONE_APPEARS, TOLD_HOW_TO_ANSWER_WHAT_INBOX_GIVES])
-            }
-            Self::WhyNoneAppearsAndToReconnect => {
-                one_line(&[TOLD_WHY_NONE_APPEARS]) + &told_of_a_server_that_speaks_as(ANOTHERS_NAME)
-            }
-            Self::WhyNoneAppearsAndToJoin => {
-                one_line(&[TOLD_WHY_NONE_APPEARS]) + &told_to_join_as(OWN_NAME)
-            }
-            Self::HowToReadAgain => one_line(&LOST_AND_INBOX_IS_ANSWERED),
-            Self::HowToReadAgainAndAnswer => {
-                one_line(&[LOST_AND_INBOX_IS_ANSWERED, SHOWN_AND_ANSWERED].concat())
-            }
-        };
-        match moment {
-            Moment::JoinAnswered => beside_an_answered_join(&[line.trim_end()]),
-            Moment::StartsNew
-            | Moment::Resumed
-            | Moment::Forked
-            | Moment::JoinRefused
-            | Moment::Cleared
-            | Moment::Compacted => line,
+/// Every situation at the moment in which the session reads other than the list says.
+fn read_otherwise_than_the_list_says_at(moment: Moment) -> io::Result<Vec<String>> {
+    let mut wrong = Vec::new();
+    for situation in situations_at(moment) {
+        if situation.why_it_cannot_happen().is_some() {
+            continue;
+        }
+        let machine = PluginMachine::in_the_situation(situation)?;
+        let told = machine.told_on_reaching(situation)?;
+        if told != situation.told_by_the_list() {
+            wrong.push(format!("{situation:?}: told {told:?}"));
         }
     }
+    Ok(wrong)
 }
-
-/// The list of what a session is told, a case for each moment and situation.
-const WHAT_THE_LIST_SAYS: [(Moment, Session, Beside, Told); 47] = {
-    use Beside::{
-        AServerWithoutAName, AServerWithoutANameWithoutASocket, AnothersServer,
-        AnothersServerWithoutASocket, ItsOwnServer, NoSocket,
-    };
-    use Moment::{Cleared, Compacted, Forked, JoinAnswered, JoinRefused, Resumed, StartsNew};
-    use Session::{HasJoined, NeverJoined};
-    use Told::{
-        HowInboxIsAnswered, HowShownIsAnswered, HowToReadAgain, HowToReadAgainAndAnswer, Nothing,
-        ToJoin, ToReconnect, WhyNoneAppears, WhyNoneAppearsAndHowInboxIsAnswered,
-        WhyNoneAppearsAndToJoin, WhyNoneAppearsAndToReconnect,
-    };
-    [
-        (StartsNew, NeverJoined, AServerWithoutAName, Nothing),
-        (StartsNew, NeverJoined, NoSocket, WhyNoneAppears),
-        (Resumed, HasJoined, ItsOwnServer, Nothing),
-        (Resumed, HasJoined, AServerWithoutAName, ToJoin),
-        (Resumed, NeverJoined, AServerWithoutAName, Nothing),
-        (Resumed, HasJoined, AnothersServer, ToReconnect),
-        (Resumed, NeverJoined, AnothersServer, ToReconnect),
-        (Resumed, HasJoined, NoSocket, WhyNoneAppears),
-        (
-            Resumed,
-            HasJoined,
-            AnothersServerWithoutASocket,
-            WhyNoneAppearsAndToReconnect,
-        ),
-        (
-            Resumed,
-            HasJoined,
-            AServerWithoutANameWithoutASocket,
-            WhyNoneAppearsAndToJoin,
-        ),
-        (
-            JoinAnswered,
-            HasJoined,
-            AServerWithoutANameWithoutASocket,
-            HowInboxIsAnswered,
-        ),
-        (
-            Cleared,
-            HasJoined,
-            AServerWithoutANameWithoutASocket,
-            ToJoin,
-        ),
-        (
-            Compacted,
-            HasJoined,
-            AServerWithoutANameWithoutASocket,
-            ToJoin,
-        ),
-        (Forked, NeverJoined, ItsOwnServer, Nothing),
-        (Forked, HasJoined, AServerWithoutAName, Nothing),
-        (Forked, HasJoined, AnothersServer, ToReconnect),
-        (Forked, NeverJoined, NoSocket, WhyNoneAppears),
-        (
-            Forked,
-            HasJoined,
-            AnothersServerWithoutASocket,
-            WhyNoneAppearsAndToReconnect,
-        ),
-        (
-            JoinAnswered,
-            NeverJoined,
-            AServerWithoutAName,
-            HowShownIsAnswered,
-        ),
-        (JoinAnswered, HasJoined, ItsOwnServer, HowShownIsAnswered),
-        (JoinAnswered, HasJoined, AnothersServer, ToReconnect),
-        (JoinAnswered, NeverJoined, AnothersServer, ToReconnect),
-        (JoinAnswered, NeverJoined, NoSocket, HowInboxIsAnswered),
-        (
-            JoinAnswered,
-            HasJoined,
-            AnothersServerWithoutASocket,
-            ToReconnect,
-        ),
-        (
-            JoinAnswered,
-            NeverJoined,
-            AnothersServerWithoutASocket,
-            ToReconnect,
-        ),
-        (JoinRefused, NeverJoined, AServerWithoutAName, Nothing),
-        (JoinRefused, HasJoined, ItsOwnServer, Nothing),
-        (JoinRefused, HasJoined, AnothersServer, Nothing),
-        (JoinRefused, NeverJoined, NoSocket, Nothing),
-        (Cleared, HasJoined, ItsOwnServer, HowShownIsAnswered),
-        (Cleared, HasJoined, AServerWithoutAName, ToJoin),
-        (Cleared, NeverJoined, AServerWithoutAName, Nothing),
-        (Cleared, HasJoined, AnothersServer, ToReconnect),
-        (Cleared, NeverJoined, AnothersServer, ToReconnect),
-        (
-            Cleared,
-            HasJoined,
-            NoSocket,
-            WhyNoneAppearsAndHowInboxIsAnswered,
-        ),
-        (Cleared, NeverJoined, NoSocket, WhyNoneAppears),
-        (
-            Cleared,
-            NeverJoined,
-            AnothersServerWithoutASocket,
-            ToReconnect,
-        ),
-        (
-            Cleared,
-            HasJoined,
-            AnothersServerWithoutASocket,
-            ToReconnect,
-        ),
-        (Compacted, HasJoined, ItsOwnServer, HowToReadAgainAndAnswer),
-        (Compacted, HasJoined, AServerWithoutAName, ToJoin),
-        (Compacted, NeverJoined, AServerWithoutAName, Nothing),
-        (Compacted, HasJoined, AnothersServer, ToReconnect),
-        (Compacted, NeverJoined, AnothersServer, ToReconnect),
-        (Compacted, HasJoined, NoSocket, HowToReadAgain),
-        (Compacted, NeverJoined, NoSocket, Nothing),
-        (
-            Compacted,
-            NeverJoined,
-            AnothersServerWithoutASocket,
-            ToReconnect,
-        ),
-        (
-            Compacted,
-            HasJoined,
-            AnothersServerWithoutASocket,
-            ToReconnect,
-        ),
-    ]
-};
 
 #[test]
-fn one_plugin_a_harness_21_a_session_is_told_at_each_moment_what_the_list_says_and_nothing_else() {
-    let wrong: Vec<String> = WHAT_THE_LIST_SAYS
-        .into_iter()
-        .filter_map(|(moment, session, beside, expected)| {
-            let machine = PluginMachine::in_the_situation(session, beside).unwrap();
-            let told = machine.told_on_reaching(moment, beside).unwrap();
-            (told != expected.written_at(moment))
-                .then(|| format!("{moment:?}, {session:?}, {beside:?}: told {told:?}"))
-        })
-        .collect();
-
-    assert_eq!(wrong, Vec::<String>::new());
+fn one_plugin_a_harness_21_a_session_that_starts_new_is_told_what_the_list_says() {
+    assert_eq!(
+        read_otherwise_than_the_list_says_at(Moment::StartsNew).unwrap(),
+        Vec::<String>::new()
+    );
 }
-
-/// How what is installed falls short of this plugin.
-#[derive(Clone, Copy, Debug)]
-enum Shortfall {
-    BridgeMissing,
-    BothMissing,
-    ProgramOlder,
-}
-
-impl PluginMachine {
-    /// Leaves what is installed short of this plugin so.
-    fn fall_short(&self, shortfall: Shortfall) -> io::Result<()> {
-        let installed = installed_programs_of(&self.fixture)?;
-        match shortfall {
-            Shortfall::BridgeMissing => fs::remove_file(installed.join(BRIDGE_PROGRAM)),
-            Shortfall::BothMissing => {
-                fs::remove_file(installed.join(ESTAFETTE_PROGRAM))?;
-                fs::remove_file(installed.join(BRIDGE_PROGRAM))
-            }
-            Shortfall::ProgramOlder => {
-                install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2)
-            }
-        }
-    }
-}
-
-/// What a session is told at a moment where what is installed falls short.
-const WHAT_IS_TOLD_WHERE_A_PROGRAM_FALLS_SHORT: [(Shortfall, Moment, Session, Beside, &str); 16] = {
-    use Beside::{AServerWithoutAName, AnothersServer, ItsOwnServer, NoSocket};
-    use Moment::{Cleared, Compacted, JoinAnswered, Resumed};
-    use Session::{HasJoined, NeverJoined};
-    use Shortfall::{BothMissing, BridgeMissing, ProgramOlder};
-    [
-        (
-            BridgeMissing,
-            JoinAnswered,
-            NeverJoined,
-            AServerWithoutAName,
-            "",
-        ),
-        (BridgeMissing, JoinAnswered, HasJoined, AnothersServer, ""),
-        (BridgeMissing, JoinAnswered, NeverJoined, NoSocket, ""),
-        (BridgeMissing, Cleared, HasJoined, ItsOwnServer, ""),
-        (BridgeMissing, Cleared, HasJoined, NoSocket, ""),
-        (BridgeMissing, Cleared, HasJoined, AServerWithoutAName, ""),
-        (BridgeMissing, Compacted, HasJoined, ItsOwnServer, ""),
-        (BridgeMissing, Compacted, HasJoined, AnothersServer, ""),
-        (
-            BridgeMissing,
-            Resumed,
-            HasJoined,
-            AnothersServer,
-            A_MISSING_BRIDGE_IS_TOLD_OF,
-        ),
-        (BothMissing, Cleared, HasJoined, ItsOwnServer, ""),
-        (BothMissing, Compacted, HasJoined, ItsOwnServer, ""),
-        (
-            ProgramOlder,
-            JoinAnswered,
-            NeverJoined,
-            AServerWithoutAName,
-            "",
-        ),
-        (ProgramOlder, Cleared, HasJoined, ItsOwnServer, ""),
-        (ProgramOlder, Compacted, HasJoined, ItsOwnServer, ""),
-        (ProgramOlder, Compacted, HasJoined, AnothersServer, ""),
-        (
-            ProgramOlder,
-            Resumed,
-            HasJoined,
-            AServerWithoutAName,
-            AN_OLDER_PROGRAM_IS_TOLD_OF,
-        ),
-    ]
-};
 
 #[test]
-fn one_plugin_a_harness_21_where_a_program_is_missing_or_older_a_session_is_told_of_that_alone() {
-    let wrong: Vec<String> = WHAT_IS_TOLD_WHERE_A_PROGRAM_FALLS_SHORT
+fn one_plugin_a_harness_21_a_resumed_session_is_told_what_the_list_says() {
+    assert_eq!(
+        read_otherwise_than_the_list_says_at(Moment::Resumed).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_21_a_forked_session_is_told_what_the_list_says() {
+    assert_eq!(
+        read_otherwise_than_the_list_says_at(Moment::Forked).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_21_at_an_answered_join_a_session_is_told_what_the_list_says() {
+    assert_eq!(
+        read_otherwise_than_the_list_says_at(Moment::JoinAnswered).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_21_at_a_refused_join_a_session_is_told_what_the_list_says() {
+    assert_eq!(
+        read_otherwise_than_the_list_says_at(Moment::JoinRefused).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_21_after_a_clear_a_session_is_told_what_the_list_says() {
+    assert_eq!(
+        read_otherwise_than_the_list_says_at(Moment::Cleared).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_21_after_a_compaction_a_session_is_told_what_the_list_says() {
+    assert_eq!(
+        read_otherwise_than_the_list_says_at(Moment::Compacted).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_21_every_combination_the_list_chooses_by_is_tried_or_cannot_happen() {
+    let (cannot_happen, tried): (Vec<Situation>, Vec<Situation>) = MOMENTS
         .into_iter()
-        .filter_map(|(shortfall, moment, session, beside, expected)| {
-            let machine = PluginMachine::in_the_situation(session, beside).unwrap();
-            machine.fall_short(shortfall).unwrap();
-            let told = machine.told_on_reaching(moment, beside).unwrap();
-            (told != expected).then(|| {
-                format!("{shortfall:?}, {moment:?}, {session:?}, {beside:?}: told {told:?}")
-            })
-        })
+        .flat_map(situations_at)
+        .partition(|situation| situation.why_it_cannot_happen().is_some());
+
+    assert_eq!((tried.len(), cannot_happen.len()), (204, 132));
+}
+
+#[test]
+fn claude_code_plugin_5_the_hook_at_a_join_is_given_a_time_limit() {
+    let fixture = Fixture::new().unwrap();
+
+    let limits: Vec<Option<u64>> = plugin_hooks(&fixture, TOOL_SUCCEEDED, JOIN_TOOL)
+        .unwrap()
+        .iter()
+        .map(|hook| hook.seconds_waited_for)
         .collect();
 
-    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(limits, [Some(LONGEST_WAIT_OF_A_SESSION_START_SECONDS)]);
 }
 
 /// What a session is told whose server speaks under another session's name.
