@@ -78,6 +78,10 @@ def test_the_claude_code_plugin_depends_on_no_other_plugin():
     assert not [entry for entry in [plugin, *marketplace["plugins"]] if "dependencies" in entry]
 
 
+def test_the_claude_code_bridge_is_among_the_bridges_read():
+    assert CLAUDE_CODE_BRIDGE in harness_bridges()
+
+
 @pytest.mark.parametrize("bridge", harness_bridges(), ids=lambda bridge: bridge.name)
 def test_no_file_of_a_harness_bridge_names_the_society(bridge):
     files = files_git_knows(bridge)
