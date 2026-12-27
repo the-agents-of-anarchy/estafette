@@ -787,18 +787,19 @@ pub(super) mod tests {
     use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
-        FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND, LOOKUP_REPLACED, MARKER_SEED,
-        Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_BROADCAST,
-        PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
-        SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, Scratch, THIRD_HANDLE,
-        THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UnansweredDial, WITNESS_HANDLE,
-        WITNESS_SEED, Witness, bind, card, config_with_hosts, entry_meeting_within,
-        entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames, infrastructure_of,
-        joined_and_asked_for_presence, keys, lookup_entry, member_that_learned_a_host, message_to,
-        presence_from, presence_request_by, relay_url, short_peer_id, spawn_member, start_members,
-        start_members_reaching, status_within, unreachable_about,
+        BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED,
+        KIND, LOOKUP_REPLACED, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP,
+        OWNER_SEED, PAYLOAD_BROADCAST, PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND,
+        SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL,
+        Scratch, THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UnansweredDial,
+        WITNESS_HANDLE, WITNESS_SEED, Witness, answering_every_dial, bind, card, config_with_hosts,
+        entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
+        infrastructure_of, joined_and_asked_for_presence, keys, lookup_entry,
+        member_that_learned_a_host, message_to, presence_from, presence_request_by, relay_url,
+        short_peer_id, spawn_member, start_members, start_members_reaching, status_within,
+        unreachable_about,
     };
-    use crate::node::presence::{LoopEvent, presence_request};
+    use crate::node::presence::{LoopEvent, Node, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
     use crate::peers::{Effect, Status};
     use crate::seeded_draws::Draws;
@@ -926,6 +927,7 @@ pub(super) mod tests {
     struct QuietNode {
         endpoint: NodeEndpoint,
         introduction: Addr,
+        messages: Heard<String>,
         presences: Heard<(Instant, u64)>,
         neighbors_up: Heard<(Instant, EndpointId)>,
         _router: StartedRouter,
@@ -969,6 +971,7 @@ pub(super) mod tests {
                     .map(|relay| (*relay).to_owned()),
                 endpoint.endpoint().addr().ip_addrs().copied(),
             );
+            let messages = Heard::default();
             let gossip = endpoint.endpoint().spawn_gossip();
             let router = endpoint.endpoint().start_router(|protocols| {
                 let protocols = protocols.accept(GOSSIP_ALPN, gossip.clone());
@@ -979,6 +982,7 @@ pub(super) mod tests {
                             keys(),
                             AnsweringPeer {
                                 addr: introduction.clone(),
+                                messages: messages.clone(),
                             },
                             &endpoint,
                         ),
@@ -1036,6 +1040,7 @@ pub(super) mod tests {
             Self {
                 endpoint,
                 introduction,
+                messages,
                 presences,
                 neighbors_up,
                 _router: router,
@@ -1098,6 +1103,7 @@ pub(super) mod tests {
 
     struct AnsweringPeer {
         addr: Addr,
+        messages: Heard<String>,
     }
 
     impl DirectHost for AnsweringPeer {
@@ -1113,7 +1119,8 @@ pub(super) mod tests {
             false
         }
 
-        fn receive_message(&self, _sender: crate::wire::WirePublicKey, _message: Message) -> bool {
+        fn receive_message(&self, _sender: crate::wire::WirePublicKey, message: Message) -> bool {
+            self.messages.push(message.body);
             false
         }
 
@@ -3367,6 +3374,156 @@ pub(super) mod tests {
         assert!(sent.is_ok(), "{sent:?}");
         assert_eq!(inbox_frames(&second.member, 1).await[0]["body"], SENT_BODY);
         drop(slept);
+        drop(scratch);
+    }
+
+    /// A Presence of the peer that says it is reached at the address.
+    fn presence_of_the_peer_at(addr: Addr) -> Payload {
+        let introduction = peer_introduction(addr);
+        Payload::Presence(Presence {
+            v: introduction.v,
+            card: card(PEER_SEED),
+            handle: PEER_HANDLE.to_owned(),
+            public: introduction.public,
+            attached: introduction.attached,
+            addr: introduction.addr,
+            seq: wall_clock_ms(),
+            mac: ZERO_MAC,
+            sig: ZERO_SIGNATURE,
+        })
+    }
+
+    /// A member whose host is back and heard no more, and which lists the peer at an address where a stranger answers each dial under its own key; its rebinds and its direct requests are timed by a clock each.
+    struct SendingPastAStranger {
+        node: Arc<Node>,
+        first_endpoint: BoundEndpoint,
+        clock: StandingClock,
+        requests_clock: StandingClock,
+        events: tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
+        _host: Witness,
+    }
+
+    impl SendingPastAStranger {
+        /// Starts the member and the stranger, and returns once the member's own Introduce to the peer has failed at the stranger.
+        async fn started(scratch: &Scratch) -> Self {
+            let clock = StandingClock::standing_an_hour_ahead();
+            let requests_clock = StandingClock::standing_now();
+            let (record, mut events) = recorded_events();
+            let (endpoint, starting) = spawn_member(
+                scratch,
+                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                    .with_host_relays(&[(HOST_SEED, DEAD_RELAY)])
+                    .with_relay_probe(answering_only(DEAD_RELAY))
+                    .with_monotonic(clock.monotonic())
+                    .with_register(HeldConnections::new(
+                        requests_clock.monotonic(),
+                        TransportRecord::new(Arc::clone(&record), test_salt()),
+                    ))
+                    .with_report(record),
+            )
+            .await;
+            let host = Witness::joined_through(HOST_SEED, None, &endpoint).await;
+            joined_and_asked_for_presence(&mut events).await;
+            clock
+                .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+                .await;
+            let member = starting.await.unwrap();
+            let stranger = bind(THIRD_SEED).await;
+            host.broadcast_as(
+                PEER_SEED,
+                presence_of_the_peer_at(stranger.endpoint().wire_addr()),
+            )
+            .await;
+            answering_every_dial(stranger);
+            status_within(
+                &member,
+                PEER_SEED,
+                "peer held unreachable past the stranger",
+                |status| status == Status::Unreachable,
+                PAYLOAD_WAIT,
+            )
+            .await
+            .or_fail_the_test();
+            Self {
+                node: Arc::new(member.node),
+                first_endpoint: member.endpoint,
+                clock,
+                requests_clock,
+                events,
+                _host: host,
+            }
+        }
+
+        /// Returns once a dial that the stranger has answered pauses, the first time since it began.
+        async fn dial_pauses_after_the_stranger(&self) {
+            self.requests_clock
+                .asked_to_wake(
+                    "the first pause of a dial that the stranger answered",
+                    later_by(
+                        self.requests_clock.now(),
+                        BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY,
+                    ),
+                )
+                .await;
+        }
+
+        /// Ends the pause of the dial.
+        fn dial_goes_on(&self) {
+            self.requests_clock
+                .move_forward(BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY);
+        }
+
+        /// Has the member rebind while its dial pauses, which goes on once the first endpoint is closed, and returns once the fresh one is bound.
+        async fn rebinds_under_the_dial(&mut self) {
+            self.clock.move_forward(SPEC_DEAF_TIMEOUT);
+            found_within(
+                REBIND_ENDS_WITHIN,
+                "close of the first endpoint",
+                async || self.first_endpoint.is_closed().then_some(()),
+            )
+            .await
+            .or_fail_the_test();
+            self.dial_goes_on();
+            recorded_until(
+                &mut self.events,
+                STATE_COUNTERS,
+                |fields| was_taken_at(fields, REBOUND_MOMENT),
+                SNAPSHOT_AT_THE_REBIND_WITHIN,
+            )
+            .await
+            .or_fail_the_test();
+        }
+
+        /// Starts the peer's next process and returns once the member has learned from it where it is reached.
+        async fn peer_is_back(&mut self) -> QuietNode {
+            let peer = QuietNode::answering(PEER_SEED, &[]).await;
+            peer.introduce_to(&self.node.client.endpoint().unwrap())
+                .await;
+            recorded_until_about(&mut self.events, LOOKUP_REPLACED, PEER_SEED).await;
+            peer
+        }
+    }
+
+    #[tokio::test]
+    async fn spec_3_10_a_send_kept_waiting_by_a_stranger_when_its_own_session_rebinds_goes_on_by_the_fresh_endpoint_and_arrives_once_its_receiver_is_back()
+     {
+        let scratch = Scratch::new("stranger-rebind").await;
+        let mut sending = SendingPastAStranger::started(&scratch).await;
+        let node = Arc::clone(&sending.node);
+        let sent = tokio::spawn(async move { node.send(PEER_HANDLE, SENT_BODY).await });
+        sending.dial_pauses_after_the_stranger().await;
+
+        sending.rebinds_under_the_dial().await;
+        sending.dial_pauses_after_the_stranger().await;
+        let peer = sending.peer_is_back().await;
+        sending.dial_goes_on();
+        let sent = answered_within(PAYLOAD_WAIT, "answer of the send", sent)
+            .await
+            .or_fail_the_test()
+            .unwrap();
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(*peer.messages.entries(), [SENT_BODY]);
         drop(scratch);
     }
 

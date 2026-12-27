@@ -2079,7 +2079,8 @@ pub(super) mod tests {
     }
 
     /// The first pause a dial takes after another key answered it, as built.
-    const BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
+    pub(in crate::node) const BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration =
+        Duration::from_millis(20);
 
     /// A process of the second's card that takes each request of a member and answers none, reached by the member at one address alone, which a stranger that answers each dial under its own key has once the process ends, and the clock the test moves that times the member's direct requests.
     pub(in crate::node) struct ReplacedByAStranger {
@@ -2254,7 +2255,9 @@ pub(super) mod tests {
     }
 
     /// Has the stranger answer each dial that reaches it under its own key, and counts them.
-    fn answering_every_dial(stranger: NodeEndpoint) -> Arc<std::sync::atomic::AtomicUsize> {
+    pub(in crate::node) fn answering_every_dial(
+        stranger: NodeEndpoint,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
         let answered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&answered);
         tokio::spawn(async move {
