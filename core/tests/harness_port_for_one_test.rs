@@ -271,15 +271,10 @@ mod a_port_for_one_test {
         );
         assert!(distinct.first() >= Some(&LOWEST_PORT_A_TEST_IS_GIVEN));
         assert!(distinct.last() < Some(&LOWEST_PORT_OF_A_CARD));
-        let _bound: Vec<(UdpSocket, TcpListener)> = distinct
-            .iter()
-            .map(|port| {
-                (
-                    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.get())).unwrap(),
-                    TcpListener::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap(),
-                )
-            })
-            .collect();
+        for port in &distinct {
+            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port.get())).unwrap();
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port.get())).unwrap();
+        }
         for child in children {
             let exit = exit_once_its_input_closes(child);
             assert!(exit.success(), "{exit}");
