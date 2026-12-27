@@ -1,11 +1,12 @@
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use estafette::keys::{parse_secret_key, render_public_key};
 use serde_json::{Value, json};
 
 #[path = "common/bounded_command.rs"]
@@ -1222,6 +1223,45 @@ fn binary_mcp_join_refuses_a_public_nested_too_deep_for_the_parser_as_card_inval
     let told: serde_json::Value = serde_json::from_str(text).unwrap();
 
     assert_eq!(told["code"], CARD_INVALID_CODE, "{answer}");
+}
+
+#[test]
+fn binary_make_key_prints_a_key_that_a_key_file_holds_and_a_session_joins_with_of_a_key_is_handed_in_decision_4()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "make_key_joins").unwrap();
+    let made = run_binary(&root, &[MAKE_KEY]).unwrap();
+    require_success(&made).unwrap();
+    let key_line = String::from_utf8(made.stdout).unwrap();
+    let cards = cards_directory_of(&root);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIRECTORY_MODE)
+        .create(&cards)
+        .unwrap();
+    let key_file = cards.join("anna.key");
+    std::fs::write(&key_file, &key_line).unwrap();
+    std::fs::set_permissions(&key_file, Permissions::from_mode(KEY_FILE_MODE)).unwrap();
+
+    let carded = run_binary(&root, &["create-card", NETWORK, "anna"]).unwrap();
+    require_success(&carded).unwrap();
+    require_success(&run_binary(&root, &["network", "create", NETWORK]).unwrap()).unwrap();
+    let short_runtime = RemovedOnDrop {
+        path: common::fresh_directory::fresh_directory_in(
+            Path::new(SHORT_RUNTIME_PARENT),
+            SHORT_RUNTIME_NAME,
+        )
+        .unwrap(),
+    };
+    let answer = mcp_answer_to_a_join_of(&root, &short_runtime.path, "anna").unwrap();
+
+    let public_of_the_made_key = render_public_key(&parse_secret_key(&key_line).unwrap().public());
+    assert_eq!(
+        String::from_utf8(carded.stdout).unwrap(),
+        format!("{public_of_the_made_key}\n")
+    );
+    let told: Value =
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(told["joined"], "anna", "{answer}");
 }
 
 const OPERATOR_CARD_FILE_NAME: &str = "operator.yaml";
