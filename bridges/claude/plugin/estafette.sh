@@ -107,6 +107,10 @@ tell_a_session_under_whose_name_it_speaks() {
     "Before you send anything or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it starts a server for this session, under this session's own name if it has one."
 }
 
+tell_a_named_session_to_join_as() {
+  printf 'Other agents reach this session as `%s` once you call the estafette tool `join` with the name `%s`.\n' "$1" "$1"
+}
+
 case "$1" in
 server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
@@ -136,9 +140,14 @@ enter-a-session)
     forget_sessions_claude_code_has_deleted "$input" "$left"
     ;;
   esac
-  name=$(name_of_the_server_of_claude_code "$2")
-  if [ -n "$name" ] && [ "$name" != "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ]; then
-    tell_a_session_under_whose_name_it_speaks "$name"
+  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  name_of_the_server=$(name_of_the_server_of_claude_code "$2")
+  if [ "$name" = "$name_of_the_server" ]; then
+    exit 0
+  elif [ -n "$name_of_the_server" ]; then
+    tell_a_session_under_whose_name_it_speaks "$name_of_the_server"
+  else
+    tell_a_named_session_to_join_as "$name"
   fi
   ;;
 tell-of-messages-before-a-compaction)

@@ -2407,6 +2407,55 @@ fn told_of_a_server_that_speaks_as(name: &str) -> String {
     )
 }
 
+/// What a session that has a name is told whose server has none.
+fn told_to_join_as(name: &str) -> String {
+    format!(
+        "Other agents reach this session as `{name}` once you call the estafette tool `join` with the name `{name}`.\n"
+    )
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_named_session_entered_beside_an_unnamed_server_is_told_to_join_until_it_has()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+
+    assert_eq!(
+        [
+            machine.told_as_the_person_switches(FOURTH_SESSION, (SESSION, "resume")),
+            machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
+        ]
+        .map(Result::unwrap),
+        [told_to_join_as("anna"), told_to_join_as("anna")]
+    );
+
+    machine.joined_as(CLEARED_SESSION, "anna").unwrap();
+    assert_eq!(
+        machine
+            .told_as_the_person_switches(CLEARED_SESSION, (SESSION, "resume"))
+            .unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_18_an_unnamed_session_entered_beside_an_unnamed_server_is_told_nothing() {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+
+    for (reason, source) in [("resume", "resume"), ("resume", "fork"), ("clear", "clear")] {
+        assert_eq!(
+            machine
+                .switched((OTHER_SESSION, reason), (FOURTH_SESSION, source))
+                .unwrap(),
+            "",
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn one_plugin_a_harness_18_a_session_entered_beside_anothers_server_is_told_under_whose_name_it_speaks()
  {
@@ -2463,7 +2512,7 @@ fn one_plugin_a_harness_18_a_named_session_left_and_returned_to_beside_its_own_s
 #[test]
 fn one_plugin_a_harness_18_a_reconnect_gives_the_server_the_name_of_the_session_it_happened_in() {
     for (visited, told_on_return) in [
-        (FOURTH_SESSION, String::new()),
+        (FOURTH_SESSION, told_to_join_as("anna")),
         (OTHER_SESSION, told_of_a_server_that_speaks_as("ben")),
     ] {
         let machine = PluginMachine::new().unwrap();
