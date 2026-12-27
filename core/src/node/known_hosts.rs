@@ -182,7 +182,7 @@ impl KnownHosts {
             .map(|host| ShortId::from(host.id))
     }
 
-    /// Applies the Infrastructure rows of spec 3.8, recording whether the record was taken: holds a record newer than its host's last, points the lookup at its address, adds its relay as `relay` says, and saves a host not known before, recording a save that failed; returns whether the record was taken.
+    /// Applies the Infrastructure rows of spec 3.8, recording and returning whether the record was taken: holds a record newer than its host's last, points the lookup at its address, adds its relay as `relay` says, and saves a host not known before, recording a save that failed.
     pub(crate) async fn take_infrastructure(
         &self,
         valid: &ValidInfrastructure,
