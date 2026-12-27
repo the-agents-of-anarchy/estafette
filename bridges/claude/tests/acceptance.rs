@@ -2145,6 +2145,31 @@ fn one_plugin_a_harness_18_two_sessions_cleared_at_once_each_keep_their_own_name
 }
 
 #[test]
+fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how_to_read_its_messages_again()
+ {
+    let machine = PluginMachine::new().unwrap();
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+        ""
+    );
+
+    machine
+        .joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#)
+        .unwrap();
+
+    assert_eq!(
+        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
+        "Messages from other agents may have come that you no longer remember after this compaction. The estafette tool `inbox` with `last: 20` gives the last twenty again.\n"
+    );
+    assert_eq!(
+        machine
+            .told_at_the_start_of(OTHER_SESSION, "compact")
+            .unwrap(),
+        ""
+    );
+}
+
+#[test]
 fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on_unnamed_with_nothing_told()
  {
     for data_directory_told in [true, false] {
@@ -2155,10 +2180,11 @@ fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on
         let told = [
             machine.joined(SESSION, r#"{"name":"anna"}"#, r#"{"joined":"anna"}"#),
             machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
+            machine.told_at_the_start_of(CLEARED_SESSION, "compact"),
         ]
         .map(Result::unwrap);
 
-        assert_eq!(told, ["", ""], "{data_directory_told}");
+        assert_eq!(told, ["", "", ""], "{data_directory_told}");
         assert_eq!(
             machine.arguments_of_the_server_of(SESSION).unwrap(),
             "mcp\n",

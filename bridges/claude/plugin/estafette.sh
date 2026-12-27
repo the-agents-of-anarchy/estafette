@@ -100,6 +100,13 @@ keep-the-name-after-a-clear)
   keep_name_of_this_session "$(kept_name_of "$left")"
   forget_sessions_claude_code_has_deleted "$(cat)" "$left"
   ;;
+tell-of-messages-before-a-compaction)
+  if [ -n "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ]; then
+    printf '%s %s\n' \
+      'Messages from other agents may have come that you no longer remember after this compaction.' \
+      'The estafette tool `inbox` with `last: 20` gives the last twenty again.'
+  fi
+  ;;
 bridge)
   missing=$(missing_programs)
   if [ -n "$missing" ]; then
