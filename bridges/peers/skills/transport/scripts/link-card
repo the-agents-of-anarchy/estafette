@@ -13,6 +13,7 @@
 set -u
 export LC_ALL=C
 unset CDPATH
+unset ESTAFETTE_KEY
 
 readonly USAGE="usage: link-card [--network <name>] [--adopt] <card path>"
 readonly NAME_PATTERN='^[a-z][a-z0-9-]*$'

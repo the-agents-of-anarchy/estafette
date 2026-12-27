@@ -897,6 +897,75 @@ fn a_key_is_handed_in_point_5_the_hook_written_by_hand_starts_the_bridge_without
     );
 }
 
+/// The card script at the place the plugin ships it under.
+const LINK_CARD: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugin/skills/transport/scripts/link-card"
+);
+const SHELL_OF_LINK_CARD: &str = "bash";
+/// The programs `link-card` starts, each of which a stand-in takes the place of.
+const PROGRAMS_OF_LINK_CARD: [&str; 17] = [
+    "awk",
+    "basename",
+    "cat",
+    "cmp",
+    "cp",
+    "dirname",
+    ESTAFETTE_PROGRAM,
+    "grep",
+    "ln",
+    "ls",
+    "mkdir",
+    "mktemp",
+    "mv",
+    "readlink",
+    "rm",
+    "rmdir",
+    "tr",
+];
+
+/// Point 5: no program that `link-card` starts for a first link is given the member key.
+#[test]
+fn a_key_is_handed_in_point_5_nothing_that_link_card_starts_gets_the_member_key() {
+    let fixture = Fixture::new().unwrap();
+    fixture
+        .run_estafette_successfully(&["network", "create", NETWORK])
+        .unwrap();
+    let card = fixture.root.join(CARD).with_extension("yaml");
+    fs::write(&card, format!("member: {CARD}\n")).unwrap();
+    let estafette = Path::new(BRIDGE).with_file_name(ESTAFETTE_PROGRAM);
+    let search_path = search_path_of_stand_ins(
+        &fixture,
+        SHELL_OF_LINK_CARD,
+        &estafette,
+        &PROGRAMS_OF_LINK_CARD,
+    )
+    .unwrap();
+
+    let ended = Command::new(LINK_CARD)
+        .arg(&card)
+        .env_clear()
+        .env("PATH", &search_path)
+        .env("HOME", fixture.root.join(common::HOME_DIRECTORY))
+        .env("XDG_CONFIG_HOME", fixture.root.join(common::CONFIG_HOME))
+        .env("XDG_DATA_HOME", fixture.data_home())
+        .env("TMPDIR", fixture.temporary_directory())
+        .env(Variable::MemberKey.name(), SECRET_DIGITS)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert!(ended.status.success(), "{ended:?}");
+    let started = lines_taken_from(&fixture, STARTED_PROGRAMS_NOTE).unwrap();
+    assert!(
+        started.iter().any(|program| program == ESTAFETTE_PROGRAM),
+        "{started:?}"
+    );
+    assert_eq!(
+        lines_taken_from(&fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
 #[test]
 fn spec_3_12_the_binary_prints_the_help_of_run_though_its_working_directory_was_removed() {
     let fixture = Fixture::new().unwrap();
