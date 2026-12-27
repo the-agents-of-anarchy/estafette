@@ -1447,7 +1447,7 @@ pub(super) mod tests {
     /// The event a member records when a gossip neighbor is gone.
     pub(in crate::node) const NEIGHBOR_DOWN: &str = "gossip.neighbor_down";
     pub(in crate::node) use super::rebind::tests::{
-        PORT_AWAITED, REBOUND_MOMENT, moved_to_the_next_try,
+        PORT_AWAITED, REBOUND_MOMENT, moved_to_the_next_try, recorded_until_about,
     };
     pub(in crate::node) use crate::event::test_fixtures::{ENTRY_CREATED, RELAY_MAP_EDITED};
     /// The longest the member takes to record a peer a gossip neighbor once the peer joined the topic through it.
@@ -3955,22 +3955,6 @@ pub(super) mod tests {
         .or_fail_the_test();
     }
 
-    /// Every event the member recorded until its neighbor of the seed went.
-    async fn recorded_until_neighbor_went(
-        recorded: &mut UnboundedReceiver<RecordedEvent>,
-        seed: u8,
-    ) -> Vec<RecordedEvent> {
-        recorded_until(
-            recorded,
-            NEIGHBOR_DOWN,
-            |fields| fields.contains(&(PEER, short_peer_id(seed))),
-            NEIGHBOR_UP_RECORDED_WITHIN,
-        )
-        .await
-        .or_fail_the_test()
-        .0
-    }
-
     #[tokio::test]
     async fn spec_d18_a_member_asks_for_presence_and_announces_itself_at_the_next_neighbor_once_its_last_one_went_and_not_beside_one()
      {
@@ -3985,7 +3969,8 @@ pub(super) mod tests {
         let second_neighbor =
             Witness::joined_through(SECOND_MARKER_SEED, None, &member.endpoint).await;
         first_neighbor.close().await;
-        let mut beside_a_neighbor = recorded_until_neighbor_went(&mut events, WITNESS_SEED).await;
+        let mut beside_a_neighbor =
+            recorded_until_about(&mut events, NEIGHBOR_DOWN, WITNESS_SEED).await;
         let last_neighbor =
             Witness::joined_through(SECOND_REQUESTER_SEED, None, &member.endpoint).await;
         for (neighbor, seed) in [
@@ -3993,7 +3978,7 @@ pub(super) mod tests {
             (last_neighbor, SECOND_REQUESTER_SEED),
         ] {
             neighbor.close().await;
-            beside_a_neighbor.extend(recorded_until_neighbor_went(&mut events, seed).await);
+            beside_a_neighbor.extend(recorded_until_about(&mut events, NEIGHBOR_DOWN, seed).await);
         }
 
         let mut next_neighbor = Witness::joined_through(MARKER_SEED, None, &member.endpoint).await;

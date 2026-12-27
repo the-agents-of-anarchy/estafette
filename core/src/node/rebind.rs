@@ -2868,7 +2868,7 @@ pub(super) mod tests {
     }
 
     /// Every event recorded before the one of the name about the seed's node.
-    async fn recorded_until_about(
+    pub(in crate::node) async fn recorded_until_about(
         events: &mut tokio::sync::mpsc::UnboundedReceiver<RecordedEvent>,
         name: &str,
         seed: u8,
