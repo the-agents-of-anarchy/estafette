@@ -11,7 +11,7 @@ import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 import { estafetteInPi } from "../extension.ts";
 import type { Machine } from "../machine.ts";
-import { endByClosingInput, failuresOfEvery, readFromPipe, within } from "./bounded.ts";
+import { endProcess, failuresOfEndings, readFromPipe, within } from "./bounded.ts";
 import { StandInPi, textOf } from "./stand-in-pi.ts";
 
 const STAND_IN_ESTAFETTE = `${import.meta.dirname}/stand-in-estafette.mjs`;
@@ -81,7 +81,7 @@ export class StandInServer {
 
   /** Ends the server as pi does, by closing its standard input. */
   end(): Promise<void> {
-    return endByClosingInput(this.#process, EVENT_WITHIN_MS);
+    return endProcess(this.#process, EVENT_WITHIN_MS);
   }
 
   #order(order: string, value?: unknown): void {
@@ -152,7 +152,7 @@ export class Scene {
   /** Ends what the scene started, whichever ending fails, and only then wants no ending and no extension in any of its sessions to have failed. */
   async #end(): Promise<void> {
     this.#endings.push(() => rm(this.home, { recursive: true }));
-    const failures = await failuresOfEvery(this.#endings);
+    const failures = await failuresOfEndings(this.#endings);
     assert.deepEqual([...failures, ...[...this.#left, this.pi].flatMap((pi) => pi.failures)], []);
   }
 

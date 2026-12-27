@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { open, readFile, writeFile } from "node:fs/promises";
 
 /** Runs every ending in turn, whichever of them fails, and gives what each failed with. */
-export async function failuresOfEvery(endings: readonly (() => unknown)[]): Promise<string[]> {
+export async function failuresOfEndings(endings: readonly (() => unknown)[]): Promise<string[]> {
   const failures: string[] = [];
   for (const ending of endings) {
     try {
@@ -47,7 +47,7 @@ export async function writeIntoPipe(milliseconds: number, description: string, p
 }
 
 /** Ends a process by closing its input, and kills it and fails naming its command line where it does not exit in time. */
-export async function endByClosingInput(child: ChildProcess, milliseconds: number): Promise<void> {
+export async function endProcess(child: ChildProcess, milliseconds: number): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.stdin!.end();
   const description = `the exit of \`${child.spawnargs.join(" ")}\`, which is killed`;

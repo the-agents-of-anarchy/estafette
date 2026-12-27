@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createInterface, type Interface } from "node:readline";
 import { promisify } from "node:util";
 
-import { endByClosingInput } from "./bounded.ts";
+import { endProcess } from "./bounded.ts";
 
 export const EVENT_WITHIN_MS = 30_000;
 const PI = `${import.meta.dirname}/../node_modules/.bin/pi`;
@@ -41,7 +41,7 @@ class JsonLines {
   }
 
   end(): Promise<void> {
-    return endByClosingInput(this.process, EVENT_WITHIN_MS);
+    return endProcess(this.process, EVENT_WITHIN_MS);
   }
 }
 
