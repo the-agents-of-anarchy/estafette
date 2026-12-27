@@ -115,7 +115,7 @@ export class StandInPi {
             { name: "read" },
             ...this.toolsOfOtherServers.map((name) => ({ name })),
             {
-              name: "mcp__estafette__any",
+              name: "mcp__estafette__send",
               namespace: { name: "mcp__estafette", instructions: this.serverInstructions },
             },
           ],

@@ -104,6 +104,18 @@ for (const [what, ben, benAtTheStart] of [
     assert.deepEqual(serverParameters(scene), ["mcp"]);
   });
 
+  test(`the ${what} goes on over /fork in a pi that keeps no session file, and to that one session alone`, async (t) => {
+    const scene = await Scene.of(t);
+    await scene.startSessionIn(new StandInPi({ isInMemory: true }));
+    await scene.pi.answerCall(JOIN, ben, '{"joined":"ben"}');
+
+    await scene.replaceSession("fork", new StandInPi({ isInMemory: true, copiedFrom: scene.pi }));
+    assert.deepEqual(serverParameters(scene), benAtTheStart);
+
+    await scene.startSessionIn(new StandInPi({ isInMemory: true, copiedFrom: scene.pi }));
+    assert.deepEqual(serverParameters(scene), ["mcp"]);
+  });
+
   test(`a session that is resumed has its own ${what} or none, whatever the one it replaces had`, async (t) => {
     const scene = await Scene.of(t);
     const sessionOfBen = scene.pi;
@@ -210,6 +222,31 @@ test("a session that then joins by the name the others know it by keeps the one 
   await scene.reload();
 
   assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben", "--card", "/cards/ben.card.md"]);
+});
+
+test("a session known by another name that joins again by its own, without a card, keeps the card it named first", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, { name: "ben", card: "/cards/ben.card.md" }, BEN_KNOWN_AS_BEN_2);
+  await scene.pi.answerCall(JOIN, { name: "ben" }, BEN_KNOWN_AS_BEN_2);
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben", "--card", "/cards/ben.card.md"]);
+});
+
+test("a session that was ben, then anna, and is ben again without a card has the name and not the card of the first time", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, { name: "ben", card: "/cards/ben.card.md" }, '{"joined":"ben"}');
+  await scene.reload();
+  await scene.pi.answerCall(JOIN, { name: "anna" }, '{"joined":"anna"}');
+  await scene.reload();
+  await scene.pi.answerCall(JOIN, { name: "ben" }, '{"joined":"ben"}');
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
 });
 
 test("a session whose own card is named ben-2 keeps that name", async (t) => {
