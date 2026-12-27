@@ -8253,33 +8253,30 @@ pub(super) mod tests {
         )
         .await;
         let held = joined.cut_until_the_held_connection_has_no_path().await;
-        clock.move_forward(Duration::from_millis(1));
+        clock.move_forward(APART_FROM_EVERY_EARLIER_DEADLINE);
 
-        let (sent, ()) = tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
-            clock
-                .asked_to_wake(
-                    "the next path of the held connection",
-                    later_by(clock.now(), BUILT_PATH_ANSWERED_WITHIN),
-                )
-                .await;
-            joined.way.mend();
-        });
-
-        assert!(sent.is_ok(), "{sent:?}");
-        assert_eq!(joined.second.bodies(), [MESSAGE_BODY]);
-        let carried_by = next_recorded_described(
-            &mut joined.events,
-            "direct.request_sent",
-            "that carried the Message",
-            |fields| crate::net::direct::tests::field(fields, KIND) == Some(&"message".into()),
+        let (sent, ()) = answered_within(
             ANY_DIRECT_ANSWER_WITHIN,
+            "answer to a Message held up by a connection without a path",
+            async {
+                tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
+                    clock
+                        .asked_to_wake(
+                            "the next path of the held connection",
+                            later_by(clock.now(), BUILT_PATH_ANSWERED_WITHIN),
+                        )
+                        .await;
+                    joined.way.mend();
+                })
+            },
         )
         .await
         .or_fail_the_test();
-        assert_eq!(
-            crate::net::direct::tests::field(&carried_by, "connection"),
-            Some(&held.stable_id().into())
-        );
+
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(joined.second.bodies(), [MESSAGE_BODY]);
+        let [_source, carried_by] = next_message_went_over(&mut joined.events).await;
+        assert_eq!(carried_by, Some(held.stable_id().into()));
         drop(scratch);
     }
 
@@ -8374,6 +8371,19 @@ pub(super) mod tests {
         drop(scratch);
     }
 
+    /// Moves the clock through the wait for the held connection's next path, then through the connect timeout of the second dial.
+    async fn moved_until_the_second_dial_times_out(clock: &StandingClock) {
+        for (waiter, span) in [
+            (
+                "the next path of the held connection",
+                BUILT_PATH_ANSWERED_WITHIN,
+            ),
+            ("the second dial", ClientTimeouts::SPEC.connect),
+        ] {
+            clock.moved_by_the_span_a_waiter_waits(waiter, span).await;
+        }
+    }
+
     /// Opens streams on the connection until its peer grants no more, and keeps them, so that the next request on it waits for one.
     async fn every_stream_granted_on(connection: &Connection) -> Vec<(SendStream, RecvStream)> {
         let mut opened = Vec::new();
@@ -8406,17 +8416,10 @@ pub(super) mod tests {
             ANY_DIRECT_ANSWER_WITHIN,
             "answer to a Message that never left",
             async {
-                tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
-                    for (waiter, span) in [
-                        (
-                            "the next path of the held connection",
-                            BUILT_PATH_ANSWERED_WITHIN,
-                        ),
-                        ("the second dial", ClientTimeouts::SPEC.connect),
-                    ] {
-                        clock.moved_by_the_span_a_waiter_waits(waiter, span).await;
-                    }
-                })
+                tokio::join!(
+                    joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY),
+                    moved_until_the_second_dial_times_out(&clock),
+                )
             },
         )
         .await
@@ -8443,19 +8446,20 @@ pub(super) mod tests {
         )
         .await;
         let _held = joined.cut_until_the_held_connection_has_no_path().await;
-        clock.move_forward(Duration::from_millis(1));
+        clock.move_forward(APART_FROM_EVERY_EARLIER_DEADLINE);
 
-        let (sent, ()) = tokio::join!(joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY), async {
-            for (waiter, span) in [
-                (
-                    "the next path of the held connection",
-                    BUILT_PATH_ANSWERED_WITHIN,
-                ),
-                ("the second dial", ClientTimeouts::SPEC.connect),
-            ] {
-                clock.moved_by_the_span_a_waiter_waits(waiter, span).await;
-            }
-        });
+        let (sent, ()) = answered_within(
+            ANY_DIRECT_ANSWER_WITHIN,
+            "answer to a Message whose second dial reaches nobody",
+            async {
+                tokio::join!(
+                    joined.first.node.send(SECOND_HANDLE, MESSAGE_BODY),
+                    moved_until_the_second_dial_times_out(&clock),
+                )
+            },
+        )
+        .await
+        .or_fail_the_test();
 
         assert_eq!(
             sent.map_err(crate::errors::ErrorCode::from),
