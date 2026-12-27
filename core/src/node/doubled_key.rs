@@ -260,7 +260,7 @@ mod tests {
         DEPARTURE_KIND, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, FROZEN_CLOCK_MS, HOST_RELAY,
         HOST_SEED, KIND, MARKER_HANDLE, MARKER_PUBLIC, MARKER_SEED, Member, MemberOnItsOwnRuntime,
         MemberPlan, PAYLOAD_BROADCAST, PAYLOAD_DROPPED, PAYLOAD_WAIT, PRESENCE_KIND,
-        PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_HOST_SEED, SECOND_PUBLIC, SECOND_SEED,
+        PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_HOST_SEED, SECOND_PUBLIC, SECOND_SEED, SEQ,
         SPEC_OBSERVER_WAIT, Scratch, WITNESS_SEED, Witness, attached_client, broadcasts_of, card,
         client_asking_for_every_frame, client_of_the_card_reaching, departure_of,
         entry_meeting_within, frozen_clock, inbox_frames, joined_and_asked_for_presence,
@@ -511,6 +511,7 @@ mod tests {
     }
 
     const OTHER_ADDRESS: &str = "203.0.113.20:4433";
+    const SEQ_AN_HOUR_AHEAD: u64 = FROZEN_CLOCK_MS + HOUR_MS;
     const JOINED_AN_HOUR_AHEAD: Option<u64> = Some(FROZEN_CLOCK_MS + HOUR_MS);
     const JOINED_LATER: Option<u64> = Some(FROZEN_CLOCK_MS + 1);
 
@@ -733,7 +734,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doubled_key_decision_9_a_later_joined_session_that_departed_ends_nobody_and_the_one_that_stays_announces_itself()
+    async fn doubled_key_decision_9_a_later_joined_session_that_departed_ends_nobody_and_the_one_that_stays_announces_itself_above_that_departure()
      {
         let scratch = Scratch::new("successor-gone").await;
         let mut doubled = BesideAnotherSession::started(&scratch).await;
@@ -741,11 +742,15 @@ mod tests {
 
         doubled.hears(later).await;
         doubled.clock.move_forward(SPEC_HEARD_OVER);
+        doubled.next_seq = SEQ_AN_HOUR_AHEAD;
         doubled.hears(|seq| departure_of(FIRST_SEED, seq)).await;
         next_recorded_meeting(
             &mut doubled.events,
             PAYLOAD_BROADCAST,
-            |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
+            |fields| {
+                fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND)))
+                    && fields.contains(&(SEQ, serde_json::Value::from(SEQ_AN_HOUR_AHEAD + 1)))
+            },
             PAYLOAD_WAIT,
         )
         .await

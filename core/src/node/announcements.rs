@@ -146,18 +146,27 @@ pub(super) enum ReannounceStep {
     AnnounceAt(Instant),
 }
 
-/// The seq and address of this node's announcements, whether a Presence is owed though the address stands, and the instant a put-off announcement falls due.
+/// The seq and address of this node's announcements, the seq of the latest Departure another session of its key sent, whether a Presence is owed though the address stands, and the instant a put-off announcement falls due.
 #[derive(Default)]
 pub(super) struct Announcer {
     last: Option<Announced>,
+    departure_of_another_session: Option<u64>,
     is_presence_owed: bool,
     put_off_until: Option<Instant>,
 }
 
 impl Announcer {
-    /// The seq of the next Presence, above the last one this node sent.
+    /// The seq of the next Presence, above the last one this node sent and above every Departure another session of its key sent.
     pub(super) fn next_seq(&self, now_ms: u64) -> u64 {
-        next_seq_after(self.last_seq(), now_ms)
+        next_seq_after(
+            self.last_seq().max(self.departure_of_another_session),
+            now_ms,
+        )
+    }
+
+    /// Notes the seq of a Departure another session of this node's key sent, after which the others take only a Presence above it.
+    pub(super) fn heard_departure_of_another_session(&mut self, seq: u64) {
+        self.departure_of_another_session = self.departure_of_another_session.max(Some(seq));
     }
 
     /// The seq of the last Presence this node sent, if any.

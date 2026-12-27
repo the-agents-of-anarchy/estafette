@@ -1188,6 +1188,8 @@ impl PresenceLoop {
                 let effects = self.state.rows.take_departure(&departure, now_ms);
                 self.perform(effects).await;
                 if departure.card == self.state.own_card {
+                    self.announcer
+                        .heard_departure_of_another_session(departure.seq);
                     self.announce_presence().await;
                 }
             }
@@ -3366,7 +3368,7 @@ pub(super) mod tests {
         let scratch = Scratch::new("t20").await;
         let earlier_session_seq = wall_clock_ms();
         let (record, mut recorded) = recorded_events();
-        let (first, _second) = start_pair_reporting_first(&scratch, record).await;
+        let (first, second) = start_pair_reporting_first(&scratch, record).await;
         listed_within(&first, SECOND_SEED, SPEC_OBSERVER_WAIT)
             .await
             .or_fail_the_test();
@@ -3394,6 +3396,7 @@ pub(super) mod tests {
             .or_fail_the_test();
         assert_eq!(after_replay.public.as_deref(), Some(SECOND_PUBLIC));
         assert_eq!(after_replay.status, Status::Online);
+        drop(second);
 
         witness
             .broadcast_as(SECOND_SEED, departure_of(SECOND_SEED, wall_clock_ms()))
@@ -6754,7 +6757,12 @@ pub(super) mod tests {
 
     /// What the next Presence of the first member that reaches the witness shows of it.
     async fn shown_next(witness: &mut Witness) -> String {
-        String::from_utf8(next_presence_heard(witness).await.public).unwrap()
+        shown_by(&next_presence_heard(witness).await.public)
+    }
+
+    /// What the public facts of a session show of its member, the time the session joined left out.
+    fn shown_by(public: &[u8]) -> String {
+        String::from_utf8(crate::payload::ToldPublicFacts::of(public).says).unwrap()
     }
 
     #[tokio::test]
@@ -7102,7 +7110,7 @@ pub(super) mod tests {
             });
             let at_once = shown_next(&mut showing.witness).await;
             let after_the_introduce = showing.presence_owed_since_the_introduce_ended().await;
-            let after_the_introduce = String::from_utf8(after_the_introduce.public).unwrap();
+            let after_the_introduce = shown_by(&after_the_introduce.public);
 
             assert_eq!(
                 [at_once, after_the_introduce],
@@ -7234,7 +7242,7 @@ pub(super) mod tests {
 
         let annas_card = public_of_a_card("Anna", 0);
         assert_eq!(at_once, annas_card);
-        assert_eq!(after_the_introduce.public, annas_card.as_bytes());
+        assert_eq!(shown_by(&after_the_introduce.public), annas_card);
         drop(scratch);
     }
 
@@ -7326,7 +7334,7 @@ pub(super) mod tests {
         showing.next_look_comes().await;
         let moved = public_of_a_card("Anna, moved", 1);
         found_within(PAYLOAD_WAIT, "the changed card let out", async || {
-            (state.public() == moved.as_bytes()).then_some(())
+            (shown_by(&state.public()) == moved).then_some(())
         })
         .await
         .or_fail_the_test();

@@ -1094,12 +1094,13 @@ impl Peer {
         matches!(self.status, Status::Gone { .. })
     }
 
-    /// Whether the entry stands against a Presence of that seq from the session that joined then: against an earlier joined session as long as it is Online, against its own session up to the seq held, and never against a later joined one.
+    /// Whether the entry stands against a Presence of that seq from the session that joined then: against an earlier joined session while it is Online and, once Gone, up to its Departure, against its own session up to the seq held, and never against a later joined one.
     fn stands_against(&self, joined_ms: Option<u64>, seq: u64) -> bool {
-        match joined_ms.cmp(&self.joined_ms) {
-            Ordering::Less => self.status == Status::Online,
-            Ordering::Equal => self.seq.is_some_and(|held| seq <= held),
-            Ordering::Greater => false,
+        let is_not_newer = self.seq.is_some_and(|held| seq <= held);
+        match (joined_ms.cmp(&self.joined_ms), self.status) {
+            (Ordering::Less, Status::Online) => true,
+            (Ordering::Less, Status::Gone { .. }) | (Ordering::Equal, _) => is_not_newer,
+            (Ordering::Less, Status::Unreachable) | (Ordering::Greater, _) => false,
         }
     }
 
@@ -1627,7 +1628,7 @@ mod tests {
     }
 
     #[test]
-    fn doubled_key_decision_11_an_earlier_joined_session_takes_the_place_of_one_unreachable_or_gone()
+    fn doubled_key_decision_11_an_earlier_joined_session_takes_the_place_of_one_unreachable_and_of_one_gone_by_a_word_after_its_departure()
      {
         for earlier in [None, Some(JOINED_FIRST)] {
             for lost in [Status::Unreachable, Status::Gone { since_ms: NOW_MS }] {
@@ -1646,9 +1647,23 @@ mod tests {
                         .admitted();
                 }
                 assert_eq!(only_peer(&table, NOW_MS).status, lost);
+                let from_now_on = if lost == Status::Unreachable {
+                    NOW_MS
+                } else {
+                    let replayed = session_presence(earlier, SEQ_AN_HOUR_AHEAD + 1);
+                    assert_eq!(
+                        table.admit_presence(&replayed, NOW_MS).dropped_by(),
+                        PayloadDropRule::NotNewerThanHeld
+                    );
+                    SEQ_AN_HOUR_AHEAD + 2
+                };
 
-                accept_presence(&mut table, &session_presence(earlier, NOW_MS), NOW_MS);
-                accept_presence(&mut table, &session_presence(earlier, NOW_MS + 1), NOW_MS);
+                accept_presence(&mut table, &session_presence(earlier, from_now_on), NOW_MS);
+                accept_presence(
+                    &mut table,
+                    &session_presence(earlier, from_now_on + 1),
+                    NOW_MS,
+                );
 
                 assert_eq!(
                     held_session(&table),
@@ -1660,11 +1675,11 @@ mod tests {
     }
 
     /// A table that holds a session whose clock runs an hour ahead as departed.
-    fn table_after_the_departure_of_a_session_an_hour_ahead() -> PeerTable {
+    fn table_after_the_departure_of_a_session_an_hour_ahead(joined_ms: u64) -> PeerTable {
         let mut table = PeerTable::new(OWN_CARD);
         accept_presence(
             &mut table,
-            &session_presence(Some(JOINED_LATER), SEQ_AN_HOUR_AHEAD),
+            &session_presence(Some(joined_ms), SEQ_AN_HOUR_AHEAD),
             NOW_MS,
         );
         table
@@ -1676,7 +1691,7 @@ mod tests {
     #[test]
     fn doubled_key_decision_11_a_late_word_of_a_departed_session_neither_lists_it_nor_displaces_its_successor()
      {
-        let mut table = table_after_the_departure_of_a_session_an_hour_ahead();
+        let mut table = table_after_the_departure_of_a_session_an_hour_ahead(JOINED_LATER);
         let late_word = session_presence(Some(JOINED_LATER), SEQ_AN_HOUR_AHEAD);
 
         assert_eq!(
@@ -1685,7 +1700,7 @@ mod tests {
         );
         accept_presence(
             &mut table,
-            &session_presence(Some(JOINED_FIRST), NOW_MS),
+            &session_presence(Some(JOINED_FIRST), SEQ_AN_HOUR_AHEAD + 2),
             NOW_MS,
         );
         assert_eq!(
@@ -1702,10 +1717,10 @@ mod tests {
     #[test]
     fn doubled_key_decision_11_the_departure_of_an_earlier_session_blocks_no_message_and_no_departure_of_its_successor()
      {
-        let mut table = table_after_the_departure_of_a_session_an_hour_ahead();
+        let mut table = table_after_the_departure_of_a_session_an_hour_ahead(JOINED_FIRST);
         let successor = Presence {
             attached: false,
-            ..session_presence(Some(JOINED_FIRST), NOW_MS)
+            ..session_presence(Some(JOINED_LATER), NOW_MS)
         };
         accept_presence(&mut table, &successor, NOW_MS);
 
