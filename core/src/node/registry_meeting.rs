@@ -1146,14 +1146,14 @@ mod tests {
     const UNREACHABLE: &str = Status::Unreachable.wire_word();
 
     /// The Departure of the card's session, sent now.
-    fn departure_told_now(card: &SecretKey) -> Payload {
-        Payload::Departure(Departure {
+    fn departure_told_now(card: &SecretKey) -> Departure {
+        Departure {
             v: Version::CURRENT,
             card: card.public().into(),
             seq: wall_clock_ms(),
             mac: ZERO_MAC,
             sig: ZERO_SIGNATURE,
-        })
+        }
     }
 
     /// Waits until the member lists the peer of the handle under the status word.
@@ -1175,7 +1175,7 @@ mod tests {
         let nobody = ScriptedRegistry::of(Vec::new());
         let clock = StandingClock::standing_an_hour_ahead();
         let clock_of_the_second = StandingClock::standing_an_hour_ahead();
-        let (_second, neighbor_of_the_second) = session_beside_a_neighbor(
+        let _second_and_its_neighbor = session_beside_a_neighbor(
             &scratch,
             (
                 MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
@@ -1204,9 +1204,10 @@ mod tests {
         listed_as(&first, SECOND_HANDLE, ONLINE)
             .await
             .or_fail_the_test();
-        neighbor_of_the_second
-            .broadcast_signed_by(&second_card, departure_told_now(&second_card))
-            .await;
+        let _dropped_connection = first
+            .node
+            .rows()
+            .take_departure(&departure_told_now(&second_card), wall_clock_ms());
         listed_as(&first, SECOND_HANDLE, GONE)
             .await
             .or_fail_the_test();
@@ -1252,7 +1253,10 @@ mod tests {
             let member = starting.await.unwrap();
             introduced_and_answered(&member, witness_key, 1).await;
             witness
-                .broadcast_signed_by(&witness_card, departure_told_now(&witness_card))
+                .broadcast_signed_by(
+                    &witness_card,
+                    Payload::Departure(departure_told_now(&witness_card)),
+                )
                 .await;
             next_recorded_meeting(
                 &mut events,
