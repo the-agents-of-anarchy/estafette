@@ -170,7 +170,23 @@ pub struct Node {
     known_hosts: Arc<KnownHosts>,
     report: RunRecord,
     keeps_to_this_machine: bool,
-    presence_loop: JoinHandle<()>,
+    presence_loop: RunningLoop,
+}
+
+/// The task of a presence loop, which ends with its holder, so a start given up before the handle is assigned leaves no loop that would take the end of its topic for a failure.
+struct RunningLoop(JoinHandle<()>);
+
+impl RunningLoop {
+    /// Ends the loop at its next wait.
+    fn end(&self) {
+        self.0.abort();
+    }
+}
+
+impl Drop for RunningLoop {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 impl Node {
@@ -203,7 +219,7 @@ impl Node {
         )
         .await?;
         let known_hosts = Arc::clone(&presence_loop.known_hosts);
-        let presence_loop = tokio::spawn(Box::new(presence_loop).run());
+        let presence_loop = RunningLoop(tokio::spawn(Box::new(presence_loop).run()));
         let own_handle = own_handle
             .await
             .map_err(|_closed| NodeError::TopicClosedBeforeHandle)?;
@@ -293,7 +309,7 @@ impl Node {
 
     /// Ends the presence loop, which would take the end of its topic for a failure, then closes the node's endpoint, so each peer learns that every connection of this process is over, giving the close up once the clock reads the bound past its reading now.
     pub(super) async fn close_connections(&self, bound: Duration, clock: &dyn MonotonicTime) {
-        self.presence_loop.abort();
+        self.presence_loop.end();
         if let Some(endpoint) = self.client.endpoint() {
             endpoint.close_within(bound, clock).await;
         }
@@ -312,12 +328,6 @@ impl Node {
             }
         };
         (self.report)(ProcessEvent::ConfigurationRewriteDecided(rewrite).into());
-    }
-}
-
-impl Drop for Node {
-    fn drop(&mut self) {
-        self.presence_loop.abort();
     }
 }
 

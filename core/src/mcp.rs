@@ -3445,6 +3445,26 @@ mod tests {
             .await;
     }
 
+    /// The lines that a run record writes on standard error.
+    #[derive(Clone, Default)]
+    struct LinesTold(Arc<Mutex<Vec<String>>>);
+
+    impl LinesTold {
+        /// A run record that keeps its lines here and hands each event on.
+        fn recorded_before(&self, next: RunRecord) -> RunRecord {
+            let lines = self.clone();
+            Arc::new(move |event: Event| {
+                lines.0.lock().unwrap().extend(event.run_record_line());
+                next(event);
+            })
+        }
+
+        /// The lines written so far.
+        fn so_far(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
     #[tokio::test]
     async fn one_plugin_a_harness_decision_18_a_name_in_use_is_taken_at_the_first_look_after_it_is_free_and_the_tools_are_listed_meanwhile()
      {
@@ -3518,15 +3538,12 @@ mod tests {
         let _slot = node_slot().await;
         let machine = Machine::new("name-kept");
         let clock = StandingClockTellingAsks::standing_now();
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&lines);
+        let lines = LinesTold::default();
         let (mut client, held) = server_asking_for_amy(
             &machine,
             &clock,
             ServerPlan {
-                report: Arc::new(move |event: Event| {
-                    recorded.lock().unwrap().extend(event.run_record_line());
-                }),
+                report: lines.recorded_before(record_dropping_every_event()),
                 ..ServerPlan::alone(FIRST_PROCESS_ID)
             },
         )
@@ -3549,7 +3566,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            *lines.lock().unwrap(),
+            lines.so_far(),
             [
                 "did not join as amy at the start: Another running session here has that name. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its name."
             ]
@@ -3758,12 +3775,13 @@ mod tests {
         machine.create_card("amy", AMY_SEED);
         machine.create_card("bob", BOB_SEED);
         let (record, mut recorded) = recording_events_named(OWN_HANDLE_ASSIGNED);
+        let lines = LinesTold::default();
         let (holders, mut bound) = mpsc::unbounded_channel();
         let mut client = start_server(
             &machine,
             ServerPlan {
                 name: Some("amy"),
-                report: record,
+                report: lines.recorded_before(record),
                 bind_endpoint: bind_handing_a_second_holder_to(
                     holders,
                     bind_alone_placed(EndpointPlacement::OnEveryAddress(ChosenPlacement {
@@ -3795,6 +3813,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some("bob")]
         );
+        assert_eq!(lines.so_far(), Vec::<String>::new());
         drop(machine.hold_card("amy", AMY_SEED).await);
     }
 
@@ -3821,8 +3840,7 @@ mod tests {
                 "join answered unreachable: the network configuration's secret is refused: ",
             ),
         ] {
-            let lines = Arc::new(Mutex::new(Vec::new()));
-            let recorded = Arc::clone(&lines);
+            let lines = LinesTold::default();
             let plan = |name| ServerPlan {
                 name,
                 config: NetworkConfig {
@@ -3838,9 +3856,7 @@ mod tests {
                 &machine,
                 ServerPlan {
                     process_id: SECOND_PROCESS_ID,
-                    report: Arc::new(move |event: Event| {
-                        recorded.lock().unwrap().extend(event.run_record_line());
-                    }),
+                    report: lines.recorded_before(record_dropping_every_event()),
                     ..plan(Some("amy"))
                 },
             );
@@ -3858,7 +3874,7 @@ mod tests {
                     )
                 })
             );
-            let lines = lines.lock().unwrap().clone();
+            let lines = lines.so_far();
             assert!(
                 lines.len() == 1 && lines[0].starts_with(line_begins),
                 "{lines:?}"
