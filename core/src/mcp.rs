@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{Future, pending};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -80,6 +80,10 @@ const SCHEMA_BOOLEAN_TYPE: &str = "boolean";
 const SCHEMA_INTEGER_TYPE: &str = "integer";
 /// The argument carrying the name a session joins under, or that of the member it asks about, spec/five-tools.md decisions 8 and 9.
 const NAME_ARGUMENT: &str = "name";
+/// The argument by which a session asks for the members it met that are not here.
+const AWAY_ARGUMENT: &str = "away";
+/// What is told of a call of `peers` that names one member and asks for all who are away.
+const NAME_BESIDE_AWAY: &str = "`name` and `away` do not go together; give the name of one member, or `away: true` for all who are away.";
 /// The argument by which a session asks for a card of a new name, spec/five-tools.md decision 8.
 const NEW_ARGUMENT: &str = "new";
 /// The argument carrying the member's description, spec 3.10.
@@ -250,13 +254,21 @@ impl Server {
         }
     }
 
-    /// Who is here, or all this session knows of the one member the input names.
+    /// Who is here, who was met and is away, or all this session knows of the one member the input names.
     async fn peers(&self, input: PeersInput) -> Result<ToolResult, ErrorCode> {
+        let asked = PeersAsked::by(input)?;
         let node = self.joined_node().await?;
-        let Some(MemberName(name)) = input.name else {
-            return Ok(members_here(node.own_handle(), &node.peers()));
-        };
-        self.known_member(&node, &name).map(ToolResult::Member)
+        match asked {
+            PeersAsked::WhoIsHere => Ok(members_here(
+                node.own_handle(),
+                &node.peers(),
+                node.members_away().len(),
+            )),
+            PeersAsked::WhoIsAway => Ok(members_away(node.own_handle(), node.members_away())),
+            PeersAsked::OneMember(MemberName(name)) => {
+                self.known_member(&node, &name).map(ToolResult::Member)
+            }
+        }
     }
 
     /// All this session knows of the one member of the name, here or not.
@@ -849,11 +861,34 @@ struct JoinInput {
     description: Option<String>,
 }
 
-/// The arguments of `peers`, asking who is here when `name` is absent.
+/// The arguments of `peers`, asking who is here when both are absent.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PeersInput {
     name: Option<MemberName>,
+    #[serde(default)]
+    away: bool,
+}
+
+/// What a call of `peers` asks for.
+enum PeersAsked {
+    WhoIsHere,
+    WhoIsAway,
+    OneMember(MemberName),
+}
+
+impl PeersAsked {
+    /// What the input asks for, refused where it names one member and asks for all who are away.
+    fn by(input: PeersInput) -> Result<Self, ErrorCode> {
+        match (input.name, input.away) {
+            (None, false) => Ok(Self::WhoIsHere),
+            (None, true) => Ok(Self::WhoIsAway),
+            (Some(name), false) => Ok(Self::OneMember(name)),
+            (Some(_), true) => Err(ErrorCode::BadRequest {
+                fault: NAME_BESIDE_AWAY.to_owned(),
+            }),
+        }
+    }
 }
 
 /// The arguments of `send`.
@@ -907,9 +942,15 @@ enum ToolResult {
     },
     Here {
         you: String,
-        here: Vec<MemberHere>,
+        here: Vec<MemberInBrief>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        away: Option<NonZeroUsize>,
         #[serde(flatten)]
         unattached: Unattached,
+    },
+    Away {
+        you: String,
+        away: Vec<MemberInBrief>,
     },
     Member(KnownMember),
     Arrived {
@@ -931,6 +972,7 @@ impl ToolResult {
             Self::Broadcast(ending) => ending.failure(),
             Self::Joined { .. }
             | Self::Here { .. }
+            | Self::Away { .. }
             | Self::Member(_)
             | Self::Arrived { .. }
             | Self::NobodyKnows { .. }
@@ -946,20 +988,28 @@ enum SendEnding {
     NobodyKnows,
 }
 
-/// A member that is here, by its name and what it says of itself.
+/// A member among others, by its name and what it says of itself in one line.
 #[derive(Serialize)]
-struct MemberHere {
+struct MemberInBrief {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
 }
 
-impl MemberHere {
+impl MemberInBrief {
     /// The peer by its name and the description its card shows, none where it shows no text.
-    fn of(peer: &Peer) -> Self {
+    fn here(peer: &Peer) -> Self {
         Self {
             name: peer.effective_handle.as_str().to_owned(),
             description: description_in(&public_mapping_of(peer)),
+        }
+    }
+
+    /// The member met that is away, by the name it last had and the description it last showed.
+    fn away(met: MetMember) -> Self {
+        Self {
+            name: met.name.as_str().to_owned(),
+            description: met.card.description,
         }
     }
 }
@@ -1227,18 +1277,27 @@ fn shown_recipient(recipient: String) -> String {
     }
 }
 
-/// This member's name and every other one that is here, naming those at whose end nothing picks up messages.
-fn members_here(you: &LocalHandle, peers: &[Peer]) -> ToolResult {
+/// This member's name and every other one that is here, naming those at whose end nothing picks up messages, with how many met are away.
+fn members_here(you: &LocalHandle, peers: &[Peer], away: usize) -> ToolResult {
     let here = || peers.iter().filter(|peer| peer.status == Status::Online);
     ToolResult::Here {
         you: you.as_str().to_owned(),
-        here: here().map(MemberHere::of).collect(),
+        here: here().map(MemberInBrief::here).collect(),
+        away: NonZeroUsize::new(away),
         unattached: Unattached::of(
             here()
                 .filter(|peer| !peer.attached)
                 .map(|peer| peer.effective_handle.as_str().to_owned())
                 .collect(),
         ),
+    }
+}
+
+/// This member's name and every member it met that is not here, in the order given.
+fn members_away(you: &LocalHandle, away: Vec<MetMember>) -> ToolResult {
+    ToolResult::Away {
+        you: you.as_str().to_owned(),
+        away: away.into_iter().map(MemberInBrief::away).collect(),
     }
 }
 
@@ -1298,12 +1357,12 @@ impl ToolName {
         }
     }
 
-    /// The description given to the harness, exactly as spec/five-tools.md decision 17 words it.
+    /// The description given to the harness.
     const fn description(self) -> &'static str {
         match self {
             Self::Join => "Join the network under your name. Call it once, before the others.",
             Self::Peers => {
-                "Who is here, and your own name. With a name: all that is known of that one member, the path to it among it."
+                "Who is here, and your own name. With a name: what that member says of itself, its status and the path to it. With `away: true`: those you met who are not here."
             }
             Self::Send => {
                 "Send a text to one member. It arrives now or not at all, and the answer says which."
@@ -1327,7 +1386,14 @@ impl ToolName {
                     ]
                 }
             }
-            Self::Peers => const { &[ToolInput::optional(NAME_ARGUMENT, InputKind::MemberName)] },
+            Self::Peers => {
+                const {
+                    &[
+                        ToolInput::optional(NAME_ARGUMENT, InputKind::MemberName),
+                        ToolInput::optional(AWAY_ARGUMENT, InputKind::Switch),
+                    ]
+                }
+            }
             Self::Send => {
                 const {
                     &[
@@ -1530,7 +1596,6 @@ mod tests {
     use std::collections::BTreeSet;
     use std::convert::Infallible;
     use std::fs;
-    use std::num::NonZeroUsize;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -2703,7 +2768,7 @@ mod tests {
             (
                 "peers",
                 json!({ "0123456789abcdef": true }),
-                "`peers` takes no `<an argument which may hold a secret, not shown>`; it takes `name`.",
+                "`peers` takes no `<an argument which may hold a secret, not shown>`; it takes `name` and `away`.",
             ),
         ] {
             assert_eq!(
@@ -4744,6 +4809,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn peers_shows_cards_a_name_beside_away_is_refused_with_what_to_give_and_away_alone_names_nobody_where_none_is()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("peers-away");
+        machine.create_card("amy", AMY_SEED);
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        client.answer("join", json!({ "name": "amy" })).await;
+
+        let both = client
+            .answer("peers", json!({ "name": "ben", "away": true }))
+            .await;
+        let away = client.answer("peers", json!({ "away": true })).await;
+        let here = client.answer("peers", json!({ "away": false })).await;
+
+        assert_eq!(
+            both,
+            json!({
+                "code": "bad_request",
+                "message": "`name` and `away` do not go together; give the name of one member, or `away: true` for all who are away."
+            })
+        );
+        assert_eq!(away, json!({ "you": "amy", "away": [] }));
+        assert_eq!(here, json!({ "you": "amy", "here": [] }));
+    }
+
+    #[test]
+    fn peers_shows_cards_who_is_here_comes_with_how_many_met_are_away_and_away_names_them_in_the_same_form()
+     {
+        let you: LocalHandle = "amy".parse().unwrap();
+        let anna = MetMember {
+            name: "anna".parse().unwrap(),
+            card: CardOfAMember::default(),
+            ..ben_met_with_a_card(Status::Unreachable, None)
+        };
+        let away = vec![
+            ben_met_with_a_card(
+                Status::Gone {
+                    since_ms: MET_MEMBER_LAST_HEARD,
+                },
+                Some(REST_OF_BENS_CARD),
+            ),
+            anna,
+        ];
+
+        let here = members_here(&you, &[], away.len());
+        let nobody_away = members_here(&you, &[], 0);
+        let named = members_away(&you, away);
+
+        assert_eq!(
+            read_by_an_agent(here),
+            json!({ "you": "amy", "here": [], "away": 2 })
+        );
+        assert_eq!(
+            read_by_an_agent(nobody_away),
+            json!({ "you": "amy", "here": [] })
+        );
+        assert_eq!(
+            read_by_an_agent(named),
+            json!({
+                "you": "amy",
+                "away": [
+                    { "name": "ben", "description": FIRST_LINE_OF_BENS_CARD },
+                    { "name": "anna" }
+                ]
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn five_tools_decision_9_a_member_that_left_is_told_of_by_its_name_alone_and_no_longer_listed()
      {
         let _slot = node_slot().await;
@@ -5800,10 +5935,10 @@ mod tests {
                 },
                 {
                     "name": "peers",
-                    "description": "Who is here, and your own name. With a name: all that is known of that one member, the path to it among it.",
+                    "description": "Who is here, and your own name. With a name: what that member says of itself, its status and the path to it. With `away: true`: those you met who are not here.",
                     "inputSchema": {
                         "type": "object",
-                        "properties": { "name": recipient },
+                        "properties": { "name": recipient, "away": { "type": "boolean" } },
                         "additionalProperties": false
                     }
                 },
