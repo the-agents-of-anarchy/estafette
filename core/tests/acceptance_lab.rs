@@ -1193,7 +1193,6 @@ mod spec_3_15_two_members_through_the_live_host {
 
         assert_eq!(sent["delivered"], json!(true), "{sent}");
         assert_eq!(sent["not_attached"], json!([bob.handle]), "{sent}");
-        assert_eq!(read["last_seq"], json!(1));
         let messages = read["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["from"], json!(amy.handle));

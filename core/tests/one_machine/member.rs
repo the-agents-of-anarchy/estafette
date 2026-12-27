@@ -21,6 +21,8 @@ use crate::time_passing::wait_for_time_to_pass;
 const FRAME_DELIVERED_EVENT: &str = "inbox.frame_delivered";
 /// The tool a member reads its inbox with, the key of its result listing the messages, and the key of a message's body (spec 3.10).
 const INBOX_TOOL: &str = "inbox";
+/// How many messages a member keeps at most (spec 3.14, inbox buffer).
+const INBOX_CAPACITY: u64 = 1000;
 const MESSAGES_KEY: &str = "messages";
 const BODY_KEY: &str = "body";
 
@@ -67,7 +69,11 @@ impl Member {
     /// The bodies of the messages the inbox tool returns, in the order it returns them.
     #[track_caller]
     pub fn inbox_bodies(&mut self) -> Vec<Value> {
-        bodies_in(&self.server_mut().call(INBOX_TOOL, &json!({})))
+        bodies_in(
+            &self
+                .server_mut()
+                .call(INBOX_TOOL, &json!({ "last": INBOX_CAPACITY })),
+        )
     }
 
     /// Claims the card while the node admits this process's endpoint, requiring the claim to succeed, and returns the init envelope.
@@ -118,9 +124,13 @@ impl Member {
             if frames_delivered.replace(delivered) == Some(delivered) {
                 return None;
             }
-            bodies_in(&self.server.call(INBOX_TOOL, &json!({})))
-                .contains(&Value::from(body))
-                .then_some(())
+            bodies_in(
+                &self
+                    .server
+                    .call(INBOX_TOOL, &json!({ "last": INBOX_CAPACITY })),
+            )
+            .contains(&Value::from(body))
+            .then_some(())
         });
     }
 

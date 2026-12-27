@@ -1,6 +1,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
+use std::num::NonZeroU64;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream as StandardUnixStream;
 use std::path::{Path, PathBuf};
@@ -284,11 +285,15 @@ impl InboxSocket {
         Attached::watching(self.shared.clients.subscribe())
     }
 
-    /// The buffered frames with seq greater than `since`, oldest first, and the seq of the newest frame published, 0 before the first, removing nothing.
+    /// That many of the newest buffered frames, oldest first, and the seq of the newest frame published, 0 before the first, removing nothing.
     #[must_use]
-    pub fn frames_since(&self, since: u64) -> (Vec<InboxFrame>, u64) {
+    pub fn newest_frames(&self, count: NonZeroU64) -> (Vec<InboxFrame>, u64) {
         let buffer = locked(&self.shared.buffer);
-        (buffer.frames_since(since), buffer.newest_seq())
+        let newest = buffer.newest_seq();
+        (
+            buffer.frames_since(newest.saturating_sub(count.get())),
+            newest,
+        )
     }
 }
 
@@ -473,7 +478,7 @@ async fn wait_for_disconnect(reader: &mut BufReader<impl AsyncRead + Unpin>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::clock::{MonotonicTime, RuntimeClock};
     use crate::dirs::scratch::scratch_environment;
@@ -501,7 +506,7 @@ mod tests {
         }
     }
 
-    fn scratch_directories(test_name: &str) -> Directories {
+    pub(in crate::inbox) fn scratch_directories(test_name: &str) -> Directories {
         let root = crate::this_process_directory::fresh_directory_of_this_process_in(
             &std::env::temp_dir(),
             &format!("e15-{test_name}"),
@@ -519,7 +524,7 @@ mod tests {
         let _attached = socket.publish(message_number(n));
     }
 
-    fn started(directories: &Directories) -> InboxSocket {
+    pub(in crate::inbox) fn started(directories: &Directories) -> InboxSocket {
         InboxSocket::start(
             directories,
             OWN_PROCESS_ID,

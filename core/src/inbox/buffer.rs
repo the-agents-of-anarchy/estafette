@@ -23,10 +23,10 @@ pub struct InboxFrame {
     seq: u64,
     #[serde(serialize_with = "message_id_as_text")]
     id: MessageId,
-    from: String,
-    body: String,
+    pub(super) from: String,
+    pub(super) body: String,
     sent_at: u64,
-    received_at: u64,
+    pub(super) received_at: u64,
 }
 
 impl InboxFrame {

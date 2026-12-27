@@ -3,6 +3,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,7 +36,8 @@ use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ProcessEvent, RunRecord, StateEvent,
 };
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
-use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
+use crate::inbox::buffer::INBOX_BUFFER_CAPACITY;
+use crate::inbox::reading::{InboxReading, ReadingPlace};
 use crate::local_time::local_time_text;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
 use crate::node::{
@@ -84,7 +86,7 @@ const TO_ARGUMENT: &str = "to";
 /// The argument carrying the message body, spec 3.10.
 const BODY_ARGUMENT: &str = "body";
 /// The argument naming the sequence after which the inbox is read, spec 3.10.
-const SINCE_ARGUMENT: &str = "since";
+const LAST_ARGUMENT: &str = "last";
 
 /// What `join` notes in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
 const REACH_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
@@ -250,6 +252,7 @@ struct Server {
     session: Arc<Session>,
     join_gate: tokio::sync::Mutex<()>,
     served: Arc<ServedNetwork>,
+    reading_place: ReadingPlace,
     effects: ServerEffects,
 }
 
@@ -260,6 +263,7 @@ impl Server {
             session,
             join_gate: tokio::sync::Mutex::const_new(()),
             served: Arc::new(served),
+            reading_place: ReadingPlace::default(),
             effects,
         }
     }
@@ -275,7 +279,7 @@ impl Server {
             ToolName::Peers => self.peers(input_of(arguments)?),
             ToolName::Send => self.send(input_of(arguments)?).await,
             ToolName::Broadcast => self.broadcast(input_of(arguments)?).await,
-            ToolName::Inbox => self.inbox(input_of::<InboxInput>(arguments)?.since),
+            ToolName::Inbox => self.inbox(input_of::<InboxInput>(arguments)?.last),
         }
     }
 
@@ -378,11 +382,14 @@ impl Server {
         )))
     }
 
-    /// The inbox frames with seq greater than `since`, with the newest seq.
-    fn inbox(&self, since: u64) -> Result<ToolResult, ErrorCode> {
+    /// The messages that came since this tool last answered, or the last so many.
+    fn inbox(&self, last: Option<NonZeroU64>) -> Result<ToolResult, ErrorCode> {
         self.session.node()?;
-        let (messages, last_seq) = self.effects.node.inbox.frames_since(since);
-        Ok(ToolResult::Inbox { messages, last_seq })
+        Ok(ToolResult::Inbox(self.reading_place.read(
+            &self.effects.node.inbox,
+            last,
+            &(self.effects.time_zone)(),
+        )))
     }
 
     /// Joins the network under the input's name for the life of this session, or answers a session that has joined under it as the first time, recording once why it did neither.
@@ -885,12 +892,11 @@ impl fmt::Display for RecipientTooLong {
     }
 }
 
-/// The arguments of `inbox`, reading from the first frame when `since` is absent.
+/// The arguments of `inbox`, reading what came since it last answered when `last` is absent.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InboxInput {
-    #[serde(default)]
-    since: u64,
+    last: Option<NonZeroU64>,
 }
 
 /// What a tool answers when it did what it was asked.
@@ -918,10 +924,7 @@ enum ToolResult {
         unknown: String,
     },
     Broadcast(BroadcastEnding),
-    Inbox {
-        messages: Vec<InboxFrame>,
-        last_seq: u64,
-    },
+    Inbox(InboxReading),
 }
 
 impl ToolResult {
@@ -934,7 +937,7 @@ impl ToolResult {
             | Self::Member(_)
             | Self::Arrived { .. }
             | Self::NobodyKnows { .. }
-            | Self::Inbox { .. } => None,
+            | Self::Inbox(_) => None,
         }
     }
 }
@@ -1228,7 +1231,7 @@ impl ToolName {
             }
             Self::Broadcast => "Send one text to several members.",
             Self::Inbox => {
-                "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones."
+                "The messages that came since you last called it. If you lost your memory of them, `last: 20` gives the last twenty again."
             }
         }
     }
@@ -1268,10 +1271,10 @@ impl ToolName {
             ),
             Self::Inbox => object_schema(
                 vec![(
-                    SINCE_ARGUMENT,
+                    LAST_ARGUMENT,
                     typed(
                         SCHEMA_INTEGER_TYPE,
-                        vec![(SCHEMA_MINIMUM_KEY, Value::from(0))],
+                        vec![(SCHEMA_MINIMUM_KEY, Value::from(1))],
                     ),
                 )],
                 &[],
@@ -2055,7 +2058,7 @@ mod tests {
 
         client.answer("join", json!({ "name": "amy" })).await;
         client.answer("peers", json!({})).await;
-        client.answer("inbox", json!({ "since": -1 })).await;
+        client.answer("inbox", json!({ "last": 0 })).await;
         client.answer("rename_card", json!({})).await;
 
         assert_eq!(
@@ -2347,8 +2350,8 @@ mod tests {
                 json!({ "to": ["bob", "cal"], "body": "hi" }),
                 json!({ "to": "bob", "body": "hi" }),
             ),
-            ("inbox", json!({ "since": 3 }), json!({ "since": "3" })),
-            ("inbox", json!({}), json!({ "since": 1.5 })),
+            ("inbox", json!({ "last": 3 }), json!({ "last": "3" })),
+            ("inbox", json!({}), json!({ "last": 1.5 })),
         ];
 
         for (tool, valid, invalid) in cases {
@@ -2361,12 +2364,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_an_inbox_since_below_zero_is_bad_request() {
-        let machine = Machine::new("since");
+    async fn five_tools_decision_12_asking_for_the_last_none_is_bad_request() {
+        let machine = Machine::new("last-none");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let refused = client.answer("inbox", json!({ "since": -1 })).await;
+        let refused = client.answer("inbox", json!({ "last": 0 })).await;
 
         assert!(!call_succeeded(&refused), "{refused}");
         assert_eq!(refused["code"], "bad_request");
@@ -3004,40 +3007,46 @@ mod tests {
                 "note": "a member under `not_attached` reads its messages only when it next looks"
             })
         );
-        let message = &read["messages"][0];
-        assert_eq!(read["last_seq"], json!(1));
-        assert_eq!(read["messages"].as_array().unwrap().len(), 1);
-        assert_eq!(message["seq"], json!(1));
-        assert_eq!(message["from"], json!("amy"));
-        assert_eq!(message["body"], json!(MESSAGE_BODY));
-        assert!(message["sent_at"].as_u64().unwrap() <= message["received_at"].as_u64().unwrap());
-        assert_eq!(
-            bob.answer("inbox", json!({ "since": 1 })).await,
-            json!({ "messages": [], "last_seq": 1 })
-        );
+        assert_eq!(read["messages"].as_array().unwrap().len(), 1, "{read}");
+        assert_eq!(read["messages"][0]["from"], json!("amy"));
+        assert_eq!(read["messages"][0]["body"], json!(MESSAGE_BODY));
     }
 
     #[tokio::test]
-    async fn spec_3_10_two_inbox_reads_with_one_since_return_the_same_frames_and_remove_none() {
+    async fn five_tools_decision_12_the_inbox_tells_each_message_once_and_the_last_ones_again_when_asked()
+     {
+        const FROZEN_MILLISECOND: u64 = 1_700_000_000_000;
         let _slot = node_slot().await;
-        let machine = Machine::new("two-reads");
-        let (mut amy, mut bob) = claimed_pair(&machine).await;
-        for body in ["first-body", "second-body"] {
-            let sent = amy
-                .answer("send", json!({ "to": "bob", "body": body }))
+        let machine = Machine::new("inbox-place");
+        let (mut amy, mut bob) = claimed_pair_with_amy_recording_to_on_clock(
+            &machine,
+            record_dropping_every_event(),
+            Arc::new(|| FROZEN_MILLISECOND),
+        )
+        .await;
+        let told =
+            |body: &str| json!({ "from": "bob", "at": "2023-11-15T03:43:20+05:30", "body": body });
+        let mut sent_by_bob = async |body: &str| {
+            let sent = bob
+                .answer("send", json!({ "to": "amy", "body": body }))
                 .await;
-            assert!(call_succeeded(&sent), "{sent}");
-        }
+            assert_eq!(sent["delivered"], json!(true), "{sent}");
+        };
 
-        let first_read = bob.answer("inbox", json!({ "since": 1 })).await;
-        let second_read = bob.answer("inbox", json!({ "since": 1 })).await;
-        let whole_inbox = bob.answer("inbox", json!({})).await;
+        sent_by_bob("first").await;
+        let first = amy.answer("inbox", json!({})).await;
+        sent_by_bob("second").await;
+        let second = amy.answer("inbox", json!({})).await;
+        let nothing_new = amy.answer("inbox", json!({})).await;
+        let last_two = amy.answer("inbox", json!({ "last": 2 })).await;
 
-        assert_eq!(first_read["last_seq"], json!(2));
-        assert_eq!(first_read["messages"].as_array().unwrap().len(), 1);
-        assert_eq!(first_read["messages"][0]["body"], json!("second-body"));
-        assert_eq!(second_read, first_read);
-        assert_eq!(whole_inbox["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(first, json!({ "messages": [told("first")] }));
+        assert_eq!(second, json!({ "messages": [told("second")] }));
+        assert_eq!(nothing_new, json!({ "messages": [] }));
+        assert_eq!(
+            last_two,
+            json!({ "messages": [told("first"), told("second")] })
+        );
     }
 
     #[tokio::test]
@@ -3961,7 +3970,7 @@ mod tests {
             ("peers", json!({})),
             ("send", json!({ "to": "bob", "body": "hi" })),
             ("broadcast", json!({ "to": ["bob"], "body": "hi" })),
-            ("inbox", json!({ "since": 0 })),
+            ("inbox", json!({ "last": 1 })),
             ("unknown_tool", json!({})),
             ("join", json!({ "name": "amy" })),
         ]
@@ -3997,7 +4006,7 @@ mod tests {
                         "message": "No member here has that name, so nothing was sent. `peers` tells who is here."
                     }] })
                 ),
-                ("inbox", json!({ "messages": [], "last_seq": 0 })),
+                ("inbox", json!({ "messages": [] })),
                 ("unknown_tool", json!("bad_request")),
                 (
                     "join",
@@ -4093,10 +4102,10 @@ mod tests {
                 },
                 {
                     "name": "inbox",
-                    "description": "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones.",
+                    "description": "The messages that came since you last called it. If you lost your memory of them, `last: 20` gives the last twenty again.",
                     "inputSchema": {
                         "type": "object",
-                        "properties": { "since": { "type": "integer", "minimum": 0 } },
+                        "properties": { "last": { "type": "integer", "minimum": 1 } },
                         "additionalProperties": false
                     }
                 }

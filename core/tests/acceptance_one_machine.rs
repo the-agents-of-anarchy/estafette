@@ -3461,8 +3461,6 @@ mod observability_decision_9_on_one_machine {
     const SPEC_DEPARTURE_WAIT_MS: u64 = 5000;
     /// The signal name `process.signal_received` writes for a SIGTERM (spec 3.9).
     const SPEC_TERMINATE_SIGNAL: &str = "SIGTERM";
-    /// A `since` below the inbox tool's minimum of 0, which it answers `bad_request` (spec 3.10).
-    const SPEC_BELOW_ANY_SEQ: i64 = -1;
     /// How long a member may take to record an event the exchange provokes, and an inbox client to read a frame.
     const EVENT_WAIT: Duration = Duration::from_secs(20);
     /// The frames bob's inbox client reads: the one sent before it attached, replayed, and the one sent while attached.
@@ -3592,9 +3590,7 @@ mod observability_decision_9_on_one_machine {
         let [unattached_id, attached_id, broadcast_id] =
             [1, 2, 4].map(|number| amy.server().message_id_of_send(number));
         let second_claim = amy.server_mut().call(JOIN_TOOL, &join_arguments(NO_MEMBER));
-        let bad_inbox = bob
-            .server_mut()
-            .call("inbox", &json!({ "since": SPEC_BELOW_ANY_SEQ }));
+        let bad_inbox = bob.server_mut().call("inbox", &json!({ "last": 0 }));
         amy.server_mut().close_standard_input();
         bob.terminate();
         let amy_exit_code = amy.server_mut().wait_for_exit().code().unwrap();
