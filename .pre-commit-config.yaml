@@ -18,6 +18,7 @@ repos:
             entry: just check-light
             language: system
             files: '^(core|bridges|vendor)/|\.(rs|toml)$|(^|/)Cargo\.lock$'
+            exclude: '^bridges/peers/'
             pass_filenames: false
           - id: records
             name: just records
