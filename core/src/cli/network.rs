@@ -711,7 +711,7 @@ fn has_an_invitation(
 /// What has a session started without a name serve the network, which has an invitation, whichever it serves otherwise.
 fn served_by_its_invitation(network: &Handle) -> String {
     format!(
-        "Where the environment of a session started without a name holds `{INVITATION_VARIABLE}=\"$(estafette network show-invitation {network})\"`, it serves {network}; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
+        "Where the environment of a session started without a name holds the invitation, it serves {network}: `export {INVITATION_VARIABLE}=\"$(estafette network show-invitation {network})\"` puts it there for a session started from the same shell; {GUIDE_ADDRESS}{GUIDE_SECTION_ON_SEVERAL_NETWORKS} shows how to set that",
         network = network.as_str()
     )
 }

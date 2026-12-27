@@ -482,7 +482,7 @@ mod a_session_that_names_no_network {
         assert_eq!(refused.status.code(), Some(USAGE_ERROR_CODE), "{refused:?}");
         assert_eq!(
             String::from_utf8(refused.stderr).unwrap(),
-            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. Where the environment of a session started without a name holds `ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\"`, it serves society; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that\n"
+            "there are several networks here and none is named local: damaged, garden, society, work; name one, as in `estafette mcp damaged`. Where the environment of a session started without a name holds the invitation, it serves society: `export ESTAFETTE_INVITATION=\"$(estafette network show-invitation society)\"` puts it there for a session started from the same shell; https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#use-more-than-one-network shows how to set that\n"
         );
     }
     #[test]
@@ -498,8 +498,8 @@ mod a_session_that_names_no_network {
         fs::write(home.network_file("garden"), config_of_garden.to_string()).unwrap();
 
         let refused = first_line_told(&home.run(&["mcp", NO_DEBUG]));
-        let with_a_stand_in = refused.replace("\"`", &format!("\" {BINARY} doctor {NO_DEBUG}`"));
-        let served = run_as_pasted(&home, &with_a_stand_in, "ESTAFETTE_INVITATION=");
+        let then_a_program = refused.replace("\"`", &format!("\"\n{BINARY} doctor {NO_DEBUG}`"));
+        let served = run_as_pasted(&home, &then_a_program, "export ESTAFETTE_INVITATION=");
 
         let told = String::from_utf8(served.stdout).unwrap();
         assert!(
