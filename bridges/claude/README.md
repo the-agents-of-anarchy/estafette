@@ -7,7 +7,7 @@ Delivers estafette inbox messages into a running Claude Code session as notices.
 It needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched, because an older one gives a session no messaging socket, or no token for it; the plugin also needs `git`, with which Claude Code fetches it.
 
 1. Build with `cargo build --release -p estafette-bridge-claude` and copy `target/release/estafette-bridge-claude` to a directory on `PATH`.
-2. Merge `bridges/claude/hooks/session-start.json` into `~/.claude/settings.json`, or into `.claude/settings.json` of a project. The hook starts `estafette-bridge-claude run "$PPID"` detached at session start and resume. `$PPID` is the Claude Code process, the one the bridge serves and exits with.
+2. Merge `bridges/claude/hooks/session-start.json` into `~/.claude/settings.json`, or into `.claude/settings.json` of a project. The hook starts `estafette-bridge-claude run "$PPID"` detached at session start, resume and fork. `$PPID` is the Claude Code process, the one the bridge serves and exits with.
 3. Leave `crossSessionInbound` unset. `refuse` drops every frame the bridge injects, `hold` shows a notice for each and delivers none until the setting becomes `accept`, and `accept` would also admit the native messages of every other local session.
 
 The bridge reads `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN` from its environment. Claude Code exports both before any hook runs, and the hook passes them on by inheritance, so the token never appears in a process listing.
@@ -22,7 +22,15 @@ Claude Code's own rewrite of `</cross-session-message>` to `<\/cross-session-mes
 
 At most 10 notices per sender in 60 seconds, and no repeat of the previous body from a sender within 30 seconds; the frames that limit drops are counted. A frame whose notice cannot be written into the session, because the connection to the messaging socket or a write on it fails, is counted as dropped for that reason and is not injected again, not even after the bridge reconnects to the inbox socket.
 
-The bridge exits when the session ends; while it cannot read the process table, it exits once the session's messaging socket is gone. A second start for the same session, as a `/resume` causes, exits 0 after 2 or 4 seconds and names the bridge already running. Of bridges that start together, the one with the lowest process id stays.
+The bridge exits when the session ends; while it cannot read the process table, it exits once the session's messaging socket is gone. A second start for the same session, as a `/resume` or a `/branch` inside it causes, exits 0 after 2 or 4 seconds and names the bridge already running. Of bridges that start together, the one with the lowest process id stays.
+
+## A session that comes back
+
+The plugin keeps the name under which a session joined, one file per session under `names/` in the data directory that Claude Code gives it, readable by you alone, and starts the session's server with it: `estafette mcp --name <name>`. So a session resumed as Claude Code starts, or whose server is reconnected, comes back under its name without a word of its agent. A new session and a fork get none; `/clear` hands the name on to the new session id.
+
+`/resume` and `/branch` inside a running Claude Code change the session and leave the server as it is, so the plugin tells a session that has a name, or was branched off one that has, what to do for the right one. After a compaction it tells a session that has joined how to read its last messages again.
+
+A name is forgotten once Claude Code has deleted the transcript of its session, without which nobody can resume it; the plugin looks at each `join` and `/clear`, among the names written more than 30 days ago.
 
 ## Debug trace
 
