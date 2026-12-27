@@ -1465,7 +1465,10 @@ pub(super) mod tests {
     const SPEC_NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS: u64 = 5000;
     /// How often a host broadcasts its record, as spec 3.14 gives it.
     pub(in crate::node) const SPEC_RECORD_INTERVAL: Duration = Duration::from_secs(5);
-    const JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST: Duration = Duration::from_millis(9_999);
+    pub(in crate::node) const TWO_RECORDS_OF_A_HOST: Duration =
+        SPEC_RECORD_INTERVAL.saturating_mul(2);
+    const JUST_LESS_THAN_TWO_RECORDS_OF_A_HOST: Duration =
+        TWO_RECORDS_OF_A_HOST.saturating_sub(Duration::from_millis(1));
     /// The seqs one relayed Presence takes with the two older payloads sent after it.
     const SEQS_OF_ONE_EXCHANGE: u64 = 2;
     const CONTACT_FAILED: &str = "direct.contact_failed";

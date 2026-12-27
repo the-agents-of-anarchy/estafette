@@ -782,12 +782,12 @@ pub(super) mod tests {
         Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED, PAYLOAD_BROADCAST,
         PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE, SECOND_PUBLIC,
         SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, Scratch, THIRD_HANDLE,
-        THIRD_PUBLIC, THIRD_SEED, TS, UnansweredDial, WITNESS_HANDLE, WITNESS_SEED, Witness, bind,
-        card, config_with_hosts, entry_meeting_within, entry_wait_missed, frozen_clock,
-        idle_presence_loop, inbox_frames, infrastructure_of, joined_and_asked_for_presence, keys,
-        lookup_entry, member_that_learned_a_host, message_to, presence_from, presence_request_by,
-        relay_url, short_peer_id, spawn_member, start_members, start_members_reaching,
-        status_within, unreachable_about,
+        THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UnansweredDial, WITNESS_HANDLE,
+        WITNESS_SEED, Witness, bind, card, config_with_hosts, entry_meeting_within,
+        entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames, infrastructure_of,
+        joined_and_asked_for_presence, keys, lookup_entry, member_that_learned_a_host, message_to,
+        presence_from, presence_request_by, relay_url, short_peer_id, spawn_member, start_members,
+        start_members_reaching, status_within, unreachable_about,
     };
     use crate::node::presence::{LoopEvent, presence_request};
     use crate::payload::{OpenedPayload, ZERO_MAC, ZERO_SIGNATURE};
@@ -836,7 +836,6 @@ pub(super) mod tests {
     const STRIPPED_RELAY: &str = "https://relay-answers-late.estafette.invalid/";
     const ANSWER_WITHIN_THE_LOOK_BOUND: Duration = Duration::from_millis(2000);
     const ANSWER_AFTER_THE_LOOK_BOUND: Duration = Duration::from_millis(3500);
-    const SPEC_INFRASTRUCTURE_RECORD_INTERVAL: Duration = Duration::from_secs(5);
     const REBIND_SLACK: Duration = Duration::from_secs(2);
 
     const ATTACHED_ONLY_IN_THE_PEERS_ACK: bool = true;
@@ -1259,12 +1258,8 @@ pub(super) mod tests {
      {
         let scratch = Scratch::new("hearing").await;
         let clock = StandingClock::standing_now();
-        let host = QuietNode::broadcasting(
-            HOST_SEED,
-            SPEC_INFRASTRUCTURE_RECORD_INTERVAL,
-            clock.monotonic(),
-        )
-        .await;
+        let host =
+            QuietNode::broadcasting(HOST_SEED, SPEC_RECORD_INTERVAL, clock.monotonic()).await;
         let (record, mut events) = recorded_events();
         let running_host = [(HOST_SEED, host.addr())];
 
@@ -1286,7 +1281,7 @@ pub(super) mod tests {
             }
         );
         for _report in 0..REPORTS_PAST_THE_DEAF_TIMEOUT {
-            clock.move_forward(SPEC_INFRASTRUCTURE_RECORD_INTERVAL);
+            clock.move_forward(SPEC_RECORD_INTERVAL);
             let (before_the_report, _report) = recorded_until(
                 &mut events,
                 DROPPED_PAYLOAD,
@@ -1954,7 +1949,7 @@ pub(super) mod tests {
     /// How many reports, an interval apart on the clock, move it past the deaf timeout and its slack.
     const REPORTS_PAST_THE_DEAF_TIMEOUT: u32 = 4;
     const _: () = assert!(
-        SPEC_INFRASTRUCTURE_RECORD_INTERVAL
+        SPEC_RECORD_INTERVAL
             .saturating_mul(REPORTS_PAST_THE_DEAF_TIMEOUT)
             .as_millis()
             >= SPEC_DEAF_TIMEOUT.saturating_add(REBIND_SLACK).as_millis()
@@ -2840,7 +2835,6 @@ pub(super) mod tests {
     }
 
     const SPEC_LOOK_INTERVAL: Duration = Duration::from_millis(5000);
-    const TWO_RECORDS_OF_A_HOST: Duration = SPEC_RECORD_INTERVAL.saturating_mul(2);
     const LATER_LOOKS_AT_ONE_HOLD: u32 = 2;
     /// What is left until the next look, counted from the start of the one before, once that one ran out its bound.
     const LOOK_INTERVAL_LEFT_AFTER_ITS_BOUND: Duration =
