@@ -198,6 +198,19 @@ impl Environment {
             .ok_or(CommandError::MissingVariable(HOME_VARIABLE))
     }
 
+    /// Gives the messaging socket and the token a bridge serves the session with, or names the variable it lacks.
+    fn session_access(&self) -> Result<(PathBuf, String), CommandError> {
+        let socket = self
+            .messaging_socket
+            .clone()
+            .ok_or(CommandError::MissingVariable(MESSAGING_SOCKET_VARIABLE))?;
+        let token = self
+            .messaging_token
+            .clone()
+            .ok_or(CommandError::MissingVariable(MESSAGING_TOKEN_VARIABLE))?;
+        Ok((socket, token))
+    }
+
     /// Names the runtime directory inputs from the variables that place it and the user the process runs as.
     fn runtime_inputs(&self, user_id: u32) -> RuntimeDirectoryInputs {
         runtime_inputs(
@@ -812,14 +825,7 @@ fn bridge_effects<F: Files>(
     files: F,
     record: RunRecord,
 ) -> Result<ProductionBridgeEffects<F>, CommandError> {
-    let socket = environment
-        .messaging_socket
-        .clone()
-        .ok_or(CommandError::MissingVariable(MESSAGING_SOCKET_VARIABLE))?;
-    let session_token = environment
-        .messaging_token
-        .clone()
-        .ok_or(CommandError::MissingVariable(MESSAGING_TOKEN_VARIABLE))?;
+    let (socket, session_token) = environment.session_access()?;
     let claude_config_directory = environment.required_claude_config_directory()?;
     match prepare_config_directory(
         environment.xdg_config_home.as_deref(),
@@ -1169,7 +1175,7 @@ fn run_doctor_command(
             environment.messaging_socket.as_deref(),
             |socket| files.exists(socket),
         ),
-        messaging_token_given: environment.messaging_token.is_some(),
+        bridge_has_session_access: environment.session_access().is_ok(),
         inside_claude_code: environment.inside_claude_code,
         settings_files: own.files,
         managed_settings: managed.files,

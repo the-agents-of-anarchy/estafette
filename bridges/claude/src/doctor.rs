@@ -173,7 +173,7 @@ pub enum MessagingSocket {
 pub struct DoctorInputs {
     pub own_pid: Pid,
     pub messaging_socket: MessagingSocket,
-    pub messaging_token_given: bool,
+    pub bridge_has_session_access: bool,
     pub inside_claude_code: bool,
     pub settings_files: Vec<SettingsFile>,
     pub managed_settings: Vec<SettingsFile>,
@@ -183,16 +183,6 @@ pub struct DoctorInputs {
     pub runtime_inputs: RuntimeDirectoryInputs,
     /// The words with which a bridge started now would refuse one of its directories.
     pub bridge_refusal: Option<String>,
-}
-
-impl DoctorInputs {
-    /// Tells whether the doctor runs in a session that Claude Code gives no messaging socket, or no token for it.
-    const fn session_lacks_a_usable_socket(&self) -> bool {
-        match (&self.messaging_socket, self.messaging_token_given) {
-            (MessagingSocket::Unset, _) | (_, false) => self.inside_claude_code,
-            (MessagingSocket::Missing(_) | MessagingSocket::Present(_), true) => false,
-        }
-    }
 }
 
 /// Names a state file of the bridge of one harness process, by its suffix, inside the temporary directory.
@@ -239,7 +229,7 @@ pub fn run_doctor(
         bridge_running: match &listing {
             Ok(_) => judge_bridge_running(
                 harness_pid,
-                inputs.session_lacks_a_usable_socket(),
+                inputs.inside_claude_code && !inputs.bridge_has_session_access,
                 inputs.bridge_refusal.as_deref(),
             ),
             Err(cause) => Verdict::Failed(cause.clone()),
@@ -1044,7 +1034,7 @@ mod tests {
         DoctorInputs {
             own_pid: Pid(500),
             messaging_socket: MessagingSocket::Unset,
-            messaging_token_given: false,
+            bridge_has_session_access: false,
             inside_claude_code: false,
             settings_files: Vec::new(),
             managed_settings: Vec::new(),
@@ -1208,7 +1198,7 @@ mod tests {
         ));
         let inputs = DoctorInputs {
             messaging_socket: MessagingSocket::Present(PathBuf::from("/tmp/cc-socks-1000/s.sock")),
-            messaging_token_given: true,
+            bridge_has_session_access: true,
             inside_claude_code: true,
             settings_files: vec![
                 settings_file("/home/ana/.claude/settings.json", SHIPPED_HOOK_SNIPPET),
