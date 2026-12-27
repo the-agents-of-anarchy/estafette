@@ -283,7 +283,7 @@ impl Server {
     /// Who is here, or all this session knows of the one member the input names.
     fn peers(&self, input: PeersInput) -> Result<ToolResult, ErrorCode> {
         let node = self.session.node()?;
-        let Some(Recipient(name)) = input.name else {
+        let Some(MemberName(name)) = input.name else {
             return Ok(members_here(node.own_handle(), &node.peers()));
         };
         if is_ones_own_name(&node, &name) {
@@ -305,7 +305,7 @@ impl Server {
     /// Sends the body to the one member the input names, by the send algorithm of spec 3.10, and tells how that ended.
     async fn send(&self, input: SendInput) -> Result<ToolResult, ErrorCode> {
         let node = self.session.node()?;
-        let Recipient(to) = input.to;
+        let MemberName(to) = input.to;
         refuse_to_send_to_oneself(&node, &to)?;
         let delivery = node.send(&to, &input.body).await;
         match self.ending_of(&node, &to, delivery) {
@@ -367,7 +367,7 @@ impl Server {
     async fn broadcast(&self, input: BroadcastInput) -> Result<ToolResult, ErrorCode> {
         let node = self.session.node()?;
         let mut names: Vec<String> = Vec::new();
-        for Recipient(name) in input.to {
+        for MemberName(name) in input.to {
             refuse_to_send_to_oneself(&node, &name)?;
             if !names.contains(&name) {
                 names.push(name);
@@ -897,14 +897,14 @@ struct JoinInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PeersInput {
-    name: Option<Recipient>,
+    name: Option<MemberName>,
 }
 
 /// The arguments of `send`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SendInput {
-    to: Recipient,
+    to: MemberName,
     body: String,
 }
 
@@ -912,16 +912,16 @@ struct SendInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BroadcastInput {
-    to: Vec<Recipient>,
+    to: Vec<MemberName>,
     body: String,
 }
 
 /// The name of a member as a tool takes it, no longer than any local name of spec 3.1.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
-struct Recipient(String);
+struct MemberName(String);
 
-impl TryFrom<String> for Recipient {
+impl TryFrom<String> for MemberName {
     type Error = &'static str;
 
     fn try_from(name: String) -> Result<Self, &'static str> {
@@ -1433,7 +1433,7 @@ impl InputKind {
     fn fault_of(self, place: &str, value: &Value) -> Option<String> {
         let is_of_the_kind = match (self, value) {
             (Self::Text, Value::String(_)) | (Self::Switch, Value::Bool(_)) => true,
-            (Self::MemberName, Value::String(name)) => Recipient::try_from(name.clone()).is_ok(),
+            (Self::MemberName, Value::String(name)) => MemberName::try_from(name.clone()).is_ok(),
             (Self::CountFromOne, Value::Number(count)) => {
                 count.as_u64().is_some_and(|count| count > 0)
             }
