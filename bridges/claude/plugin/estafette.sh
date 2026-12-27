@@ -1,6 +1,7 @@
 #!/bin/sh
 # Starts estafette for Claude Code, from ~/.local/bin, where the installer puts it, or else from PATH.
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
+LC_ALL=C
 
 names_directory=${CLAUDE_PLUGIN_DATA:-}/names
 card_paths_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths
@@ -67,7 +68,7 @@ card_path_in_json_given_to_a_join() {
   asked=${1#*'"tool_input":{'}
   asked=${asked%%'"tool_response":'*}
   case "$asked" in
-  *'"card":"'*) printf '%s' "${asked#*'"card":"'}" | LC_ALL=C sed -E 's/^(([^"\\]|\\.)*)".*/\1/' ;;
+  *'"card":"'*) printf '%s' "${asked#*'"card":"'}" | sed -E 's/^(([^"\\]|\\.)*)".*/\1/' ;;
   esac
 }
 
@@ -231,7 +232,7 @@ tell_beside_an_answered_join() {
 }
 
 text_of_a_json_string_then_a_full_stop() {
-  printf '%s' "$1" | LC_ALL=C awk '
+  printf '%s' "$1" | awk '
     BEGIN { hexadecimal_digits = "0123456789abcdef" }
     function unescaped(escape, code, place) {
       if (escape == "n") return "\n"

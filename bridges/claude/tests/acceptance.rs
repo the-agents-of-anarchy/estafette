@@ -1916,6 +1916,7 @@ const PLUGIN_DATA: &str = "CLAUDE_PLUGIN_DATA";
 const TOOL_SUCCEEDED: &str = "PostToolUse";
 const JOIN_TOOL: &str = "mcp__plugin_estafette_estafette__join";
 const HOOK_INPUT_FILE: &str = "hook-input";
+const LOCALE: &str = "LC_ALL";
 
 /// Which Claude Code runs the hooks.
 #[derive(Clone, Copy, Debug)]
@@ -1981,6 +1982,8 @@ struct PluginMachine {
     /// What `CLAUDE_PLUGIN_DATA` holds, where Claude Code sets it.
     data_directory_told: Option<PathBuf>,
     has_a_messaging_socket: bool,
+    /// What `LC_ALL` holds for what Claude Code starts, where it is set.
+    locale: Option<&'static str>,
 }
 
 impl PluginMachine {
@@ -2000,6 +2003,7 @@ impl PluginMachine {
             fixture,
             claude_code: ClaudeCode::ThisProcess,
             has_a_messaging_socket: true,
+            locale: None,
         })
     }
 
@@ -2032,6 +2036,7 @@ impl PluginMachine {
                     .iter()
                     .map(|told| (PLUGIN_DATA, told.into())),
             )
+            .chain(self.locale.map(|locale| (LOCALE, locale.into())))
             .collect()
     }
 
@@ -3856,6 +3861,31 @@ fn a_member_shows_a_card_1_a_kept_path_whose_file_is_gone_is_given_all_the_same(
             machine.words_of_the_server_of(SESSION).unwrap()
         ],
         std::array::from_fn(|_| server_words("anna", Some(card_path)))
+    );
+}
+
+/// A locale of macOS in which `sed` and `awk` refuse the bytes of UTF-8 text.
+const LOCALE_THAT_IS_NOT_UTF_8: &str = "ja_JP.eucJP";
+
+/// A path outside ASCII is kept and given though the person's locale reads it as no text.
+#[test]
+fn a_member_shows_a_card_1_a_path_outside_ascii_is_kept_whatever_the_locale_of_the_session() {
+    let card_path = "/work/名é ü \"anna\".card.md";
+    let mut machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    machine.locale = Some(LOCALE_THAT_IS_NOT_UTF_8);
+
+    machine
+        .joined_with_card(SESSION, "anna", card_path)
+        .unwrap();
+
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", Some(card_path))
+    );
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    assert_eq!(
+        machine.joined_as(OTHER_SESSION, "anna").unwrap(),
+        beside_a_join_whose_card_is_not_shown(card_path)
     );
 }
 
