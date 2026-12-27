@@ -27,7 +27,7 @@ pub fn slots_of_this_machine(on_githubs_runner: NonZeroUsize) -> Semaphore {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use super::slots_on;
+    use super::{slots_of_this_machine, slots_on};
 
     const PROCESSORS_GITHUB_GIVES: usize = 4;
     const MOST_AT_ONCE_ON_GITHUBS_RUNNER: usize = 8;
@@ -62,6 +62,21 @@ mod tests {
                     "{past_githubs_runner}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn this_machine_runs_one_more_at_once_for_each_of_its_processors_past_githubs() {
+        let processors = std::thread::available_parallelism().unwrap().get();
+        let past_githubs_runner = processors.saturating_sub(PROCESSORS_GITHUB_GIVES);
+        for on_githubs_runner in 1..=MOST_AT_ONCE_ON_GITHUBS_RUNNER {
+            let slots = slots_of_this_machine(count(on_githubs_runner));
+
+            assert_eq!(
+                slots.available_permits(),
+                on_githubs_runner + past_githubs_runner,
+                "{processors}"
+            );
         }
     }
 }
