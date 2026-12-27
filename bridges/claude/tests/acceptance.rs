@@ -1389,7 +1389,11 @@ fn spec_3_3_the_bridge_keeps_its_state_files_in_the_system_temporary_directory_w
 }
 
 const PLUGIN_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin");
+const SHIPPED_PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
 const SHIPPED_PLUGIN_HOOKS: &str = include_str!("../plugin/hooks/hooks.json");
+const MESSAGING_SOCKET: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
+/// Keeps what a command of the plugin writes open to the bridge it starts, so a read of it ends once that bridge has ended too.
+const OUTPUT_OPEN_TO_THE_BRIDGE: &str = "exec 3>&1";
 const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
 const INSTALLED_PROGRAMS_UNDER_HOME: &str = ".local/bin";
 const ESTAFETTE_PROGRAM: &str = "estafette";
@@ -1424,6 +1428,19 @@ fn installed_programs_of(fixture: &Fixture) -> io::Result<PathBuf> {
     Ok(directory)
 }
 
+/// A command line of the plugin as Claude Code runs it from this process in a session with a messaging socket, with the programs the fixture's home holds.
+fn plugin_command(fixture: &Fixture, line: &str) -> Command {
+    let mut command = Command::new(SHELL);
+    command
+        .args(["-c", &format!("{OUTPUT_OPEN_TO_THE_BRIDGE}\n{line}")])
+        .env_clear()
+        .env("CLAUDE_PLUGIN_ROOT", PLUGIN_DIRECTORY)
+        .env("HOME", fixture.root.join(common::HOME_DIRECTORY))
+        .env("PATH", SYSTEM_PROGRAMS_PATH)
+        .env(MESSAGING_SOCKET, &fixture.messaging_socket);
+    command
+}
+
 /// One command the plugin has Claude Code run at session start, and the seconds after which Claude Code ends it, with every process it started, where the plugin says so.
 struct SessionStartHook {
     command: Command,
@@ -1443,15 +1460,8 @@ fn session_start_hooks(fixture: &Fixture) -> io::Result<Vec<SessionStartHook>> {
                 .get("command")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| io::Error::other(format!("a hook with no command: {hook}")))?;
-            let mut command = Command::new(SHELL);
-            command
-                .args(["-c", line])
-                .env_clear()
-                .env("CLAUDE_PLUGIN_ROOT", PLUGIN_DIRECTORY)
-                .env("HOME", fixture.root.join(common::HOME_DIRECTORY))
-                .env("PATH", SYSTEM_PROGRAMS_PATH);
             Ok(SessionStartHook {
-                command,
+                command: plugin_command(fixture, line),
                 seconds_waited_for: hook.get("timeout").and_then(serde_json::Value::as_u64),
             })
         })
@@ -1460,8 +1470,27 @@ fn session_start_hooks(fixture: &Fixture) -> io::Result<Vec<SessionStartHook>> {
 
 /// What the plugin's session-start hooks together give Claude to read.
 fn told_by_the_plugin_at_session_start(fixture: &Fixture) -> io::Result<String> {
+    told_by(session_start_hooks(fixture)?)
+}
+
+/// What the plugin's session-start hooks together give Claude to read where the variable of the messaging socket is absent, or holds the text given.
+fn told_by_the_plugin_without_a_messaging_socket(
+    fixture: &Fixture,
+    held: Option<&str>,
+) -> io::Result<String> {
+    let mut hooks = session_start_hooks(fixture)?;
+    for hook in &mut hooks {
+        hook.command
+            .env_remove(MESSAGING_SOCKET)
+            .envs(held.map(|text| (MESSAGING_SOCKET, text)));
+    }
+    told_by(hooks)
+}
+
+/// What the hooks together write, failing when one ends badly or complains on standard error.
+fn told_by(hooks: Vec<SessionStartHook>) -> io::Result<String> {
     let mut told = String::new();
-    for mut hook in session_start_hooks(fixture)? {
+    for mut hook in hooks {
         let ended = hook.command.output_within(COMMAND_ENDS_WITHIN)?;
         if !ended.status.success() || !ended.stderr.is_empty() {
             return Err(io::Error::other(format!("a hook failed: {ended:?}")));
@@ -1563,7 +1592,88 @@ fn claude_code_plugin_5_a_missing_program_is_told_of_by_name_with_the_line_that_
 
     assert_eq!(
         told_by_the_plugin_at_session_start(&fixture).unwrap(),
-        "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n"
+        A_MISSING_BRIDGE_IS_TOLD_OF
+    );
+}
+
+const A_MISSING_BRIDGE_IS_TOLD_OF: &str = "estafette is not installed (missing: estafette-bridge-claude); the line that installs it is `curl -fsSL https://raw.githubusercontent.com/the-agents-of-anarchy/estafette/main/install.sh | sh`, to be run only on the user's word, and this session must be restarted afterwards.\n";
+
+/// Writes the arguments it was started with among the words of the hook that started it.
+const BRIDGE_THAT_WRITES_AMONG_THE_HOOKS_WORDS: &str =
+    "#!/bin/sh\necho \"bridge started: $*\" >&3\n";
+
+#[test]
+fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_is_told_once_why_no_message_appears_and_gets_no_bridge()
+ {
+    let fixture = Fixture::new().unwrap();
+    install_program(
+        &fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
+    )
+    .unwrap();
+    install_program(
+        &fixture,
+        BRIDGE_PROGRAM,
+        BRIDGE_THAT_WRITES_AMONG_THE_HOOKS_WORDS,
+    )
+    .unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_at_session_start(&fixture).unwrap(),
+        format!(
+            "bridge started: {}\n",
+            arguments_of_a_bridge_for_this_process()
+        ),
+        "with a messaging socket"
+    );
+    for held in [None, Some("")] {
+        assert_eq!(
+            told_by_the_plugin_without_a_messaging_socket(&fixture, held).unwrap(),
+            "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket, which needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. Tell the user to update Claude Code and to open a new session. Until then, call the estafette tool `inbox` to see what came.\n",
+            "{held:?}"
+        );
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_is_told_of_a_missing_program_alone()
+{
+    let fixture = Fixture::new().unwrap();
+    install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_1_0).unwrap();
+
+    assert_eq!(
+        told_by_the_plugin_without_a_messaging_socket(&fixture, None).unwrap(),
+        A_MISSING_BRIDGE_IS_TOLD_OF
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_still_gets_its_server() {
+    let fixture = Fixture::new().unwrap();
+    install_program(
+        &fixture,
+        ESTAFETTE_PROGRAM,
+        ESTAFETTE_THAT_TELLS_ITS_ARGUMENTS,
+    )
+    .unwrap();
+    let plugin: serde_json::Value = serde_json::from_str(SHIPPED_PLUGIN).unwrap();
+    let server = plugin.pointer("/mcpServers/estafette").unwrap();
+    let words: Vec<_> = std::iter::once(server.get("command").unwrap())
+        .chain(server.get("args").unwrap().as_array().unwrap())
+        .map(|word| format!("\"{}\"", word.as_str().unwrap()))
+        .collect();
+
+    let ended = plugin_command(&fixture, &words.join(" "))
+        .env_remove(MESSAGING_SOCKET)
+        .output_within(COMMAND_ENDS_WITHIN)
+        .unwrap();
+
+    assert!(ended.status.success(), "{ended:?}");
+    let home = fixture.root.join(common::HOME_DIRECTORY);
+    assert_eq!(
+        fs::read_to_string(home.join(ESTAFETTE_ARGUMENTS_FILE)).unwrap(),
+        "mcp\n"
     );
 }
 
