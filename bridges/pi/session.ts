@@ -10,6 +10,7 @@ import { peerMessage } from "./message.ts";
 import { ServerWatch } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;
+const ANY_SERVERS_SEND_TOOL = /^mcp__.+__send$/;
 
 /** What a person is told when the limits leave out a message. */
 function leftOutByLimits(from: string): string {
@@ -23,7 +24,7 @@ const leftOutUnreadable =
 /** One pi session while it is open: the servers watched for it, and what became of their messages. */
 export class Session {
   readonly delivery: Delivery;
-  readonly #pi: Pick<ExtensionAPI, "getActiveTools">;
+  readonly #pi: Pick<ExtensionAPI, "getActiveTools" | "getAllTools">;
   readonly #context: ExtensionContext;
   readonly #machine: Machine;
   readonly #sendTool: string;
@@ -32,7 +33,7 @@ export class Session {
   readonly #closing = new AbortController();
   readonly #watch: ServerWatch;
 
-  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools">, context: ExtensionContext, machine: Machine, sendTool: string) {
+  constructor(pi: Pick<ExtensionAPI, "sendMessage" | "getActiveTools" | "getAllTools">, context: ExtensionContext, machine: Machine, sendTool: string) {
     this.#pi = pi;
     this.#context = context;
     this.#machine = machine;
@@ -74,8 +75,14 @@ export class Session {
 
   /** Gives the name of the tool that answers a message, or nothing where the message may have come from a server under another name. */
   #answeringTool(): string | undefined {
-    const isKnown = this.#watch.followsOneServer && this.#pi.getActiveTools().includes(this.#sendTool);
+    const isKnown = this.#watch.followsOneServer && this.#isOnlySendTool();
     return isKnown ? this.#sendTool : undefined;
+  }
+
+  /** Tells whether pi declares the extension's send tool to the model and has no send tool of another MCP server. */
+  #isOnlySendTool(): boolean {
+    const isAnother = ({ name }: { name: string }) => name !== this.#sendTool && ANY_SERVERS_SEND_TOOL.test(name);
+    return this.#pi.getActiveTools().includes(this.#sendTool) && !this.#pi.getAllTools().some(isAnother);
   }
 
   /** Counts a message that is not shown, telling the first of its kind. */
