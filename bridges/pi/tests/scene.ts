@@ -232,7 +232,7 @@ export class Scene {
   }
 
   async #started(command: readonly [string, ...string[]]): Promise<StandInServer> {
-    const server = new StandInServer(command, this.machine.environment);
+    const server = new StandInServer(command, { ...this.machine.environment, STAND_IN_UID: String(this.machine.uid) });
     this.#test.after(() => server.end());
     await server.tells("listening");
     return server;

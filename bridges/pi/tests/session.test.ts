@@ -39,6 +39,15 @@ test("the server of another session is not followed", async (t) => {
   assert.match(scene.pi.notices[0]!.text, /^server: does not run$/m);
 });
 
+test("a server is this session's by the process id and the user id that the machine gives", async (t) => {
+  const scene = await Scene.of(t, { pid: process.pid + 1, uid: process.getuid!() + 1, showsProcessesAsFiles: true });
+  const server = await scene.connected();
+
+  await scene.pi.type("estafette");
+
+  assert.match(scene.pi.notices[0]!.text, new RegExp(`^server: runs as process ${server.pid}$`, "m"));
+});
+
 test("the model is told the server's instructions and how pi shows a message, once the server is there", async (t) => {
   const scene = await Scene.of(t);
   await scene.startSession();

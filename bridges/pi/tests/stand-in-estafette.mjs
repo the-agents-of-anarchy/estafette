@@ -8,7 +8,7 @@ if (process.argv[2] === "--version") {
   process.exit(0);
 }
 
-const directory = `${process.env.XDG_RUNTIME_DIR}/estafette-${process.getuid()}`;
+const directory = `${process.env.XDG_RUNTIME_DIR}/estafette-${process.env.STAND_IN_UID}`;
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const socket = `${directory}/${process.pid}.sock`;
 const frames = [];
