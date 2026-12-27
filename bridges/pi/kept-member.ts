@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 const ENTRY_TYPE = "estafette-name";
+const NAME_OF_THE_CARD_IN_A_NOTE = /join again as ([a-z0-9-]+)/;
 
 /** What a session comes back as: the name it has joined under, with the path of the card it named, if it named one. */
 export interface Member {
@@ -18,6 +19,12 @@ export interface Member {
 /** A member with the id of the session that is it, since pi copies a session's entries into one that is forked from it. */
 interface MemberEntry extends CustomEntry {
   readonly data: Member & { readonly session: string };
+}
+
+/** What `join` answers a session that joined: the name the others know it by, and a note where that is not its card's. */
+interface Joined {
+  readonly joined: string;
+  readonly note?: string;
 }
 
 type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
@@ -50,10 +57,12 @@ export class KeptMember {
     if (member !== undefined && (reason === "new" || reason === "fork")) this.#left.set(targetSessionFile, member);
   }
 
-  /** Keeps what a call of `join` asked for, if the answer says that it joined: the name, where the others may know the session by another, and the card, in whose absence the one kept with that name stays. */
+  /** Keeps what a call of `join` asked for, if the answer says that it joined: the name of the card, where the others may know the session by another and the call may have asked for that one, and the card's path, in whose absence the one kept with that name stays. */
   keep({ input, content }: Pick<ToolResultEvent, "input" | "content">, session: SessionRecord): void {
-    if (!saysJoined(content)) return;
-    const { name, card } = input as { name: string; card?: string | null };
+    const joined = joinedBy(content);
+    if (joined === undefined) return;
+    const { name: asked, card } = input as { name: string; card?: string | null };
+    const name = NAME_OF_THE_CARD_IN_A_NOTE.exec(joined.note ?? "")?.[1] ?? asked;
     this.#append({ name, card: card ?? cardKeptWith(name, session) }, session);
   }
 
@@ -75,12 +84,13 @@ function cardKeptWith(name: string, session: SessionRecord): string | undefined 
   return kept?.name === name ? kept.card : undefined;
 }
 
-/** Tells whether an answer of `join` says that the session joined, which a refusal and a text that is no answer do not. */
-function saysJoined([answer]: ToolResultEvent["content"]): boolean {
+/** Reads an answer of `join` that says that the session joined, giving nothing for a refusal and for a text that is no answer. */
+function joinedBy([answer]: ToolResultEvent["content"]): Joined | undefined {
   try {
-    return (JSON.parse(answer?.type === "text" ? answer.text : "") as { joined?: string }).joined !== undefined;
+    const read = JSON.parse(answer?.type === "text" ? answer.text : "") as Joined | { readonly joined?: undefined };
+    return read.joined === undefined ? undefined : read;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

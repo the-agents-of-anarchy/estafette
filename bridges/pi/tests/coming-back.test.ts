@@ -6,6 +6,8 @@ import { type JoinAnswer, Scene } from "./scene.ts";
 import { StandInPi } from "./stand-in-pi.ts";
 
 const JOIN = "mcp__estafette__join";
+const BEN_KNOWN_AS_BEN_2 =
+  '{"joined":"ben-2","note":"another ben is here, so the others know you as ben-2; join again as ben; this network names no host"}';
 
 /** The parameters the session's server is started with. */
 function serverParameters({ pi }: Scene): readonly string[] {
@@ -197,6 +199,27 @@ test("a session that the others know by another name keeps the one it asked for,
   await scene.reload();
 
   assert.deepEqual(serverParameters(scene), ["mcp", "--name", "anna"]);
+});
+
+test("a session that then joins by the name the others know it by keeps the one it asked for first, and its card", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, { name: "ben", card: "/cards/ben.card.md" }, BEN_KNOWN_AS_BEN_2);
+  await scene.pi.answerCall(JOIN, { name: "ben-2" }, BEN_KNOWN_AS_BEN_2);
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben", "--card", "/cards/ben.card.md"]);
+});
+
+test("a session whose own card is named ben-2 keeps that name", async (t) => {
+  const scene = await Scene.of(t);
+  await scene.startSession();
+  await scene.pi.answerCall(JOIN, { name: "ben-2" }, '{"joined":"ben-2"}');
+
+  await scene.reload();
+
+  assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben-2"]);
 });
 
 test("the server of a session that joined with a card is handed the name and the card at the next start", async (t) => {

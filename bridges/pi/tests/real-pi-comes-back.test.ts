@@ -146,7 +146,7 @@ test("ben is known to the others under his name however pi starts his session ag
   });
 });
 
-test("a second anna, whom the others know as anna-2, comes back after /reload with her own card", async (t) => {
+test("a second anna, whom the others know as anna-2 and who also joined by that name, comes back after /reload with her own card", async (t) => {
   const home = await RealHome.of(t);
   const first = await home.member("anna");
   const cards = `${home.path}/cards-of-the-second`;
@@ -154,6 +154,7 @@ test("a second anna, whom the others know as anna-2, comes back after /reload wi
   await copyFile(`${home.path}/.local/share/estafette/cards/local/anna.yaml`, `${cards}/local/first-anna.yaml`);
   const pi = home.withCardsIn(cards).startPi();
   assert.match(await pi.call("mcp__estafette__join", { name: "anna", new: true }), /^{"joined":"anna-2","note":"another anna is here/);
+  assert.match(await pi.call("mcp__estafette__join", { name: "anna-2" }), /^{"joined":"anna-2","note":"another anna is here/);
   await until(HAPPENS_WITHIN_MS, "the first sees the second", async () => (await first.here())[0]);
   const asked = home.model.requests.length;
 
