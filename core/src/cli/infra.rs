@@ -1144,10 +1144,12 @@ mod tests {
     use crate::keys::{render_public_key, render_secret_key};
     use crate::net::direct::tests::{
         INTERVAL_MOMENT, PAYLOAD_ACCEPTED, SPEC_STATE_SNAPSHOT_INTERVAL, STATE_COUNTERS,
-        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout, test_salt,
-        was_taken_at,
+        counters_snapshot_one_interval_on, deadline_of_the_gossip_join_timeout,
+        every_connection_reads_as_gone, test_salt, was_taken_at,
     };
-    use crate::net::direct::{ClientTimeouts, DirectClient};
+    use crate::net::direct::{
+        ClientTimeouts, DirectClient, HEARING_SAMPLE_INTERVAL, HeldConnections,
+    };
     use crate::net::endpoint::tests::{
         ROUTER_SHUTDOWN_FAILED_EVENT, assert_ended_at_the_shutdown_bound,
         router_shutdown_left_at_its_bound_line, router_whose_shutdown_never_ends,
@@ -1368,6 +1370,7 @@ mod tests {
         relay: RelayUrl,
         endpoint: BoundEndpoint,
         relay_map: iroh::RelayMap,
+        register: HeldConnections,
     }
 
     struct Plan {
@@ -1455,6 +1458,7 @@ mod tests {
                                 relay,
                                 endpoint: endpoint.endpoint().clone(),
                                 relay_map: endpoint.relay_map(),
+                                register: endpoint.held_connections(),
                             });
                         });
                         Ok(endpoint)
@@ -2544,8 +2548,45 @@ mod tests {
         .unwrap()
     }
 
-    /// How many times a test moves the host's clock by a record interval for a killed peer to read as gone: once for the last of what it sent to be noted, once for the silence to pass.
-    const MOVES_THAT_MAKE_A_KILLED_PEER_SILENT: usize = 2;
+    /// Moves the host's clock by a record interval at a time until the host, having read what its connections heard, would close every connection of the card as a gone process's.
+    async fn moved_until_the_host_reads_the_card_as_gone(
+        clock: &StandingClock,
+        register: &HeldConnections,
+        seed: u8,
+    ) {
+        let card = wire::WirePublicKey::from(secret_key(seed).public());
+        found_within(
+            HOST_LEARNED_WAIT,
+            "the card of the killed peer read as gone by the host",
+            async || {
+                clock_moved_to_the_next_record_due(clock).await;
+                hearing_read_at_the_clocks_reading(clock).await;
+                every_connection_reads_as_gone(register, card).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
+    /// Waits until the host has read what its connections heard at the reading its clock stands at, then asked to read them again.
+    async fn hearing_read_at_the_clocks_reading(clock: &StandingClock) {
+        clock
+            .asked_to_wake(
+                "the host's next look at what its connections heard",
+                later_by(clock.now(), HEARING_SAMPLE_INTERVAL),
+            )
+            .await;
+    }
+
+    /// Waits until the host has broadcast the record due at the reading its clock stands at, then asked to be woken for the next one.
+    async fn record_broadcast_at_the_clocks_reading(clock: &StandingClock) {
+        clock
+            .asked_to_wake(
+                "the host's record after the one due now",
+                later_by(clock.now(), SPEC_RECORD_INTERVAL),
+            )
+            .await;
+    }
 
     #[tokio::test]
     async fn spec_3_8_a_host_goes_on_reaching_a_card_killed_and_started_again_after_its_introduce()
@@ -2566,14 +2607,10 @@ mod tests {
             tokio::join!(run_planned(&scratch, plan, &seen), async {
                 let host = host_on_a_clock_standing_off_its_join_timeout(&seen, &clock).await;
                 let killed = peer_vanished_once_joined_through(PEER_SEED, &host).await;
+                let register = bound_host(&seen, 0).await.register;
+                moved_until_the_host_reads_the_card_as_gone(&clock, &register, PEER_SEED).await;
+                record_broadcast_at_the_clocks_reading(&clock).await;
                 let mut restarted = Peer::joined_through(PEER_SEED, &host).await;
-                for _ in 0..MOVES_THAT_MAKE_A_KILLED_PEER_SILENT {
-                    clock_moved_to_the_next_record_due(&clock).await;
-                    restarted
-                        .next_host_record(HOST_LEARNED_WAIT)
-                        .await
-                        .or_fail_the_test();
-                }
 
                 let introduced = DirectClient::new(
                     restarted.endpoint.endpoint().clone(),

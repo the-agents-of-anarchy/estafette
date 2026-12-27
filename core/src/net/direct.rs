@@ -2721,6 +2721,21 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Whether the register holds a connection to or from the card and would close each one it holds as a gone process's at its clock's reading.
+    pub fn every_connection_reads_as_gone(
+        register: &HeldConnections,
+        card: wire::WirePublicKey,
+    ) -> bool {
+        let now = register.monotonic.now();
+        register.held().get(&card).is_some_and(|of_card| {
+            !of_card.connections.is_empty()
+                && of_card
+                    .connections
+                    .iter()
+                    .all(|held_connection| held_connection.is_from_a_gone_process(now))
+        })
+    }
+
     #[tokio::test]
     async fn spec_3_8_an_introduce_closes_the_connection_accepted_from_its_senders_process_that_is_gone()
      {
