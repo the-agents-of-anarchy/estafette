@@ -2121,9 +2121,8 @@ pub(super) mod tests {
         }
     }
 
-    /// The first pause a dial takes after another key answered it, as built.
-    pub(in crate::node) const BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration =
-        Duration::from_millis(20);
+    /// The first pause after a dial that did not reach its card, as built.
+    pub(in crate::node) const BUILT_FIRST_PAUSE_BETWEEN_DIALS: Duration = Duration::from_millis(20);
 
     /// A process of the second's card that takes each request of a member and answers none, reached by the member at one address alone, which a stranger that answers each dial under its own key has once the process ends, and the clock the test moves that times the member's direct requests.
     pub(in crate::node) struct ReplacedByAStranger {
@@ -2229,7 +2228,7 @@ pub(super) mod tests {
             self.clock
                 .asked_to_wake(
                     "the pause of a Message's dial that the stranger answered",
-                    later_by(self.clock.now(), BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY),
+                    later_by(self.clock.now(), BUILT_FIRST_PAUSE_BETWEEN_DIALS),
                 )
                 .await;
         }
@@ -8302,9 +8301,7 @@ pub(super) mod tests {
                         .await;
                     let next = SpeakingDirectlyAsTheSecond::knowing(&first.endpoint.addr()).await;
                     next.introduce_itself_to(first.endpoint.id()).await;
-                    replaced
-                        .clock
-                        .move_forward(BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY);
+                    replaced.clock.move_forward(BUILT_FIRST_PAUSE_BETWEEN_DIALS);
                     next
                 })
             }),

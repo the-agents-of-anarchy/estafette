@@ -789,11 +789,11 @@ pub(super) mod tests {
     use crate::node::direct_requests::DirectAnswer;
     use crate::node::known_hosts::KnownHosts;
     use crate::node::presence::tests::{
-        BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED,
-        KIND, LOOKUP_REPLACED, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP,
-        OWNER_SEED, PAYLOAD_BROADCAST, PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND,
-        SECOND_HANDLE, SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL,
-        Scratch, THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UnansweredDial,
+        BUILT_FIRST_PAUSE_BETWEEN_DIALS, FIRST_HANDLE, FIRST_PUBLIC, FIRST_SEED, HOST_SEED, KIND,
+        LOOKUP_REPLACED, MARKER_SEED, Member, MemberPlan, NEIGHBOR_DOWN, NEIGHBOR_UP, OWNER_SEED,
+        PAYLOAD_BROADCAST, PAYLOAD_WAIT, PEER, PRESENCE_KIND, PRESENCE_REQUEST_KIND, SECOND_HANDLE,
+        SECOND_PUBLIC, SECOND_SEED, SEQ, SPEC_OBSERVER_WAIT, SPEC_RECORD_INTERVAL, Scratch,
+        THIRD_HANDLE, THIRD_PUBLIC, THIRD_SEED, TS, TWO_RECORDS_OF_A_HOST, UnansweredDial,
         WITNESS_HANDLE, WITNESS_SEED, Witness, answering_every_dial, bind, card, config_with_hosts,
         entry_meeting_within, entry_wait_missed, frozen_clock, idle_presence_loop, inbox_frames,
         infrastructure_of, joined_and_asked_for_presence, keys, lookup_entry,
@@ -3533,10 +3533,7 @@ pub(super) mod tests {
             self.requests_clock
                 .asked_to_wake(
                     "the first pause of a dial that the stranger answered",
-                    later_by(
-                        self.requests_clock.now(),
-                        BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY,
-                    ),
+                    later_by(self.requests_clock.now(), BUILT_FIRST_PAUSE_BETWEEN_DIALS),
                 )
                 .await;
         }
@@ -3544,7 +3541,7 @@ pub(super) mod tests {
         /// Ends the pause of the dial.
         fn dial_goes_on(&self) {
             self.requests_clock
-                .move_forward(BUILT_FIRST_PAUSE_AFTER_ANOTHER_KEY);
+                .move_forward(BUILT_FIRST_PAUSE_BETWEEN_DIALS);
         }
 
         /// Has the member rebind while its dial pauses, which goes on once the first endpoint is closed, and returns once the fresh one is bound.

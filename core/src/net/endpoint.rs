@@ -51,10 +51,33 @@ pub(crate) const SHUTDOWN_BOUND: Duration = Duration::from_millis(5000);
 /// The longest the close of an endpoint being let go is awaited where the next one takes any port, time for the peers that still answer; a router that shut down has closed it already.
 const LAST_CLOSE_WAIT: Duration = Duration::from_millis(500);
 
-/// How long the first dial that another key answered is followed by none, each later one twice as long as the one before.
-const FIRST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(20);
-/// The longest a dial another key answered is followed by none, so a session that reaches this one meanwhile is dialed soon after.
-const LONGEST_PAUSE_AFTER_ANOTHER_KEY: Duration = Duration::from_millis(320);
+/// How long the first dial that did not reach its card is followed by none, each later one twice as long as the one before.
+const FIRST_PAUSE_BETWEEN_DIALS: Duration = Duration::from_millis(20);
+/// The longest a dial that did not reach its card is followed by none, so a session that reaches this one meanwhile is dialed soon after.
+const LONGEST_PAUSE_BETWEEN_DIALS: Duration = Duration::from_millis(320);
+
+/// The pauses between the dials of one card made again, each twice as long as the one before up to the longest.
+pub(crate) struct DialPauses {
+    next: Duration,
+}
+
+impl Default for DialPauses {
+    fn default() -> Self {
+        Self {
+            next: FIRST_PAUSE_BETWEEN_DIALS,
+        }
+    }
+}
+
+impl DialPauses {
+    /// How long the next pause lasts.
+    pub(crate) fn next(&mut self) -> Duration {
+        let pause = self.next;
+        self.next = pause.saturating_add(pause).min(LONGEST_PAUSE_BETWEEN_DIALS);
+        pause
+    }
+}
+
 /// How long a look for a card's session goes on, whoever began it: as long as a send may take to connect, so no send outlasts its look.
 const LOOK_LASTS: Duration = ClientTimeouts::SPEC.connect;
 
@@ -321,15 +344,12 @@ impl BoundEndpoint {
         alpn: &[u8],
         clock: &MonotonicClock,
     ) -> Option<Connection> {
-        let mut pause = FIRST_PAUSE_AFTER_ANOTHER_KEY;
+        let mut pauses = DialPauses::default();
         loop {
             match self.connect(address.clone(), alpn).await {
                 Ok(connection) => return Some(connection),
                 Err(failure) if is_answer_under_another_key(&failure) => {
-                    paused_for(&**clock, pause).await;
-                    pause = pause
-                        .saturating_add(pause)
-                        .min(LONGEST_PAUSE_AFTER_ANOTHER_KEY);
+                    paused_for(&**clock, pauses.next()).await;
                 }
                 Err(_unanswered) => return None,
             }
