@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-messages-before-a-compaction",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-messages-before-a-compaction \"$PPID\"",
             "timeout": 10
           }
         ]

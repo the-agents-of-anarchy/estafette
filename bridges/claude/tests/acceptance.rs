@@ -2482,8 +2482,44 @@ fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how
         machine
             .told_at_the_start_of(OTHER_SESSION, "compact")
             .unwrap(),
-        ""
+        told_of_a_server_that_speaks_as("anna")
     );
+}
+
+#[test]
+fn one_plugin_a_harness_19_a_compacted_session_beside_a_server_that_is_not_its_own_is_told_what_a_clear_tells_it_there()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(OTHER_SESSION, "ben").unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    let beside_anothers_server = [OTHER_SESSION, FOURTH_SESSION]
+        .map(|session| machine.told_at_the_start_of(session, "compact").unwrap());
+    machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+    let beside_an_unnamed_server = machine
+        .told_at_the_start_of(OTHER_SESSION, "compact")
+        .unwrap();
+
+    assert_eq!(
+        beside_anothers_server,
+        std::array::from_fn(|_| told_of_a_server_that_speaks_as("anna"))
+    );
+    assert_eq!(beside_an_unnamed_server, told_to_join_as("ben"));
+}
+
+#[test]
+fn claude_code_plugin_5_a_compacted_session_with_an_older_program_beside_anothers_server_is_told_nothing()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(OTHER_SESSION, "ben").unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    let told = machine
+        .told_at_the_start_of(OTHER_SESSION, "compact")
+        .unwrap();
+
+    assert_eq!(told, "");
 }
 
 #[test]

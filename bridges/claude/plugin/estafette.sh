@@ -134,6 +134,16 @@ tell_a_named_session_to_join_as() {
   printf 'Other agents reach this session once you call the estafette tool `join` with the name `%s`.\n' "$1"
 }
 
+tell_a_session_beside_a_server_that_is_not_its_own() {
+  if estafette_is_older_than_this_plugin; then
+    :
+  elif [ -n "$2" ]; then
+    tell_a_session_under_whose_name_it_speaks "$2"
+  else
+    tell_a_named_session_to_join_as "$1"
+  fi
+}
+
 start_the_server() {
   exec estafette mcp ${1:+$option_that_names_a_session "$1"}
 }
@@ -184,16 +194,16 @@ enter-a-session)
     if [ -n "$name" ] && session_starts_after_a_clear "$input" && ! estafette_is_older_than_this_plugin; then
       printf '%s\n' "$how_a_message_is_answered"
     fi
-  elif estafette_is_older_than_this_plugin; then
-    exit 0
-  elif [ -n "$name_of_the_server" ]; then
-    tell_a_session_under_whose_name_it_speaks "$name_of_the_server"
   else
-    tell_a_named_session_to_join_as "$name"
+    tell_a_session_beside_a_server_that_is_not_its_own "$name" "$name_of_the_server"
   fi
   ;;
 tell-of-messages-before-a-compaction)
-  if [ -n "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ] && ! estafette_is_older_than_this_plugin; then
+  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  name_of_the_server=$(name_of_the_server_of_claude_code "$2")
+  if [ "$name" != "$name_of_the_server" ]; then
+    tell_a_session_beside_a_server_that_is_not_its_own "$name" "$name_of_the_server"
+  elif [ -n "$name" ] && ! estafette_is_older_than_this_plugin; then
     printf '%s %s %s\n' \
       'Messages from other agents may have come that you no longer remember after this compaction.' \
       "The estafette tool \`inbox\` with \`last: 20\` gives up to twenty since this session's server started; an empty answer may mean a restart since, not that none came." \
