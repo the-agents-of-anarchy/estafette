@@ -2,6 +2,8 @@
 # Starts estafette for Claude Code, from ~/.local/bin, where the installer puts it, or else from PATH.
 export LC_ALL=C
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
+member_key_for_the_server=${ESTAFETTE_KEY:-}
+unset ESTAFETTE_KEY
 
 names_directory=${CLAUDE_PLUGIN_DATA:-}/names
 card_paths_in_json_of_members_of_networks_directory=${CLAUDE_PLUGIN_DATA:-}/card-paths-of-networks
@@ -287,6 +289,7 @@ text_of_a_json_string_then_a_full_stop() {
 start_the_server() {
   card_path=$(text_of_a_json_string_then_a_full_stop "$2")
   card_path=${card_path%.}
+  [ -z "$member_key_for_the_server" ] || export ESTAFETTE_KEY="$member_key_for_the_server"
   exec estafette mcp ${1:+$option_that_names_a_session "$1"} ${card_path:+$option_that_links_a_card "$card_path"}
 }
 

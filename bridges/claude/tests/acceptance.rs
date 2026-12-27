@@ -659,6 +659,200 @@ fn a_key_is_handed_in_point_5_no_source_of_the_bridge_but_one_can_start_a_proces
     );
 }
 
+const SHIPPED_PLUGIN_SCRIPT: &str = include_str!("../plugin/estafette.sh");
+/// What opens the list of ways at the end of the plugin's script.
+const OPENING_OF_THE_WAYS: &str = "case \"$1\" in";
+const SERVER_WAY: &str = "server";
+/// The programs the plugin's script starts, each of which a stand-in takes the place of.
+const PROGRAMS_OF_THE_PLUGIN_SCRIPT: [&str; 11] = [
+    "cat",
+    ESTAFETTE_PROGRAM,
+    BRIDGE_PROGRAM,
+    "find",
+    "grep",
+    "mkdir",
+    "mv",
+    "nohup",
+    "readlink",
+    "rm",
+    "uname",
+];
+/// What a stand-in hands its run on to where the program it stands for is not to run.
+const A_PROGRAM_THAT_DOES_NOTHING: &str = "true";
+const STARTED_PROGRAMS_NOTE: &str = "programs-started";
+const PROGRAMS_GIVEN_THE_KEY_NOTE: &str = "programs-given-the-key";
+const SESSION_AFTER_A_CLEAR: &str = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
+/// Each way of the plugin's script, in an order in which each finds what an earlier one left, with the session Claude Code runs it for and the input it hands it.
+const WAYS_OF_THE_PLUGIN_SCRIPT: [(&str, &str, &str); 7] = [
+    ("bridge", SESSION, ""),
+    ("tell-of-an-older-estafette", SESSION, ""),
+    (
+        "keep-the-name-of-a-join",
+        SESSION,
+        r#"{"tool_input":{"name":"anna"},"tool_response":[{"type":"text","text":"{\"joined\":\"anna\"}"}]}"#,
+    ),
+    (SERVER_WAY, SESSION, ""),
+    ("tell-of-messages-before-a-compaction", SESSION, ""),
+    ("note-the-session-left", SESSION, ""),
+    (
+        "enter-a-session",
+        SESSION_AFTER_A_CLEAR,
+        r#"{"source":"clear"}"#,
+    ),
+];
+
+/// Where the system keeps the program.
+fn system_program(name: &str) -> io::Result<PathBuf> {
+    std::env::split_paths(SYSTEM_PROGRAMS_PATH)
+        .map(|directory| directory.join(name))
+        .find(|program| program.exists())
+        .ok_or_else(|| io::Error::other(format!("no {name} in {SYSTEM_PROGRAMS_PATH}")))
+}
+
+/// Installs under the name a stand-in that notes its start, notes its arguments too where anything in its environment holds the made-up key, and hands the run on.
+fn install_stand_in(fixture: &Fixture, name: &str, hands_on_to: &Path) -> io::Result<()> {
+    install_program(
+        fixture,
+        name,
+        &format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' '{name}' >>\"$HOME/{STARTED_PROGRAMS_NOTE}\"\n\
+             if /usr/bin/env | /usr/bin/grep -qF -- '{SECRET_DIGITS}'; then printf '%s\\n' \"{name} $*\" >>\"$HOME/{PROGRAMS_GIVEN_THE_KEY_NOTE}\"; fi\n\
+             [ \"{name} $*\" != 'estafette help mcp' ] || printf '      --name <NAME>\\n'\n\
+             exec '{}' \"$@\"\n",
+            hands_on_to.display()
+        ),
+    )
+}
+
+/// Gives a directory to serve as the whole `PATH`: a stand-in for each program, `estafette` handing on to the one given, beside the shell that runs the script.
+fn search_path_of_stand_ins(
+    fixture: &Fixture,
+    shell: &str,
+    estafette: &Path,
+    programs: &[&str],
+) -> io::Result<PathBuf> {
+    for &name in programs {
+        let hands_on_to = match name {
+            ESTAFETTE_PROGRAM => estafette.to_path_buf(),
+            BRIDGE_PROGRAM => system_program(A_PROGRAM_THAT_DOES_NOTHING)?,
+            _ => system_program(name)?,
+        };
+        install_stand_in(fixture, name, &hands_on_to)?;
+    }
+    let directory = installed_programs_of(fixture)?;
+    std::os::unix::fs::symlink(system_program(shell)?, directory.join(shell))?;
+    Ok(directory)
+}
+
+/// The lines the stand-ins wrote into the note since it was last taken.
+fn lines_taken_from(fixture: &Fixture, note: &str) -> io::Result<Vec<String>> {
+    let note = fixture.root.join(common::HOME_DIRECTORY).join(note);
+    let lines = match fs::read_to_string(&note) {
+        Ok(text) => text.lines().map(str::to_owned).collect(),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(source) => return Err(source),
+    };
+    fs::write(&note, "")?;
+    Ok(lines)
+}
+
+/// The ways the plugin's script lists itself: the labels of its last `case` on its first argument.
+fn ways_listed_by(script: &str) -> BTreeSet<&str> {
+    script
+        .rsplit_once(OPENING_OF_THE_WAYS)
+        .map_or("", |(_, ways)| ways)
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(')'))
+        .flat_map(|label| label.split('|').map(str::trim))
+        .filter(|way| {
+            !way.is_empty()
+                && way
+                    .chars()
+                    .all(|letter| letter.is_ascii_lowercase() || letter == '-')
+        })
+        .collect()
+}
+
+/// The way as Claude Code runs it: the server by the plugin's own words, every other by the hook that names it.
+fn command_of_the_way(fixture: &Fixture, way: &str) -> io::Result<Command> {
+    if way == SERVER_WAY {
+        return plugin_server(fixture);
+    }
+    let hooks: Value = serde_json::from_str(SHIPPED_PLUGIN_HOOKS)?;
+    let words_of_the_way = format!("estafette.sh\" {way} ");
+    hooks
+        .pointer("/hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(serde_json::Map::values)
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|hook| hook.get("command").and_then(Value::as_str))
+        .find(|line| format!("{line} ").contains(&words_of_the_way))
+        .map(|line| plugin_command(fixture, line))
+        .ok_or_else(|| io::Error::other(format!("no hook runs the way {way}")))
+}
+
+/// Point 5: of all that the ways of the plugin's script start, the server alone is given the member key.
+#[test]
+fn a_key_is_handed_in_point_5_of_all_that_the_plugins_script_starts_the_server_alone_gets_the_member_key()
+ {
+    assert_eq!(
+        ways_listed_by(SHIPPED_PLUGIN_SCRIPT),
+        WAYS_OF_THE_PLUGIN_SCRIPT.map(|(way, ..)| way).into(),
+        "give each way of the script its line in the list of this test"
+    );
+    let fixture = Fixture::new().unwrap();
+    let does_nothing = system_program(A_PROGRAM_THAT_DOES_NOTHING).unwrap();
+    let search_path = search_path_of_stand_ins(
+        &fixture,
+        SHELL,
+        &does_nothing,
+        &PROGRAMS_OF_THE_PLUGIN_SCRIPT,
+    )
+    .unwrap();
+    let input = fixture.root.join(HOOK_INPUT_FILE);
+    let mut started = BTreeSet::new();
+
+    for (way, session, handed_in) in WAYS_OF_THE_PLUGIN_SCRIPT {
+        fs::write(&input, handed_in).unwrap();
+        let mut command = command_of_the_way(&fixture, way).unwrap();
+        command
+            .env("PATH", &search_path)
+            .env(Variable::MemberKey.name(), SECRET_DIGITS)
+            .env(SESSION_ID, session)
+            .env(PLUGIN_DATA, fixture.root.join("plugin-data"))
+            .stdin(fs::File::open(&input).unwrap());
+        let ended = wait_with_output_within(command.spawn().unwrap(), COMMAND_ENDS_WITHIN).unwrap();
+
+        assert!(
+            ended.status.success() && ended.stderr.is_empty(),
+            "{way}: {ended:?}"
+        );
+        let started_by_the_way = lines_taken_from(&fixture, STARTED_PROGRAMS_NOTE).unwrap();
+        assert!(!started_by_the_way.is_empty(), "{way} started nothing");
+        started.extend(started_by_the_way);
+        let given_the_key: &[&str] = if way == SERVER_WAY {
+            &["estafette mcp --name anna"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            lines_taken_from(&fixture, PROGRAMS_GIVEN_THE_KEY_NOTE).unwrap(),
+            given_the_key,
+            "{way}"
+        );
+    }
+
+    assert_eq!(
+        started,
+        PROGRAMS_OF_THE_PLUGIN_SCRIPT.map(str::to_owned).into()
+    );
+}
+
 #[test]
 fn spec_3_12_the_binary_prints_the_help_of_run_though_its_working_directory_was_removed() {
     let fixture = Fixture::new().unwrap();
@@ -1565,7 +1759,6 @@ fn spec_3_3_the_bridge_keeps_its_state_files_in_the_system_temporary_directory_w
 const PLUGIN_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin");
 const SHIPPED_PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
 const SHIPPED_PLUGIN_HOOKS: &str = include_str!("../plugin/hooks/hooks.json");
-const SHIPPED_PLUGIN_SCRIPT: &str = include_str!("../plugin/estafette.sh");
 const SESSION_START: &str = "SessionStart";
 const NEW_SESSION: &str = "startup";
 const MESSAGING_SOCKET: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
