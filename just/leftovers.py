@@ -138,8 +138,7 @@ FORMS = tuple(
         ("tail-standard-error", "tail-standard-error"),
         # core/tests/lab/observer_commands.rs:435
         ("trace-fixture", "trace-fixture"),
-        # core/src/net/ports_of_a_run.rs:110, 134. Its :31, estafette-test-card-ports-<uid>, is a record runs share and no form.
-        ("ports-of-a-run", "ports-of-a-run"),
+        ("port-claims", "port-claims"),
     )
 )
 
