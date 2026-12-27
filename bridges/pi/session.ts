@@ -2,11 +2,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { Alarm } from "./alarm.ts";
 import { Delivery } from "./delivery.ts";
-import { type Findings, faultOfReach, report } from "./doctor.ts";
+import { type Findings, report } from "./doctor.ts";
 import type { Frame } from "./inbox.ts";
 import { Limits, LIMITS_IN_WORDS } from "./limits.ts";
 import type { Machine } from "./machine.ts";
 import { peerMessage } from "./message.ts";
+import { faultOfReach } from "./reach.ts";
 import { ServerWatch } from "./watch.ts";
 
 const LOOK_EVERY_MS = 2_000;

@@ -1,12 +1,6 @@
 import { type Frame, followInbox, type InboxEvents } from "./inbox.ts";
+import type { Reach } from "./reach.ts";
 import { lookForServers, type MachineOfServers } from "./servers.ts";
-
-/** Whether the messages of this pi's servers reach the session. */
-export type Reach =
-  | { readonly kind: "shown"; readonly pid: number }
-  | { readonly kind: "no server" }
-  | { readonly kind: "unseen"; readonly cause: string }
-  | { readonly kind: "not connected"; readonly pid: number; readonly cause: string };
 
 /** One server, by the number of the last message taken from it and, once its connection closed, why. */
 interface Followed {
