@@ -124,7 +124,7 @@ impl Node {
                 delivery_of(&ack, id)
             }
             Err(failure) => {
-                if !self.state.was_ended_by_the_stop(&failure) {
+                if !self.state.is_unreachable_in_a_stop(&failure) {
                     self.state.contact_failed(recipient);
                 }
                 Err(failure_error(&failure))

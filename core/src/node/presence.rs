@@ -452,7 +452,7 @@ impl NodeState {
     }
 
     /// Whether the request failed as unreachable once a stop has begun, whatever ended it, which tells nothing of the peer.
-    pub(super) fn was_ended_by_the_stop(&self, failure: &DirectError) -> bool {
+    pub(super) fn is_unreachable_in_a_stop(&self, failure: &DirectError) -> bool {
         *failure == DirectError::Unreachable && self.stop.get().is_some()
     }
 
@@ -593,7 +593,7 @@ impl DirectRequester for LoopRequests {
     fn hand_answer(&self, answer: DirectAnswer) {
         if !answer
             .failure()
-            .is_some_and(|failure| self.state.was_ended_by_the_stop(failure))
+            .is_some_and(|failure| self.state.is_unreachable_in_a_stop(failure))
         {
             self.state.hand_to_loop(LoopEvent::Answered { answer });
         }
