@@ -4,15 +4,22 @@
 
 At the upgrade: update the programs on every machine, the host's too, and then start each running session and host again, because a running one keeps the old program.
 
-Members of this version, of 0.2.1, 0.2.0, and 0.1.0 talk to each other, and your network, cards, and keys stay as they are. Beside a session of 0.2.0 or older that was stopped for some seconds, a message may appear twice.
+Members of this version, of 0.2.1, 0.2.0, and 0.1.0 talk to each other, and your network, cards, and keys stay as they are. A session of 0.2.0 or older that was asleep or stopped for more than 10 seconds may show a message twice, so update it too.
 
 ### Fixed
 
 - After a host had gone and come back, `peers` could go on missing some members for a minute or more. Sessions now ask each other anew, also after one of them was asleep.
 - A session that was stopped while it was sending to a member that did not answer took up to 10 seconds to end; it now takes about 5, and the waiting `send` answers at once.
 - When a member did not answer, a `send` to it waited for a later `send` to the same member as well; each now answers within its own time.
+- After a session had been paused for some seconds, the first message to or from it could fail as one that may or may not have arrived, because the other side had forgotten the connection. It now goes once more over a new one, and arrives.
+- In a network with a host, a `send` failed at once where another program had taken the port that a member had before; it now goes on looking for the member for its 5 seconds.
 - `estafette doctor` and a host that cannot reach itself blamed the name of a certificate for every fault. They now tell a certificate for another name from one of an authority that is not trusted, as behind a web proxy that opens TLS, and from one out of its time, and for these two they say what to do.
 - `estafette test-send` now takes the network from `ESTAFETTE_INVITATION`, as `mcp`, `doctor`, and `show-peers` do, and names the directory and the way out where it cannot keep its card.
+
+### Changed
+
+- Where a message has to be sent a second time, one sent after it may arrive first.
+- A `send` to a member that has just left may take up to 5 seconds more to fail.
 
 ## 0.2.1
 
