@@ -9,7 +9,7 @@ use crate::wire::{
 
 const ANNOUNCEMENT_MAX_AGE_MS: u64 = 300_000;
 /// How long a member that left stays listed.
-pub const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
+const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
 /// How often, at most, a node asks every member to announce itself because a card whose Departure it holds answered it: more than once, since an ask or its answer is lost with the link it goes over.
 const PRESENCE_ASKS_PER_DEPARTURE: u8 = 3;
 /// How long after a node last heard a card an Introduce of that card may be the one a newcomer sends right after its Presence.

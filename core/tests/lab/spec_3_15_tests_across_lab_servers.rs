@@ -23,12 +23,13 @@ use crate::lab_machine::{LabMachine, traces_directory_of_latest_member};
 use crate::lab_server::LabServer;
 use crate::live_host::live_host_to_itself;
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, join_arguments, online};
+use crate::mcp_server::{JOIN_TOOL, McpServer, call_succeeded, here, join_arguments};
 use crate::member_transport_events::{
     acknowledged_message_rode_a_relay_path, message_rode_a_relay_path, no_member_rebound,
     relay_added_within,
 };
 use crate::message_body::BODY;
+use crate::new_presence_window::new_presence_accepted;
 use crate::payload_placeholders::{wall_clock_ms, wall_clock_reading};
 use crate::relay_placement::placement_held;
 use crate::scratch_machine::{Card, ScratchMachine};
@@ -56,8 +57,6 @@ const TRIO: [&str; 3] = [AMY, BOB, CID];
 const ID_KEY: &str = "id";
 /// The key of a send result saying whether the message was delivered (spec 3.10).
 const DELIVERED_KEY: &str = "delivered";
-/// The key of a peers entry holding when the peer was last seen, in milliseconds (spec 3.10).
-const LAST_SEEN_KEY: &str = "last_seen";
 /// How long the three members run with no host killed (spec 3.15 test 24).
 const SPEC_QUIET_RUN: Duration = Duration::from_secs(180);
 /// How a member's run record begins the line of a rebind (`TransportEvent::Rebinding`).
@@ -90,10 +89,10 @@ fn spec_3_15_test_15_show_peers_on_a_machine_with_no_session_lists_the_members_o
         ServerMember::started(killable.server(), &network, &unique_handle(BOB))
     });
     let bob_listed = timed("amy lists bob online", || {
-        amy.peer_within(bob.handle(), PRESENCE_WAIT, online)
+        amy.peer_within(bob.handle(), PRESENCE_WAIT, here)
     });
     let amy_listed = timed("bob lists amy online", || {
-        bob.peer_within(amy.handle(), PRESENCE_WAIT, online)
+        bob.peer_within(amy.handle(), PRESENCE_WAIT, here)
     });
     let observer = LabMachine::joined("t15-observer", &network);
 
@@ -146,7 +145,7 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
         InboxClient::connect(&bob_machine.scratch().inbox_socket_of(bob.process_id()), 0);
     timed("amy lists bob online and attached", || {
         amy.peer_within(&bob_handle, PRESENCE_WAIT, |bob| {
-            online(bob) && bob[ATTACHED_KEY] == json!(true)
+            here(bob) && bob[ATTACHED_KEY] == json!(true)
         })
     });
 
@@ -388,7 +387,7 @@ fn spec_3_15_test_24_three_members_running_180_s_with_no_host_killed_never_rebin
     for member in &mut trio {
         for other in handles.iter().filter(|other| **other != member.handle) {
             timed(&format!("{} lists {other} online", member.handle), || {
-                member.server.peer_within(other, PRESENCE_WAIT, online)
+                member.server.peer_within(other, PRESENCE_WAIT, here)
             });
         }
     }
@@ -783,7 +782,7 @@ fn spec_3_15_test_25_with_one_host_dead_a_member_invited_through_the_live_host_l
             newcomer.server.peer_within(
                 &member.handle,
                 Duration::from_millis(deadline_ms.saturating_sub(wall_clock_ms())),
-                online,
+                here,
             )
         });
         listed_at_ms.push((member.handle.clone(), wall_clock_ms()));
@@ -847,19 +846,15 @@ fn spec_3_15_test_26_a_member_restarted_after_its_configured_host_died_joins_thr
     timed("the killable host killed", || doomed.kill());
     let stopped = timed("bob stopped cleanly", || bob.stopped());
     let configured_at_restart = stopped.configured_hosts();
-    let restarting_ms = wall_clock_ms();
+    let restarting_at = wall_clock_reading();
     let mut bob = timed("bob restarted with his card", || stopped.restarted());
 
     timed("amy lists the restarted bob online", || {
-        amy.server.peer_within(&bob.handle, PRESENCE_WAIT, |peer| {
-            online(peer)
-                && peer[LAST_SEEN_KEY]
-                    .as_u64()
-                    .is_some_and(|seen| seen > restarting_ms)
-        })
+        new_presence_accepted(amy.server.events(), bob.card.id, restarting_at);
+        amy.server.peer_within(&bob.handle, PRESENCE_WAIT, here)
     });
     timed("the restarted bob lists amy online", || {
-        bob.server.peer_within(&amy.handle, PRESENCE_WAIT, online)
+        bob.server.peer_within(&amy.handle, PRESENCE_WAIT, here)
     });
 
     assert!(

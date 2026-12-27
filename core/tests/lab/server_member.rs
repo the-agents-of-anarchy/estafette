@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::lab_machine::LabMachine;
 use crate::lab_server::LabServer;
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{HANDLE_KEY, PEERS_KEY, PEERS_TOOL, SEND_TOOL, send_arguments};
+use crate::mcp_server::{NAME_ARGUMENT, PEERS_TOOL, SEND_TOOL, call_succeeded, send_arguments};
 use crate::member_events::MemberEvents;
 use crate::scratch_machine::recipe_run::recipe_failure;
 use crate::scratch_machine::server_member_end::{ServerMemberStep, TestSoFar, ended_server_member};
@@ -139,7 +139,7 @@ impl<'server> ServerMember<'server> {
         )
     }
 
-    /// The peer of that handle as the peers tool lists it once the peer meets the condition, requiring that within the wait.
+    /// What the peers tool tells of the peer of that handle once the peer meets the condition, requiring that within the wait.
     #[track_caller]
     pub fn peer_within(
         &self,
@@ -150,18 +150,13 @@ impl<'server> ServerMember<'server> {
         let started = Instant::now();
         let until = within.saturating_add(RE_ASKS_ONCE_SPACED_BY);
         loop {
-            let listed = self.call(PEERS_TOOL, &json!({}));
-            let entry = listed[PEERS_KEY]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|peer| peer[HANDLE_KEY] == handle);
-            if let Some(peer) = entry.filter(|peer| condition(peer)) {
-                return peer.clone();
+            let told = self.call(PEERS_TOOL, &json!({ (NAME_ARGUMENT): handle }));
+            if call_succeeded(&told) && condition(&told) {
+                return told;
             }
             assert!(
                 started.elapsed() < until,
-                "{handle} was not listed as wanted by {} on {} within {until:?}; its entry: {entry:?}",
+                "{handle} was not listed as wanted by {} on {} within {until:?}; told last: {told}",
                 self.card,
                 self.server.label()
             );

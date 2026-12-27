@@ -20,7 +20,7 @@ use iroh::{EndpointId, SecretKey};
 use iroh_gossip::TopicId;
 
 use crate::held_connections_of_a_dialer::HeldConnections;
-use crate::mcp_server::{PRESENCE_WAIT, online};
+use crate::mcp_server::{PRESENCE_WAIT, here};
 use crate::member::Member;
 use crate::payload_placeholders::UNSET_MAC;
 use crate::scratch_machine::{Card, KeptFilesPolicy, ScratchMachine};
@@ -43,7 +43,7 @@ pub struct LocalNetwork {
     keys: NetworkKeys,
 }
 
-/// Two members, amy and bob, joined through a host, each listing the other online, with the inbox socket bob serves.
+/// Two members, amy and bob, joined through a host, each listing the other here, with the inbox socket bob serves.
 pub struct MetPair {
     pub amy: Member,
     pub amy_card: Card,
@@ -220,8 +220,8 @@ impl LocalNetwork {
         let mut bob = self.start_member();
         bob.init_through(&bob_card, host);
         let bob_inbox_socket = self.inbox_socket_of(&mut bob);
-        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
-        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
         MetPair {
             amy,
             amy_card,

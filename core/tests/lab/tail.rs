@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::mcp_server::{HANDLE_KEY, ONLINE};
+use crate::mcp_server::NAME_KEY;
 use crate::scratch_machine::ScratchMachine;
 use crate::scratch_machine::bounded_command::SIGNAL_COMMAND;
 use crate::scratch_machine::owned_process::OwnedProcess;
@@ -243,13 +243,16 @@ pub fn announced_relays(addr_column: &str) -> Option<Vec<String>> {
         .map(|addr| addr.relays)
 }
 
-/// The line `show-peers` prints for a peer the peers tool lists online: handle, status, attached and public, tab-separated (spec 3.13).
-pub fn online_peer_line_of(listed: &Value) -> String {
+/// The status `show-peers` prints of a peer whose Presence arrived (spec 3.1).
+const ONLINE: &str = "online";
+
+/// The line `show-peers` prints for a peer the peers tool tells is here: handle, status, attached and public, tab-separated (spec 3.13).
+pub fn online_peer_line_of(told: &Value) -> String {
     [
-        listed[HANDLE_KEY].as_str().unwrap().to_owned(),
+        told[NAME_KEY].as_str().unwrap().to_owned(),
         ONLINE.to_owned(),
-        listed[ATTACHED_KEY].as_bool().unwrap().to_string(),
-        listed[PUBLIC_KEY].to_string(),
+        told[ATTACHED_KEY].as_bool().unwrap().to_string(),
+        told[PUBLIC_KEY].to_string(),
     ]
     .join(&COLUMN_SEPARATOR.to_string())
 }
@@ -524,11 +527,10 @@ mod tests {
     #[test]
     fn lab_support_the_line_of_an_online_peer_has_its_handle_status_attached_and_public_in_order() {
         let listed = serde_json::json!({
-            "handle": "amy",
-            "status": "online",
+            "name": "amy",
+            "status": "here",
             "attached": true,
-            "public": { "description": "d" },
-            "last_seen": 5
+            "public": { "description": "d" }
         });
 
         assert_eq!(
@@ -542,11 +544,10 @@ mod tests {
     fn lab_support_the_line_of_an_unattached_peer_with_an_empty_public_says_false_and_an_empty_mapping()
      {
         let listed = serde_json::json!({
-            "handle": "bob",
-            "status": "online",
+            "name": "bob",
+            "status": "here",
             "attached": false,
-            "public": {},
-            "last_seen": 5
+            "public": {}
         });
 
         assert_eq!(online_peer_line_of(&listed), "bob\tonline\tfalse\t{}");

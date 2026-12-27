@@ -796,8 +796,8 @@ mod spec_3_15_two_members_through_the_live_host {
     use crate::live_host::live_host_to_itself;
     use crate::live_network::LiveNetwork;
     use crate::mcp_server::{
-        JOIN_TOOL, McpServer, PRESENCE_WAIT, SEND_TOOL, call_succeeded, gone, join_arguments,
-        online, send_arguments,
+        JOIN_TOOL, McpServer, PRESENCE_WAIT, SEND_TOOL, call_succeeded, gone, here, join_arguments,
+        send_arguments,
     };
     use crate::member_ended_at_its_peer::{
         assert_send_answered_after_input_ended, assert_stopped_member_is_gone_then_unreachable,
@@ -954,10 +954,10 @@ mod spec_3_15_two_members_through_the_live_host {
     fn meet(first: &mut LabMember, second: &mut LabMember) {
         first
             .member
-            .peer_within(&second.handle, PRESENCE_WAIT, online);
+            .peer_within(&second.handle, PRESENCE_WAIT, here);
         second
             .member
-            .peer_within(&first.handle, PRESENCE_WAIT, online);
+            .peer_within(&first.handle, PRESENCE_WAIT, here);
     }
 
     /// Sends the body to the handle through the member's send tool and returns the envelope.
@@ -1265,7 +1265,7 @@ mod spec_3_15_two_members_through_the_live_host {
             ),
         ));
         bob.member
-            .peer_within(&recipient_handle, PRESENCE_WAIT, online);
+            .peer_within(&recipient_handle, PRESENCE_WAIT, here);
 
         bob.member
             .start_call(SEND_TOOL, &send_arguments(&recipient_handle, BODY));
@@ -1327,11 +1327,11 @@ mod spec_3_15_two_members_through_the_live_host {
         );
         let at_amy = timed("amy lists ann online as <h>-2", || {
             amy.member
-                .peer_within(&second_effective, PRESENCE_WAIT, online)
+                .peer_within(&second_effective, PRESENCE_WAIT, here)
         });
         let at_bob = timed("bob lists ann online as <h>-2", || {
             bob.member
-                .peer_within(&second_effective, PRESENCE_WAIT, online)
+                .peer_within(&second_effective, PRESENCE_WAIT, here)
         });
         amy.member.close_standard_input();
         assert!(
@@ -1345,30 +1345,30 @@ mod spec_3_15_two_members_through_the_live_host {
             restarted.call(JOIN_TOOL, &join_arguments(&amy.card.name))
         });
         let restarted_at_ann = timed("ann lists the restarted amy online as <h>", || {
-            ann.member.peer_within(&taken, PRESENCE_WAIT, online)
+            ann.member.peer_within(&taken, PRESENCE_WAIT, here)
         });
         let own_after_restart = timed("ann's peers tool answers", || {
             ann.member.call("peers", &json!({}))
         });
         let restarted_at_bob = timed("bob lists the restarted amy online as <h>", || {
-            bob.member.peer_within(&taken, PRESENCE_WAIT, online)
+            bob.member.peer_within(&taken, PRESENCE_WAIT, here)
         });
         let ann_at_restarted = timed("the restarted amy lists ann online as <h>-2", || {
-            restarted.peer_within(&second_effective, PRESENCE_WAIT, online)
+            restarted.peer_within(&second_effective, PRESENCE_WAIT, here)
         });
 
         assert_eq!(ann.claim["joined"], json!(second_effective));
-        assert_eq!(at_amy["handle"], json!(second_effective));
-        assert_eq!(at_bob["handle"], json!(second_effective));
+        assert_eq!(at_amy["name"], json!(second_effective));
+        assert_eq!(at_bob["name"], json!(second_effective));
         assert_eq!(restarted_claim["joined"], json!(taken));
-        assert_eq!(restarted_at_ann["handle"], json!(taken));
-        assert_eq!(restarted_at_bob["handle"], json!(taken));
-        assert_eq!(ann_at_restarted["handle"], json!(second_effective));
+        assert_eq!(restarted_at_ann["name"], json!(taken));
+        assert_eq!(restarted_at_bob["name"], json!(taken));
+        assert_eq!(ann_at_restarted["name"], json!(second_effective));
         assert_eq!(own_after_restart["you"], json!(second_effective));
         assert_eq!(
             timed("bob still lists ann online as <h>-2", || bob
                 .member
-                .peer_within(&second_effective, PRESENCE_WAIT, online))["handle"],
+                .peer_within(&second_effective, PRESENCE_WAIT, here))["name"],
             json!(second_effective)
         );
     }
@@ -1430,12 +1430,9 @@ mod spec_3_15_two_members_through_the_live_host {
         assert!(call_succeeded(&amy.claim), "{}", amy.claim);
         assert_eq!(unseen_before, None);
         assert!(sent.as_ref().is_ok_and(|ack| ack.accepted), "{sent:?}");
-        assert_eq!(listed_after.unwrap()["status"], json!("online"));
+        assert_eq!(listed_after.unwrap()["status"], json!("here"));
         assert_eq!(presences_of_bob_before_the_frame, Vec::<u64>::new());
-        assert_eq!(
-            listed_after_the_introduce.unwrap()["status"],
-            json!("online")
-        );
+        assert_eq!(listed_after_the_introduce.unwrap()["status"], json!("here"));
     }
 
     #[test]
@@ -1537,9 +1534,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let claim = amy.call(JOIN_TOOL, &join_arguments(&card.name));
         let mut bob = lab_member(&network, "t17-bob", &unique_handle("bob"), FIRST_SESSION);
 
-        let at_bob = bob
-            .member
-            .peer_within(&longest_handle, PRESENCE_WAIT, online);
+        let at_bob = bob.member.peer_within(&longest_handle, PRESENCE_WAIT, here);
         let arrived = witness.wait_for_received(
             &format!("{PRESENCE_PAYLOAD_KIND} of the card of {longest_handle}"),
             PRESENCE_WAIT,
@@ -1662,7 +1657,7 @@ mod spec_3_15_two_members_through_the_live_host {
             JOIN_TOOL,
             &join_arguments_describing(&bob_card.name, SECOND_SESSION),
         );
-        let before_replay = amy.member.peer_within(&bob_handle, PRESENCE_WAIT, online);
+        let before_replay = amy.member.peer_within(&bob_handle, PRESENCE_WAIT, here);
         let replayer = Forger::join_through(
             SecretKey::generate(),
             *network.keys().gate_key(),
@@ -1699,7 +1694,7 @@ mod spec_3_15_two_members_through_the_live_host {
             json!({ "description": SECOND_SESSION })
         );
         assert_eq!(after_replay["public"], before_replay["public"]);
-        assert_eq!(after_replay["status"], json!("online"));
+        assert_eq!(after_replay["status"], json!("here"));
         assert_eq!(after_departure_replay["status"], json!("gone"));
     }
 }

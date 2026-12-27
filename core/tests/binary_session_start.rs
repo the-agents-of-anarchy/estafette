@@ -34,7 +34,6 @@ mod a_session_that_names_no_network {
     use estafette::config::NetworkConfig;
     use estafette::invite::render_host_line;
     use estafette::keys::{parse_secret_key, render_public_key};
-    use estafette::net::loopback::loopback_address_of;
     use estafette::wire::{HostAddr, Version, WirePublicKey, WireRelayUrl};
     use iroh::{PublicKey, SecretKey};
 
@@ -372,14 +371,12 @@ mod a_session_that_names_no_network {
             }
         }
 
-        /// Waits until the session lists the handle online.
-        fn wait_until_online(&mut self, handle: &str) {
-            self.call_until("peers", &format!("{handle} online"), |listed| {
-                listed["peers"].as_array().is_some_and(|peers| {
-                    peers.iter().any(|peer| {
-                        peer["handle"] == json!(handle) && peer["status"] == json!("online")
-                    })
-                })
+        /// Waits until the session tells that the handle is here.
+        fn wait_until_here(&mut self, handle: &str) {
+            self.call_until("peers", &format!("{handle} here"), |listed| {
+                listed["here"]
+                    .as_array()
+                    .is_some_and(|here| here.iter().any(|peer| peer["name"] == json!(handle)))
             });
         }
 
@@ -912,8 +909,8 @@ mod a_session_that_names_no_network {
             }
         });
 
-        ana.wait_until_online("ben");
-        ben.wait_until_online("ana");
+        ana.wait_until_here("ben");
+        ben.wait_until_here("ana");
         ana.delivers_to(&mut ben, "ben");
         ben.delivers_to(&mut ana, "ana");
     }
@@ -936,8 +933,8 @@ mod a_session_that_names_no_network {
         ben.take_part_as("ben");
 
         assert!(!cards.join("ana.yaml").exists());
-        ana.wait_until_online("ben");
-        ben.wait_until_online("ana");
+        ana.wait_until_here("ben");
+        ben.wait_until_here("ana");
         ana.delivers_to(&mut ben, "ben");
         ben.delivers_to(&mut ana, "ana");
         assert!(
@@ -1095,55 +1092,6 @@ mod a_session_that_names_no_network {
         let made = home.run(&["create-card", LOCAL, name, name, "--cards-dir", cards]);
         let printed = String::from_utf8(made.stdout).unwrap();
         printed.trim_end().parse().unwrap()
-    }
-
-    /// Makes cards until no other session of this machine holds a port of the last one, has the session join by that one, and gives how many it made.
-    #[track_caller]
-    fn claim_a_card_whose_ports_are_free(home: &Home, session: &mut Session) -> usize {
-        const CARDS_TRIED: usize = 10;
-        let card_named = |tried: usize| format!("ben-{tried}");
-        let made = (1..=CARDS_TRIED)
-            .find(|&tried| {
-                loopback_address_of(make_card_among_ones_own(home, &card_named(tried)))
-                    .ip_addrs()
-                    .all(|socket| UdpSocket::bind(socket).is_ok())
-            })
-            .unwrap_or_else(|| panic!("a port of each of {CARDS_TRIED} cards was held"));
-        session.join_as(&card_named(made));
-        made
-    }
-
-    #[test]
-    fn given_a_cards_directory_of_its_own_names_in_the_tool_peers_the_doctor_run_that_finds_its_members()
-     {
-        for given in CardsGiven::EVERY_WAY {
-            let mut home = Home::empty("own-cards-peers");
-            let mut session = given.start_session(&mut home);
-            let cards_made = claim_a_card_whose_ports_are_free(&home, &mut session);
-            let listed = session.request("tools/list", &json!({}));
-            let peers = listed["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|tool| tool["name"] == json!("peers"))
-                .unwrap();
-
-            let found = run_as_pasted(
-                &home,
-                peers["description"].as_str().unwrap(),
-                "estafette doctor ",
-            );
-
-            let checks = String::from_utf8(found.stdout).unwrap();
-            assert!(
-                checks.contains(&format!("cards\tpass\tcards valid: {cards_made}\n")),
-                "{given:?}: {checks}"
-            );
-            assert!(
-                checks.contains("peers\tpass\tpeers seen by the observer: 1\n"),
-                "{given:?}: {checks}"
-            );
-        }
     }
 
     #[test]

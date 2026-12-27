@@ -9,7 +9,7 @@ use estafette::net::loopback::loopback_address_of;
 
 use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, NETWORK};
 use crate::mcp_server::{
-    JOIN_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, join_arguments, online,
+    JOIN_TOOL, PRESENCE_WAIT, PendingCall, call_succeeded, here, join_arguments,
 };
 use crate::member::{Member, internet_sockets_of};
 use crate::scratch_machine::bounded_command::{
@@ -65,10 +65,10 @@ fn require_met(first: (&mut Member, &str), second: (&mut Member, &str)) {
     let ((first, first_handle), (second, second_handle)) = (first, second);
     first
         .server_mut()
-        .peer_within(second_handle, PRESENCE_WAIT, online);
+        .peer_within(second_handle, PRESENCE_WAIT, here);
     second
         .server_mut()
-        .peer_within(first_handle, PRESENCE_WAIT, online);
+        .peer_within(first_handle, PRESENCE_WAIT, here);
     require_delivered(first, second, second_handle, "from the first to the second");
     require_delivered(second, first, first_handle, "from the second to the first");
 }
@@ -368,7 +368,7 @@ fn amy_and_bob_met_on(network: &LocalNetwork) -> (Member, Member) {
     let bob_card = network.create_card(BOB);
     let mut amy = started_on(network, &amy_card);
     let bob = started_on(network, &bob_card);
-    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
     (amy, bob)
 }
 

@@ -98,6 +98,10 @@ pub enum ErrorCode {
         doctor: DoctorCommand,
     },
     UnknownHandle,
+    /// This session knows no member of the name it was asked about.
+    MemberUnknown,
+    /// The name is this session's own, where another member's belongs.
+    OwnName,
     /// The handle is not listed, as none is in a session that has met no member while no host answers.
     NoHostAnswers(NoHostAnswers),
     AmbiguousHandle {
@@ -207,6 +211,7 @@ impl ErrorCode {
             Self::CardNameUnknown { .. }
             | Self::CardsOutOfReach(_)
             | Self::UnknownHandle
+            | Self::MemberUnknown
             | Self::NoHostAnswers(_) => "name_unknown",
             Self::NameInUse => "name_in_use",
             Self::CardInvalid { .. } => "card_invalid",
@@ -221,6 +226,7 @@ impl ErrorCode {
             Self::Refused | Self::SessionEnding | Self::AnswerUnreadable => "refused",
             Self::TooLarge => "too_large",
             Self::BadRequest
+            | Self::OwnName
             | Self::AlreadyJoined { .. }
             | Self::DescriptionTooLong
             | Self::ArgumentNotAName { .. } => "bad_request",
@@ -245,6 +251,12 @@ impl ErrorCode {
             )),
             Self::UnknownHandle => Cow::Borrowed(
                 "No present member has that handle, so nothing was sent. `peers` shows who is `online` now.",
+            ),
+            Self::MemberUnknown => Cow::Borrowed(
+                "This session knows no member of that name. `peers` without a name tells who is here.",
+            ),
+            Self::OwnName => Cow::Borrowed(
+                "That is your own name. Give the name of another member; `peers` without a name tells who is here.",
             ),
             Self::NoHostAnswers(no_host_answers) => {
                 Cow::Owned(format!("Nothing was sent: {no_host_answers}."))

@@ -1,6 +1,5 @@
 //! The MCP server of spec 3.10: five static tools over standard input and output, each answered once, as text that holds JSON.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 use std::io;
@@ -8,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iroh::{PublicKey, RelayUrl, SecretKey};
+use jiff::tz::TimeZone;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -21,7 +21,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::argument_shown::shown_in_a_refusal;
-use crate::card::Card;
+use crate::card::{Card, DESCRIPTION_FIELD};
 use crate::cli::card_trial::trial_of_a_card;
 use crate::cli::cards::{
     CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
@@ -36,14 +36,15 @@ use crate::event::{
 };
 use crate::handle::{AnnouncedHandle, Handle, LocalHandle, MAX_LOCAL_LENGTH};
 use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
+use crate::local_time::local_time_text;
 use crate::net::endpoint::{CounterSnapshot, EndpointBinding, LocationKind, SnapshotMoment};
 use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
-use crate::peers::{GONE_ENTRY_RETENTION_MS, Peer};
+use crate::peers::{Peer, Status};
 use crate::sidecar::{self, HeldSidecar, SidecarError};
-use crate::wire::{WirePublicKey, message_id_text};
+use crate::wire::message_id_text;
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -73,7 +74,7 @@ const SCHEMA_ARRAY_TYPE: &str = "array";
 const SCHEMA_BOOLEAN_TYPE: &str = "boolean";
 /// The JSON Schema type of a whole-number argument.
 const SCHEMA_INTEGER_TYPE: &str = "integer";
-/// The argument carrying the name a session joins under, spec/five-tools.md decision 8.
+/// The argument carrying the name a session joins under, or that of the member it asks about, spec/five-tools.md decisions 8 and 9.
 const NAME_ARGUMENT: &str = "name";
 /// The argument by which a session asks for a card of a new name, spec/five-tools.md decision 8.
 const NEW_ARGUMENT: &str = "new";
@@ -89,6 +90,13 @@ const SINCE_ARGUMENT: &str = "since";
 /// What `join` notes in a network that names no host, in the words of spec/network-on-one-machine.md decision 15.
 const REACH_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
 
+/// The status of a member that is here.
+const STATUS_HERE: &str = "here";
+/// The path to a member that this session holds no connection to.
+const NO_PATH_YET: &str = "none yet";
+/// What follows for a sender from a name under `not_attached`.
+const NOTE_ON_THE_UNATTACHED: &str =
+    "a member under `not_attached` reads its messages only when it next looks";
 /// What stands between two notes of one answer.
 const NOTES_SEPARATOR: &str = "; ";
 
@@ -124,6 +132,8 @@ pub struct ServerEffects {
     pub card_directories: Arc<dyn TrialFilesystem + Send + Sync>,
     /// Fills the seed of a new card's key from a secure random source.
     pub fill_card_seed: SeedSource,
+    /// The zone this machine tells its time in now.
+    pub time_zone: Arc<dyn Fn() -> TimeZone + Send + Sync>,
 }
 
 /// Why the cards directory of the network could not be read.
@@ -263,17 +273,31 @@ impl Server {
     ) -> Result<ToolResult, ErrorCode> {
         match tool.ok_or(ErrorCode::BadRequest)? {
             ToolName::Join => self.join(input_of(arguments)?).await,
-            ToolName::Peers => {
-                input_of::<NoInput>(arguments)?;
-                let node = self.session.node()?;
-                Ok(present_peers(node.own_handle(), &node.peers(), |card| {
-                    node.held_path_kind(card)
-                }))
-            }
+            ToolName::Peers => self.peers(input_of(arguments)?),
             ToolName::Send => self.send(input_of(arguments)?).await,
             ToolName::Broadcast => self.broadcast(input_of(arguments)?).await,
             ToolName::Inbox => self.inbox(input_of::<InboxInput>(arguments)?.since),
         }
+    }
+
+    /// Who is here, or all this session knows of the one member the input names.
+    fn peers(&self, input: PeersInput) -> Result<ToolResult, ErrorCode> {
+        let node = self.session.node()?;
+        let Some(Recipient(name)) = input.name else {
+            return Ok(members_here(node.own_handle(), &node.peers()));
+        };
+        refuse_ones_own_name(&node, &name)?;
+        node.peers()
+            .iter()
+            .find(|peer| peer.effective_handle.as_str() == name)
+            .map(|peer| {
+                ToolResult::Member(KnownMember::of(
+                    peer,
+                    node.held_path_kind(&peer.card),
+                    (self.effects.time_zone)(),
+                ))
+            })
+            .ok_or(ErrorCode::MemberUnknown)
     }
 
     /// Sends the body to the one member the input names, by the send algorithm of spec 3.10.
@@ -606,9 +630,8 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + MaybeSendFuture + '_ {
-        let doctor = self.doctor_command();
         std::future::ready(Ok(ListToolsResult::with_all_items(
-            ToolName::ALL.map(|tool| tool.tool(&doctor)).to_vec(),
+            ToolName::ALL.map(ToolName::tool).to_vec(),
         )))
     }
 
@@ -627,13 +650,6 @@ impl ServerHandler for Server {
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))
     }
 }
-
-/// The span the description of the peers tool calls an hour.
-const HOUR_MS: u64 = 3_600_000;
-const _: () = assert!(
-    GONE_ENTRY_RETENTION_MS == HOUR_MS,
-    "the description of the peers tool says that a member that left is listed for an hour"
-);
 
 /// What `initialize` tells an agent, as decision 1 of spec/member-wishes.md words it, its first paragraph as decision 11 of spec/network-on-one-machine.md does.
 fn instructions() -> String {
@@ -769,11 +785,6 @@ fn claim_refusal(doctor: DoctorCommand, refusal: &SidecarError) -> ErrorCode {
     }
 }
 
-/// The arguments of a tool that takes none.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NoInput {}
-
 /// The arguments of `join`, claiming a card that stands when `new` is absent.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -782,6 +793,13 @@ struct JoinInput {
     #[serde(default)]
     new: bool,
     description: Option<String>,
+}
+
+/// The arguments of `peers`, asking who is here when `name` is absent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeersInput {
+    name: Option<Recipient>,
 }
 
 /// The arguments of `send`.
@@ -847,10 +865,13 @@ enum ToolResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
-    Peers {
+    Here {
         you: String,
-        peers: Vec<PresentPeer>,
+        here: Vec<MemberHere>,
+        #[serde(flatten)]
+        unattached: Unattached,
     },
+    Member(KnownMember),
     Sent(SentMessage),
     Broadcast {
         results: Vec<BroadcastOutcome>,
@@ -861,31 +882,81 @@ enum ToolResult {
     },
 }
 
-/// A peer as the peers tool lists it.
+/// A member that is here, by its name and what it says of itself.
 #[derive(Serialize)]
-struct PresentPeer {
-    handle: String,
-    status: &'static str,
-    attached: bool,
-    public: JsonObject,
-    last_seen: u64,
-    path: Option<&'static str>,
+struct MemberHere {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
 }
 
-impl PresentPeer {
-    /// The peer as the peers tool lists it, with an empty `public` until a valid mapping arrives.
-    fn of(peer: &Peer, path_kind: Option<LocationKind>) -> Self {
+impl MemberHere {
+    /// The peer by its name and the description its card shows, none where it shows no text.
+    fn of(peer: &Peer) -> Self {
         Self {
-            handle: peer.effective_handle.as_str().to_owned(),
-            status: peer.status.wire_word(),
+            name: peer.effective_handle.as_str().to_owned(),
+            description: public_mapping_of(peer)
+                .get(DESCRIPTION_FIELD)
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+}
+
+/// All a session knows of one member.
+#[derive(Serialize)]
+struct KnownMember {
+    name: String,
+    status: &'static str,
+    path: &'static str,
+    last_heard: String,
+    attached: bool,
+    public: JsonObject,
+}
+
+impl KnownMember {
+    /// The peer as this session knows it now, heard at a time told in the zone.
+    fn of(peer: &Peer, path_kind: Option<LocationKind>, zone: TimeZone) -> Self {
+        Self {
+            name: peer.effective_handle.as_str().to_owned(),
+            status: match peer.status {
+                Status::Online => STATUS_HERE,
+                Status::Unreachable | Status::Gone { .. } => peer.status.wire_word(),
+            },
+            path: match path_kind {
+                Some(kind @ (LocationKind::Direct | LocationKind::Relay)) => kind.word(),
+                Some(LocationKind::Other) | None => NO_PATH_YET,
+            },
+            last_heard: local_time_text(peer.last_seen, zone),
             attached: peer.attached,
-            public: peer
-                .public
-                .as_deref()
-                .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                .unwrap_or_default(),
-            last_seen: peer.last_seen,
-            path: path_kind.and_then(listed_path),
+            public: public_mapping_of(peer),
+        }
+    }
+}
+
+/// What the peer's card shows, nothing until a valid mapping arrives.
+fn public_mapping_of(peer: &Peer) -> JsonObject {
+    peer.public
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The members of an answer at whose end nothing picks up messages, with what follows from it, silent where there is none.
+#[derive(Serialize)]
+struct Unattached {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_attached: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
+}
+
+impl Unattached {
+    /// The members of those names.
+    fn of(names: Vec<String>) -> Self {
+        Self {
+            note: (!names.is_empty()).then_some(NOTE_ON_THE_UNATTACHED),
+            not_attached: names,
         }
     }
 }
@@ -987,27 +1058,27 @@ fn shown_recipient(recipient: String) -> String {
     }
 }
 
-/// The word the peers tool lists a path kind by, none for a kind it does not tell.
-const fn listed_path(kind: LocationKind) -> Option<&'static str> {
-    match kind {
-        LocationKind::Direct | LocationKind::Relay => Some(kind.word()),
-        LocationKind::Other => None,
+/// This member's name and every other one that is here, naming those at whose end nothing picks up messages.
+fn members_here(you: &LocalHandle, peers: &[Peer]) -> ToolResult {
+    let here = || peers.iter().filter(|peer| peer.status == Status::Online);
+    ToolResult::Here {
+        you: you.as_str().to_owned(),
+        here: here().map(MemberHere::of).collect(),
+        unattached: Unattached::of(
+            here()
+                .filter(|peer| !peer.attached)
+                .map(|peer| peer.effective_handle.as_str().to_owned())
+                .collect(),
+        ),
     }
 }
 
-/// The peers result naming this member and listing every other one this node knows, with the path to each as read now.
-fn present_peers(
-    you: &LocalHandle,
-    peers: &[Peer],
-    path_kind_of: impl Fn(&WirePublicKey) -> Option<LocationKind>,
-) -> ToolResult {
-    ToolResult::Peers {
-        you: you.as_str().to_owned(),
-        peers: peers
-            .iter()
-            .map(|peer| PresentPeer::of(peer, path_kind_of(&peer.card)))
-            .collect(),
+/// Refuses this session's own name where another member's belongs.
+fn refuse_ones_own_name(node: &Node, name: &str) -> Result<(), ErrorCode> {
+    if node.own_handle().as_str() == name {
+        return Err(ErrorCode::OwnName);
     }
+    Ok(())
 }
 
 /// Declares the tool enum and the list of every tool from one list of tool names.
@@ -1045,24 +1116,22 @@ impl ToolName {
         }
     }
 
-    /// The description given to the harness of a server whose network that command checks, exactly as spec 3.10 words it, or decisions 3 and 4 of spec/member-wishes.md and decisions 10, 11 and 15 of spec/network-on-one-machine.md where they replace it.
-    fn description(self, doctor: &DoctorCommand) -> Cow<'static, str> {
+    /// The description given to the harness, exactly as spec/five-tools.md decision 17 words it.
+    const fn description(self) -> &'static str {
         match self {
-            Self::Join => {
-                Cow::Borrowed("Join the network under your name. Call it once, before the others.")
+            Self::Join => "Join the network under your name. Call it once, before the others.",
+            Self::Peers => {
+                "Who is here, and the name the others know you by. With a name: all that is known of that one member, the path to it among it."
             }
-            Self::Peers => Cow::Owned(format!(
-                "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, {doctor} in a shell tells why."
-            )),
-            Self::Send => Cow::Borrowed(
-                "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away.",
-            ),
-            Self::Broadcast => Cow::Borrowed(
-                "Send one text message to several members by handle. Returns one result per member.",
-            ),
-            Self::Inbox => Cow::Borrowed(
-                "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones.",
-            ),
+            Self::Send => {
+                "Send a text message to one member who is present, by handle. Returns whether it was delivered; nothing waits for a member who is away."
+            }
+            Self::Broadcast => {
+                "Send one text message to several members by handle. Returns one result per member."
+            }
+            Self::Inbox => {
+                "Read the messages handed to you since `init`. They do not outlive this server. Use `since` to read only newer ones."
+            }
         }
     }
 
@@ -1076,7 +1145,7 @@ impl ToolName {
             )
         };
         match self {
-            Self::Peers => object_schema(Vec::new(), &[]),
+            Self::Peers => object_schema(vec![(NAME_ARGUMENT, recipient())], &[]),
             Self::Join => object_schema(
                 vec![
                     (NAME_ARGUMENT, text()),
@@ -1112,9 +1181,9 @@ impl ToolName {
         }
     }
 
-    /// The tool as the tool list of a server whose network that command checks advertises it.
-    fn tool(self, doctor: &DoctorCommand) -> Tool {
-        Tool::new(self.name(), self.description(doctor), self.input_schema())
+    /// The tool as the tool list advertises it.
+    fn tool(self) -> Tool {
+        Tool::new(self.name(), self.description(), self.input_schema())
     }
 }
 
@@ -1211,6 +1280,10 @@ mod tests {
     const FIRST_PROCESS_ID: u32 = 41;
     const SECOND_PROCESS_ID: u32 = 42;
     const NOT_A_KEY: &str = "not a key";
+    const MILLISECONDS_A_SECOND: u64 = 1000;
+    /// The zone every server of these tests is told is its machine's.
+    const TEST_ZONE_OFFSET: &str = "+05:30";
+    const TEST_ZONE_OFFSET_SECONDS: i32 = 19_800;
     /// What a join notes in a network that names no host, in the words the member had under `reach`.
     const NOTE_WITHOUT_A_HOST: &str = "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again";
     const SPEC_TOOL_COUNT: usize = 5;
@@ -1685,6 +1758,9 @@ mod tests {
             registry: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
             card_directories: Arc::new(OperatingSystemFilesystem::of_this_process().unwrap()),
             fill_card_seed: Arc::new(|seed| seed.fill(MADE_CARD_SEED)),
+            time_zone: Arc::new(|| {
+                TimeZone::fixed(jiff::tz::Offset::from_seconds(TEST_ZONE_OFFSET_SECONDS).unwrap())
+            }),
         };
         let (server_input, to_server) = tokio::io::simplex(PIPE_BYTES);
         let (from_server, server_output) = tokio::io::simplex(PIPE_BYTES);
@@ -1808,37 +1884,30 @@ mod tests {
             within: Duration,
             condition: impl Fn(&Value) -> bool + Send + Sync,
         ) -> Value {
-            let mut listed = Value::Null;
-            let awaited = format!("{handle} listed as a peer that meets the condition");
+            let mut told = Value::Null;
+            let awaited = format!("{handle} told of as a peer that meets the condition");
             let found = found_within(within, &awaited, async || {
-                listed = self.answer("peers", json!({})).await;
-                listed["peers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|peer| peer["handle"] == handle && condition(peer))
-                    .cloned()
+                told = self.answer("peers", json!({ "name": handle })).await;
+                (call_succeeded(&told) && condition(&told)).then(|| told.clone())
             })
             .await;
-            found.unwrap_or_else(|missed| panic!("{missed}; last listed: {listed}"))
+            found.unwrap_or_else(|missed| panic!("{missed}; last told: {told}"))
         }
 
-        /// The first answer of `peers` that lists a path to its one peer, each asked right after a delivered send to the handle.
-        async fn peers_listed_with_a_path_after_a_send(&mut self, handle: &str) -> Value {
-            let mut listed = Value::Null;
-            let awaited = format!("a path to {handle} listed after a send");
+        /// The first answer about the member that tells a path to it, each asked right after a delivered send to it.
+        async fn peer_told_with_a_path_after_a_send(&mut self, handle: &str) -> Value {
+            let mut told = Value::Null;
+            let awaited = format!("a path to {handle} told after a send");
             let found = found_within(PATH_LISTED_WITHIN, &awaited, async || {
                 let sent = self
                     .answer("send", json!({ "to": handle, "body": MESSAGE_BODY }))
                     .await;
                 assert!(call_succeeded(&sent), "{sent}");
-                listed = self.answer("peers", json!({})).await;
-                listed["peers"][0]["path"]
-                    .is_string()
-                    .then(|| listed.clone())
+                told = self.answer("peers", json!({ "name": handle })).await;
+                (told["path"] != json!("none yet")).then(|| told.clone())
             })
             .await;
-            found.unwrap_or_else(|missed| panic!("{missed}; last listed: {listed}"))
+            found.unwrap_or_else(|missed| panic!("{missed}; last told: {told}"))
         }
     }
 
@@ -2872,28 +2941,133 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_peers_lists_the_other_member_with_its_status_public_mapping_last_seen_and_direct_path()
+    async fn five_tools_decision_9_peers_names_the_caller_and_who_is_here_with_what_each_says_of_itself()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("peers");
-        let started_ms = wall_clock_ms();
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+
+        let told_to_amy = amy.answer("peers", json!({})).await;
+        let told_to_bob = bob.answer("peers", json!({})).await;
+
+        assert_eq!(told_to_amy["you"], json!("amy"));
+        assert_eq!(
+            told_to_amy["here"],
+            json!([{ "name": "bob", "description": BOB_DESCRIPTION }])
+        );
+        assert_eq!(told_to_bob["you"], json!("bob"));
+        assert_eq!(told_to_bob["here"], json!([{ "name": "amy" }]));
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_13_peers_names_those_at_whose_end_nothing_picks_up_messages_and_is_silent_where_all_is_well()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("peers-attached");
         let (mut amy, _bob) = claimed_pair(&machine).await;
 
-        let listed = amy.peers_listed_with_a_path_after_a_send("bob").await;
+        let unattached = amy.answer("peers", json!({})).await;
+        let mut client = tokio::net::UnixStream::connect(
+            machine.directories().inbox_socket_file(SECOND_PROCESS_ID),
+        )
+        .await
+        .unwrap();
+        client.write_all(b"{\"since\":0}\n").await.unwrap();
+        amy.peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
+            bob["attached"] == json!(true)
+        })
+        .await;
+        let attached = amy.answer("peers", json!({})).await;
 
-        let peers = listed["peers"].as_array().unwrap();
-        assert_eq!(peers.len(), 1, "{listed}");
-        let last_seen = peers[0]["last_seen"].as_u64().unwrap();
-        assert!((started_ms..=wall_clock_ms()).contains(&last_seen));
+        let here = json!([{ "name": "bob", "description": BOB_DESCRIPTION }]);
         assert_eq!(
-            peers[0],
+            unattached,
             json!({
-                "handle": "bob",
-                "status": "online",
+                "you": "amy",
+                "here": here,
+                "not_attached": ["bob"],
+                "note": "a member under `not_attached` reads its messages only when it next looks"
+            })
+        );
+        assert_eq!(attached, json!({ "you": "amy", "here": here }));
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_9_peers_with_a_name_tells_all_of_that_member_and_when_it_was_heard_in_this_machines_zone()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("one-peer");
+        let started = wall_clock_ms() / MILLISECONDS_A_SECOND;
+        let (mut amy, _bob) = claimed_pair(&machine).await;
+
+        let told = amy.peer_told_with_a_path_after_a_send("bob").await;
+
+        let last_heard = told["last_heard"].as_str().unwrap();
+        assert!(last_heard.ends_with(TEST_ZONE_OFFSET), "{told}");
+        let heard: jiff::Timestamp = last_heard.parse().unwrap();
+        assert!(
+            (started..=wall_clock_ms() / MILLISECONDS_A_SECOND)
+                .contains(&u64::try_from(heard.as_second()).unwrap()),
+            "{told}"
+        );
+        assert_eq!(
+            told,
+            json!({
+                "name": "bob",
+                "status": "here",
+                "path": "direct",
+                "last_heard": last_heard,
                 "attached": false,
-                "public": { "description": BOB_DESCRIPTION },
-                "last_seen": last_seen,
-                "path": "direct"
+                "public": { "description": BOB_DESCRIPTION }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_9_a_member_that_left_is_told_of_by_its_name_alone_and_no_longer_listed()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("peer-gone");
+        let (mut amy, mut bob) = claimed_pair(&machine).await;
+        bob.to_server.shutdown().await.unwrap();
+
+        let told = amy
+            .peer_meeting("bob", PEER_LISTED_WITHIN, |bob| {
+                bob["status"] == json!("gone")
+            })
+            .await;
+        let listed = amy.answer("peers", json!({})).await;
+
+        assert_eq!(told["name"], json!("bob"));
+        assert_eq!(told["public"], json!({ "description": BOB_DESCRIPTION }));
+        assert_eq!(listed, json!({ "you": "amy", "here": [] }));
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_9_peers_with_a_name_nobody_has_or_ones_own_is_refused_with_what_to_do()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("no-peer");
+        machine.create_card("amy", AMY_SEED);
+        let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
+        client.initialize().await;
+        client.answer("join", json!({ "name": "amy" })).await;
+
+        let nobody = client.answer("peers", json!({ "name": "bob" })).await;
+        let own = client.answer("peers", json!({ "name": "amy" })).await;
+
+        assert_eq!(
+            nobody,
+            json!({
+                "code": "name_unknown",
+                "message": "This session knows no member of that name. `peers` without a name tells who is here."
+            })
+        );
+        assert_eq!(
+            own,
+            json!({
+                "code": "bad_request",
+                "message": "That is your own name. Give the name of another member; `peers` without a name tells who is here."
             })
         );
     }
@@ -3045,8 +3219,8 @@ mod tests {
             let mut listed = Value::Null;
             let awaited = format!("a peer listed with path {expected}");
             let found = found_within(PATH_LISTED_WITHIN, &awaited, async || {
-                listed = self.answer("peers", json!({})).await;
-                (listed["peers"][0].get("path") == Some(&expected)).then_some(())
+                listed = self.answer("peers", json!({ "name": "zed" })).await;
+                (listed["path"] == expected).then_some(())
             })
             .await;
             found.unwrap_or_else(|missed| panic!("{missed}; last listed: {listed}"));
@@ -3054,7 +3228,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn member_wishes_4_peers_lists_a_null_path_until_this_member_holds_its_own_connection_to_the_peer()
+    async fn five_tools_decision_9_a_path_reads_none_yet_until_this_member_holds_its_own_connection_to_the_peer()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("path-null");
@@ -3063,22 +3237,18 @@ mod tests {
         let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
         let pending_dial = zed.dialed_by_amy().await;
 
-        let while_dialing = amy.answer("peers", json!({})).await;
+        let while_dialing = amy.answer("peers", json!({ "name": "zed" })).await;
 
-        assert_eq!(
-            while_dialing["peers"][0].get("path"),
-            Some(&Value::Null),
-            "{while_dialing}"
-        );
+        assert_eq!(while_dialing["path"], json!("none yet"), "{while_dialing}");
         let held = zed.answer(pending_dial).await;
         amy.path_listed_as(json!("direct")).await;
         held.close(0_u32.into(), b"done");
-        amy.path_listed_as(Value::Null).await;
+        amy.path_listed_as(json!("none yet")).await;
     }
 
     #[cfg(feature = "relay")]
     #[tokio::test]
-    async fn member_wishes_4_peers_lists_a_relay_path_for_a_peer_reached_through_a_relay_alone() {
+    async fn five_tools_decision_9_a_path_reads_relay_for_a_peer_reached_through_a_relay_alone() {
         let _slot = node_slot().await;
         let machine = Machine::new("path-relay");
         let (_relay, relay_address) = crate::net::direct::tests::local_relay().await;
@@ -3105,7 +3275,7 @@ mod tests {
 
     #[cfg(feature = "relay")]
     #[tokio::test]
-    async fn member_wishes_4_peers_lists_a_direct_path_for_a_peer_also_reachable_through_a_relay() {
+    async fn five_tools_decision_9_a_path_reads_direct_for_a_peer_also_reachable_through_a_relay() {
         let _slot = node_slot().await;
         let machine = Machine::new("path-both");
         let (_relay, relay_address) = crate::net::direct::tests::local_relay().await;
@@ -3520,7 +3690,7 @@ mod tests {
         assert_eq!(
             answers,
             vec![
-                ("peers", json!({ "you": "amy", "peers": [] })),
+                ("peers", json!({ "you": "amy", "here": [] })),
                 ("send", json!("name_unknown")),
                 (
                     "broadcast",
@@ -3574,7 +3744,6 @@ mod tests {
 
         let listed = client.request("tools/list", json!({})).await;
 
-        let no_input = json!({ "type": "object", "properties": {}, "additionalProperties": false });
         let recipient = json!({ "type": "string", "maxLength": SPEC_LOCAL_HANDLE_MAX_CHARACTERS });
         assert_eq!(
             listed["result"]["tools"],
@@ -3595,8 +3764,12 @@ mod tests {
                 },
                 {
                     "name": "peers",
-                    "description": "List the members this session knows, with their handles and descriptions. Only one with status `online` is known to be present; one that is `unreachable` could not be reached last time, and one that is `gone` has left. A member's path is direct, or relay when messages to it pass through a relay; it is null until you have a connection to that member, which a send opens. An empty list means that nobody has been reached yet, or nobody for an hour; if others have joined, `estafette doctor acme` in a shell tells why.",
-                    "inputSchema": no_input
+                    "description": "Who is here, and the name the others know you by. With a name: all that is known of that one member, the path to it among it.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "name": recipient },
+                        "additionalProperties": false
+                    }
                 },
                 {
                     "name": "send",

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
 use crate::mcp_server::{
-    JOIN_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, join_arguments, online,
+    JOIN_TOOL, PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, here, join_arguments,
 };
 use crate::member::Member;
 use crate::scratch_machine::KeptFilesPolicy;
@@ -142,8 +142,8 @@ fn member_wishes_decision_8_a_member_that_talked_to_a_peer_rebinds_on_the_port_i
     let port = udp_port_for_one_test();
     let mut bob = network.start_member_with(&[UDP_PORT_FLAG, &port.to_string()]);
     bob.init_through(&bob_card, &host);
-    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
-    bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
+    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+    bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
     let sent_by_amy = amy.server_mut().send(BOB, "from amy");
     assert!(call_succeeded(&sent_by_amy), "{sent_by_amy}");
     let sent_by_bob = bob.server_mut().send(AMY, "from bob");

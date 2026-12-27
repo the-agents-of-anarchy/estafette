@@ -1,4 +1,4 @@
-//! Every environment variable that estafette and its bridge ask for themselves, and the two by which a library of theirs finds certificate authorities, with what each holds, and the refusal of a line with a secret in it where another thing belongs.
+//! Every environment variable that estafette and its bridge ask for themselves, the two by which a library of theirs finds certificate authorities and the one by which another finds the time zone, with what each holds, and the refusal of a line with a secret in it where another thing belongs.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -43,6 +43,7 @@ listed_variables! {
     CardsDirectory = "ESTAFETTE_CARDS_DIR" holds Path,
     CertificateAuthoritiesFile = "SSL_CERT_FILE" holds Path,
     CertificateAuthoritiesDirectories = "SSL_CERT_DIR" holds Path,
+    TimeZone = "TZ" holds Path,
     ClaudeConfigDirectory = "CLAUDE_CONFIG_DIR" holds Path,
     InsideClaudeCode = "CLAUDECODE" holds Path,
     MessagingSocket = "CLAUDE_CODE_MESSAGING_SOCKET" holds Path,
@@ -235,6 +236,7 @@ mod tests {
                 ("ESTAFETTE_CARDS_DIR", VariableContent::Path),
                 ("SSL_CERT_FILE", VariableContent::Path),
                 ("SSL_CERT_DIR", VariableContent::Path),
+                ("TZ", VariableContent::Path),
                 ("CLAUDE_CONFIG_DIR", VariableContent::Path),
                 ("CLAUDECODE", VariableContent::Path),
                 ("CLAUDE_CODE_MESSAGING_SOCKET", VariableContent::Path),

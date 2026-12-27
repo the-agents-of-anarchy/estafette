@@ -206,7 +206,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
     use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, MetPair};
     use crate::mcp_server::{
         PRESENCE_WAIT, SEND_TOOL, UNREACHABLE_CODE, UNREACHABLE_MESSAGE, UNREACHABLE_STATUS, gone,
-        online, send_arguments, unreachable,
+        here, send_arguments, unreachable,
     };
     use crate::member::{Member, loopback_address, loopback_address_of};
     use crate::member_ended_at_its_peer::{
@@ -397,23 +397,20 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         })
     }
 
-    /// Broadcasts bob's Presence from the scripted node once its topic reports the member up, and requires the member to list bob as last seen in or after the millisecond of the broadcast.
+    /// Broadcasts bob's Presence from the scripted node once its topic reports the member up, and waits until the member has applied it.
     #[track_caller]
-    fn announce_once_neighbor_up_until_seen(
+    fn announce_once_neighbor_up_until_applied(
         network: &LocalNetwork,
         node: &ScriptedNode,
         key: &SecretKey,
         address: &iroh::EndpointAddr,
-        member: &mut Member,
+        member: &Member,
         member_card: EndpointId,
-    ) -> u64 {
+    ) {
         node.wait_for_neighbor_up(member_card);
         let sent_ms = wall_clock_ms();
         node.broadcast(presence_signed_by(network.keys(), key, BOB, address));
-        member.server_mut().peer_within(BOB, PRESENCE_WAIT, |bob| {
-            bob["last_seen"].as_u64().unwrap() >= sent_ms
-        });
-        sent_ms
+        presence_applied(member, sent_ms);
     }
 
     /// Waits until the member has applied bob's Presence of a seq at or after `sent_ms`: it took it and then replaced bob's lookup entry, the last step of applying it (spec 3.8).
@@ -702,7 +699,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             ));
         });
         timed("amy lists the first bob online", || {
-            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online)
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here)
         });
         let first_send = timed("amy's send to bob before the kill", || send(&mut amy, BOB));
 
@@ -743,7 +740,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             ));
         });
         timed("amy lists the first bob online", || {
-            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online)
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here)
         });
         let first_send = timed("amy's send to bob before the kill", || send(&mut amy, BOB));
 
@@ -933,7 +930,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             CAROL,
             &loopback_address_of(&carol),
         ));
-        bob.server_mut().peer_within(CAROL, PRESENCE_WAIT, online);
+        bob.server_mut().peer_within(CAROL, PRESENCE_WAIT, here);
 
         bob.server_mut()
             .start_call(SEND_TOOL, &send_arguments(CAROL, BODY));
@@ -1177,7 +1174,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
                 SENT_AFTER_THE_DEPARTURE,
             ),
         );
-        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
 
         assert!(is_accepted_message_ack(&sent_before), "{sent_before:?}");
         assert_eq!(statuses_after_the_earlier_message, [json!("gone")]);
@@ -1237,7 +1234,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             ));
         });
         timed("amy lists the first bob online", || {
-            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online)
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here)
         });
         drop(first_session);
 
@@ -1259,18 +1256,15 @@ mod spec_3_15_restart_and_departure_on_one_machine {
                 message_from_bob(amy_card.id, wall_clock_ms(), SENT_BEFORE_THE_NEW_PRESENCE),
             )
         });
-        let sent_ms = timed("amy lists the restarted bob's new presence", || {
-            announce_once_neighbor_up_until_seen(
+        timed("amy applies the restarted bob's new presence", || {
+            announce_once_neighbor_up_until_applied(
                 &network,
                 &restarted,
                 &bob_key,
                 &loopback_address_of(&restarted),
-                &mut amy,
+                &amy,
                 amy_card.id,
-            )
-        });
-        timed("amy applies the new presence", || {
-            presence_applied(&amy, sent_ms);
+            );
         });
         let after_presence = timed("the restarted bob's message after its presence", || {
             exchange_on(
@@ -1333,18 +1327,15 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         let exchanged = Instant::now();
         let _witness = witness_claiming_past_the_gone_process_silence(&network, exchanged);
 
-        let sent_ms = timed("amy lists bob's presence omitting the held path", || {
-            announce_once_neighbor_up_until_seen(
+        timed("amy applies bob's presence omitting the held path", || {
+            announce_once_neighbor_up_until_applied(
                 &network,
                 &bob,
                 &bob_key,
                 &address_on_a_host_no_connection_runs_over(&bob),
-                &mut amy,
+                &amy,
                 amy_card.id,
-            )
-        });
-        timed("amy applies the presence", || {
-            presence_applied(&amy, sent_ms);
+            );
         });
         let after_presence = timed("bob's message after its presence", || {
             exchange_on(
@@ -1427,7 +1418,7 @@ mod spec_3_15_test_19_on_one_machine {
 
     use crate::SPEC_OBSERVER_WAIT;
     use crate::local_network::{CAROL, LocalNetwork, MetPair};
-    use crate::mcp_server::online;
+    use crate::mcp_server::here;
     use crate::member::{loopback_address, loopback_address_of};
     use crate::payloads::presence_signed_by;
     use crate::scratch_machine::KeptFilesPolicy;
@@ -1471,7 +1462,7 @@ mod spec_3_15_test_19_on_one_machine {
         ));
         let presence_sent = Instant::now();
         amy.server_mut()
-            .peer_within(CAROL, SPEC_OBSERVER_WAIT, online);
+            .peer_within(CAROL, SPEC_OBSERVER_WAIT, here);
         let listed_after = presence_sent.elapsed();
         let carol_gossip_neighbors = nodes_ever_gossip_neighbors(&carol);
 
@@ -1488,11 +1479,13 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
 
     use crate::SPEC_OBSERVER_WAIT;
     use crate::local_network::{AMY, BOB, LocalNetwork, MetPair};
-    use crate::mcp_server::{PRESENCE_WAIT, gone, online};
+    use crate::mcp_server::{PRESENCE_WAIT, gone, here};
     use crate::member::{Member, loopback_address};
-    use crate::payload_placeholders::wall_clock_ms;
+    use crate::new_presence_window::new_presence_accepted;
+    use crate::payload_placeholders::wall_clock_reading;
     use crate::scratch_machine::{Card, KeptFilesPolicy};
     use crate::timed_step::timed;
+    use estafette_trace_reader::WallMs;
 
     /// The directory of the machine that holds the cards of a member who keeps them apart from the others.
     const OTHER_CARDS_DIRECTORY: &str = "other-cards";
@@ -1525,8 +1518,8 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
             bob
         });
         timed("amy and bob list each other online", || {
-            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
-            bob.server_mut().peer_within(TAKEN, PRESENCE_WAIT, online);
+            amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+            bob.server_mut().peer_within(TAKEN, PRESENCE_WAIT, here);
         });
 
         let mut ann = network.start_member_with(&kept_apart);
@@ -1536,11 +1529,11 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         );
         timed("amy lists ann online as <h>-2", || {
             amy.server_mut()
-                .peer_within(&second_effective, PRESENCE_WAIT, online)
+                .peer_within(&second_effective, PRESENCE_WAIT, here)
         });
         timed("bob lists ann online as <h>-2", || {
             bob.server_mut()
-                .peer_within(&second_effective, PRESENCE_WAIT, online)
+                .peer_within(&second_effective, PRESENCE_WAIT, here)
         });
         amy.server_mut().close_standard_input();
         assert!(
@@ -1561,24 +1554,24 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
             restarted.init_through(&amy_card, &second_host)
         });
         timed("ann lists the restarted amy online as <h>", || {
-            ann.server_mut().peer_within(TAKEN, PRESENCE_WAIT, online)
+            ann.server_mut().peer_within(TAKEN, PRESENCE_WAIT, here)
         });
         let own_after_restart = timed("ann's peers tool answers", || {
             ann.server_mut().call("peers", &json!({}))
         });
         timed("bob lists the restarted amy online as <h>", || {
-            bob.server_mut().peer_within(TAKEN, PRESENCE_WAIT, online)
+            bob.server_mut().peer_within(TAKEN, PRESENCE_WAIT, here)
         });
         timed("the restarted amy lists ann online as <h>-2", || {
             restarted
                 .server_mut()
-                .peer_within(&second_effective, PRESENCE_WAIT, online)
+                .peer_within(&second_effective, PRESENCE_WAIT, here)
         });
         timed(
             "bob still lists ann online as <h>-2 after the restart",
             || {
                 bob.server_mut()
-                    .peer_within(&second_effective, PRESENCE_WAIT, online)
+                    .peer_within(&second_effective, PRESENCE_WAIT, here)
             },
         );
 
@@ -1594,14 +1587,14 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         assert_eq!(own_after_restart["you"], json!(second_effective));
     }
 
-    /// Restarts bob's card through a second host that links amy alone, bob's first process gone since `gone_ms`, and requires the restarted bob to list amy online within the observer wait of its init returning (spec 3.15 test 26).
+    /// Restarts bob's card through a second host that links amy alone, bob's first process gone since `gone_at`, and requires the restarted bob to list amy online within the observer wait of its init returning (spec 3.15 test 26).
     #[track_caller]
     fn restarted_bob_lists_amy_within_the_observer_wait_of_its_init(
         network: &LocalNetwork,
         amy: &mut Member,
         amy_card: &Card,
         bob_card: &Card,
-        gone_ms: u64,
+        gone_at: WallMs,
     ) {
         let second_host = network.stand_in_host();
         timed("a second host links amy", || {
@@ -1614,11 +1607,10 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         });
         let init_returned = Instant::now();
         timed(
-            "amy lists the restarted bob online, seen after it went",
+            "amy lists the restarted bob here, seen after it went",
             || {
-                amy.server_mut().peer_within(BOB, PRESENCE_WAIT, |bob| {
-                    online(bob) && bob["last_seen"].as_u64().unwrap() > gone_ms
-                })
+                new_presence_accepted(amy.server().events(), bob_card.id, gone_at);
+                amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here)
             },
         );
         timed(
@@ -1627,7 +1619,7 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
                 restarted.server_mut().peer_within(
                     AMY,
                     SPEC_OBSERVER_WAIT.saturating_sub(init_returned.elapsed()),
-                    online,
+                    here,
                 )
             },
         );
@@ -1652,9 +1644,9 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
         });
 
         bob.server_mut().kill();
-        let killed_ms = wall_clock_ms();
+        let killed_at = wall_clock_reading();
         restarted_bob_lists_amy_within_the_observer_wait_of_its_init(
-            &network, &mut amy, &amy_card, &bob_card, killed_ms,
+            &network, &mut amy, &amy_card, &bob_card, killed_at,
         );
     }
 
@@ -1680,12 +1672,12 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
                 .wait_for_exit())
             .success()
         );
-        let stopped_ms = wall_clock_ms();
+        let stopped_at = wall_clock_reading();
         timed("amy lists bob gone", || {
             amy.server_mut().peer_within(BOB, PRESENCE_WAIT, gone)
         });
         restarted_bob_lists_amy_within_the_observer_wait_of_its_init(
-            &network, &mut amy, &amy_card, &bob_card, stopped_ms,
+            &network, &mut amy, &amy_card, &bob_card, stopped_at,
         );
     }
 }
@@ -1752,14 +1744,14 @@ mod spec_3_15_with_one_member {
     /// Every byte of the secret of a network other than the test's, whose keys a member refuses.
     const OUTSIDER_SECRET_BYTE: u8 = 77;
 
-    /// The handles the member's peers tool lists, in its order.
+    /// The names of those the member's peers tool says are here, in its order.
     #[track_caller]
     fn listed_handles(member: &mut Member) -> Vec<Value> {
-        member.server_mut().call("peers", &json!({}))["peers"]
+        member.server_mut().call("peers", &json!({}))["here"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|peer| peer["handle"].clone())
+            .map(|peer| peer["name"].clone())
             .collect()
     }
 
@@ -2149,10 +2141,10 @@ mod spec_3_16_absences_on_one_machine {
     use serde_json::{Value, json};
 
     use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, MetPair};
-    use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, gone, online};
+    use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, gone, here};
     use crate::member::{loopback_address, loopback_address_of};
     use crate::message_body::BODY;
-    use crate::payload_placeholders::{wall_clock_ms, wall_clock_reading};
+    use crate::payload_placeholders::wall_clock_reading;
     use crate::payloads::presence_signed_by;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::scripted_node::{SPEC_DIRECT_TIMEOUT_WITH_SLACK, ScriptedNode};
@@ -2291,16 +2283,13 @@ mod spec_3_16_absences_on_one_machine {
         bob.server_mut().close_standard_input();
         assert!(bob.server_mut().wait_for_exit().success());
         amy.server_mut().peer_within(BOB, PRESENCE_WAIT, gone);
-        let stopped_ms = wall_clock_ms();
 
         let refused = send(&mut amy, BOB);
         let second_host = network.stand_in_host();
         second_host.admit(loopback_address(amy_card.id, &amy.bound_udp_ports()));
         let mut restarted = network.start_member();
         restarted.init_through(&bob_card, &second_host);
-        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, |bob| {
-            online(bob) && bob["last_seen"].as_u64().unwrap() > stopped_ms
-        });
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
         restarted.wait_for_time_to_pass(wall_clock_reading(), REDELIVERY_WATCH);
 
         assert_eq!(refused["code"], json!(UNREACHABLE_CODE), "{refused}");
@@ -2415,7 +2404,7 @@ mod spec_3_16_absences_on_one_machine {
             CAROL,
             &loopback_address_of(&carol),
         ));
-        amy.server_mut().peer_within(CAROL, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(CAROL, PRESENCE_WAIT, here);
 
         let outcomes: Vec<Value> = (0..SENDS_IN_A_ROW)
             .map(|_| send(&mut amy, CAROL)["delivered"].clone())
@@ -2637,7 +2626,7 @@ mod observability_decision_6_on_one_machine {
         connection_lives,
     };
     use crate::local_network::{AMY, BOB, LocalNetwork, MetPair};
-    use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, online};
+    use crate::mcp_server::{PRESENCE_WAIT, call_succeeded, here};
     use crate::member::LOOPBACK;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::scripted_node::ScriptedNode;
@@ -3353,8 +3342,8 @@ mod observability_decision_6_on_one_machine {
         amy.init_through(&amy_card, &host);
         let mut bob = network.start_member();
         bob.init_through(&bob_card, &host);
-        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
-        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
         let host_address = host.addr();
         let host_ports: BTreeSet<u16> = host_address.ip_addrs().map(SocketAddr::port).collect();
         let mut markers = secrets_and_paths_of(&network.base_directory_files());
@@ -3451,7 +3440,7 @@ mod observability_decision_9_on_one_machine {
     use serde_json::{Value, json};
 
     use crate::local_network::{AMY, BOB, LocalNetwork};
-    use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, join_arguments, online};
+    use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
     use crate::member::Member;
     use crate::scratch_machine::KeptFilesPolicy;
     use crate::since_every_frame::SPEC_SINCE_EVERY_FRAME;
@@ -3588,8 +3577,8 @@ mod observability_decision_9_on_one_machine {
         let bob_card = network.create_card(BOB);
         let (mut amy, amy_number, _amy_socket) = claimed_member(network, &host, &amy_card);
         let (mut bob, bob_number, bob_socket) = claimed_member(network, &host, &bob_card);
-        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
-        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
 
         let unattached_id = sent_id(&amy.server_mut().send(BOB, UNATTACHED_BODY));
         let mut client = UnixStream::connect(&bob_socket).unwrap();

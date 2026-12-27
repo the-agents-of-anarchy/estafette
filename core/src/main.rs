@@ -992,6 +992,7 @@ fn server_effects(
         fill_card_seed: Arc::new(|seed: &mut [u8; RANDOM_BYTES_PER_SECRET_KEY]| {
             fill_with_secure_random_bytes(seed);
         }),
+        time_zone: Arc::new(jiff::tz::TimeZone::system),
     })
 }
 

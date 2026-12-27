@@ -19,7 +19,7 @@ use crate::driven_runtime::DrivenRuntime;
 use crate::events_lines::KIND_FIELD;
 use crate::host_behind_a_proxy::NEIGHBOR_UP_EVENT;
 use crate::local_network::{AMY, BOB, LocalNetwork, NETWORK};
-use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, join_arguments, online};
+use crate::mcp_server::{JOIN_TOOL, PRESENCE_WAIT, call_succeeded, here, join_arguments};
 use crate::member::Member;
 use crate::message_body::BODY;
 use crate::node_start::is_counters_snapshot_of_moment;
@@ -334,8 +334,8 @@ impl NetworkBehindAWebProxy {
     fn bob_met_by(&self, amy_card: &Card) -> (Member, Member) {
         let mut amy = self.member_claiming(amy_card);
         let mut bob = self.member_claiming(&self.network.create_card(BOB));
-        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
-        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
+        amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
+        bob.server_mut().peer_within(AMY, PRESENCE_WAIT, here);
         (amy, bob)
     }
 }
@@ -1197,7 +1197,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
     amy.wait_for_event(NEIGHBOR_UP_EVENT, JOINED_THROUGH_ITS_HOST_AGAIN_WITHIN);
     let refused_beside_its_host = refusals_to(&mut amy, BOB);
     let (mut bob, bob_claimed) = network.member_and_its_claim(&bob_card);
-    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
+    amy.server_mut().peer_within(BOB, PRESENCE_WAIT, here);
     let sent = amy.server_mut().send(BOB, BODY);
     let (network, refused_once_met) = network.with_its_host_stopped(|_network| {
         let rebinds_before = rebinds_ended(&amy, 0);

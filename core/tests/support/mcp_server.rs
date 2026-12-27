@@ -23,7 +23,7 @@ const RESPONSE_WAIT: Duration = Duration::from_secs(60);
 /// The tool a member claims its card with (spec 3.10).
 pub const JOIN_TOOL: &str = "join";
 /// The init tool's argument naming the card to claim (spec 3.10).
-const NAME_ARGUMENT: &str = "name";
+pub const NAME_ARGUMENT: &str = "name";
 /// The key that a failure alone holds, its code (spec/five-tools.md decision 3).
 const CODE_KEY: &str = "code";
 /// The tool a member sends a message with (spec 3.10).
@@ -34,18 +34,16 @@ const TO_ARGUMENT: &str = "to";
 const BODY_ARGUMENT: &str = "body";
 /// The tool a member lists its peers with (spec 3.10).
 pub const PEERS_TOOL: &str = "peers";
-/// The key of the peers tool's result listing the peers (spec 3.10).
-pub const PEERS_KEY: &str = "peers";
-/// The key of a peers entry holding the peer's handle (spec 3.10).
-pub const HANDLE_KEY: &str = "handle";
-/// The key of a peers entry holding the peer's status (spec 3.10).
+/// The key of what is told of a peer that holds its name (spec/five-tools.md decision 9).
+pub const NAME_KEY: &str = "name";
+/// The key of what is told of a peer that holds its status (spec/five-tools.md decision 9).
 const STATUS_KEY: &str = "status";
 /// How long a member may take to list a peer as a test wants it, through gossip or the direct protocol.
 pub const PRESENCE_WAIT: Duration = Duration::from_secs(20);
 /// How long a server may take to exit once its input ended, it was killed or it refused its start: chosen, not measured, far above the 5000 ms departure wait of spec 3.14.
 pub const SERVER_EXITS_WITHIN: Duration = Duration::from_secs(30);
-/// The status the peers tool and `show-peers` give a peer whose Presence arrived (spec 3.1).
-pub const ONLINE: &str = "online";
+/// The status the peers tool gives a peer whose Presence arrived (spec/five-tools.md decision 9).
+const HERE: &str = "here";
 /// The status the peers tool gives a peer whose Departure arrived (spec 3.1).
 const GONE: &str = "gone";
 /// The status the peers tool gives a peer that failed its probe (spec 3.1).
@@ -132,7 +130,7 @@ impl McpServer {
         &self.events
     }
 
-    /// The peer of that handle as the peers tool lists it once the peer meets the condition, asked at once and again each time the server records a line naming the handle, requiring that within the wait.
+    /// What the peers tool tells of the peer of that handle once the peer meets the condition, asked at once and again each time the server records a line naming the handle, requiring that within the wait.
     #[track_caller]
     pub fn peer_within(
         &mut self,
@@ -154,16 +152,10 @@ impl McpServer {
         })
     }
 
-    /// The peer of that handle as the peers tool lists it now, none when it lists no such peer.
+    /// What the peers tool tells of the peer of that handle now, none when it knows no such peer.
     #[track_caller]
     pub fn listed_peer(&mut self, handle: &str) -> Option<Value> {
-        let listed = self.call(PEERS_TOOL, &json!({}));
-        listed[PEERS_KEY]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|peer| peer[HANDLE_KEY] == handle)
-            .cloned()
+        Some(self.call(PEERS_TOOL, &json!({ (NAME_ARGUMENT): handle }))).filter(call_succeeded)
     }
 
     /// Writes the tool call without waiting for its answer.
@@ -273,17 +265,17 @@ pub fn send_arguments(to: &str, body: &str) -> Value {
     json!({ (TO_ARGUMENT): to, (BODY_ARGUMENT): body })
 }
 
-/// Whether the peers tool lists the peer online.
-pub fn online(peer: &Value) -> bool {
-    peer[STATUS_KEY] == json!(ONLINE)
+/// Whether the peers tool tells that the peer is here.
+pub fn here(peer: &Value) -> bool {
+    peer[STATUS_KEY] == json!(HERE)
 }
 
-/// Whether the peers tool lists the peer gone.
+/// Whether the peers tool tells that the peer has left.
 pub fn gone(peer: &Value) -> bool {
     peer[STATUS_KEY] == json!(GONE)
 }
 
-/// Whether the peers tool lists the peer unreachable.
+/// Whether the peers tool tells that the peer is unreachable.
 pub fn unreachable(peer: &Value) -> bool {
     peer[STATUS_KEY] == json!(UNREACHABLE_STATUS)
 }
@@ -300,8 +292,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        CODE_KEY, GONE, HANDLE_KEY, McpServer, ONLINE, STATUS_KEY, UNREACHABLE_STATUS,
-        call_succeeded, gone, names_the_peer, online, unreachable,
+        CODE_KEY, GONE, HERE, McpServer, NAME_KEY, STATUS_KEY, UNREACHABLE_STATUS, call_succeeded,
+        gone, here, names_the_peer, unreachable,
     };
     use crate::member_events::MemberEvents;
     use crate::scratch_machine::owned_process::{
@@ -344,12 +336,12 @@ mod tests {
     type StatusJudge = fn(&Value) -> bool;
 
     /// Every status word the peers tool gives a peer.
-    const STATUS_WORDS: [&str; 3] = [ONLINE, GONE, UNREACHABLE_STATUS];
+    const STATUS_WORDS: [&str; 3] = [HERE, GONE, UNREACHABLE_STATUS];
 
     #[test]
-    fn spec_3_1_a_peer_is_online_gone_or_unreachable_by_its_own_status_word_alone() {
+    fn spec_3_1_a_peer_is_here_gone_or_unreachable_by_its_own_status_word_alone() {
         let judges: [(&str, StatusJudge); 3] = [
-            (ONLINE, online),
+            (HERE, here),
             (GONE, gone),
             (UNREACHABLE_STATUS, unreachable),
         ];
@@ -363,7 +355,7 @@ mod tests {
                 );
             }
             assert!(
-                !judge(&json!({ (HANDLE_KEY): word })),
+                !judge(&json!({ (NAME_KEY): word })),
                 "{word} read from no status"
             );
         }
@@ -371,7 +363,7 @@ mod tests {
 
     #[test]
     fn five_tools_decision_3_a_tool_call_succeeded_unless_its_answer_holds_a_code() {
-        assert!(call_succeeded(&json!({ (HANDLE_KEY): "amy" })));
+        assert!(call_succeeded(&json!({ (NAME_KEY): "amy" })));
         assert!(!call_succeeded(&json!({ (CODE_KEY): "timeout" })));
     }
 
