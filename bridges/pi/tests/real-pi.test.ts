@@ -178,6 +178,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     const file = await pi.sessionFile();
     const finish = await endARunSlowly();
     void pi.command("prompt", { message: "refused by pi" }).catch(() => undefined);
+    await pi.command("get_state");
     await sendShown(carol, "first behind it");
     await sendShown(carol, "second behind it");
     const held = model.holdNext();
