@@ -11,7 +11,7 @@ use iroh::endpoint::{Connection, RelayStatus};
 use iroh::{EndpointAddr, EndpointId, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
 use tokio::sync::{Notify, SetOnce, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::Instant;
 
 use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry};
@@ -33,7 +33,9 @@ use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
 use super::taken_messages::TakenMessages;
 use crate::card::{DescriptionOverCap, PublicMapping};
-use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
+use crate::clock::{
+    MonotonicClock, MonotonicTime, WorldInstant, before_deadline, deadline_reached, later_by,
+};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
 use crate::errors::DoctorCommand;
@@ -59,7 +61,7 @@ use crate::peers::{
     announced_sender_handle,
 };
 use crate::session_start::NetworkKeeping;
-use crate::shown_card::{CardRefused, LinkedCard};
+use crate::shown_card::{CardRefused, LOOK_ENDS_WITHIN, LinkedCard};
 use crate::stream_items::{Stream, StreamExt};
 use crate::wire::{
     self, Addr, Departure, Introduce, IntroduceAck, Message, Nonce, Payload, Presence,
@@ -294,11 +296,15 @@ impl Node {
         self.state.new_card.notify_one();
     }
 
-    /// Looks at the file linked as this node's card, so that a new state of it goes out as soon as it may.
-    pub(super) fn look_at_card(&self) {
-        if self.state.finds_a_new_card() {
-            self.state.new_card.notify_one();
-        }
+    /// Looks at the file linked as this node's card, so that a new state of it goes out as soon as it may, and waits for the look's end within its bound.
+    pub(super) async fn look_at_card(&self, clock: &dyn MonotonicTime) {
+        let state = Arc::clone(&self.state);
+        let look = spawn_blocking(move || {
+            if state.looks_for_a_new_card() {
+                state.new_card.notify_one();
+            }
+        });
+        before_deadline(clock, Some(later_by(clock.now(), LOOK_ENDS_WITHIN)), look).await;
     }
 
     /// Why the file linked as this node's card is no card as it stands, none while it is one or none is linked.
@@ -650,7 +656,7 @@ impl NodeState {
     }
 
     /// Looks at the linked card's file and tells whether a state of it waits to go out.
-    fn finds_a_new_card(&self) -> bool {
+    fn looks_for_a_new_card(&self) -> bool {
         let mut own_public = self.own_public();
         own_public.look_at_card();
         own_public.holds_a_new_card()
@@ -6660,7 +6666,9 @@ pub(super) mod tests {
         let scratch = Scratch::new("card-at-join").await;
         let directory = CardDirectory::new("at-join");
         let path = directory.file("anna.card.md", "Anna", CARD_WRITTEN);
-        let card = LinkedCard::good_at(path, test_zone()).unwrap();
+        let card = LinkedCard::good_at(path, test_zone(), &RuntimeClock)
+            .await
+            .unwrap();
 
         let showing = ShowingACard::started(&scratch, Some(card)).await;
 
@@ -6689,8 +6697,10 @@ pub(super) mod tests {
         }
 
         /// The card as a member links it, good now.
-        fn linked(&self) -> LinkedCard {
-            LinkedCard::good_at(self.path.clone(), test_zone()).unwrap()
+        async fn linked(&self) -> LinkedCard {
+            LinkedCard::good_at(self.path.clone(), test_zone(), &RuntimeClock)
+                .await
+                .unwrap()
         }
 
         /// Writes the bytes to the file, changed the seconds after the first time.
@@ -6733,7 +6743,7 @@ pub(super) mod tests {
     async fn a_changed_card_goes_out_once_at_the_next_look_though_no_tool_is_called() {
         let scratch = Scratch::new("card-changes").await;
         let card = ChangingCard::written("changes", "Anna");
-        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
         showing.look_is_over().await;
         assert_eq!(showing.presences_sent(), 1, "the Presence of the join");
 
@@ -6760,7 +6770,7 @@ pub(super) mod tests {
         const A_WHILE: Duration = Duration::from_secs(3);
         let scratch = Scratch::new("card-pace").await;
         let card = ChangingCard::written("pace", "Anna");
-        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
         let next_look = later_by(showing.clock.now(), SPEC_CARD_INTERVAL);
         showing
             .clock
@@ -6769,7 +6779,7 @@ pub(super) mod tests {
 
         showing.clock.move_forward(A_WHILE);
         card.changes_to("Anna, first", 1);
-        showing.member.node.look_at_card();
+        showing.member.node.look_at_card(&RuntimeClock).await;
         let _client = attached_client(&showing.member).await;
         assert_eq!(
             shown_next(&mut showing.witness).await,
@@ -6778,7 +6788,7 @@ pub(super) mod tests {
 
         showing.clock.move_forward(A_WHILE);
         card.changes_to("Anna, second", 2);
-        showing.member.node.look_at_card();
+        showing.member.node.look_at_card(&RuntimeClock).await;
         showing
             .clock
             .move_forward(next_look.duration_since(showing.clock.now()));
@@ -6795,13 +6805,13 @@ pub(super) mod tests {
         const SOON_AFTER_A_LOOK: Duration = Duration::from_secs(1);
         let scratch = Scratch::new("card-at-call").await;
         let card = ChangingCard::written("at-call", "Anna");
-        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
         showing.next_look_comes().await;
         showing.look_is_over().await;
         showing.clock.move_forward(SOON_AFTER_A_LOOK);
 
         card.changes_to("Anna, moved", 1);
-        showing.member.node.look_at_card();
+        showing.member.node.look_at_card(&RuntimeClock).await;
 
         assert_eq!(
             shown_next(&mut showing.witness).await,
@@ -6814,10 +6824,10 @@ pub(super) mod tests {
     async fn the_last_good_card_stays_out_while_the_file_is_none_and_a_good_one_ends_the_refusal() {
         let scratch = Scratch::new("card-goes-bad").await;
         let card = ChangingCard::written("goes-bad", "Anna");
-        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
 
         card.changes_to("\n", 1);
-        showing.member.node.look_at_card();
+        showing.member.node.look_at_card(&RuntimeClock).await;
         assert_eq!(
             showing.member.node.card_refusal(),
             Some(CardRefused {
@@ -6846,7 +6856,8 @@ pub(super) mod tests {
      {
         let scratch = Scratch::new("card-refused").await;
         let card = ChangingCard::written("refused", " ");
-        let linked = LinkedCard::whatever_stands_at(card.path.clone(), test_zone());
+        let linked =
+            LinkedCard::whatever_stands_at(card.path.clone(), test_zone(), &RuntimeClock).await;
         let mut showing = ShowingACard::started(&scratch, Some(linked)).await;
         assert_eq!(
             showing.shown_at_the_join.as_bytes(),
@@ -6859,7 +6870,7 @@ pub(super) mod tests {
         );
 
         card.changes_to("Anna", 1);
-        showing.member.node.look_at_card();
+        showing.member.node.look_at_card(&RuntimeClock).await;
 
         assert_eq!(
             shown_next(&mut showing.witness).await,
@@ -6876,7 +6887,7 @@ pub(super) mod tests {
         let mut showing = ShowingACard::started(&scratch, None).await;
         assert_eq!(showing.shown_at_the_join.as_bytes(), FIRST_PUBLIC);
 
-        showing.member.node.show_card(card.linked());
+        showing.member.node.show_card(card.linked().await);
 
         assert_eq!(
             shown_next(&mut showing.witness).await,
@@ -6894,7 +6905,7 @@ pub(super) mod tests {
             vec![
                 MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
                     .with_hosts(&[SECOND_SEED])
-                    .linking(card.linked()),
+                    .linking(card.linked().await),
                 MemberPlan::new(SECOND_SEED, SECOND_HANDLE, SECOND_PUBLIC)
                     .with_hosts(&[FIRST_SEED]),
             ],
@@ -6938,7 +6949,7 @@ pub(super) mod tests {
     async fn the_call_of_a_tool_looks_at_the_card() {
         let scratch = Scratch::new("card-by-session").await;
         let card = ChangingCard::written("by-session", "Anna");
-        let showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        let showing = ShowingACard::started(&scratch, Some(card.linked().await)).await;
         let (_sidecar, lock) = scratch.locked_card(FIRST_SEED).await;
         let session =
             crate::node::Session::new(record_dropping_every_event(), showing.clock.monotonic());
@@ -6948,7 +6959,7 @@ pub(super) mod tests {
         card.changes_to("", 1);
         assert_eq!(node.card_refusal(), None);
 
-        drop(session.node().unwrap());
+        session.look_at_card().await;
 
         assert_eq!(node.card_refusal().unwrap().fault, CardFault::Blank);
         drop(scratch);

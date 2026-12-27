@@ -6,12 +6,14 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
+use tokio::task::spawn_blocking;
 
 use crate::card::{DESCRIPTION_FIELD, PUBLIC_MAX_BYTES};
+use crate::clock::{MonotonicTime, before_deadline, later_by};
 use crate::local_time::local_time_text;
 
 /// The field of the public mapping that holds what follows the first line of a card.
@@ -20,6 +22,10 @@ const CARD_FIELD: &str = "card";
 const WRITTEN_FIELD: &str = "written";
 /// How the name of a card's file ends.
 const CARD_FILE_NAME_ENDING: &str = "card.md";
+/// The longest a join, a start or the call of a tool waits for the end of a look at a card's file.
+pub(crate) const LOOK_ENDS_WITHIN: Duration = Duration::from_secs(5);
+/// The cause told of a file whose first look has not ended in time.
+const NOT_READ_IN_TIME: &str = "it was not read within 5 seconds";
 /// The cause told of a path at which something other than a file stands.
 const NO_REGULAR_FILE: &str = "it is no regular file";
 /// The quotes that JSON puts around a text.
@@ -113,9 +119,36 @@ pub struct LinkedCard {
 }
 
 impl LinkedCard {
-    /// Links the file at the path whatever it holds now, keeping the refusal of a file that is no card.
-    #[must_use]
-    pub fn whatever_stands_at(path: PathBuf, time_zone: TimeZoneNow) -> Self {
+    /// Links the file at the path whatever it holds now, keeping the refusal of a file that is no card or was not read within `LOOK_ENDS_WITHIN` on the clock.
+    pub async fn whatever_stands_at(
+        path: PathBuf,
+        time_zone: TimeZoneNow,
+        clock: &dyn MonotonicTime,
+    ) -> Self {
+        let unread = Self {
+            path: path.clone(),
+            time_zone: Arc::clone(&time_zone),
+            judged: None,
+            last_good: None,
+            refusal: Some(CardRefused {
+                path: path.clone(),
+                fault: CardFault::Unreadable {
+                    cause: NOT_READ_IN_TIME.to_owned(),
+                },
+            }),
+        };
+        before_deadline(
+            clock,
+            Some(later_by(clock.now(), LOOK_ENDS_WITHIN)),
+            spawn_blocking(move || Self::read_now(path, time_zone)),
+        )
+        .await
+        .and_then(Result::ok)
+        .unwrap_or(unread)
+    }
+
+    /// Links the file at the path as it is read now.
+    fn read_now(path: PathBuf, time_zone: TimeZoneNow) -> Self {
         let mut linked = Self {
             path,
             time_zone,
@@ -130,9 +163,13 @@ impl LinkedCard {
     /// Links the file at the path when it holds a card now.
     ///
     /// # Errors
-    /// `CardRefused` when the file is no card.
-    pub fn good_at(path: PathBuf, time_zone: TimeZoneNow) -> Result<Self, CardRefused> {
-        let linked = Self::whatever_stands_at(path, time_zone);
+    /// `CardRefused` when the file is no card or was not read within `LOOK_ENDS_WITHIN` on the clock.
+    pub async fn good_at(
+        path: PathBuf,
+        time_zone: TimeZoneNow,
+        clock: &dyn MonotonicTime,
+    ) -> Result<Self, CardRefused> {
+        let linked = Self::whatever_stands_at(path, time_zone, clock).await;
         match linked.refusal {
             Some(refusal) => Err(refusal),
             None => Ok(linked),
@@ -342,6 +379,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::clock::RuntimeClock;
 
     /// 2026-12-26T22:39:49 in the zone of the Unix epoch, as a file's time of change.
     const CHANGED_AT: Duration = Duration::from_secs(1_798_324_789);
@@ -398,9 +436,27 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    /// What the future ends with, on a runtime of its own.
+    fn ended<Ending>(future: impl Future<Output = Ending>) -> Ending {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    /// The card linked at the path, when it is good now.
+    fn good_card_at(path: &Path) -> Result<LinkedCard, CardRefused> {
+        ended(LinkedCard::good_at(
+            path.to_owned(),
+            test_zone(),
+            &RuntimeClock,
+        ))
+    }
+
     /// What travels of the card the file holds.
     fn travelling(path: &Path) -> Value {
-        let linked = LinkedCard::good_at(path.to_owned(), test_zone()).unwrap();
+        let linked = good_card_at(path).unwrap();
         serde_json::from_slice(linked.last_good().unwrap().json()).unwrap()
     }
 
@@ -448,10 +504,7 @@ pub(crate) mod tests {
 
     /// The sentence that refuses the file at the path as a card.
     fn refusal_of(path: &Path) -> String {
-        LinkedCard::good_at(path.to_owned(), test_zone())
-            .err()
-            .unwrap()
-            .to_string()
+        good_card_at(path).err().unwrap().to_string()
     }
 
     #[test]
@@ -576,7 +629,7 @@ pub(crate) mod tests {
             .unwrap();
         let text = format!("Anna\n{}", text_of_bytes(room, ('語', 3)));
         let path = directory.file(CARD_NAME, text, CHANGED_AT);
-        let linked = LinkedCard::good_at(path, test_zone()).unwrap();
+        let linked = good_card_at(&path).unwrap();
         linked.last_good().unwrap().json().to_vec()
     }
 
@@ -588,7 +641,7 @@ pub(crate) mod tests {
         for filler in FILLERS {
             let largest = text_of_bytes(room, filler);
             let path = directory.file(CARD_NAME, format!("Anna\n{largest}"), CHANGED_AT);
-            let linked = LinkedCard::good_at(path.clone(), test_zone()).unwrap();
+            let linked = good_card_at(&path).unwrap();
             assert_eq!(
                 linked.last_good().unwrap().json().len(),
                 SPEC_PUBLIC_CAP_BYTES,
@@ -652,7 +705,7 @@ pub(crate) mod tests {
     fn the_last_good_card_stands_beside_the_refusal_of_a_later_state_until_a_good_one_follows() {
         let directory = CardDirectory::new("last-good");
         let path = directory.file(CARD_NAME, "Anna", CHANGED_AT);
-        let mut linked = LinkedCard::good_at(path.clone(), test_zone()).unwrap();
+        let mut linked = good_card_at(&path).unwrap();
         assert_eq!(standing(&linked), ("Anna".to_owned(), None));
 
         std::fs::rename(&path, directory.path("aside")).unwrap();
@@ -679,7 +732,7 @@ pub(crate) mod tests {
      {
         let directory = CardDirectory::new("looked-at");
         let path = directory.file(CARD_NAME, "Anna 1", CHANGED_AT);
-        let mut linked = LinkedCard::good_at(path.clone(), test_zone()).unwrap();
+        let mut linked = good_card_at(&path).unwrap();
         let mut first_line_after = |change: &dyn Fn()| {
             change();
             linked.look();
@@ -707,7 +760,11 @@ pub(crate) mod tests {
         let named_wrong = directory.file("anna.md", "Anna", CHANGED_AT);
         let link = directory.path("whoami");
         std::os::unix::fs::symlink(&named_wrong, &link).unwrap();
-        let mut linked = LinkedCard::whatever_stands_at(link.clone(), test_zone());
+        let mut linked = ended(LinkedCard::whatever_stands_at(
+            link.clone(),
+            test_zone(),
+            &RuntimeClock,
+        ));
         assert_eq!(linked.refusal().unwrap().fault, CardFault::NotNamedAsACard);
 
         let card = directory.path(CARD_NAME);
