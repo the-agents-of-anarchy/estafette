@@ -3608,6 +3608,45 @@ fn a_member_shows_a_card_1_that_a_session_was_told_is_forgotten_once_claude_code
     assert!(!record.exists(), "{}", record.display());
 }
 
+/// Holds the words by which an answered `join` was once known and by which the script reads the name of a renamed member.
+const CARD_PATH_OF_THE_WORDS_LOOKED_FOR: &str =
+    "/work/join again as eve \"joined\": \"note\":\"another eve.card.md";
+
+/// Words in a refusal or a note are no answer, and name nobody.
+#[test]
+fn a_member_shows_a_card_1_a_join_counts_as_answered_by_its_field_joined_alone() {
+    let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
+    let asked = json!({"name": "anna", "card": CARD_PATH_OF_THE_WORDS_LOOKED_FOR}).to_string();
+    let words = format!("The card {CARD_PATH_OF_THE_WORDS_LOOKED_FOR} cannot be read.");
+
+    let told = machine
+        .joined(
+            SESSION,
+            &asked,
+            &json!({"code": "card_refused", "message": words}).to_string(),
+        )
+        .unwrap();
+    assert_eq!(told, "", "a refusal");
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        ["mcp"],
+        "a refusal"
+    );
+
+    machine
+        .joined(
+            SESSION,
+            &asked,
+            &json!({"joined": "anna", "note": words}).to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        machine.words_of_the_server_of(SESSION).unwrap(),
+        server_words("anna", Some(CARD_PATH_OF_THE_WORDS_LOOKED_FOR)),
+        "an answer whose note holds the words"
+    );
+}
+
 /// Answers nothing for as long as the standard input it was given stays open.
 const ESTAFETTE_THAT_NEVER_ANSWERS: &str = "#!/bin/sh\nexec cat >/dev/null\n";
 const LONGEST_WAIT_OF_A_SESSION_START_SECONDS: u64 = 10;

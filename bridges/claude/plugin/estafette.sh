@@ -153,11 +153,15 @@ name_of_a_successful_join() {
   asked=${asked#*'"name":"'}
   answer=${1#*'"tool_response":'}
   case "$answer" in
-  *'join again as '*)
-    card=${answer#*'join again as '}
-    printf '%s' "${card%%[!a-z0-9-]*}"
+  *'\"joined\":'*)
+    case "$answer" in
+    *'\"note\":\"another '*)
+      renamed=${answer#*'\"note\":\"another '}
+      printf '%s' "${renamed%%[!a-z0-9-]*}"
+      ;;
+    *) printf '%s' "${asked%%'"'*}" ;;
+    esac
     ;;
-  *'\"joined\":'*) printf '%s' "${asked%%'"'*}" ;;
   esac
 }
 
