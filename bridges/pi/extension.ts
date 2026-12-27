@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { Instructions } from "./instructions.ts";
-import { KeptName } from "./kept-name.ts";
+import { KeptName, type Member } from "./kept-name.ts";
 import type { Machine } from "./machine.ts";
 import { MESSAGE_TYPE } from "./message.ts";
 import { findProgram, NOT_INSTALLED } from "./program.ts";
@@ -49,11 +49,10 @@ function tellFault(pi: ExtensionAPI, fault: string): void {
 function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
   let session: Session | undefined;
   const instructions = new Instructions(pi, SERVER_NAME, machine);
-  const keptName = new KeptName(pi, machine.leftNames);
+  const keptName = new KeptName(pi, machine.leftMembers);
   pi.registerMessageRenderer(MESSAGE_TYPE, drawMessage);
   pi.on("session_start", (_, context) => {
-    const name = keptName.take(context.sessionManager);
-    const args = name === undefined ? ["mcp"] : ["mcp", "--name", name];
+    const args = ["mcp", ...optionsOf(keptName.take(context.sessionManager))];
     pi.registerMcpServer(SERVER_NAME, { command: program, args, exposure: "direct" });
     session?.close();
     session = new Session(pi, context, machine, SEND_TOOL);
@@ -89,6 +88,13 @@ function serve(pi: ExtensionAPI, machine: Machine, program: string): void {
       session?.report({ program, version: code === 0 ? stdout.trim() : undefined });
     },
   });
+}
+
+/** Gives the options that start a server as a member, of which a session that never joined has none. */
+function optionsOf(member: Member | undefined): string[] {
+  if (member === undefined) return [];
+  const card = member.card === undefined ? [] : ["--card", member.card];
+  return ["--name", member.name, ...card];
 }
 
 /** Ends the run that goes on as pi quits, since pi writes what was shown during a turn only as the turn ends, and pi 1.2.0 does not wait for that. */

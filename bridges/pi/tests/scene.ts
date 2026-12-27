@@ -19,7 +19,11 @@ export const EVENT_WITHIN_MS = 10_000;
 const MOST_LOOKS = 100;
 const SENT_AT = Date.UTC(2026, 11, 27, 12, 3, 4);
 
-type ServerEvent = { listening: true } | { clientSince: number } | { clientLeft: true } | { stoppedListening: true };
+/** What a server was handed on its command line. */
+type Handed = { readonly name?: string; readonly card?: string };
+/** What the tool `join` answered a call. */
+type JoinAnswer = { readonly answer: string; readonly isError: boolean };
+type ServerEvent = { handed: Handed } | { listening: true } | { answered: JoinAnswer } | { clientSince: number } | { clientLeft: true } | { stoppedListening: true };
 
 /** One run of the stand-in for `estafette mcp`, started and ended as pi does. */
 export class StandInServer {
@@ -49,6 +53,12 @@ export class StandInServer {
         throw new Error(`the server told no ${name} within ${EVENT_WITHIN_MS} ms`);
       });
     }
+  }
+
+  /** Calls the tool `join` of the server and gives its answer. */
+  async join(input: object): Promise<JoinAnswer> {
+    this.#order("join", input);
+    return (await this.tells("answered")) as JoinAnswer;
   }
 
   /** Hands the server one message for its inbox. */
@@ -111,7 +121,7 @@ export class Scene {
       uid: process.getuid?.(),
       environment: { HOME: home, PATH: `${home}/bin:${process.env["PATH"]}`, XDG_RUNTIME_DIR: home },
       processTree: process.platform === "linux" ? "/proc" : undefined,
-      leftNames: new Map(),
+      leftMembers: new Map(),
       now: () => this.#now,
       pause: async (milliseconds) => {
         this.pass(milliseconds);

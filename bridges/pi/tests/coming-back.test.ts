@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { Scene } from "./scene.ts";
@@ -11,6 +12,20 @@ function serverParameters({ pi }: Scene): readonly string[] {
   const server = pi.mcpServers.get("estafette");
   assert.ok(server !== undefined && "command" in server);
   return server.args ?? [];
+}
+
+/** Has the agent call `join` of the session's server, started as the extension has pi start it. */
+async function join(scene: Scene, input: object): Promise<void> {
+  const server = await scene.startServer();
+  const { answer, isError } = await server.join(input);
+  await scene.pi.answerCall(JOIN, input, answer, { isError });
+}
+
+/** Writes a card into the person's home, and gives its path. */
+async function cardIn({ home }: Scene, name: string): Promise<string> {
+  const path = `${home}/${name}.card.md`;
+  await writeFile(path, `# ${name}\n`);
+  return path;
 }
 
 test("a session that joined is reloaded under the name it joined under", async (t) => {
@@ -165,4 +180,16 @@ test("a session that went back in the tree before its join keeps its name", asyn
   await scene.reload();
 
   assert.deepEqual(serverParameters(scene), ["mcp", "--name", "ben"]);
+});
+
+test("the server of a session that joined with a card is handed the name and the card at the next start", async (t) => {
+  const scene = await Scene.of(t);
+  const card = await cardIn(scene, "ben");
+  await scene.startSession();
+  await join(scene, { name: "ben", card });
+
+  await scene.reload();
+
+  const server = await scene.startServer();
+  assert.deepEqual(await server.tells("handed"), { name: "ben", card });
 });
