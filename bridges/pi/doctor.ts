@@ -6,6 +6,8 @@ const HOW_TO_INSTALL =
 const LOWEST_PI = { major: 1, minor: 2 };
 const START_ANEW =
   "`/reload` starts a new server, and the agent has to join again afterwards; `/mcp` shows why the last one ended.";
+const HOW_TO_BE_SEEN =
+  "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
 
 /** What keeps messages from being shown when the program is missing, in the words of Claude Code's plugin. */
 export const NOT_INSTALLED = `estafette is not installed; ${HOW_TO_INSTALL}`;
@@ -19,14 +21,21 @@ export function faultOfPi(version: string): string | undefined {
 
 /** Says what keeps the messages of the servers from being shown and what to do, or nothing. */
 export function faultOfReach(reach: Reach): string | undefined {
-  return reach.kind === "shown"
-    ? undefined
-    : `No message from other agents can be shown: the estafette server ${stateOfServer(reach)}. ${START_ANEW}`;
+  if (reach.kind === "shown") return undefined;
+  const fault = reach.kind === "unseen" ? `it cannot be seen whether the estafette server runs (${reach.cause})` : `the estafette server ${stateOfServer(reach)}`;
+  return `No message from other agents can be shown: ${fault}. ${adviceFor(reach)}`;
+}
+
+/** Says what a person can do for the messages of the servers to be shown. */
+function adviceFor(reach: Reach): string {
+  return reach.kind === "unseen" ? HOW_TO_BE_SEEN : START_ANEW;
 }
 
 /** Says how the server is, as what follows its name. */
 function stateOfServer(reach: Reach): string {
   switch (reach.kind) {
+    case "unseen":
+      return `it cannot be seen whether it runs (${reach.cause})`;
     case "no server":
       return "does not run";
     case "not connected":
@@ -64,7 +73,7 @@ export function report({ program, version, reach, leftOut }: Findings): { text: 
   const lines = [
     version === undefined ? `program: does not run, at ${program}; ${HOW_TO_INSTALL}` : `program: ${version}, at ${program}`,
     `server: ${stateOfServer(reach)}`,
-    reach.kind === "shown" ? "messages: shown as they arrive" : `messages: not shown. ${START_ANEW}`,
+    reach.kind === "shown" ? "messages: shown as they arrive" : `messages: not shown. ${adviceFor(reach)}`,
     `left out: ${unreadable}${leftOut.byLimits} by the limits (${LIMITS_IN_WORDS})`,
   ];
   return { text: lines.join("\n"), allIsWell: version !== undefined && reach.kind === "shown" };

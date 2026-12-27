@@ -13,6 +13,8 @@ export interface Machine {
   readonly carried: LeftMessage[];
   /** Tells a person something where pi can show nothing any more. */
   sayAfterPi(text: string): void;
+  /** Gives a signal that aborts once a time has passed. */
+  giveUpAfter(milliseconds: number): AbortSignal;
   /** Repeats an act, never beside itself, until the returned function is called. */
   every(milliseconds: number, act: () => Promise<void>): () => void;
 }

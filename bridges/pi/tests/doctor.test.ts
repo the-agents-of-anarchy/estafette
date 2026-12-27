@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rename } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import { Scene } from "./scene.ts";
@@ -95,6 +95,77 @@ test("a server that ended and took its socket along is gone too", async (t) => {
 
   assert.match(scene.pi.notices[0]!.text, /^server: does not run$/m);
 });
+
+const HOW_TO_BE_SEEN =
+  "estafette finds its server by the system's list of processes and by its runtime directory: let pi read both, which a sandbox may refuse it, and messages are shown without a reload.";
+
+for (const [reason, hide, cause] of [
+  ["ps is refused", (scene: Scene) => scene.psDoes("echo 'ps: Operation not permitted' >&2; exit 126"), "ps: Operation not permitted"],
+  ["ps prints what is no list", (scene: Scene) => scene.psDoes("echo 'no list today'"), "`ps` gave no list that can be read"],
+  ["ps names no command", (scene: Scene) => scene.psDoes("/bin/ps \"$@\" | sed 's/ [^ ]*node .*/ (node)/'"), "the system does not tell what process \\d+ is"],
+  ["the runtime directory cannot be read", (scene: Scene) => writeFile(scene.socketDirectory, ""), "ENOTDIR.*"],
+] as const) {
+  test(`where ${reason} from the start, the person is told that the server cannot be seen, why, and what helps`, async (t) => {
+    const scene = await Scene.of(t, { processTree: undefined });
+    await scene.startSession();
+    if (cause !== "ENOTDIR.*") await scene.startServer();
+    await hide(scene);
+
+    await scene.look();
+    await scene.lookFor(LONGER_THAN_A_START_MS);
+    await scene.pi.type("estafette");
+
+    assert.equal(scene.warnings().length, 2);
+    assert.match(scene.warnings()[0]!, new RegExp(`^No message from other agents can be shown: it cannot be seen whether the estafette server runs \\(${cause}\\)\\. `));
+    assert.ok(scene.warnings()[0]!.endsWith(HOW_TO_BE_SEEN));
+    assert.match(scene.warnings()[1]!, new RegExp(`^server: it cannot be seen whether it runs \\(${cause}\\)$`, "m"));
+    assert.ok(scene.warnings()[1]!.includes(`messages: not shown. ${HOW_TO_BE_SEEN}`));
+  });
+}
+
+test("a look that fails is no fault beside a standing connection, and is one once the connection closed", async (t) => {
+  const scene = await Scene.of(t, { processTree: undefined });
+  const server = await scene.connected();
+  await scene.psDoes("exit 1");
+
+  await scene.look();
+  await scene.pi.type("estafette");
+
+  assert.match(scene.pi.notices[0]!.text, /^messages: shown as they arrive$/m);
+  server.closeClients();
+  await server.tells("clientLeft");
+  await scene.look();
+  await scene.pi.type("estafette");
+  assert.match(scene.pi.notices[1]!.text, /^server: it cannot be seen whether it runs /m);
+});
+
+test("a ps that gives no answer is given up, and told as such", async (t) => {
+  const scene = await Scene.of(t, { processTree: undefined });
+  await scene.startSession();
+  await scene.startServer();
+  await scene.pi.type("estafette");
+  assert.match(scene.pi.notices[0]!.text, /^server: it cannot be seen whether it runs \(the first look is not over yet\)$/m);
+
+  const started = await scene.psHangs();
+  const looking = scene.look();
+  const ps = await started();
+  scene.runOutOfPatience();
+  await looking;
+  await scene.pi.type("estafette");
+
+  assert.match(scene.pi.notices[1]!.text, /^server: it cannot be seen whether it runs \(the system gave no answer within 5 seconds\)$/m);
+  await scene.psDoes('exec /bin/ps "$@"');
+  await scene.lookUntil("the end of the ps given up", () => !runs(ps));
+});
+
+/** Whether a process id is taken. */
+function runs(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
 
 test("a server whose inbox refuses is told with the cause", async (t) => {
   const scene = await Scene.of(t);

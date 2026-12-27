@@ -18,6 +18,7 @@ export default function (pi: ExtensionAPI): void {
     pause: (milliseconds) => pause(milliseconds),
     carried: (wholeProcess[CARRIED_BETWEEN_SESSIONS] ??= []),
     sayAfterPi: (text) => process.stderr.write(`${text}\n`),
+    giveUpAfter: (milliseconds) => AbortSignal.timeout(milliseconds),
     every: repeatEvery,
   });
 }

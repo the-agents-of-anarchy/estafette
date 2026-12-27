@@ -1,6 +1,7 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
@@ -96,6 +97,7 @@ export class Scene {
   /** What happens on the machine during each pause of the extension. */
   onPause: () => void = () => {};
   #now = 0;
+  readonly #patiences: AbortController[] = [];
   readonly #looks = new Set<() => Promise<void>>();
   readonly #test: TestContext;
 
@@ -119,6 +121,11 @@ export class Scene {
       },
       carried: [],
       sayAfterPi: (text) => this.lastWords.push(text),
+      giveUpAfter: () => {
+        const patience = new AbortController();
+        this.#patiences.push(patience);
+        return patience.signal;
+      },
       ...machine,
     };
   }
@@ -188,6 +195,21 @@ export class Scene {
     await writeFile(`${this.home}/bin/ps`, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   }
 
+  /** Has the machine's `ps` give no answer, whose child keeps its output open even once `ps` is killed, and gives the wait for its process id. */
+  async psHangs(): Promise<() => Promise<number>> {
+    const directory = await mkdtemp("/tmp/estafette-pi-");
+    const answer = `${directory}/answer`;
+    const start = `${directory}/start`;
+    execFileSync("mkfifo", [answer, start]);
+    await this.psDoes(`echo $$ > "${start}"; cat "${answer}"; exit 1`);
+    this.#test.after(async () => {
+      const endOfAnswer = await open(answer, constants.O_WRONLY | constants.O_NONBLOCK).catch(() => undefined);
+      await endOfAnswer?.close();
+      await rm(directory, { recursive: true });
+    });
+    return async () => Number(await readFile(start, "utf8"));
+  }
+
   /** Shows a process as Linux's `/proc` does, in a tree of the test's own. */
   async #showInOwnTree({ pid }: StandInServer): Promise<void> {
     const directory = this.shownAt(pid);
@@ -231,6 +253,11 @@ export class Scene {
   /** Lets the extension look for its server once more. */
   async look(): Promise<void> {
     await Promise.all([...this.#looks].map((look) => look()));
+  }
+
+  /** Lets the time run out that the extension gives to what it waits for by now. */
+  runOutOfPatience(): void {
+    for (const patience of this.#patiences.splice(0)) patience.abort();
   }
 
   /** Lets the extension look a number of times. */
