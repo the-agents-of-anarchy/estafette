@@ -26,7 +26,7 @@ Ben starts on the pages. If your sessions ask before each action, the receiving 
 
 ## Start
 
-You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu 22.04 (glibc 2.35), with `curl`, `git`, and Claude Code 2.1.224 or newer, or 2.1.248 or newer if you use it through a provider such as Amazon Bedrock or turned its telemetry off (run `claude update` if unsure).
+You need a Mac with Apple silicon, or Linux on x86-64 or arm64, as new as Ubuntu 22.04 (glibc 2.35), with `curl`, `git`, and Claude Code 2.1.228 or newer, or 2.1.248 or newer if you use it through a provider such as Amazon Bedrock or turned its telemetry off (run `claude update` if unsure).
 
 1. In a terminal, install two programs into `~/.local/bin`:
 

@@ -1166,6 +1166,7 @@ fn run_doctor_command(
             environment.messaging_socket.as_deref(),
             |socket| files.exists(socket),
         ),
+        messaging_token_given: environment.messaging_token.is_some(),
         settings_files: own.files,
         managed_settings: managed.files,
         unreadable_settings: [own.unreadable, managed.unreadable].concat(),
@@ -3335,6 +3336,7 @@ mod tests {
         Environment {
             home: Some(PathBuf::from("/home/ana")),
             messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
+            messaging_token: Some("token".to_owned()),
             ..bare_environment()
         }
     }
@@ -3782,6 +3784,8 @@ mod tests {
         assert_eq!(session.doctor_on_the_missing_bridge(), OPEN_A_NEW_SESSION);
     }
 
+    const NO_USABLE_MESSAGING_SOCKET: &str = "FAIL  bridge process runs for this session: no bridge runs for this session: Claude Code gives it no messaging socket that a bridge can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; if yours is older, update it and open a new session, and if it is not, `/status` gives the reason under `Peer address`";
+
     #[test]
     fn one_plugin_a_harness_16_the_doctor_tells_a_session_without_a_messaging_socket_to_update_claude_code()
      {
@@ -3798,9 +3802,29 @@ mod tests {
         assert_eq!(
             bridge_and_socket,
             [
-                "FAIL  bridge process runs for this session: no bridge runs for this session: Claude Code gives it no messaging socket, which needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; update Claude Code and open a new session",
+                NO_USABLE_MESSAGING_SOCKET,
                 "FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it",
             ]
+        );
+    }
+
+    #[test]
+    fn one_plugin_a_harness_16_the_doctor_tells_a_session_without_a_messaging_token_what_it_tells_one_without_a_socket()
+     {
+        let environment = Environment {
+            messaging_token: None,
+            ..doctor_environment()
+        };
+        let mut files = StandInFiles::default();
+        files.existing.extend(environment.messaging_socket.clone());
+
+        let (outcome, report) = doctor_output_in(&environment, &files);
+
+        assert!(!outcome.expect("doctor ran"));
+        let bridge_and_socket: Vec<_> = report.lines().skip(1).take(2).collect();
+        assert_eq!(
+            bridge_and_socket,
+            [NO_USABLE_MESSAGING_SOCKET, "ok    socket path exists"]
         );
     }
 

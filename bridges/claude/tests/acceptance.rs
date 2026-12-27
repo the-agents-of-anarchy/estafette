@@ -1392,6 +1392,7 @@ const PLUGIN_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin");
 const SHIPPED_PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
 const SHIPPED_PLUGIN_HOOKS: &str = include_str!("../plugin/hooks/hooks.json");
 const MESSAGING_SOCKET: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
+const MESSAGING_TOKEN: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
 /// Keeps what a command of the plugin writes open to the bridge it starts, so a read of it ends once that bridge has ended too.
 const OUTPUT_OPEN_TO_THE_BRIDGE: &str = "exec 3>&1";
 const SYSTEM_PROGRAMS_PATH: &str = "/usr/bin:/bin";
@@ -1428,7 +1429,7 @@ fn installed_programs_of(fixture: &Fixture) -> io::Result<PathBuf> {
     Ok(directory)
 }
 
-/// A command line of the plugin as Claude Code runs it from this process in a session with a messaging socket, with the programs the fixture's home holds.
+/// A command line of the plugin as Claude Code runs it from this process in a session with a messaging socket and its token, with the programs the fixture's home holds.
 fn plugin_command(fixture: &Fixture, line: &str) -> Command {
     let mut command = Command::new(SHELL);
     command
@@ -1437,7 +1438,8 @@ fn plugin_command(fixture: &Fixture, line: &str) -> Command {
         .env("CLAUDE_PLUGIN_ROOT", PLUGIN_DIRECTORY)
         .env("HOME", fixture.root.join(common::HOME_DIRECTORY))
         .env("PATH", SYSTEM_PROGRAMS_PATH)
-        .env(MESSAGING_SOCKET, &fixture.messaging_socket);
+        .env(MESSAGING_SOCKET, &fixture.messaging_socket)
+        .env(MESSAGING_TOKEN, &fixture.messaging_token);
     command
 }
 
@@ -1473,16 +1475,17 @@ fn told_by_the_plugin_at_session_start(fixture: &Fixture) -> io::Result<String> 
     told_by(session_start_hooks(fixture)?)
 }
 
-/// What the plugin's session-start hooks together give Claude to read where the variable of the messaging socket is absent, or holds the text given.
-fn told_by_the_plugin_without_a_messaging_socket(
+/// What the plugin's session-start hooks together give Claude to read where a variable of the session is absent, or holds the text given.
+fn told_by_the_plugin_without(
+    variable: &str,
     fixture: &Fixture,
     held: Option<&str>,
 ) -> io::Result<String> {
     let mut hooks = session_start_hooks(fixture)?;
     for hook in &mut hooks {
         hook.command
-            .env_remove(MESSAGING_SOCKET)
-            .envs(held.map(|text| (MESSAGING_SOCKET, text)));
+            .env_remove(variable)
+            .envs(held.map(|text| (variable, text)));
     }
     told_by(hooks)
 }
@@ -1603,7 +1606,7 @@ const BRIDGE_THAT_WRITES_AMONG_THE_HOOKS_WORDS: &str =
     "#!/bin/sh\necho \"bridge started: $*\" >&3\n";
 
 #[test]
-fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_is_told_once_why_no_message_appears_and_gets_no_bridge()
+fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_or_its_token_is_told_once_why_no_message_appears_and_gets_no_bridge()
  {
     let fixture = Fixture::new().unwrap();
     install_program(
@@ -1625,14 +1628,16 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_is_told_once_why
             "bridge started: {}\n",
             arguments_of_a_bridge_for_this_process()
         ),
-        "with a messaging socket"
+        "with a messaging socket and its token"
     );
-    for held in [None, Some("")] {
-        assert_eq!(
-            told_by_the_plugin_without_a_messaging_socket(&fixture, held).unwrap(),
-            "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket, which needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. Tell the user to update Claude Code and to open a new session. Until then, call the estafette tool `inbox` to see what came.\n",
-            "{held:?}"
-        );
+    for variable in [MESSAGING_SOCKET, MESSAGING_TOKEN] {
+        for held in [None, Some("")] {
+            assert_eq!(
+                told_by_the_plugin_without(variable, &fixture, held).unwrap(),
+                "Messages from other agents will not appear by themselves in this session: Claude Code gives it no messaging socket that estafette can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched. If this Claude Code is older, tell the user to update it and to open a new session; if it is not, tell the user to type `/status`, which gives the reason under `Peer address`. Meanwhile, call the estafette tool `inbox` to see what came.\n",
+                "{variable} {held:?}"
+            );
+        }
     }
 }
 
@@ -1643,7 +1648,7 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_is_told_of_a_mis
     install_program(&fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_1_0).unwrap();
 
     assert_eq!(
-        told_by_the_plugin_without_a_messaging_socket(&fixture, None).unwrap(),
+        told_by_the_plugin_without(MESSAGING_SOCKET, &fixture, None).unwrap(),
         A_MISSING_BRIDGE_IS_TOLD_OF
     );
 }

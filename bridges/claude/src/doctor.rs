@@ -33,7 +33,7 @@ const COMMAND_LINE_SETTINGS_NAME: &str = "--settings on Claude Code's command li
 const UNREADABLE_FILE_NOTE: &str = "(the file cannot be read)";
 const UNEXPECTED_JSON_NOTE: &str = "does not hold the JSON expected of it";
 const OPEN_A_NEW_SESSION_ADVICE: &str = "a bridge starts only with a session, so open a new one";
-const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socket, which needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; update Claude Code and open a new session";
+const UPDATE_CLAUDE_CODE_ADVICE: &str = "Claude Code gives it no messaging socket that a bridge can use, which needs Claude Code 2.1.228 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched; if yours is older, update it and open a new session, and if it is not, `/status` gives the reason under `Peer address`";
 const ACCEPT_VALUE: &str = "accept";
 const HOLD_VALUE: &str = "hold";
 const NOHUP_PROGRAM: &str = "nohup";
@@ -173,6 +173,7 @@ pub enum MessagingSocket {
 pub struct DoctorInputs {
     pub own_pid: Pid,
     pub messaging_socket: MessagingSocket,
+    pub messaging_token_given: bool,
     pub settings_files: Vec<SettingsFile>,
     pub managed_settings: Vec<SettingsFile>,
     pub unreadable_settings: Vec<PathBuf>,
@@ -228,6 +229,7 @@ pub fn run_doctor(
             Ok(_) => judge_bridge_running(
                 harness_pid,
                 &inputs.messaging_socket,
+                inputs.messaging_token_given,
                 inputs.bridge_refusal.as_deref(),
             ),
             Err(cause) => Verdict::Failed(cause.clone()),
@@ -509,18 +511,19 @@ fn judge_inbox_listeners(
     }
 }
 
-/// Judges whether a bridge runs for an ancestor of the doctor, saying where none does that the session has no messaging socket for one, or else with what words a new one would refuse to start.
+/// Judges whether a bridge runs for an ancestor of the doctor, saying where none does that the session has no messaging socket one can use, or else with what words a new one would refuse to start.
 fn judge_bridge_running(
     harness_pid: Option<Pid>,
     messaging_socket: &MessagingSocket,
+    messaging_token_given: bool,
     bridge_refusal: Option<&str>,
 ) -> Verdict {
     if harness_pid.is_some() {
         return Verdict::Passed;
     }
-    let cause = match messaging_socket {
-        MessagingSocket::Unset => UPDATE_CLAUDE_CODE_ADVICE,
-        MessagingSocket::Missing(_) | MessagingSocket::Present(_) => {
+    let cause = match (messaging_socket, messaging_token_given) {
+        (MessagingSocket::Unset, _) | (_, false) => UPDATE_CLAUDE_CODE_ADVICE,
+        (MessagingSocket::Missing(_) | MessagingSocket::Present(_), true) => {
             bridge_refusal.unwrap_or(OPEN_A_NEW_SESSION_ADVICE)
         }
     };
@@ -1027,6 +1030,7 @@ mod tests {
         DoctorInputs {
             own_pid: Pid(500),
             messaging_socket: MessagingSocket::Unset,
+            messaging_token_given: false,
             settings_files: Vec::new(),
             managed_settings: Vec::new(),
             unreadable_settings: Vec::new(),
@@ -1189,6 +1193,7 @@ mod tests {
         ));
         let inputs = DoctorInputs {
             messaging_socket: MessagingSocket::Present(PathBuf::from("/tmp/cc-socks-1000/s.sock")),
+            messaging_token_given: true,
             settings_files: vec![
                 settings_file("/home/ana/.claude/settings.json", SHIPPED_HOOK_SNIPPET),
                 settings_file("/work/.claude/settings.json", ACCEPTING_SETTINGS),
@@ -1479,7 +1484,7 @@ mod tests {
     #[test]
     fn one_plugin_a_harness_16_every_text_names_the_claude_code_versions_that_give_a_messaging_socket()
      {
-        for version in ["2.1.224 or newer", "2.1.248 or newer"] {
+        for version in ["2.1.228 or newer", "2.1.248 or newer"] {
             for (place, text) in [
                 ("the doctor", UPDATE_CLAUDE_CODE_ADVICE),
                 ("the plugin", include_str!("../plugin/estafette.sh")),
