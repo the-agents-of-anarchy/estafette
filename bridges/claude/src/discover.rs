@@ -540,11 +540,12 @@ fn runs_binary_in_mcp_mode(entry: &ProcessEntry) -> bool {
 mod tests {
     use super::*;
     use crate::bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+    use crate::child_command::command_without_the_member_key;
     use crate::doctor::other_bridges_of;
     use crate::seeded::next_below;
     use std::cell::{Cell, RefCell};
     use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
     use std::sync::mpsc;
     use std::time::Instant;
 
@@ -1473,7 +1474,7 @@ mod tests {
 
     /// Copies an executable in a child process, so no process forked from this one inherits a descriptor writing the copy, which Linux would then refuse to run.
     fn copy_executable_in_a_child_process(executable: &Path, copy: &Path) {
-        let copied = Command::new(COPY_PROGRAM)
+        let copied = command_without_the_member_key(COPY_PROGRAM)
             .args([executable, copy])
             .output_within(COMMAND_ENDS_WITHIN)
             .expect("run cp");
@@ -1501,7 +1502,7 @@ mod tests {
             )
             .expect("create fake binary directory");
             let fake_binary = directory.join(BINARY_EXECUTABLE_NAME);
-            let perl_path = Command::new(WHICH_PROGRAM)
+            let perl_path = command_without_the_member_key(WHICH_PROGRAM)
                 .arg(PERL_PROGRAM)
                 .output_within(COMMAND_ENDS_WITHIN)
                 .expect("run which")
@@ -1522,7 +1523,7 @@ mod tests {
                 fake_binary_perl_program(SCRIPTS_DIRECTORY_NAME),
             )
             .expect("write a perl script named like the binary");
-            let mut harness = Command::new(SHELL_PROGRAM)
+            let mut harness = command_without_the_member_key(SHELL_PROGRAM)
                 .args([SHELL_COMMAND_FLAG, fake_tree_script().as_str(), "_"])
                 .arg(&fake_binary)
                 .arg(perl_path.trim())
@@ -1577,7 +1578,10 @@ mod tests {
     impl Drop for FakeProcessTree {
         fn drop(&mut self) {
             for pid in &self.every_binary_pid {
-                if let Err(error) = Command::new(KILL_PROGRAM).arg(pid.to_string()).status() {
+                if let Err(error) = command_without_the_member_key(KILL_PROGRAM)
+                    .arg(pid.to_string())
+                    .status()
+                {
                     eprintln!("could not stop the fake process {pid}: {error}");
                 }
             }

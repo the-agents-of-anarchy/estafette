@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, FileTimes};
 use std::io::{self, BufRead, Read, Write};
@@ -580,6 +580,74 @@ fn a_key_is_handed_in_point_5_what_the_bridge_starts_gets_no_member_key_and_the_
             trace.display()
         );
     }
+}
+
+const BRIDGE_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+const RUST_EXTENSION: &str = "rs";
+/// The one source file of the bridge that names the standard library's command.
+const HOME_OF_THE_COMMAND: &str = "child_command.rs";
+/// How often that file names it: once to import it and once to make one.
+const NAMINGS_IN_THE_HOME_OF_THE_COMMAND: usize = 2;
+const CALL_THAT_MAKES_A_COMMAND: &str = "Command::new";
+const PATH_OF_THE_COMMAND: &str = "process::Command";
+const OPENING_OF_GROUPED_PROCESS_IMPORTS: &str = "process::{";
+const CLOSING_OF_A_GROUP: char = '}';
+const COMMAND_TYPE: &str = "Command";
+
+/// How often the source names the means to start a process: a call that makes a command, the type by its path, or the type among grouped imports.
+fn namings_of_a_way_to_start_a_process(source: &str) -> usize {
+    let grouped_imports = source
+        .split(OPENING_OF_GROUPED_PROCESS_IMPORTS)
+        .skip(1)
+        .filter_map(|after_the_opening| after_the_opening.split(CLOSING_OF_A_GROUP).next())
+        .filter(|group| group.contains(COMMAND_TYPE));
+    source
+        .matches(CALL_THAT_MAKES_A_COMMAND)
+        .chain(source.matches(PATH_OF_THE_COMMAND))
+        .chain(grouped_imports)
+        .count()
+}
+
+/// Every Rust source file under the directory, at any depth.
+fn rust_sources_under(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            sources.extend(rust_sources_under(&path)?);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == RUST_EXTENSION)
+        {
+            sources.push(path);
+        }
+    }
+    Ok(sources)
+}
+
+#[test]
+fn a_key_is_handed_in_point_5_no_source_of_the_bridge_but_one_can_start_a_process() {
+    let sources = Path::new(BRIDGE_SOURCES);
+
+    let naming: BTreeMap<PathBuf, usize> = rust_sources_under(sources)
+        .unwrap()
+        .into_iter()
+        .map(|source| {
+            let namings =
+                namings_of_a_way_to_start_a_process(&fs::read_to_string(&source).unwrap());
+            (source.strip_prefix(sources).unwrap().to_path_buf(), namings)
+        })
+        .filter(|(_, namings)| *namings > 0)
+        .collect();
+
+    assert_eq!(
+        naming,
+        BTreeMap::from([(
+            PathBuf::from(HOME_OF_THE_COMMAND),
+            NAMINGS_IN_THE_HOME_OF_THE_COMMAND
+        )]),
+        "start a process through `command_without_the_member_key` alone, so that none gets the member's key"
+    );
 }
 
 #[test]
