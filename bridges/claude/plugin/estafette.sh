@@ -2,7 +2,7 @@
 # Starts estafette for Claude Code, from ~/.local/bin, where the installer puts it, or else from PATH.
 [ -n "${HOME:-}" ] && PATH="$HOME/.local/bin${PATH:+:$PATH}"
 
-days_claude_code_keeps_a_transcript=30
+days_before_what_is_kept_is_looked_at=30
 
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
@@ -54,20 +54,39 @@ forget_sessions_claude_code_has_deleted() {
   projects=${projects%%'"'*}
   projects=${projects%/*/*}
   claude_code_has_a_transcript "$projects" "$2" || return 0
-  find "$CLAUDE_PLUGIN_DATA/names" -type f -mtime "+$days_claude_code_keeps_a_transcript" |
+  find "$CLAUDE_PLUGIN_DATA/names" -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
     while read -r kept; do
       claude_code_has_a_transcript "$projects" "${kept##*/}" || rm -f "$kept" || :
     done
 } 2>/dev/null
 
-session_left_file_of_claude_code() {
-  printf '%s' "$CLAUDE_PLUGIN_DATA/sessions-left/$(uname -n)-$1"
+mark_of_claude_code() {
+  process_namespace=$(readlink /proc/self/ns/pid 2>/dev/null)
+  process_namespace=${process_namespace#*'['}
+  printf '%s' "$(uname -n)-${process_namespace%']'}-$1"
 }
 
+forget_claude_codes_that_are_gone() {
+  find "$CLAUDE_PLUGIN_DATA/servers" "$CLAUDE_PLUGIN_DATA/sessions-left" \
+    -type f -mtime "+$days_before_what_is_kept_is_looked_at" |
+    while read -r kept; do
+      kill -0 "${kept##*-}" || rm -f "$kept" || :
+    done
+} 2>/dev/null
+
 take_the_session_left_by_claude_code() {
-  left=$(session_left_file_of_claude_code "$1")
+  left=$CLAUDE_PLUGIN_DATA/sessions-left/$(mark_of_claude_code "$1")
   id=$(cat "$left") && rm -f "$left" && printf '%s' "$id"
 } 2>/dev/null
+
+name_of_the_server_of_claude_code() {
+  cat "$CLAUDE_PLUGIN_DATA/servers/$(mark_of_claude_code "$1")" 2>/dev/null
+}
+
+keep_name_of_the_server_of_claude_code() {
+  server=$CLAUDE_PLUGIN_DATA/servers/$(mark_of_claude_code "$1")
+  if [ -n "$2" ]; then keep_whole_or_not_at_all "$server" "$2"; else rm -f "$server" 2>/dev/null; fi
+}
 
 card_name_of_a_successful_join() {
   asked=${1#*'"tool_input":{'}
@@ -82,48 +101,44 @@ card_name_of_a_successful_join() {
   esac
 }
 
-tell_a_named_session_that_the_server_is_of_another() {
+tell_a_session_under_whose_name_it_speaks() {
   printf '%s %s\n' \
-    "The estafette server here was started for another session, so nobody may reach this one as \`$1\`." \
-    "Call the estafette tool \`join\` with the name \`$1\`; if that is refused, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`, which brings the name back."
-}
-
-tell_a_branched_session_that_the_server_speaks_as() {
-  printf '%s %s\n' \
-    "The estafette server here still speaks as \`$1\`, the name of the session this one was branched off." \
-    'Before you send anything, ask the user to type `/mcp reconnect plugin:estafette:estafette`; then join under a name of your own.'
+    "On estafette this session now speaks as \`$1\`, another session's name." \
+    "Before you send anything or call \`join\`, ask the user to type \`/mcp reconnect plugin:estafette:estafette\`: it starts a server for this session, under this session's own name if it has one."
 }
 
 case "$1" in
 server)
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
+  keep_name_of_the_server_of_claude_code "$PPID" "$name"
+  forget_claude_codes_that_are_gone
   exec estafette mcp ${name:+--name "$name"}
   ;;
 keep-the-name-of-a-join)
   input=$(cat)
-  keep_name_of_this_session "$(card_name_of_a_successful_join "$input")"
+  name=$(card_name_of_a_successful_join "$input")
+  if [ -n "$name" ] && [ "$name" != "$(name_of_the_server_of_claude_code "$2")" ]; then
+    keep_name_of_this_session "$name"
+    keep_name_of_the_server_of_claude_code "$2" "$name"
+  fi
   forget_sessions_claude_code_has_deleted "$input" "$CLAUDE_CODE_SESSION_ID"
   ;;
 note-the-session-left)
-  keep_whole_or_not_at_all "$(session_left_file_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
+  keep_whole_or_not_at_all "$CLAUDE_PLUGIN_DATA/sessions-left/$(mark_of_claude_code "$2")" "$CLAUDE_CODE_SESSION_ID"
   ;;
-keep-the-name-after-a-clear)
+enter-a-session)
   left=$(take_the_session_left_by_claude_code "$2")
-  keep_name_of_this_session "$(kept_name_of "$left")"
-  forget_sessions_claude_code_has_deleted "$(cat)" "$left"
-  ;;
-tell-of-a-server-of-another-session)
-  left=$(take_the_session_left_by_claude_code "$2")
-  name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
-  name_left=$(kept_name_of "$left")
-  if [ -z "$left" ] || [ "$name" = "$name_left" ]; then
-    exit 0
-  elif [ -n "$name" ]; then
-    tell_a_named_session_that_the_server_is_of_another "$name"
-  else
-    case "$(cat)" in
-    *'"source":"fork"'*) tell_a_branched_session_that_the_server_speaks_as "$name_left" ;;
-    esac
+  [ -n "$left" ] || exit 0
+  input=$(cat)
+  case "$input" in
+  *'"source":"clear"'*)
+    keep_name_of_this_session "$(kept_name_of "$left")"
+    forget_sessions_claude_code_has_deleted "$input" "$left"
+    ;;
+  esac
+  name=$(name_of_the_server_of_claude_code "$2")
+  if [ -n "$name" ] && [ "$name" != "$(kept_name_of "$CLAUDE_CODE_SESSION_ID")" ]; then
+    tell_a_session_under_whose_name_it_speaks "$name"
   fi
   ;;
 tell-of-messages-before-a-compaction)

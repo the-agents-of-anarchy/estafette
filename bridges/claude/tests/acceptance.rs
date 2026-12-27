@@ -1802,7 +1802,10 @@ fn plugin_server(fixture: &Fixture) -> io::Result<Command> {
             .ok_or_else(|| io::Error::other(format!("the plugin's server has no {pointer}")))
     };
     let words = [word("command")?, word("args/0")?, word("args/1")?];
-    Ok(plugin_command(fixture, &words.join(" ")))
+    Ok(plugin_command(
+        fixture,
+        &format!("exec {}", words.join(" ")),
+    ))
 }
 
 const SESSION_ID: &str = "CLAUDE_CODE_SESSION_ID";
@@ -1816,19 +1819,39 @@ const HOOK_INPUT_FILE: &str = "hook-input";
 enum ClaudeCode {
     ThisProcess,
     AnotherProcess,
-    /// One of this process's id in a container that shares the plugin's data directory.
-    InAContainerOfItsOwn,
+    /// One of this process's id on a machine of another name that shares the plugin's data directory.
+    OnAnotherMachine,
+    /// One of this process's id in a container that shares the machine's name and the plugin's data directory.
+    InAContainer,
 }
 
 impl ClaudeCode {
+    const fn host_name(self) -> &'static str {
+        match self {
+            Self::ThisProcess | Self::AnotherProcess | Self::InAContainer => "a-machine",
+            Self::OnAnotherMachine => "another-machine",
+        }
+    }
+
+    const fn process_namespace(self) -> &'static str {
+        match self {
+            Self::ThisProcess | Self::AnotherProcess | Self::OnAnotherMachine => "4026531836",
+            Self::InAContainer => "4026532601",
+        }
+    }
+
     const HOST_NAME: &str = "HOST_NAME";
     const TELL_THE_HOST_NAME: &str = "#!/bin/sh\nprintf '%s\\n' \"$HOST_NAME\"\n";
+    const PROCESS_NAMESPACE: &str = "PROCESS_NAMESPACE";
+    const TELL_THE_PROCESS_NAMESPACE: &str = "#!/bin/sh\n[ \"$*\" = /proc/self/ns/pid ] && printf 'pid:[%s]\\n' \"$PROCESS_NAMESPACE\"\n";
 
     /// The command as this Claude Code runs it.
     fn running(self, command: &Command) -> Command {
         let mut run = Command::new(SHELL);
         match self {
-            Self::ThisProcess | Self::InAContainerOfItsOwn => run.args(["-c", r#"exec "$@""#]),
+            Self::ThisProcess | Self::OnAnotherMachine | Self::InAContainer => {
+                run.args(["-c", r#"exec "$@""#])
+            }
             Self::AnotherProcess => run.args(["-c", r#""$@"; exit $?"#]),
         };
         run.arg(SHELL)
@@ -1840,13 +1863,8 @@ impl ClaudeCode {
                     .get_envs()
                     .filter_map(|(name, held)| Some((name, held?))),
             )
-            .env(
-                Self::HOST_NAME,
-                match self {
-                    Self::ThisProcess | Self::AnotherProcess => "a-mac",
-                    Self::InAContainerOfItsOwn => "a-container",
-                },
-            )
+            .env(Self::HOST_NAME, self.host_name())
+            .env(Self::PROCESS_NAMESPACE, self.process_namespace())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         run
@@ -1870,6 +1888,7 @@ impl PluginMachine {
         )?;
         install_program(&fixture, BRIDGE_PROGRAM, BRIDGE_THAT_TELLS_ITS_ARGUMENTS)?;
         install_program(&fixture, "uname", ClaudeCode::TELL_THE_HOST_NAME)?;
+        install_program(&fixture, "readlink", ClaudeCode::TELL_THE_PROCESS_NAMESPACE)?;
         Ok(Self {
             fixture,
             claude_code: ClaudeCode::ThisProcess,
@@ -1953,8 +1972,11 @@ impl PluginMachine {
             .join(common::HOME_DIRECTORY)
             .join(ESTAFETTE_ARGUMENTS_FILE);
         fs::write(&arguments, "")?;
-        let ended = plugin_server(&self.fixture)?
-            .envs(self.variables_of(session))
+        let mut server = plugin_server(&self.fixture)?;
+        server.envs(self.variables_of(session));
+        let ended = self
+            .claude_code
+            .running(&server)
             .output_within(COMMAND_ENDS_WITHIN)?;
         if !ended.status.success() || !ended.stderr.is_empty() {
             return Err(io::Error::other(format!("the server failed: {ended:?}")));
@@ -2118,7 +2140,11 @@ fn one_plugin_a_harness_18_sessions_that_were_never_named_get_no_name_from_anoth
 
 #[test]
 fn one_plugin_a_harness_18_two_sessions_cleared_at_once_each_keep_their_own_name() {
-    for other_claude_code in [ClaudeCode::AnotherProcess, ClaudeCode::InAContainerOfItsOwn] {
+    for other_claude_code in [
+        ClaudeCode::AnotherProcess,
+        ClaudeCode::OnAnotherMachine,
+        ClaudeCode::InAContainer,
+    ] {
         let mut machine = PluginMachine::new().unwrap();
         for (session, name) in [(SESSION, "anna"), (OTHER_SESSION, "ben")] {
             machine.joined_as(session, name).unwrap();
@@ -2188,6 +2214,16 @@ fn one_plugin_a_harness_18_a_session_whose_plugin_data_cannot_be_written_goes_on
 }
 
 impl PluginMachine {
+    /// Where the plugin keeps the name of the server that a Claude Code of this process's id runs.
+    fn server_file_of(&self, claude_code: ClaudeCode) -> PathBuf {
+        self.plugin_data().join("servers").join(format!(
+            "{}-{}-{}",
+            claude_code.host_name(),
+            claude_code.process_namespace(),
+            std::process::id()
+        ))
+    }
+
     /// Every file the plugin keeps, with its mode, and every directory it made for them.
     fn kept(&self) -> io::Result<Vec<(PathBuf, u32)>> {
         let mut found = Vec::new();
@@ -2224,6 +2260,14 @@ fn one_plugin_a_harness_18_what_is_kept_is_one_file_a_named_session_that_the_per
             (names.clone(), PRIVATE_DIRECTORY_MODE),
             (names.join(SESSION), OWNER_ONLY_FILE_MODE),
             (names.join(CLEARED_SESSION), OWNER_ONLY_FILE_MODE),
+            (
+                machine.plugin_data().join("servers"),
+                PRIVATE_DIRECTORY_MODE
+            ),
+            (
+                machine.server_file_of(ClaudeCode::ThisProcess),
+                OWNER_ONLY_FILE_MODE
+            ),
             (
                 machine.plugin_data().join("sessions-left"),
                 PRIVATE_DIRECTORY_MODE
@@ -2291,8 +2335,8 @@ fn one_plugin_a_harness_18_a_name_is_forgotten_only_once_claude_code_has_long_de
             }
         };
         let machine = PluginMachine::new().unwrap();
-        for session in sessions {
-            machine.joined_as(session, "anna").unwrap();
+        for (session, name) in sessions.into_iter().zip(["cleo", "dan", "eva", "anna"]) {
+            machine.joined_as(session, name).unwrap();
         }
         for session in [deleted_long_ago, resumable] {
             machine.date_back_the_name_of(session).unwrap();
@@ -2318,22 +2362,22 @@ fn one_plugin_a_harness_18_a_name_is_forgotten_only_once_claude_code_has_long_de
 #[test]
 fn one_plugin_a_harness_18_a_directory_that_became_read_only_is_told_of_nowhere() {
     let machine = PluginMachine::new().unwrap();
-    for session in [SESSION, OTHER_SESSION] {
-        machine.joined_as(session, "anna").unwrap();
+    for (session, name) in [(OTHER_SESSION, "ben"), (SESSION, "anna")] {
+        machine.joined_as(session, name).unwrap();
     }
     machine.date_back_the_name_of(OTHER_SESSION).unwrap();
     machine.write_transcript_of(SESSION).unwrap();
     machine.told_at_the_end_of(SESSION, "clear").unwrap();
     let _read_only = KeptFromWriting::at_mode(
         READ_SEARCH_ONLY_DIRECTORY_MODE,
-        ["names", "sessions-left"]
+        ["names", "servers", "sessions-left"]
             .map(|directory| machine.plugin_data().join(directory))
             .to_vec(),
     )
     .unwrap();
 
     let told = [
-        machine.joined_as(SESSION, "ben"),
+        machine.joined_as(SESSION, "cleo"),
         machine.switched((SESSION, "clear"), (CLEARED_SESSION, "clear")),
     ]
     .map(Result::unwrap);
@@ -2356,71 +2400,174 @@ impl PluginMachine {
     }
 }
 
-#[test]
-fn one_plugin_a_harness_18_a_session_resumed_inside_a_running_claude_code_is_told_how_to_get_its_name_back()
- {
-    let machine = PluginMachine::new().unwrap();
-    for (session, name) in [(SESSION, "anna"), (OTHER_SESSION, "ben")] {
-        machine.joined_as(session, name).unwrap();
-    }
-    let ben_may_be_unreached = "The estafette server here was started for another session, so nobody may reach this one as `ben`. Call the estafette tool `join` with the name `ben`; if that is refused, ask the user to type `/mcp reconnect plugin:estafette:estafette`, which brings the name back.\n";
+/// What a session is told whose server speaks under another session's name.
+fn told_of_a_server_that_speaks_as(name: &str) -> String {
+    format!(
+        "On estafette this session now speaks as `{name}`, another session's name. Before you send anything or call `join`, ask the user to type `/mcp reconnect plugin:estafette:estafette`: it starts a server for this session, under this session's own name if it has one.\n"
+    )
+}
 
-    for left in [SESSION, CLEARED_SESSION] {
+#[test]
+fn one_plugin_a_harness_18_a_session_entered_beside_anothers_server_is_told_under_whose_name_it_speaks()
+ {
+    for entered in [
+        (OTHER_SESSION, "resume"),
+        (FOURTH_SESSION, "resume"),
+        (FOURTH_SESSION, "fork"),
+    ] {
+        let machine = PluginMachine::new().unwrap();
+        machine.joined_as(OTHER_SESSION, "ben").unwrap();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
+        machine.joined_as(SESSION, "anna").unwrap();
+
         assert_eq!(
             machine
-                .told_as_the_person_switches(left, (OTHER_SESSION, "resume"))
+                .told_as_the_person_switches(SESSION, entered)
                 .unwrap(),
-            ben_may_be_unreached,
-            "{left}"
+            told_of_a_server_that_speaks_as("anna"),
+            "{entered:?}"
+        );
+        assert_eq!(
+            machine
+                .switched((entered.0, "clear"), (CLEARED_SESSION, "clear"))
+                .unwrap(),
+            told_of_a_server_that_speaks_as("anna"),
+            "cleared from {entered:?}"
         );
     }
-    assert_eq!(
-        machine
-            .told_at_the_start_of(OTHER_SESSION, "resume")
-            .unwrap(),
-        "",
-        "a session resumed at the start of Claude Code, whose server has the name"
-    );
 }
 
 #[test]
-fn one_plugin_a_harness_18_a_session_branched_off_a_named_one_is_told_that_its_server_has_that_name()
+fn one_plugin_a_harness_18_a_named_session_left_and_returned_to_beside_its_own_server_is_told_nothing()
  {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
+    for visited in [OTHER_SESSION, FOURTH_SESSION] {
+        let machine = PluginMachine::new().unwrap();
+        machine.joined_as(OTHER_SESSION, "ben").unwrap();
+        machine.joined_as(SESSION, "anna").unwrap();
+        machine.arguments_of_the_server_of(SESSION).unwrap();
 
-    assert_eq!(
         machine
-            .told_as_the_person_switches(SESSION, (CLEARED_SESSION, "fork"))
-            .unwrap(),
-        "The estafette server here still speaks as `anna`, the name of the session this one was branched off. Before you send anything, ask the user to type `/mcp reconnect plugin:estafette:estafette`; then join under a name of your own.\n"
-    );
-    assert_eq!(
-        machine.arguments_of_the_server_of(CLEARED_SESSION).unwrap(),
-        "mcp\n"
-    );
+            .told_as_the_person_switches(SESSION, (visited, "resume"))
+            .unwrap();
+
+        assert_eq!(
+            machine
+                .told_as_the_person_switches(visited, (SESSION, "resume"))
+                .unwrap(),
+            "",
+            "{visited}"
+        );
+    }
 }
 
 #[test]
-fn one_plugin_a_harness_18_a_switch_that_leaves_the_server_right_or_unnamed_is_told_of_nowhere() {
+fn one_plugin_a_harness_18_a_reconnect_gives_the_server_the_name_of_the_session_it_happened_in() {
+    for (visited, told_on_return) in [
+        (FOURTH_SESSION, String::new()),
+        (OTHER_SESSION, told_of_a_server_that_speaks_as("ben")),
+    ] {
+        let machine = PluginMachine::new().unwrap();
+        machine.joined_as(OTHER_SESSION, "ben").unwrap();
+        machine.joined_as(SESSION, "anna").unwrap();
+        machine
+            .told_as_the_person_switches(SESSION, (visited, "resume"))
+            .unwrap();
+
+        machine.arguments_of_the_server_of(visited).unwrap();
+
+        assert_eq!(
+            machine
+                .switched((visited, "clear"), (CLEARED_SESSION, "clear"))
+                .unwrap(),
+            "",
+            "cleared from {visited}"
+        );
+        assert_eq!(
+            machine
+                .told_as_the_person_switches(CLEARED_SESSION, (SESSION, "resume"))
+                .unwrap(),
+            told_on_return,
+            "{visited}"
+        );
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_join_under_the_name_of_anothers_server_is_not_kept_as_the_sessions_own()
+ {
     let machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
     machine
-        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
+        .told_as_the_person_switches(SESSION, (FOURTH_SESSION, "resume"))
         .unwrap();
 
-    for (left, entered) in [
-        (CLEARED_SESSION, (SESSION, "resume")),
-        (SESSION, (FOURTH_SESSION, "resume")),
-        (OTHER_SESSION, (FOURTH_SESSION, "resume")),
-        (OTHER_SESSION, (FOURTH_SESSION, "fork")),
-    ] {
+    machine.joined_as(FOURTH_SESSION, "anna").unwrap();
+
+    assert_eq!(
+        machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap(),
+        "mcp\n"
+    );
+    assert_eq!(
+        machine.arguments_of_the_server_of(SESSION).unwrap(),
+        "mcp --name anna\n"
+    );
+}
+
+#[test]
+fn one_plugin_a_harness_18_a_session_started_with_claude_code_is_told_nothing_of_an_earlier_claude_codes_server()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(OTHER_SESSION, "ben").unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+
+    for start in [(OTHER_SESSION, "resume"), (FOURTH_SESSION, "fork")] {
         assert_eq!(
-            machine.told_as_the_person_switches(left, entered).unwrap(),
+            machine.told_at_the_start_of(start.0, start.1).unwrap(),
             "",
-            "{left} {entered:?}"
+            "{start:?}"
         );
     }
+}
+
+impl PluginMachine {
+    /// The files the plugin keeps for one Claude Code each, and not for a session.
+    fn files_of_claude_codes(&self) -> io::Result<Vec<PathBuf>> {
+        let names = self.plugin_data().join("names");
+        Ok(self
+            .kept()?
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| path.is_file() && !path.starts_with(&names))
+            .collect())
+    }
+}
+
+#[test]
+fn one_plugin_a_harness_18_what_is_kept_of_a_claude_code_is_forgotten_once_that_one_is_long_gone() {
+    let mut machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    machine.claude_code = ClaudeCode::InAContainer;
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+    let of_running_ones = machine.files_of_claude_codes().unwrap();
+    machine.claude_code = ClaudeCode::AnotherProcess;
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+    machine.told_at_the_end_of(SESSION, "clear").unwrap();
+    let long_ago = machine.files_of_claude_codes().unwrap();
+    assert_eq!((of_running_ones.len(), long_ago.len()), (2, 4));
+    machine.arguments_of_the_server_of(SESSION).unwrap();
+    let mut remaining = machine.files_of_claude_codes().unwrap();
+    assert_eq!(remaining.len(), 5);
+    remaining.retain(|file| !long_ago.contains(file) || of_running_ones.contains(file));
+    for file in long_ago {
+        fs::File::open(file)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH))
+            .unwrap();
+    }
+
+    machine.arguments_of_the_server_of(FOURTH_SESSION).unwrap();
+
+    assert_eq!(machine.files_of_claude_codes().unwrap(), remaining);
 }
 
 /// Answers nothing for as long as the standard input it was given stays open.

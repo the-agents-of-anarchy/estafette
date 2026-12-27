@@ -16,20 +16,11 @@
         ]
       },
       {
-        "matcher": "clear",
+        "matcher": "clear|resume|fork",
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" keep-the-name-after-a-clear \"$PPID\""
-          }
-        ]
-      },
-      {
-        "matcher": "resume|fork",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" tell-of-a-server-of-another-session \"$PPID\""
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" enter-a-session \"$PPID\""
           }
         ]
       },
@@ -60,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" keep-the-name-of-a-join"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" keep-the-name-of-a-join \"$PPID\""
           }
         ]
       }
