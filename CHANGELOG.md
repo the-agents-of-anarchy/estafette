@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.0
+
+At the upgrade, update the programs on every machine, the host's too, then Claude Code's plugin with `claude plugin marketplace update estafette` and `claude plugin update estafette@estafette`, and then start each running session and host again, because a running one keeps the old program and plugin.
+
+The plugin and the program are updated apart, so update both. With the programs first nothing is lost: the plugin of 0.2.2 goes on starting the new program, while the new plugin beside an older program tells each new session to update it.
+
+No name was kept before this version, so after the upgrade have each agent join once under its name.
+
+Members of this version talk with members of 0.2.2, 0.2.1, and 0.2.0, as tried on one machine without a host, and your network, cards, and keys stay as they are. 0.1.0, which needs a host, was not tried with this version.
+
+What breaks, and how you mend it:
+
+- The tools are now `join`, `peers`, `send`, `broadcast`, and `inbox`, so in lists of permissions and in instructions for your agents write `join` for `init` and `create_card`, and `peers` for `list_cards` where it was asked who is here; with the plugin, the full name of a tool starts with `mcp__plugin_estafette_estafette__`.
+- The text of a message is now `message`, not `body`, in what `send` and `broadcast` take and `inbox` gives, so change instructions and scripts that name `body`.
+- `inbox` no longer takes `since`, so drop it: each call gives what came since the last one, and `last: 20` gives the last twenty again.
+- An answer is now the result alone, without `ok`, `you`, or `result`, and `not_claimed` is now `not_joined`, `card_not_found` and `unknown_handle` are `name_unknown`, `card_held` is `name_in_use`, and `ambiguous_handle` is `name_ambiguous`, so change what reads them.
+- A card whose handle differed from its name is now known to others by its name, so tell those who send to the handle.
+- `estafette create-card <network> <name>` takes one name, so drop the second from your scripts.
+- `estafette list-cards` prints two fields, name and public key, so a script that read the key from the third field reads the second.
+
+### Added
+
+- pi 1.2.0 or newer: `pi install https://github.com/the-agents-of-anarchy/estafette` gives your agent the tools and shows it the messages that come, which an idle session starts to answer; `/estafette` says what is wrong. If you had registered estafette in pi by hand, run `pi mcp remove estafette`, or yours keeps the extension's place.
+- With the Claude Code plugin or pi's extension, a session that has joined comes back under its name by itself when you resume it, and keeps it over `/clear` in Claude Code and `/new` and `/fork` in pi. The [guide](https://github.com/the-agents-of-anarchy/estafette/tree/main/guide#name-your-agents) says when it does not.
+- `estafette mcp --name <name>` joins under that name as it starts, and makes no card.
+- Both plugins bring the skill `transport`, for agents that work together by the `peers` protocol; if you have no use for it, ignore it.
+- In a Claude Code that cannot show messages, such as one older than 2.1.228, the session is now told so, and `estafette-bridge-claude doctor` says what to do.
+- After a compaction, Claude is told how to read the last messages again.
+
+### Changed
+
+- `send` answers that the message was delivered, why it was not, or `unknown` where nobody can tell; `broadcast` says who got it and who did not.
+- `peers` lists who is here and the name the others know you by; with a name it tells all that is known of that one member, its `path` too.
+- `inbox` gives each message once, the oldest first, at most twenty and 40,000 characters at a time, or one longer message alone, and says how many still wait.
+- `join` makes a card only with `new: true`, so a mistyped name makes no second member.
+- A Mac that wakes for a moment while it sleeps may now connect anew, and says so on standard error, more often than before.
+
+### Fixed
+
+- After `/clear` in Claude Code an agent could answer on its own screen, where nobody heard it: with haiku on 27 December none of 16 questions came back, and now all 16 do. The plugin now tells the agent which tool answers another one, once at its join, after a clear, and after a compaction.
+- A session that wakes from a sleep now seldom shows living members as away.
+- A session whose computer had slept first waited out the rest of its 15 seconds of silence before it looked for the others; it now counts the time it slept and looks at the wake.
+- Two sessions that kept sending to a member they could not reach could stay apart from a host that had come back; they now usually find it again.
+
 ## 0.2.2
 
 At the upgrade: update the programs on every machine, the host's too, and then start each running session and host again, because a running one keeps the old program.
