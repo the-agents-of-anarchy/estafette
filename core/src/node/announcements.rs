@@ -51,7 +51,7 @@ pub(super) enum ReannounceStep {
 #[derive(Default)]
 pub(super) struct Announcer {
     last: Option<Announced>,
-    is_owed: bool,
+    is_presence_owed: bool,
     put_off_until: Option<Instant>,
 }
 
@@ -68,13 +68,13 @@ impl Announcer {
 
     /// Notes that a card lost sight of this node, which owes it a Presence though its address stands.
     pub(super) const fn owe_presence(&mut self) {
-        self.is_owed = true;
+        self.is_presence_owed = true;
     }
 
     /// Remembers the Presence just sent as the last one, which settles a Presence owed and ends any put-off announcement.
     pub(super) fn record(&mut self, seq: u64, addr: Addr, at: Instant) {
         self.last = Some(Announced { seq, addr, at });
-        self.is_owed = false;
+        self.is_presence_owed = false;
         self.put_off_until = None;
     }
 
@@ -100,7 +100,7 @@ impl Announcer {
         let Some(last) = &self.last else {
             return ReannounceStep::Unchanged;
         };
-        if last.addr == *current && !self.is_owed {
+        if last.addr == *current && !self.is_presence_owed {
             return ReannounceStep::Unchanged;
         }
         let earliest = later_by(last.at, REANNOUNCE_INTERVAL);
