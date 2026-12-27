@@ -165,7 +165,7 @@ enter-a-session)
   esac
   name=$(kept_name_of "$CLAUDE_CODE_SESSION_ID")
   name_of_the_server=$(name_of_the_server_of_claude_code "$2")
-  if [ "$name" = "$name_of_the_server" ]; then
+  if [ "$name" = "$name_of_the_server" ] || estafette_is_older_than_this_plugin; then
     exit 0
   elif [ -n "$name_of_the_server" ]; then
     tell_a_session_under_whose_name_it_speaks "$name_of_the_server"

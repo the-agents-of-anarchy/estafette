@@ -2242,6 +2242,27 @@ fn one_plugin_a_harness_18_two_sessions_cleared_at_once_each_keep_their_own_name
 }
 
 #[test]
+fn claude_code_plugin_5_a_session_with_an_older_program_is_told_that_it_is_older_and_sent_to_no_join()
+ {
+    let machine = PluginMachine::new().unwrap();
+    machine.joined_as(SESSION, "anna").unwrap();
+    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+
+    let beside_the_named_server = machine
+        .switched((SESSION, "resume"), (OTHER_SESSION, "resume"))
+        .unwrap();
+    machine.arguments_of_the_server_of(OTHER_SESSION).unwrap();
+    let beside_an_unnamed_server = machine
+        .switched((OTHER_SESSION, "resume"), (SESSION, "resume"))
+        .unwrap();
+
+    assert_eq!(
+        [beside_the_named_server, beside_an_unnamed_server],
+        [AN_OLDER_PROGRAM_IS_TOLD_OF; 2]
+    );
+}
+
+#[test]
 fn one_plugin_a_harness_19_a_joined_session_alone_is_told_after_a_compaction_how_to_read_its_messages_again()
  {
     let machine = PluginMachine::new().unwrap();
