@@ -18,7 +18,7 @@ mod remove_scratch;
 mod runtime_directory;
 use runtime_directory::runtime_directory_of;
 
-use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound};
+use bounded_command::{COMMAND_ENDS_WITHIN, OutputWithinBound, wait_with_output_within};
 
 const SCRATCH_PREFIX: &str = "estafette-binary-cards";
 const BINARY: &str = env!("CARGO_BIN_EXE_estafette");
@@ -275,6 +275,42 @@ fn binary_make_key_prints_another_key_at_each_run_of_a_key_is_handed_in_decision
     assert!(is_one_key_line(&first.stdout), "{}", stderr_text(&first));
     assert!(is_one_key_line(&second.stdout), "{}", stderr_text(&second));
     assert!(first.stdout != second.stdout, "two runs printed one key");
+}
+
+#[test]
+fn binary_make_key_with_standard_output_closed_or_full_fails_and_writes_the_key_nowhere_of_a_key_is_handed_in_decision_4()
+ {
+    let root = common::scratch_root(SCRATCH_PREFIX, "make_key_unwritable").unwrap();
+    let (reader, closed) = io::pipe().unwrap();
+    drop(reader);
+    let mut on_a_closed_pipe = command_in_scratch_environment(BINARY, &root);
+    on_a_closed_pipe.arg(MAKE_KEY).stdout(closed);
+    let full = root.join("full");
+    let mut on_a_full_disk = command_in_scratch_environment("sh", &root);
+    on_a_full_disk
+        .args(["-c", RUN_WITH_EVERY_FILE_WRITE_FAILING, BINARY, MAKE_KEY])
+        .stdout(std::fs::File::create(&full).unwrap());
+
+    for (mut command, cause) in [
+        (on_a_closed_pipe, "Broken pipe (os error 32)"),
+        (on_a_full_disk, "File too large (os error 27)"),
+    ] {
+        let child = command
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let failed = wait_with_output_within(child, COMMAND_ENDS_WITHIN).unwrap();
+
+        assert_eq!(failed.status.code(), Some(1), "{cause}");
+        assert!(
+            stderr_text(&failed) == format!("cannot write the result: {cause}\n"),
+            "{cause}: {} bytes on standard error",
+            failed.stderr.len()
+        );
+    }
+    assert_eq!(std::fs::metadata(&full).unwrap().len(), 0);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
 }
 
 #[test]
