@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::card::{DescriptionOverCap, PublicMapping};
+use crate::card::PublicMapping;
 use crate::clock::later_by;
 use crate::payload::PayloadDropRule;
 use crate::peers::{is_within_announcement_max_age, is_within_announcement_max_age_ahead};
@@ -39,12 +39,6 @@ impl OwnPublic {
             .clone()
             .or_else(|| self.last_good())
             .map_or_else(|| self.of_card_file.json(), CardText::into_json)
-    }
-
-    /// Puts the description into the mapping of the card file, or tells the size that keeps it out.
-    pub(super) fn describe(&mut self, description: &str) -> Result<(), DescriptionOverCap> {
-        self.of_card_file = self.of_card_file.clone().with_description(description)?;
-        Ok(())
     }
 
     /// Links the card in place of any linked before.

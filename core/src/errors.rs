@@ -1,4 +1,3 @@
-use crate::card::PUBLIC_MAX_BYTES;
 use crate::dirs::{Directories, FileTextReader, InTheWay};
 use crate::handle::{Handle, HandleError};
 use crate::join_at_start::ASKS_FOR_A_NAME_FOR;
@@ -176,7 +175,6 @@ pub enum ErrorCode {
     AlreadyJoined {
         name: Handle,
     },
-    DescriptionTooLong,
     /// The file given as the member's card is none, so the session did not join.
     CardRefused(CardRefused),
     /// The file given as the card of a member that has joined is none, so what the others see stays.
@@ -289,7 +287,6 @@ impl ErrorCode {
             | Self::SentToOneself
             | Self::NobodyNamed
             | Self::AlreadyJoined { .. }
-            | Self::DescriptionTooLong
             | Self::ArgumentNotAName { .. } => "bad_request",
         }
     }
@@ -386,9 +383,6 @@ impl ErrorCode {
             )),
             Self::BadRequest { fault } => Cow::Owned(fault.clone()),
             Self::AlreadyJoined { name } => Cow::Owned(already_joined_message(name)),
-            Self::DescriptionTooLong => Cow::Owned(format!(
-                "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
-            )),
             Self::CardRefused(refusal) => Cow::Owned(format!("{refusal} {NOTHING_JOINED}")),
             Self::CardNotReplaced(refusal) => Cow::Owned(format!("{refusal} {NOTHING_CHANGED}")),
             Self::OwnPortHeld { network, held } => Cow::Owned(format!(
@@ -724,10 +718,6 @@ pub mod tests {
                     name: "amy".parse().unwrap(),
                 },
                 "This server has joined as amy and keeps that name until it ends. If that is your name, go on. If you have another, you need a server started for your own session, which your user can do.",
-            ),
-            (
-                ErrorCode::DescriptionTooLong,
-                "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes.",
             ),
             (
                 ErrorCode::ArgumentNotAName {

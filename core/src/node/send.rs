@@ -1311,7 +1311,6 @@ mod tests {
             ErrorCode::AlreadyJoined {
                 name: "amy".parse().unwrap(),
             },
-            ErrorCode::DescriptionTooLong,
         ];
         assert_eq!(refusal_error(Some("too_large")), ErrorCode::TooLarge);
         for reason in &other_codes {

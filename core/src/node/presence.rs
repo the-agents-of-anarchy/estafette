@@ -32,7 +32,7 @@ use super::payload_records::{
 use super::peer_rows::PeerRows;
 use super::relay_loss::{RelayLossWatch, home_relays};
 use super::taken_messages::TakenMessages;
-use crate::card::{DescriptionOverCap, PublicMapping};
+use crate::card::PublicMapping;
 use crate::clock::{MonotonicClock, MonotonicTime, WorldInstant, deadline_reached, later_by};
 use crate::config::NetworkConfig;
 use crate::crypto::NetworkKeys;
@@ -339,15 +339,6 @@ impl Node {
         endpoint_id(card).and_then(|id| self.client.held_path_kind(id))
     }
 
-    /// Shows the others the description from now on, beside what else this node says of itself.
-    ///
-    /// # Errors
-    ///
-    /// Returns the byte size the public mapping would reach when it passes the cap.
-    pub(crate) fn show_description(&self, description: &str) -> Result<(), DescriptionOverCap> {
-        self.state.show_description(description)
-    }
-
     /// Starts refusing Messages and ignoring Probes and Introduces, and hands the Departure to the presence loop.
     pub(super) fn start_stopping(&self) {
         self.state.start_stopping();
@@ -651,15 +642,6 @@ impl NodeState {
         self.own_public
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Announces the description from now on, to every member at once, or tells the size that keeps it out.
-    fn show_description(&self, description: &str) -> Result<(), DescriptionOverCap> {
-        self.own_public().describe(description)?;
-        self.hand_to_loop(LoopEvent::Effects {
-            effects: vec![Effect::AnnounceSelf],
-        });
-        Ok(())
     }
 
     /// Links the card in place of any linked before and wakes the loop to announce it.
@@ -6589,55 +6571,6 @@ pub(super) mod tests {
                 }
             }
         }
-        drop(scratch);
-    }
-
-    #[tokio::test]
-    async fn five_tools_decision_8_a_description_given_to_a_member_that_has_announced_itself_is_announced()
-     {
-        let scratch = Scratch::new("described").await;
-        let clock = StandingClock::standing_an_hour_ahead();
-        let (record, mut events) = recorded_events();
-        let (member, ()) = tokio::join!(
-            start_member(
-                MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
-                    .with_monotonic(clock.monotonic())
-                    .with_report(record),
-                bind(FIRST_SEED).await,
-                (
-                    scratch.inbox(FIRST_SEED),
-                    scratch.directories.inbox_socket_file(u32::from(FIRST_SEED)),
-                ),
-                scratch.network_file(FIRST_SEED),
-            ),
-            async {
-                next_recorded_meeting(&mut events, STATE_COUNTERS, |_fields| true, PAYLOAD_WAIT)
-                    .await
-                    .or_fail_the_test();
-                clock.move_forward(SPEC_JOIN_TIMEOUT);
-            }
-        );
-        let mut next_presence = async || {
-            next_recorded_meeting(
-                &mut events,
-                PAYLOAD_BROADCAST,
-                |fields| fields.contains(&(KIND, serde_json::Value::from(PRESENCE_KIND))),
-                PAYLOAD_WAIT,
-            )
-            .await
-            .or_fail_the_test()
-        };
-        let _client = client_asking_for_every_frame(&member.inbox_path).await;
-        next_presence().await;
-        clock.move_forward(SPEC_REANNOUNCE_INTERVAL);
-
-        member.node.show_description("retired").unwrap();
-
-        next_presence().await;
-        assert_eq!(
-            String::from_utf8(member.node.state.public()).unwrap(),
-            r#"{"description":"retired","role":"first"}"#
-        );
         drop(scratch);
     }
 

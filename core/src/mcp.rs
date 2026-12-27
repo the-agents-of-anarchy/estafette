@@ -89,8 +89,6 @@ const NAME_BESIDE_AWAY: &str = "`name` and `away` do not go together; give the n
 const NEW_ARGUMENT: &str = "new";
 /// The argument carrying the path of the text file that a member links as its card.
 const CARD_ARGUMENT: &str = "card";
-/// The argument carrying the member's description, spec 3.10.
-const DESCRIPTION_ARGUMENT: &str = "description";
 /// The argument naming whom a text goes to, spec 3.10.
 const TO_ARGUMENT: &str = "to";
 /// The argument carrying the text of a message, spec/five-tools.md decisions 10 and 11.
@@ -419,24 +417,19 @@ impl Server {
             Some(path) => Some(self.good_card_at(path).await?),
             None => None,
         };
-        let description = input.description.as_deref();
         let asked = if input.new {
             CardAsked::New
         } else {
             CardAsked::Standing
         };
         if self.join_at_start.is_under_way_under(&name) {
-            self.card_to_join_with(&name, asked, description)?;
+            self.card_to_join_with(&name, asked)?;
             self.join_at_start.shared_end().await?;
         }
         let _one_call_at_a_time = self.join_gate.lock().await;
         match self.session.node() {
             Ok(node) => {
                 self.refuse_a_second_name(&name)?;
-                if let Some(description) = description {
-                    node.show_description(description)
-                        .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
-                }
                 if let Some(linked) = linked {
                     node.show_card(linked);
                 }
@@ -444,7 +437,7 @@ impl Server {
                 Ok(self.answer_of_a_join(&name, &node))
             }
             Err(ErrorCode::NotJoined) => {
-                let card = self.card_to_join_with(&name, asked, description)?;
+                let card = self.card_to_join_with(&name, asked)?;
                 let lock = self
                     .start
                     .keys
@@ -486,7 +479,7 @@ impl Server {
         asks_until: Instant,
     ) -> Result<Result<Arc<Node>, Overruled>, JoinRefusal> {
         loop {
-            let card = self.card_to_join_with(name, CardAsked::Standing, None)?;
+            let card = self.card_to_join_with(name, CardAsked::Standing)?;
             match self
                 .start
                 .keys
@@ -579,25 +572,13 @@ impl Server {
         }
     }
 
-    /// The name's card with what it shows of this member, made first where a new one is asked for, and all that a join is refused for before it takes anything.
-    fn card_to_join_with(
-        &self,
-        name: &Handle,
-        asked: CardAsked,
-        description: Option<&str>,
-    ) -> Result<MemberCard, ErrorCode> {
+    /// The name's card, made first where a new one is asked for, and all that a join is refused for before it takes anything.
+    fn card_to_join_with(&self, name: &Handle, asked: CardAsked) -> Result<MemberCard, ErrorCode> {
         match asked {
-            CardAsked::New => {
-                described(PublicMapping::default(), description)?;
-                self.start.keys.make_card(name, description)?;
-            }
+            CardAsked::New => self.start.keys.make_card(name, None)?,
             CardAsked::Standing => {}
         }
-        let card = self.start.keys.kept_card(name)?;
-        Ok(MemberCard {
-            public: described(card.public, description)?,
-            ..card
-        })
+        self.start.keys.kept_card(name)
     }
 
     /// What is unusual about a join under the name: that the others know this member by another, and what keeps it from meeting them.
@@ -900,16 +881,6 @@ fn name_argument(value: &str) -> Result<Handle, ErrorCode> {
     })
 }
 
-/// The public mapping with the description, where one is given, refused as too long past the cap.
-fn described(public: PublicMapping, description: Option<&str>) -> Result<PublicMapping, ErrorCode> {
-    match description {
-        None => Ok(public),
-        Some(description) => public
-            .with_description(description)
-            .map_err(|_over_cap| ErrorCode::DescriptionTooLong),
-    }
-}
-
 /// Which card a join asks for: one that stands, or a new one to be made.
 #[derive(Clone, Copy)]
 enum CardAsked {
@@ -924,7 +895,6 @@ struct JoinInput {
     name: String,
     #[serde(default)]
     new: bool,
-    description: Option<String>,
     card: Option<PathBuf>,
 }
 
@@ -1502,7 +1472,6 @@ impl ToolName {
                     &[
                         ToolInput::required(NAME_ARGUMENT, InputKind::Text),
                         ToolInput::optional(NEW_ARGUMENT, InputKind::Switch),
-                        ToolInput::optional(DESCRIPTION_ARGUMENT, InputKind::Text),
                         ToolInput::optional(CARD_ARGUMENT, InputKind::Text),
                     ]
                 }
@@ -1731,7 +1700,6 @@ mod tests {
 
     use super::*;
     use crate::card::Card;
-    use crate::card::tests::SPEC_PUBLIC_CAP_BYTES;
     use crate::card_files::{CardFiles, registry_keys};
     use crate::clock::{MonotonicTime, RuntimeClock, WorldInstant};
     use crate::config::{Host, HostOrigin};
@@ -2244,7 +2212,7 @@ mod tests {
         amy_clock: Clock,
     ) -> (Client, Client) {
         machine.create_card("amy", AMY_SEED);
-        machine.create_card("bob", BOB_SEED);
+        create_described_card(machine, "bob", BOB_SEED, BOB_DESCRIPTION);
         let meeting = Meeting::of(2);
         let mut amy = start_server(
             machine,
@@ -2263,10 +2231,7 @@ mod tests {
         bob.initialize().await;
         let (amy_claim, bob_claim) = tokio::join!(
             amy.answer("join", json!({ "name": "amy" })),
-            bob.answer(
-                "join",
-                json!({ "name": "bob", "description": BOB_DESCRIPTION })
-            ),
+            bob.answer("join", json!({ "name": "bob" })),
         );
         assert!(call_succeeded(&amy_claim), "{amy_claim}");
         assert!(call_succeeded(&bob_claim), "{bob_claim}");
@@ -3247,9 +3212,7 @@ mod tests {
         client.initialize().await;
         let started = Instant::now();
 
-        let joined = client
-            .answer("join", json!({ "name": "amy", "description": "tester" }))
-            .await;
+        let joined = client.answer("join", json!({ "name": "amy" })).await;
 
         assert!(
             started.elapsed() < SPEC_JOIN_TIMEOUT.saturating_add(JOIN_SLACK_PAST_THE_JOIN_TIMEOUT)
@@ -3444,33 +3407,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn five_tools_decision_8_a_description_past_the_cap_is_refused_before_the_lock_and_leaves_no_new_card()
-     {
-        let machine = Machine::new("over-cap");
+    async fn a_member_shows_a_card_decision_11_join_takes_no_description_and_names_what_it_takes() {
+        let machine = Machine::new("no-description");
         machine.create_card("amy", AMY_SEED);
-        let _held_by_another_process = machine.hold_card("amy", AMY_SEED).await;
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        let description = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
 
-        for (name, new) in [("amy", false), ("ben", true)] {
-            let refused = client
-                .answer(
-                    "join",
-                    json!({ "name": name, "new": new, "description": description }),
-                )
-                .await;
+        let refused = client
+            .answer("join", json!({ "name": "amy", "description": "tester" }))
+            .await;
 
-            assert_eq!(
-                refused,
-                json!({
-                    "code": "bad_request",
-                    "message": "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes."
-                })
-            );
-        }
-
-        assert!(!machine.card_path("ben").exists());
+        assert_eq!(
+            refused,
+            json!({
+                "code": "bad_request",
+                "message": "`join` takes no `description`; it takes `name`, `new` and `card`."
+            })
+        );
     }
 
     #[tokio::test]
@@ -3506,65 +3459,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn five_tools_decision_8_a_description_given_at_a_second_join_reaches_the_others_and_one_left_out_changes_nothing()
-     {
-        let _slot = node_slot().await;
-        let machine = Machine::new("second-description");
-        let (mut amy, mut bob) = claimed_pair(&machine).await;
-
-        let again = bob
-            .answer("join", json!({ "name": "bob", "description": "retired" }))
-            .await;
-        let silent = bob.answer("join", json!({ "name": "bob" })).await;
-
-        assert_eq!(again, json!({ "joined": "bob" }));
-        assert_eq!(silent, again);
-        amy.peer_meeting("bob", PEER_LISTED_WITHIN, |peer| {
-            peer["description"] == json!("retired")
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn five_tools_decision_8_a_description_is_taken_at_a_second_join_though_the_cards_file_is_gone()
+    async fn five_tools_decision_8_a_second_join_is_answered_and_takes_a_card_though_the_file_of_the_name_is_gone()
      {
         let _slot = node_slot().await;
         let machine = Machine::new("card-gone");
-        let (mut amy, mut bob) = claimed_pair(&machine).await;
+        let (_amy, mut bob) = claimed_pair(&machine).await;
+        let card = write_linkable_card(&machine, "bob", "bob, retired\n");
         fs::rename(
             machine.card_path("bob"),
             machine.root.join("card-set-aside"),
         )
         .unwrap();
 
+        let silent = bob.answer("join", json!({ "name": "bob" })).await;
         let again = bob
-            .answer("join", json!({ "name": "bob", "description": "retired" }))
+            .answer("join", json!({ "name": "bob", "card": card }))
             .await;
 
-        assert_eq!(again, json!({ "joined": "bob" }));
-        amy.peer_meeting("bob", PEER_LISTED_WITHIN, |peer| {
-            peer["description"] == json!("retired")
-        })
-        .await;
+        assert_eq!(silent, json!({ "joined": "bob" }));
+        assert_eq!(again, silent);
     }
 
     #[tokio::test]
-    async fn five_tools_decision_8_a_description_given_with_new_is_the_cards_own_and_one_given_later_is_not()
+    async fn a_member_shows_a_card_decision_1_a_card_given_with_new_is_linked_and_not_written_beside_the_key()
      {
         let _slot = node_slot().await;
-        let machine = Machine::new("card-described");
+        let machine = Machine::new("card-with-new");
+        let linked = write_linkable_card(&machine, "amy", "amy, tests\n");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        let description = "reviews: \"the parser\" # and\n\u{1f980} é \u{2028}";
 
         let made = client
             .answer(
                 "join",
-                json!({ "name": "amy", "new": true, "description": description }),
+                json!({ "name": "amy", "new": true, "card": linked }),
             )
-            .await;
-        client
-            .answer("join", json!({ "name": "amy", "description": "retired" }))
             .await;
 
         assert_eq!(made["joined"], json!("amy"), "{made}");
@@ -3572,10 +3501,7 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&card.into_public().json()).unwrap(),
-            json!({ "description": description })
-        );
+        assert_eq!(card.into_public().json(), b"{}");
     }
 
     #[tokio::test]
@@ -3837,19 +3763,13 @@ mod tests {
         let refused = renamed
             .answer("send", json!({ "to": "zed", "message": "hi" }))
             .await;
-        let too_long = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
-        let undescribed = renamed
-            .answer("join", json!({ "name": "amy", "description": too_long }))
-            .await;
+        let refused_join = renamed.answer("join", json!({ "name": "bob" })).await;
         let told = renamed.answer("peers", json!({})).await;
         let told_again = renamed.answer("peers", json!({})).await;
 
         assert_eq!(joined["joined"], json!("amy"), "{joined}");
         assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
-        assert_eq!(
-            undescribed,
-            serde_json::to_value(ErrorCode::DescriptionTooLong).unwrap()
-        );
+        assert_eq!(refused_join["code"], json!("bad_request"), "{refused_join}");
         let of_a_listing = json!({
             "you": "amy-2",
             "here": [{ "name": "amy" }],
@@ -3943,12 +3863,7 @@ mod tests {
         );
         client.initialize().await;
 
-        let joined = client
-            .answer(
-                "join",
-                json!({ "name": "amy", "description": BOB_DESCRIPTION }),
-            )
-            .await;
+        let joined = client.answer("join", json!({ "name": "amy" })).await;
 
         assert_eq!(
             joined,
@@ -4067,20 +3982,12 @@ mod tests {
     async fn one_plugin_a_harness_decision_18_a_join_whose_words_are_refused_is_answered_at_once_and_the_asking_goes_on()
      {
         let machine = Machine::new("name-no-name");
-        let too_long = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
-
         assert_refused_at_once_while_amy_is_asked_for(
             &machine,
-            &[
-                (
-                    json!({ "name": "No Name" }),
-                    serde_json::to_value(name_argument("No Name").unwrap_err()).unwrap(),
-                ),
-                (
-                    json!({ "name": "amy", "description": too_long }),
-                    serde_json::to_value(ErrorCode::DescriptionTooLong).unwrap(),
-                ),
-            ],
+            &[(
+                json!({ "name": "No Name" }),
+                serde_json::to_value(name_argument("No Name").unwrap_err()).unwrap(),
+            )],
         )
         .await;
     }
@@ -6449,7 +6356,6 @@ mod tests {
                         "properties": {
                             "name": { "type": "string" },
                             "new": { "type": "boolean" },
-                            "description": { "type": "string" },
                             "card": { "type": "string" }
                         },
                         "required": ["name"],

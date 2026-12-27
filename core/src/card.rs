@@ -155,19 +155,6 @@ impl PublicMapping {
     pub fn json(&self) -> Vec<u8> {
         compact_json(&self.0)
     }
-
-    /// The mapping with the description under `description`, every other field as it was.
-    ///
-    /// # Errors
-    ///
-    /// Returns the byte size the mapping would reach when it passes the cap.
-    pub fn with_description(mut self, description: &str) -> Result<Self, DescriptionOverCap> {
-        self.0
-            .insert(DESCRIPTION_FIELD.to_owned(), Value::from(description));
-        refuse_over_cap(self.0)
-            .map(Self)
-            .map_err(|bytes| DescriptionOverCap { bytes })
-    }
 }
 
 impl FromStr for Card {
@@ -244,24 +231,6 @@ impl fmt::Display for CardUnusable {
 }
 
 impl std::error::Error for CardUnusable {}
-
-/// The refusal of a description that pushes `public` past the cap, mapped to `bad_request` by the caller.
-#[derive(Debug, PartialEq, Eq)]
-pub struct DescriptionOverCap {
-    pub bytes: usize,
-}
-
-impl fmt::Display for DescriptionOverCap {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "description makes `public` {} bytes; the cap is {PUBLIC_MAX_BYTES}",
-            self.bytes
-        )
-    }
-}
-
-impl std::error::Error for DescriptionOverCap {}
 
 /// Whether `public` of that many serialized bytes is within the cap.
 const fn is_within_public_cap(bytes: usize) -> bool {
@@ -1167,20 +1136,6 @@ pub mod tests {
     }
 
     #[test]
-    fn with_description_inserts_under_public_description_and_replaces_an_existing_one_spec_3_10() {
-        let bare = PublicMapping::default();
-        let described = bare.with_description("builds things").unwrap();
-        assert_eq!(described.json(), br#"{"description":"builds things"}"#);
-
-        let existing = card_with_public("  description: old\n  role: builder\n").unwrap();
-        let replaced = existing.into_public().with_description("new").unwrap();
-        assert_eq!(
-            replaced.json(),
-            br#"{"description":"new","role":"builder"}"#
-        );
-    }
-
-    #[test]
     fn five_tools_decision_8_a_description_of_any_characters_reads_back_from_its_lines_as_it_was_given()
      {
         const CHARACTERS_OF_ONE_DESCRIPTION: usize = 500;
@@ -1201,29 +1156,6 @@ pub mod tests {
                 characters.first()
             );
         }
-    }
-
-    #[test]
-    fn with_description_caps_public_after_insertion_at_3072_bytes_spec_3_10() {
-        let json_overhead = br#"{"description":""}"#.len();
-        let filler_bytes_at_cap = SPEC_PUBLIC_CAP_BYTES - json_overhead;
-
-        let at_cap = PublicMapping::default()
-            .with_description(&"x".repeat(filler_bytes_at_cap))
-            .unwrap();
-        assert_eq!(at_cap.json().len(), SPEC_PUBLIC_CAP_BYTES);
-        assert_eq!(
-            PublicMapping::default().with_description(&"x".repeat(filler_bytes_at_cap + 1)),
-            Err(DescriptionOverCap { bytes: 3073 })
-        );
-
-        let near_cap = card_with_public(&format!("  k: '{}'\n", "y".repeat(3000))).unwrap();
-        assert_eq!(
-            near_cap.into_public().with_description(&"x".repeat(100)),
-            Err(DescriptionOverCap {
-                bytes: 3000 + br#"{"k":"","description":""}"#.len() + 100
-            })
-        );
     }
 
     #[test]
@@ -1715,33 +1647,6 @@ pub mod tests {
                 is_card_public(&public),
                 "case {case}: {}",
                 String::from_utf8_lossy(&public)
-            );
-            checked = checked.checked_add(1).unwrap();
-        }
-        assert!(checked > PROPERTY_CASES / 2, "only {checked} cards parsed");
-    }
-
-    #[test]
-    fn five_tools_decision_8_a_description_leaves_every_other_field_a_member_shows_as_it_was() {
-        let mut checked: u64 = 0;
-        for case in 0..PROPERTY_CASES {
-            let mapping = Draws::seeded(case).yaml_mapping(0);
-            let Ok(card) = parse_card(&format!("public_key: abc\npublic: {mapping}\n")) else {
-                continue;
-            };
-            let public = card.into_public();
-            let Value::Object(mut expected) = serde_json::from_slice(&public.json()).unwrap()
-            else {
-                panic!("case {case}: no mapping");
-            };
-            expected.insert(DESCRIPTION_FIELD.to_owned(), Value::from("retired"));
-
-            let described = public.with_description("retired").unwrap();
-
-            assert_eq!(
-                serde_json::from_slice::<Value>(&described.json()).unwrap(),
-                Value::Object(expected),
-                "case {case}: {mapping}"
             );
             checked = checked.checked_add(1).unwrap();
         }
