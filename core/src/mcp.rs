@@ -1036,7 +1036,8 @@ impl MemberHere {
 struct KnownMember {
     name: String,
     status: &'static str,
-    path: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'static str>,
     last_heard: String,
     attached: bool,
     public: JsonObject,
@@ -1051,10 +1052,10 @@ impl KnownMember {
                 Status::Online => STATUS_HERE,
                 Status::Unreachable | Status::Gone { .. } => peer.status.wire_word(),
             },
-            path: match path_kind {
+            path: matches!(peer.status, Status::Online).then_some(match path_kind {
                 Some(kind @ (LocationKind::Direct | LocationKind::Relay)) => kind.word(),
                 Some(LocationKind::Other) | None => NO_PATH_YET,
-            },
+            }),
             last_heard: local_time_text(peer.last_seen, zone),
             attached: peer.attached,
             public: public_mapping_of(peer),
@@ -3745,6 +3746,29 @@ mod tests {
             "code": "name_unknown",
             "message": "No member here has that name, so nothing was sent. `peers` tells who is here."
         })
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_9_a_member_that_cannot_be_reached_is_not_here_and_by_its_name_is_told_so_without_a_path()
+     {
+        let _slot = node_slot().await;
+        let machine = Machine::new("peers-unreachable");
+        let (mut amy, amy_address) = claimed_amy_reachable(&machine, Vec::new()).await;
+        let endpoint = played_endpoint().bind().await.unwrap();
+        let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
+        let held = zed.answer(zed.dialed_by_amy().await).await;
+        amy.path_listed_as(json!("direct")).await;
+        tokio::join!(
+            amy.call("send", json!({ "to": "zed", "body": MESSAGE_BODY })),
+            zed.takes_a_message_and_goes(held)
+        );
+
+        let everyone = amy.answer("peers", json!({})).await;
+        let one = amy.answer("peers", json!({ "name": "zed" })).await;
+
+        assert_eq!(everyone, json!({ "you": "amy", "here": [] }));
+        assert_eq!(one["status"], json!("unreachable"), "{one}");
+        assert_eq!(one.get("path"), None, "{one}");
     }
 
     #[tokio::test]

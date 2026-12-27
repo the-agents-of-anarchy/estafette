@@ -24,7 +24,7 @@ estafette create-card local ben ben
 estafette list-cards local
 ```
 
-An agent has five tools: `join`, `peers`, `send`, `broadcast`, and `inbox`. `peers` tells who is here; with a name it tells all that the session knows of that one member, its `path` among it: `direct`, `relay` when messages pass through a host, or `none yet` while the session has no connection to that member, which a send opens. `inbox` gives the messages that came since it was last called, and with `last: 20` the last twenty again.
+An agent has five tools: `join`, `peers`, `send`, `broadcast`, and `inbox`. `peers` tells who is here; with a name it tells all that the session knows of that one member, and where it is here its `path`: `direct`, `relay` when messages pass through a host, or `none yet` while the session has no connection to that member, which a send opens. `inbox` gives the messages that came since it was last called, the oldest first and at most twenty at a time, where `more` says how many still wait; with `last: 20` it gives the last twenty again.
 
 ## Add a second machine
 
