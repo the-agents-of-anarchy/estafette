@@ -45,8 +45,9 @@ use crate::node::{
     BroadcastResult, DEPARTURE_WAIT, Delivery, Exit, Identity, Network, Node, NodeEffects, Session,
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
-use crate::peers::{Peer, Status};
+use crate::peers::{MetMember, Peer, Status};
 use crate::session_start::{SessionNetwork, SessionStart};
+use crate::shown_card::CardOfAMember;
 use crate::sidecar::HeldSidecar;
 
 /// The server name of spec 3.10, given to the harness in the server info.
@@ -102,6 +103,12 @@ const NOTE_ON_THE_UNATTACHED: &str =
     "a member under `not_attached` reads its messages only when it next looks";
 /// The field of an answer that tells what is unusual about it.
 const NOTE_FIELD: &str = "note";
+/// The field of an answer that holds the whole text of a member's card.
+const CARD_FIELD: &str = "card";
+/// The field of an answer that tells when a member's card was last changed.
+const WRITTEN_FIELD: &str = "written";
+/// What stands between the first line of a card and what follows it.
+const LINE_BREAK: &str = "\n";
 /// What stands between two notes of one answer.
 const NOTES_SEPARATOR: &str = "; ";
 
@@ -249,20 +256,30 @@ impl Server {
         let Some(MemberName(name)) = input.name else {
             return Ok(members_here(node.own_handle(), &node.peers()));
         };
-        if is_ones_own_name(&node, &name) {
+        self.known_member(&node, &name).map(ToolResult::Member)
+    }
+
+    /// All this session knows of the one member of the name, here or not.
+    fn known_member(&self, node: &Node, name: &str) -> Result<KnownMember, ErrorCode> {
+        if is_ones_own_name(node, name) {
             return Err(ErrorCode::OwnName);
         }
-        node.peers()
-            .iter()
-            .find(|peer| peer.effective_handle.as_str() == name)
-            .map(|peer| {
-                ToolResult::Member(KnownMember::of(
-                    peer,
-                    node.held_path_kind(&peer.card),
-                    (self.effects.time_zone)(),
-                ))
-            })
-            .ok_or(ErrorCode::MemberUnknown)
+        let zone = (self.effects.time_zone)();
+        let met = node.member_met(name);
+        let listed = node
+            .peers()
+            .into_iter()
+            .find(|peer| peer.effective_handle.as_str() == name);
+        match (listed, met) {
+            (Some(peer), met) => Ok(KnownMember::listed(
+                &peer,
+                met.map(|met| met.card),
+                node.held_path_kind(&peer.card),
+                zone,
+            )),
+            (None, Some(met)) => Ok(KnownMember::no_longer_listed(met, zone)),
+            (None, None) => Err(ErrorCode::MemberUnknown),
+        }
     }
 
     /// Sends the message to the one member the input names, by the send algorithm of spec 3.10, and tells how that ended.
@@ -955,7 +972,8 @@ struct KnownMember {
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<&'static str>,
     last_heard: String,
-    attached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attached: Option<bool>,
     #[serde(flatten)]
     said_of_itself: JsonObject,
     #[serde(skip_serializing_if = "JsonObject::is_empty")]
@@ -963,35 +981,78 @@ struct KnownMember {
 }
 
 impl KnownMember {
-    /// The peer as this session knows it now, heard at a time told in the zone.
-    fn of(peer: &Peer, path_kind: Option<LocationKind>, zone: TimeZone) -> Self {
+    /// The listed peer as this session knows it now, by what it last said of itself where that is held, heard at a time told in the zone.
+    fn listed(
+        peer: &Peer,
+        said: Option<CardOfAMember>,
+        path_kind: Option<LocationKind>,
+        zone: TimeZone,
+    ) -> Self {
         let mut public = public_mapping_of(peer);
-        let said_of_itself = said_by(description_in(&public));
+        let said_of_itself = said_by(said.unwrap_or_else(|| CardOfAMember {
+            description: description_in(&public),
+            ..CardOfAMember::default()
+        }));
         public.retain(|field, _shown| !said_of_itself.contains_key(field));
         Self {
             name: peer.effective_handle.as_str().to_owned(),
-            status: match peer.status {
-                Status::Online => STATUS_HERE,
-                Status::Unreachable | Status::Gone { .. } => peer.status.wire_word(),
-            },
+            status: word_of(peer.status),
             path: matches!(peer.status, Status::Online).then_some(match path_kind {
                 Some(kind @ (LocationKind::Direct | LocationKind::Relay)) => kind.word(),
                 Some(LocationKind::Other) | None => NO_PATH_YET,
             }),
             last_heard: local_time_text(peer.last_seen, zone),
-            attached: peer.attached,
+            attached: Some(peer.attached),
             said_of_itself,
             public,
         }
     }
+
+    /// The member met since the start that the peers no longer hold, last heard at a time told in the zone.
+    fn no_longer_listed(met: MetMember, zone: TimeZone) -> Self {
+        Self {
+            name: met.name.as_str().to_owned(),
+            status: word_of(met.status),
+            path: None,
+            last_heard: local_time_text(met.last_heard, zone),
+            attached: None,
+            said_of_itself: said_by(met.card),
+            public: JsonObject::new(),
+        }
+    }
+}
+
+/// The word an answer tells the status by.
+const fn word_of(status: Status) -> &'static str {
+    match status {
+        Status::Online => STATUS_HERE,
+        Status::Unreachable | Status::Gone { .. } => status.wire_word(),
+    }
 }
 
 /// The fields of an answer that hold what a member says of itself, each left out where it says none.
-fn said_by(description: Option<String>) -> JsonObject {
-    description
-        .map(|description| (DESCRIPTION_FIELD.to_owned(), Value::from(description)))
-        .into_iter()
-        .collect()
+fn said_by(member: CardOfAMember) -> JsonObject {
+    [
+        (CARD_FIELD, whole_card_of(&member)),
+        (DESCRIPTION_FIELD, member.description),
+        (WRITTEN_FIELD, member.written),
+    ]
+    .into_iter()
+    .filter_map(|(field, said)| Some((field.to_owned(), Value::from(said?))))
+    .collect()
+}
+
+/// The whole text of the card a member shows, its first line and all that follows it, none where the member shows a description alone.
+fn whole_card_of(member: &CardOfAMember) -> Option<String> {
+    let shows_a_card = member.card.is_some() || member.written.is_some();
+    shows_a_card.then(|| {
+        [&member.description, &member.card]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<&str>>()
+            .join(LINE_BREAK)
+    })
 }
 
 /// The description that a public mapping shows, none where it shows no text.
@@ -2073,9 +2134,7 @@ mod tests {
                 doctor: crate::errors::tests::doctor_of_the_default_cards(NETWORK),
             },
             bind_endpoint: plan.bind_endpoint,
-            time_zone: Arc::new(|| {
-                TimeZone::fixed(jiff::tz::Offset::from_seconds(TEST_ZONE_OFFSET_SECONDS).unwrap())
-            }),
+            time_zone: Arc::new(test_zone),
         };
         let (server_input, to_server) = tokio::io::simplex(PIPE_BYTES);
         let (from_server, server_output) = tokio::io::simplex(PIPE_BYTES);
@@ -4564,6 +4623,124 @@ mod tests {
 
         assert_eq!(told["description"], json!(BOB_DESCRIPTION), "{told}");
         assert_eq!(told["public"], json!({ "role": "builder" }), "{told}");
+    }
+
+    /// When the stand-ins for what a node holds of a member were last heard, 2023-11-15T03:43:20 in the test zone.
+    const MET_MEMBER_LAST_HEARD: u64 = 1_700_000_000_000;
+    const FIRST_LINE_OF_BENS_CARD: &str = "ben, reviews the parser";
+    const REST_OF_BENS_CARD: &str = "\nAsk me about: grammars\n";
+    const BENS_CARD_WRITTEN: &str = "2026-12-27T21:05:00+02:00";
+
+    /// The stand-in for what a node holds of ben, whose card has this text past its first line.
+    fn ben_met_with_a_card(status: Status, rest: Option<&str>) -> MetMember {
+        MetMember {
+            name: "ben".parse().unwrap(),
+            status,
+            last_heard: MET_MEMBER_LAST_HEARD,
+            card: CardOfAMember {
+                description: Some(FIRST_LINE_OF_BENS_CARD.to_owned()),
+                card: rest.map(str::to_owned),
+                written: Some(BENS_CARD_WRITTEN.to_owned()),
+            },
+        }
+    }
+
+    /// The entry of ben in the table of a node that he introduced himself to with this public mapping.
+    fn ben_listed_showing(public: &Value) -> Peer {
+        let card_of = |seed: u8| {
+            wire::WirePublicKey::from(SecretKey::from_bytes(&[seed; KEY_BYTES]).public())
+        };
+        let mut table = crate::peers::PeerTable::new(card_of(AMY_SEED));
+        let _effects = table.receive_introduce(
+            card_of(BOB_SEED),
+            &wire::Introduce {
+                v: wire::Version::CURRENT,
+                handle: Some("ben".to_owned()),
+                public: serde_json::to_vec(public).unwrap(),
+                attached: true,
+                addr: wire::Addr::from_endpoint_report([], []),
+                mac: ZERO_MAC,
+            },
+            MET_MEMBER_LAST_HEARD,
+        );
+        table.peers(MET_MEMBER_LAST_HEARD).next().unwrap().clone()
+    }
+
+    fn test_zone() -> TimeZone {
+        TimeZone::fixed(jiff::tz::Offset::from_seconds(TEST_ZONE_OFFSET_SECONDS).unwrap())
+    }
+
+    /// The JSON an agent reads of the answer.
+    fn read_by_an_agent(answer: ToolResult) -> Value {
+        json_of(&serde_json::to_value(tool_result(&Ok(answer), false, None).unwrap()).unwrap())
+    }
+
+    #[test]
+    fn peers_shows_cards_a_member_with_a_card_is_told_of_with_its_whole_text_and_its_time_each_once()
+     {
+        let ben = ben_listed_showing(&json!({
+            "description": FIRST_LINE_OF_BENS_CARD,
+            "card": REST_OF_BENS_CARD,
+            "written": BENS_CARD_WRITTEN,
+            "role": "reviewer"
+        }));
+        let met = ben_met_with_a_card(Status::Online, Some(REST_OF_BENS_CARD));
+
+        let told = KnownMember::listed(&ben, Some(met.card), None, test_zone());
+
+        assert_eq!(
+            read_by_an_agent(ToolResult::Member(told)),
+            json!({
+                "name": "ben",
+                "status": "here",
+                "path": "none yet",
+                "last_heard": "2023-11-15T03:43:20+05:30",
+                "attached": true,
+                "description": "ben, reviews the parser",
+                "card": "ben, reviews the parser\n\nAsk me about: grammars\n",
+                "written": BENS_CARD_WRITTEN,
+                "public": { "role": "reviewer" }
+            })
+        );
+    }
+
+    #[test]
+    fn peers_shows_cards_a_card_of_one_line_is_told_whole_as_that_line() {
+        let met = ben_met_with_a_card(Status::Online, None);
+
+        let told = KnownMember::listed(
+            &ben_listed_showing(&json!({})),
+            Some(met.card),
+            None,
+            test_zone(),
+        );
+
+        let told = read_by_an_agent(ToolResult::Member(told));
+        assert_eq!(told["card"], json!(FIRST_LINE_OF_BENS_CARD), "{told}");
+        assert_eq!(told["written"], json!(BENS_CARD_WRITTEN), "{told}");
+    }
+
+    #[test]
+    fn peers_shows_cards_a_member_that_is_listed_no_more_is_told_of_by_what_it_last_said_of_itself()
+    {
+        let gone = Status::Gone {
+            since_ms: MET_MEMBER_LAST_HEARD,
+        };
+        let met = ben_met_with_a_card(gone, Some(REST_OF_BENS_CARD));
+
+        let told = KnownMember::no_longer_listed(met, test_zone());
+
+        assert_eq!(
+            read_by_an_agent(ToolResult::Member(told)),
+            json!({
+                "name": "ben",
+                "status": "gone",
+                "last_heard": "2023-11-15T03:43:20+05:30",
+                "description": "ben, reviews the parser",
+                "card": "ben, reviews the parser\n\nAsk me about: grammars\n",
+                "written": BENS_CARD_WRITTEN
+            })
+        );
     }
 
     #[tokio::test]
