@@ -16,8 +16,8 @@ use tokio::time::Instant;
 
 use crate::card::PublicMapping;
 use crate::cli::cards::{
-    CardFailure, CardRegistryReader, CardsDirectoryArg, NewCard, SeedSource,
-    create_card_in_registry, judge_card_text, key_file_refusal,
+    CardFailure, CardRegistryReader, CardsDirectoryArg, SeedSource, create_card_in_registry,
+    judge_card_text, key_file_refusal,
 };
 use crate::cli::debug::DebugArgs;
 use crate::cli::lines::tab_separated_line;
@@ -557,18 +557,9 @@ async fn claim_operator_card(
         .path_exists(&card_file)
         .is_ok_and(|stands| stands);
     if !card_is_seen_to_stand {
-        create_card_in_registry(
-            directories,
-            filesystem,
-            network,
-            NewCard {
-                file_name: &name,
-                description: None,
-            },
-            |seed| {
-                fill_seed(seed);
-            },
-        )
+        create_card_in_registry(directories, filesystem, network, (&name).into(), |seed| {
+            fill_seed(seed);
+        })
         .map_err(|failure| Failure::CardNotMade(failure.with_its_act(directories, filesystem)))?;
     }
     let text = filesystem.read_text(&card_file).map_err(unreadable)?;

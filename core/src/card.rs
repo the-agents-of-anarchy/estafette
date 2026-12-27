@@ -137,7 +137,7 @@ impl fmt::Display for CardInvalid {
 
 impl std::error::Error for CardInvalid {}
 
-/// A parsed card: the keys the binary reads, with `public` held as a JSON mapping under the cap.
+/// A parsed card: the keys the binary reads.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Card {
     public_key: String,

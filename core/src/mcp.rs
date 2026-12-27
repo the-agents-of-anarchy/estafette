@@ -24,9 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::argument_shown::shown_in_a_refusal;
 use crate::card::{Card, DESCRIPTION_FIELD, PublicMapping};
 use crate::cli::card_trial::trial_of_a_card;
-use crate::cli::cards::{
-    CardRegistryReader, NewCard, SeedSource, card_files_of, create_card_in_registry,
-};
+use crate::cli::cards::{CardRegistryReader, SeedSource, card_files_of, create_card_in_registry};
 use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
@@ -44,7 +42,7 @@ use crate::node::{
     ShutdownSignal, Undelivered, forward_standard_input, snapshot_due_after,
 };
 use crate::peers::{Peer, Status};
-use crate::sidecar::{self, HeldSidecar, SidecarError};
+use crate::sidecar::{self, CardContents, HeldSidecar, SidecarError};
 
 /// The server name of spec 3.10, given to the harness in the server info.
 const SERVER_NAME: &str = "estafette";
@@ -472,10 +470,7 @@ impl Server {
             &self.served.directories,
             self.effects.card_directories.as_ref(),
             &self.served.network,
-            NewCard {
-                file_name: name,
-                description,
-            },
+            CardContents { name, description },
             |seed| (self.effects.fill_card_seed)(seed),
         )
         .map(|_public_key| ())

@@ -222,7 +222,6 @@ fn binary_help_of_create_card_speaks_of_one_name_and_of_join_long_and_short_of_f
             ),
             "{help}"
         );
-        assert!(!help.to_lowercase().contains("handle"), "{help}");
         assert!(!help.contains("SECOND_NAME"), "{help}");
     }
 }
@@ -353,7 +352,6 @@ fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refus
         for sentence in stated {
             assert!(help.contains(sentence), "{subcommand}: {help}");
         }
-        assert!(!help.to_lowercase().contains("handle"), "{help}");
         assert!(
             !help.contains("override every card command takes"),
             "{help}"

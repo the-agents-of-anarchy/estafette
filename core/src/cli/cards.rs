@@ -337,10 +337,7 @@ fn execute(
                 &directories,
                 filesystem,
                 &registry.network,
-                NewCard {
-                    file_name: &name,
-                    description: None,
-                },
+                (&name).into(),
                 fill_seed,
             )?;
             tab_separated_line(&[&render_public_key(&public_key)])
@@ -400,13 +397,6 @@ fn establish_directories(
 /// Fills the seed of a new key from a secure random source.
 pub type SeedSource = Arc<dyn Fn(&mut [u8; SEED_BYTES]) + Send + Sync>;
 
-/// The name a new card is stored under, which is the name of its member, and what it says of that member where that is given.
-#[derive(Clone, Copy)]
-pub(crate) struct NewCard<'a> {
-    pub(crate) file_name: &'a Handle,
-    pub(crate) description: Option<&'a str>,
-}
-
 /// What is wrong with the card's key file, which the caller names before it, with the act that ends it where this program knows one.
 pub(super) fn key_file_refusal(
     problem: &SidecarError,
@@ -444,22 +434,18 @@ pub(crate) fn create_card_in_registry(
     directories: &Directories,
     filesystem: &(impl DirectoryFilesystem + ?Sized),
     network: &Handle,
-    new_card: NewCard<'_>,
+    contents: CardContents<'_>,
     fill_seed: impl FnOnce(&mut [u8; SEED_BYTES]),
 ) -> Result<PublicKey, CardFailure> {
     let place = CardPlace::of(
         directories,
         network,
-        &directories.card_file(network, new_card.file_name),
-        &directories.card_sidecar_file(network, new_card.file_name),
+        &directories.card_file(network, contents.name),
+        &directories.card_sidecar_file(network, contents.name),
         Path::to_path_buf,
     );
     let mut seed = [0; SEED_BYTES];
     fill_seed(&mut seed);
-    let contents = CardContents {
-        name: new_card.file_name,
-        description: new_card.description,
-    };
     write_new_card(&place, filesystem, contents, seed)
 }
 
