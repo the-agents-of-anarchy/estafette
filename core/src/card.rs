@@ -137,10 +137,9 @@ impl fmt::Display for CardInvalid {
 
 impl std::error::Error for CardInvalid {}
 
-/// A parsed card: the keys the binary reads, and the `handle` the file holds, which names nobody.
+/// A parsed card: the keys the binary reads, with `public` held as a JSON mapping under the cap.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Card {
-    handle: Option<String>,
     public_key: String,
     network: Option<String>,
     public: PublicMapping,
@@ -179,7 +178,6 @@ impl FromStr for Card {
         let root = read_single_document(text)?;
         let entries = mapping_entries(&root)?;
         Ok(Self {
-            handle: first_scalar_text(entries, HANDLE_FIELD),
             public_key: required_scalar_text(entries, PUBLIC_KEY_FIELD)?,
             network: optional_scalar_text(entries, NETWORK_FIELD)?,
             public: PublicMapping(public_mapping(entries)?),
@@ -188,12 +186,6 @@ impl FromStr for Card {
 }
 
 impl Card {
-    /// The `handle` the card file holds, passed over by all but the listing of cards, since a card's name is its file's name.
-    #[must_use]
-    pub fn handle(&self) -> Option<&str> {
-        self.handle.as_deref()
-    }
-
     /// The public key the card names, as the card file wrote it.
     #[must_use]
     pub const fn public_key(&self) -> &str {
@@ -586,14 +578,6 @@ fn value_of_unique_key<'card>(
         None => Ok(first),
         Some(_) => Err(CardInvalid::DuplicateCardKey(name)),
     }
-}
-
-/// The text of the first scalar under the key, None when no scalar stands there.
-fn first_scalar_text(entries: &[Entry], name: &str) -> Option<String> {
-    entries
-        .iter()
-        .filter(|(key, _)| scalar_text_of(key) == Some(name))
-        .find_map(|(_, value)| scalar_text_of(value).map(str::to_owned))
 }
 
 /// The text of the scalar under the key, None when the key is absent, refusing a non-scalar value.
@@ -1009,10 +993,9 @@ pub mod tests {
     }
 
     #[test]
-    fn parse_reads_the_four_keys_and_renders_public_as_compact_json_spec_3_5() {
+    fn parse_reads_the_three_keys_and_renders_public_as_compact_json_spec_3_5() {
         let text = "handle: ada\npublic_key: abc\nnetwork: lab\nignored: [1, 2]\npublic:\n  role: builder\n  tags: [a, 2]\n";
         let card = parse_card(text).unwrap();
-        assert_eq!(card.handle(), Some("ada"));
         assert_eq!(card.public_key(), "abc");
         assert_eq!(card.network.as_deref(), Some("lab"));
         assert_eq!(card.public.json(), br#"{"role":"builder","tags":["a",2]}"#);

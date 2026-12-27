@@ -805,7 +805,12 @@ mod a_session_that_names_no_network {
         session.take_part_as("ana");
 
         let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
-        assert!(listed.starts_with("ana\tana\t"), "{listed}");
+        let fields: Vec<_> = listed.trim_end().split('\t').collect();
+        assert_eq!(
+            (fields.first(), fields.len()),
+            (Some(&"ana"), 2),
+            "{listed}"
+        );
         assert_eq!(listed.lines().count(), 1, "{listed}");
     }
 

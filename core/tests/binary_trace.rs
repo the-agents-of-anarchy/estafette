@@ -415,7 +415,6 @@ mod observability {
             .unwrap()
             .lines()
             .find_map(|line| line.strip_prefix("operator\t"))
-            .and_then(|rest| rest.split('\t').nth(1))
             .unwrap()
             .to_owned();
         let mut runs: Vec<PathBuf> = fs::read_dir(traces_directory(&root.join(DATA_HOME)))

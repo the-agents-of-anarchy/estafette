@@ -240,7 +240,7 @@ fn binary_create_card_then_list_cards_round_trips_of_spec_3_13() {
     assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
     assert_eq!(
         String::from_utf8(listed.stdout).unwrap(),
-        format!("ana-card\tana-card\t{printed_key}")
+        format!("ana-card\t{printed_key}")
     );
 }
 
@@ -341,8 +341,9 @@ fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refus
             &[
                 "List the cards",
                 "Reads: ",
-                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card",
-                "Refuses: a network that breaks this rule",
+                "Produces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name, which others send to, and the public key, separated by a tab; nothing more when the cards directory does not exist.",
+                "Refuses: a network or a card file name that breaks this rule: ",
+                "; a card file whose content is not a valid card; a directory that cannot be read.",
             ],
         ),
     ];
@@ -352,6 +353,7 @@ fn binary_help_of_each_card_command_states_what_it_does_reads_produces_and_refus
         for sentence in stated {
             assert!(help.contains(sentence), "{subcommand}: {help}");
         }
+        assert!(!help.to_lowercase().contains("handle"), "{help}");
         assert!(
             !help.contains("override every card command takes"),
             "{help}"
@@ -1137,7 +1139,7 @@ fn binary_list_cards_lists_a_card_whose_ignored_key_nests_beyond_the_parser_boun
             stderr_text(&listed)
         );
         assert!(
-            String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\tana-card\t"),
+            String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\t"),
             "depth {depth}"
         );
     }
@@ -1158,7 +1160,7 @@ fn binary_list_cards_lists_a_card_whose_public_aliases_a_container_anchored_beyo
     let listed = run_binary(&root, &["list-cards", NETWORK]).unwrap();
 
     assert_eq!(listed.status.code(), Some(0), "{}", stderr_text(&listed));
-    assert!(String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\tana-card\t"));
+    assert!(String::from_utf8_lossy(&listed.stdout).starts_with("ana-card\t"));
 }
 
 const GROUP_OTHER_READABLE_DIRECTORY_MODE: u32 = 0o755;

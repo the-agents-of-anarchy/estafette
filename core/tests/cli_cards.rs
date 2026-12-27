@@ -188,13 +188,13 @@ fn list_cards_lists_the_cards_the_file_system_holds_of_spec_3_13() {
     assert_eq!(status, ExitStatus::Success);
     assert_eq!(
         String::from_utf8_lossy(&stdout),
-        format!("ana\tana\t{}\n", public_key_of(21))
+        format!("ana\t{}\n", public_key_of(21))
     );
     assert_eq!(stderr, Vec::<u8>::new());
 }
 
 #[test]
-fn create_card_then_list_cards_shows_name_handle_and_public_key_of_spec_3_13() {
+fn create_card_then_list_cards_shows_the_name_and_public_key_of_five_tools_decision_19() {
     let root = common::scratch_root(SCRATCH_PREFIX, "create_then_list").unwrap();
     let created = execute(&root, create_card("ana-card", None).unwrap(), 7);
     assert_eq!(created.status, ExitStatus::Success);
@@ -203,10 +203,7 @@ fn create_card_then_list_cards_shows_name_handle_and_public_key_of_spec_3_13() {
 
     let listed = execute(&root, list_cards(None).unwrap(), 0);
     assert_eq!(listed.status, ExitStatus::Success);
-    assert_eq!(
-        listed.stdout,
-        format!("ana-card\tana-card\t{}\n", public_key_of(7))
-    );
+    assert_eq!(listed.stdout, format!("ana-card\t{}\n", public_key_of(7)));
     assert_eq!(listed.stderr, "");
 }
 
@@ -227,10 +224,7 @@ fn create_card_twice_refuses_and_keeps_the_first_card_of_spec_3_5() {
     );
 
     let listed = execute(&root, list_cards(None).unwrap(), 0);
-    assert_eq!(
-        listed.stdout,
-        format!("ana-card\tana-card\t{}\n", public_key_of(7))
-    );
+    assert_eq!(listed.stdout, format!("ana-card\t{}\n", public_key_of(7)));
 }
 
 /// A file of the network's cards directory beneath a scratch root.
@@ -264,7 +258,7 @@ fn create_card_writes_the_card_of_a_key_that_stands_alone_and_leaves_the_key_of_
     assert_eq!(completed.stdout, format!("{}\n", public_key_of(7)));
     assert_eq!(
         execute(&root, list_cards(None).unwrap(), 0).stdout,
-        format!("ana-card\tana-card\t{}\n", public_key_of(7))
+        format!("ana-card\t{}\n", public_key_of(7))
     );
     assert!(
         (fs::read(&key).unwrap(), fs::metadata(&key).unwrap().ino()) == left,
@@ -292,7 +286,7 @@ fn create_card_replaces_a_key_file_that_holds_no_key_of_session_handed_decision_
         );
         assert_eq!(
             execute(&root, list_cards(None).unwrap(), 0).stdout,
-            format!("ana-card\tana-card\t{}\n", public_key_of(9)),
+            format!("ana-card\t{}\n", public_key_of(9)),
             "{left:?}"
         );
     }
@@ -436,10 +430,7 @@ fn create_card_honors_the_cards_dir_flag_of_spec_3_3() {
     assert!(!root.join("data/estafette/cards").exists());
 
     let listed = execute(&root, list_cards(Some(flagged)).unwrap(), 0);
-    assert_eq!(
-        listed.stdout,
-        format!("ana-card\tana-card\t{}\n", public_key_of(7))
-    );
+    assert_eq!(listed.stdout, format!("ana-card\t{}\n", public_key_of(7)));
     assert_eq!(execute(&root, list_cards(None).unwrap(), 0).stdout, "");
 }
 
@@ -460,10 +451,7 @@ fn list_cards_honors_the_cards_dir_variable_of_spec_3_3() {
         list_cards(None).unwrap(),
         0,
     );
-    assert_eq!(
-        listed.stdout,
-        format!("ana-card\tana-card\t{}\n", public_key_of(7))
-    );
+    assert_eq!(listed.stdout, format!("ana-card\t{}\n", public_key_of(7)));
 }
 
 #[test]
@@ -473,7 +461,7 @@ fn create_card_allows_the_reserved_operator_name_of_spec_3_13() {
     assert_eq!(created.status, ExitStatus::Success);
     assert_eq!(
         execute(&root, list_cards(None).unwrap(), 0).stdout,
-        format!("operator\toperator\t{}\n", public_key_of(3))
+        format!("operator\t{}\n", public_key_of(3))
     );
 }
 
@@ -490,7 +478,7 @@ fn list_cards_prints_one_line_per_card_in_card_name_order() {
     assert_eq!(
         execute(&root, list_cards(None).unwrap(), 0).stdout,
         format!(
-            "ana\tana\t{}\nmid\tmid\t{}\nzed\tzed\t{}\n",
+            "ana\t{}\nmid\t{}\nzed\t{}\n",
             public_key_of(11),
             public_key_of(12),
             public_key_of(10)
@@ -545,11 +533,7 @@ fn list_canned_card(card_text: String) -> Result<Outcome, HandleError> {
 
 #[test]
 fn five_tools_decision_19_list_cards_refuses_no_card_for_the_handle_its_file_holds_or_lacks() {
-    for (handle_line, listed_handle) in [
-        ("handle: Not A Name\n", "Not A Name"),
-        ("handle: 9\thandle\n", "9\\thandle"),
-        ("", "ana"),
-    ] {
+    for handle_line in ["handle: Not A Name\n", "handle: other\n", ""] {
         let listed =
             list_canned_card(format!("{handle_line}public_key: {}\n", public_key_of(21))).unwrap();
 
@@ -557,7 +541,8 @@ fn five_tools_decision_19_list_cards_refuses_no_card_for_the_handle_its_file_hol
         assert_eq!(listed.status, ExitStatus::Success, "{handle_line}");
         assert_eq!(
             listed.stdout,
-            format!("ana\t{listed_handle}\t{}\n", public_key_of(21)),
+            format!("ana\t{}\n", public_key_of(21)),
+            "{handle_line}"
         );
     }
 }

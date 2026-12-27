@@ -59,7 +59,7 @@ fn create_card_long_about() -> String {
 fn list_cards_long_about() -> String {
     let cards_directory = cards_directory_description();
     format!(
-        "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the card name, which is the name others send to, the handle its file holds, which is passed over, and the public key, separated by tabs; nothing more when the cards directory does not exist.\nRefuses: a network that breaks this rule: {}; a card file whose name is not a handle or whose content is not a valid card; a directory that cannot be read.",
+        "List the cards of a network, one line each.\n\nReads: every .{CARD_EXTENSION} file in the cards directory of the network, which is {cards_directory}; nothing of the network configuration.\nProduces: the configuration, data and runtime directories of this program, readable by you alone, when missing; one line per card on stdout, in card name order: the name, which others send to, and the public key, separated by a tab; nothing more when the cards directory does not exist.\nRefuses: a network or a card file name that breaks this rule: {}; a card file whose content is not a valid card; a directory that cannot be read.",
         HandleError::NotAHandle
     )
 }
@@ -652,11 +652,7 @@ fn describe_card_file(
     network: &Handle,
 ) -> Result<(String, String), CardFailure> {
     let ReadCard { name, card, .. } = read_card_file(filesystem, card_file, network)?;
-    let line = tab_separated_line(&[
-        name.as_str(),
-        card.handle().unwrap_or_else(|| name.as_str()),
-        card.public_key(),
-    ]);
+    let line = tab_separated_line(&[name.as_str(), card.public_key()]);
     Ok((name.as_str().to_owned(), line))
 }
 
