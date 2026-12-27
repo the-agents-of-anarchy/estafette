@@ -3,7 +3,24 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nix::time::ClockId;
 use tokio::time::{Instant, sleep_until};
+
+/// The system's clock that runs on while the machine sleeps and that nobody can set, counting the ticks that the clock the runtime reads counts, which `CLOCK_MONOTONIC` of macOS does not.
+#[cfg(target_os = "macos")]
+const RUNS_ON_ASLEEP: ClockId = ClockId::from_raw(nix::libc::CLOCK_MONOTONIC_RAW);
+/// The system's clock that the runtime reads, which stands while the machine sleeps.
+#[cfg(target_os = "macos")]
+const STANDS_ASLEEP: ClockId = ClockId::from_raw(nix::libc::CLOCK_UPTIME_RAW);
+/// The system's clock that runs on while the machine sleeps and that nobody can set.
+#[cfg(target_os = "linux")]
+const RUNS_ON_ASLEEP: ClockId = ClockId::CLOCK_BOOTTIME;
+/// The system's clock that the runtime reads, which stands while the machine sleeps.
+#[cfg(target_os = "linux")]
+const STANDS_ASLEEP: ClockId = ClockId::CLOCK_MONOTONIC;
+
+/// The time between two looks at whether the machine has slept, while a deadline of the world's time is awaited.
+const SLEEP_LOOK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Milliseconds in a second, the one conversion between the clocks' seconds and milliseconds.
 pub(crate) const MILLIS_PER_SECOND: u64 = 1000;
@@ -48,7 +65,7 @@ pub trait MonotonicTime: Send + Sync {
     }
 }
 
-/// The runtime's own clock, read with the runtime's `Instant::now` and waited on with the runtime's timer.
+/// The runtime's own clock, read with the runtime's `Instant::now` and waited on with the runtime's timer, both of which miss the machine's sleeps; the world's time adds them.
 pub struct RuntimeClock;
 
 impl MonotonicTime for RuntimeClock {
@@ -58,6 +75,36 @@ impl MonotonicTime for RuntimeClock {
 
     fn reached(&self, deadline: Instant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(sleep_until(deadline))
+    }
+
+    fn world_now(&self) -> WorldInstant {
+        WorldInstant::at(self.now(), slept_since_boot())
+    }
+
+    fn world_reached(&self, deadline: WorldInstant) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(reached_over_sleeps(deadline, slept_since_boot))
+    }
+}
+
+/// How long the machine has slept since it booted, none on a system that does not tell.
+fn slept_since_boot() -> Duration {
+    let runs_on = RUNS_ON_ASLEEP.now();
+    let stands = STANDS_ASLEEP.now();
+    match (runs_on, stands) {
+        (Ok(runs_on), Ok(stands)) => Duration::from(runs_on).saturating_sub(Duration::from(stands)),
+        (Err(_), _) | (_, Err(_)) => Duration::ZERO,
+    }
+}
+
+/// Waits on the runtime's timer, which a sleep of the machine stops, until the world's time is at the deadline, reading every look interval how long the machine has slept.
+async fn reached_over_sleeps(deadline: WorldInstant, slept: impl Fn() -> Duration) {
+    loop {
+        let due = deadline.reading_after(slept());
+        let now = Instant::now();
+        if due <= now {
+            return;
+        }
+        sleep_until(due.min(later_by(now, SLEEP_LOOK_INTERVAL))).await;
     }
 }
 
@@ -100,12 +147,55 @@ pub(crate) async fn deadline_reached(clock: &dyn MonotonicTime, deadline: Option
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
     use std::sync::Mutex;
 
     use super::*;
+    use crate::seeded_draws::Draws;
 
     const PAUSE_CASES: u64 = 64;
     const PAUSE_SPAN_STEP_MS: u64 = 7;
+    const SLEEP_CASES: u64 = 500;
+    const AWAITED_SPAN: Duration = Duration::from_secs(15);
+    const AWAITED_SPAN_MS: NonZeroU64 = NonZeroU64::new(15_000).unwrap();
+    const LONGEST_SLEEP_MS: NonZeroU64 = NonZeroU64::new(30_000).unwrap();
+    /// How soon after a wake a silence is judged.
+    const JUDGED_AFTER_A_WAKE_WITHIN: Duration = Duration::from_secs(1);
+    /// The step of the runtime's timer, by which it may wake a waiter late.
+    const TIMER_STEP: Duration = Duration::from_millis(1);
+
+    #[tokio::test(start_paused = true)]
+    async fn d46_an_instant_of_the_worlds_time_is_reached_within_a_second_of_the_wake_it_passed_before_and_not_before_it_came()
+     {
+        for case in 0..SLEEP_CASES {
+            let mut draws = Draws::seeded(case);
+            let began = Instant::now();
+            let lid_closed = began + Duration::from_millis(draws.below(AWAITED_SPAN_MS));
+            let slept_for = Duration::from_millis(draws.below(LONGEST_SLEEP_MS));
+            let slept_at = |reading: Instant| {
+                if reading >= lid_closed {
+                    slept_for
+                } else {
+                    Duration::ZERO
+                }
+            };
+            let deadline = WorldInstant::at(began + AWAITED_SPAN, Duration::ZERO);
+
+            reached_over_sleeps(deadline, || slept_at(Instant::now())).await;
+
+            let reached = Instant::now();
+            let due = deadline.reading_after(slept_for).max(lid_closed);
+            assert!(
+                WorldInstant::at(reached, slept_at(reached)) >= deadline,
+                "case {case}: reached too early"
+            );
+            assert!(
+                reached <= due + JUDGED_AFTER_A_WAKE_WITHIN + TIMER_STEP,
+                "case {case}: reached {:?} after it was due",
+                reached - due
+            );
+        }
+    }
 
     /// A clock frozen at one instant that records the deadline it was asked to wake at and wakes at once.
     struct ClockRecordingTheDeadlineAsked {
