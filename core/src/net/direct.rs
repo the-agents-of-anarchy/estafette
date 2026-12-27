@@ -1747,7 +1747,7 @@ impl DirectClient {
     }
 
     /// Empties the peer's slot once no request dials the peer, so the next request to it dials afresh.
-    pub(crate) async fn drop_held_connection(&self, to: EndpointId) {
+    pub(crate) async fn drop_connection_held_or_dialed(&self, to: EndpointId) {
         *self.slot_of(to).lock().await.slot.held() = None;
     }
 
@@ -5820,7 +5820,7 @@ pub(crate) mod tests {
             .await
             .or_fail_the_test()
             .unwrap();
-        client.drop_held_connection(peer).await;
+        client.drop_connection_held_or_dialed(peer).await;
         clock.move_forward(SPEC_ACK_TIMEOUT.saturating_sub(ONE_MILLISECOND_SHORT));
         let mut later = Box::pin(client.send_message(peer, message_to(card_of(SERVER_SEED), BODY)));
         assert!(answered_at_once(&mut later).await.is_none());
@@ -5882,7 +5882,7 @@ pub(crate) mod tests {
         let peer = link.server_node.endpoint().id();
 
         link.client.probe(peer, PROBE_NONCE).await.unwrap();
-        link.client.drop_held_connection(peer).await;
+        link.client.drop_connection_held_or_dialed(peer).await;
         link.client.probe(peer, PROBE_NONCE).await.unwrap();
 
         assert_eq!(server.connections(), 2);
@@ -6222,7 +6222,7 @@ pub(crate) mod tests {
                 tokio::join!(crate::stream_items::join_all(sending), async {
                     let fresh = rebound(&begun.client, begun.client_node).await;
                     dial_begun(&begun.client, peer).await;
-                    begun.client.drop_held_connection(peer).await;
+                    begun.client.drop_connection_held_or_dialed(peer).await;
                     fresh
                 })
             },

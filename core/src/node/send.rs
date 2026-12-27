@@ -1059,7 +1059,9 @@ mod tests {
         )
         .await
         .or_fail_the_test();
-        node.client.drop_held_connection(peer.endpoint.id()).await;
+        node.client
+            .drop_connection_held_or_dialed(peer.endpoint.id())
+            .await;
         node.send(WITNESS_HANDLE, BODY).await.unwrap();
         let connections_of_both = peer.connections.load(Ordering::SeqCst);
 

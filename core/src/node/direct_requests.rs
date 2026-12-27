@@ -158,7 +158,7 @@ async fn run_requests<R: DirectRequester>(
         match request {
             DirectRequest::DropHeldConnection(card) => {
                 if let Some(id) = endpoint_id(&card) {
-                    client.drop_held_connection(id).await;
+                    client.drop_connection_held_or_dialed(id).await;
                 }
             }
             DirectRequest::SendIntroduce(_) | DirectRequest::SendProbe(..)
