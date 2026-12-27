@@ -17,6 +17,7 @@ A_QUOTED_PHRASE = re.compile(r'"([^"]+)"')
 MEMBERS_OPENING = "For a member of the peer society"
 MEMBERS_PHRASES = ["open the estafette transport", "link my card"]
 MEMBERS_CALL = "a peers skill calling for the skill `transport`"
+JOINING = "join"
 
 
 def files_standing_in(folder):
@@ -47,6 +48,7 @@ def test_the_skill_offers_itself_to_a_member_of_the_society_alone():
     assert description.startswith(MEMBERS_OPENING)
     assert A_QUOTED_PHRASE.findall(description) == MEMBERS_PHRASES
     assert MEMBERS_CALL in description
+    assert JOINING not in description.lower()
 
 
 def test_the_claude_code_plugin_takes_the_skill_in_without_a_copy():
