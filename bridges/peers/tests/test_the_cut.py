@@ -29,8 +29,10 @@ def lines_naming(name, files):
     ]
 
 
-def test_the_skill_and_its_script_name_no_harness():
-    assert not lines_naming(A_HARNESS_NAME, [SKILL / "SKILL.md", SKILL / "scripts" / "link-card"])
+def test_no_file_of_the_skill_names_a_harness():
+    files = files_standing_in(SKILL)
+    assert files, f"no file stands in {SKILL}"
+    assert not lines_naming(A_HARNESS_NAME, files)
 
 
 def test_the_claude_code_plugin_takes_the_skill_in_without_a_copy():
