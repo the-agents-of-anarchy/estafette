@@ -130,6 +130,9 @@ enum Command {
         cards_directory: CardsDirectoryArg,
         #[command(flatten)]
         placement: PlacementArgs,
+        /// Join under this name at the start, before `join` is called; its card must be here already
+        #[arg(long, value_name = "NAME")]
+        name: Option<Handle>,
         #[command(flatten)]
         debug: DebugArgs,
     },
@@ -386,6 +389,7 @@ fn run_command(
             network,
             cards_directory,
             placement,
+            name,
             debug,
         } => run_traced(
             TracedCommand::Serving(ServingCommand::Mcp),
@@ -400,7 +404,7 @@ fn run_command(
                     named: network,
                     handed: HandedInvitation::in_environment(&environment),
                 };
-                serve_mcp(asked, placement, directories, process, filesystem)
+                serve_mcp(asked, placement, name, directories, process, filesystem)
             },
         ),
         Command::Doctor { arguments, debug } => run_traced(
@@ -851,6 +855,7 @@ fn network_made_where_new(
 fn serve_mcp(
     asked: NetworkAsked,
     placement: PlacementArgs,
+    name: Option<Handle>,
     directories: Directories,
     process: &ProcessRecord,
     filesystem: OperatingSystemFilesystem,
@@ -916,7 +921,7 @@ fn serve_mcp(
             tokio::io::stdout(),
             signals,
             served,
-            None,
+            name,
             effects,
         )
         .await)

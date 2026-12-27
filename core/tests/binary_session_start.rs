@@ -64,6 +64,7 @@ mod a_session_that_names_no_network {
     const LOOSE_DIRECTORY_MODE: u32 = 0o755;
     const LOCAL_CREATED: &str = "created network local: sessions here can join it now. For sessions elsewhere, set up a host first; then it has an invitation\n";
 
+    mod given_its_name_at_the_start;
     mod handed_an_invitation;
     mod on_a_disk_that_cannot_be_written;
 
@@ -269,7 +270,7 @@ mod a_session_that_names_no_network {
                 }
             });
             Session {
-                requests: child.stdin.take().unwrap(),
+                requests: child.stdin.take(),
                 child,
                 answers,
                 next_id: 0,
@@ -281,7 +282,7 @@ mod a_session_that_names_no_network {
     /// A running session of a harness, killed and reaped when dropped.
     struct Session {
         child: Child,
-        requests: ChildStdin,
+        requests: Option<ChildStdin>,
         answers: Receiver<String>,
         next_id: u64,
         standard_error: PathBuf,
@@ -302,7 +303,9 @@ mod a_session_that_names_no_network {
     impl Session {
         /// Writes one JSON-RPC message, a session that ended telling why at the wait for its answer.
         fn write(&mut self, message: &Value) {
-            drop(writeln!(self.requests, "{message}"));
+            if let Some(requests) = &mut self.requests {
+                drop(writeln!(requests, "{message}"));
+            }
         }
 
         /// The result the request is answered with within the bound, failing with the session's standard error.
