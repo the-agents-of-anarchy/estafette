@@ -162,7 +162,7 @@ impl HeldConnections {
         let off_the_path = self
             .held()
             .get_mut(&card)
-            .map(take_off_the_selected_path)
+            .map(take_connections_left_unselected)
             .unwrap_or_default();
         self.close_superseded(off_the_path);
     }
@@ -366,8 +366,8 @@ impl HeldConnections {
         }
     }
 
-    /// Whether the peer's process at the other end of the connection is found gone from now on, never for a connection the register does not hold.
-    fn end_of_process_at(&self, connection: &Connection) -> ProcessEnd {
+    /// The flag the register raises when it closes this connection for a gone process, never raised for a connection it does not hold.
+    fn process_end_of(&self, connection: &Connection) -> ProcessEnd {
         self.held()
             .get(&wire::WirePublicKey::from(connection.remote_id()))
             .and_then(|of_card| {
@@ -544,7 +544,7 @@ fn take_superseded(
 }
 
 /// Takes out every connection of the card when none reports the path iroh selected, and leaves the card marked as on no gone process's path.
-fn take_off_the_selected_path(of_card: &mut CardConnections) -> Vec<Connection> {
+fn take_connections_left_unselected(of_card: &mut CardConnections) -> Vec<Connection> {
     of_card.left_on_a_gone_path = false;
     if of_card.report_a_selected_path() {
         return Vec::new();
@@ -1088,9 +1088,9 @@ struct LockedSlot<'slot> {
     _dialing: tokio::sync::MutexGuard<'slot, ()>,
 }
 
-/// A request on its way out: written before its connection is in hand, or an Introduce composed once it is, so nothing this node said during the dial is newer than it.
+/// A request on its way out: composed before its connection is in hand, or an Introduce composed once it is, so nothing this node said during the dial is newer than it.
 enum Outgoing<'compose> {
-    Written(Request),
+    Composed(Request),
     ComposedOnceConnected(Box<dyn FnOnce() -> wire::Introduce + Send + 'compose>),
 }
 
@@ -1098,7 +1098,7 @@ impl Outgoing<'_> {
     /// The kind and message id of the request.
     const fn summary(&self) -> RequestSummary {
         match self {
-            Self::Written(request) => RequestSummary::of(request),
+            Self::Composed(request) => RequestSummary::of(request),
             Self::ComposedOnceConnected(_) => RequestSummary::Introduce,
         }
     }
@@ -1167,10 +1167,10 @@ impl CarriedRequest {
     }
 }
 
-/// The endpoint a client dials from: bound, closed by a rebind under way, or let go by that rebind until it binds a fresh one, with the address the old one was reached at.
+/// The endpoint a client dials from: bound, closing under a rebind, or let go by that rebind until it binds a fresh one, with the address the old one was reached at.
 enum ClientEndpoint {
     Bound(BoundEndpoint),
-    Closed(BoundEndpoint),
+    Closing(BoundEndpoint),
     Released { last_address: wire::Addr },
 }
 
@@ -1179,7 +1179,7 @@ impl ClientEndpoint {
     const fn is_bound(&self) -> bool {
         match self {
             Self::Bound(_) => true,
-            Self::Closed(_) | Self::Released { .. } => false,
+            Self::Closing(_) | Self::Released { .. } => false,
         }
     }
 }
@@ -1219,7 +1219,7 @@ impl DirectClient {
     #[must_use]
     pub(crate) fn endpoint(&self) -> Option<BoundEndpoint> {
         match &*self.endpoint.borrow() {
-            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closed(endpoint) => {
+            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closing(endpoint) => {
                 Some(endpoint.clone())
             }
             ClientEndpoint::Released { .. } => None,
@@ -1230,7 +1230,7 @@ impl DirectClient {
     #[must_use]
     pub(crate) fn own_address(&self) -> wire::Addr {
         match &*self.endpoint.borrow() {
-            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closed(endpoint) => {
+            ClientEndpoint::Bound(endpoint) | ClientEndpoint::Closing(endpoint) => {
                 endpoint.wire_addr()
             }
             ClientEndpoint::Released { last_address } => last_address.clone(),
@@ -1243,7 +1243,7 @@ impl DirectClient {
             let ClientEndpoint::Bound(endpoint) = held else {
                 return false;
             };
-            *held = ClientEndpoint::Closed(endpoint.clone());
+            *held = ClientEndpoint::Closing(endpoint.clone());
             true
         });
     }
@@ -1278,7 +1278,7 @@ impl DirectClient {
         let id = message.id;
         self.exchange(
             to,
-            Outgoing::Written(Request::Message(message)),
+            Outgoing::Composed(Request::Message(message)),
             AckDue::FromTheConnection(self.timeouts.ack),
             |response| match response {
                 Response::MessageAck(ack) if ack.id == id => {
@@ -1305,7 +1305,7 @@ impl DirectClient {
         };
         self.exchange(
             to,
-            Outgoing::Written(Request::Probe(probe)),
+            Outgoing::Composed(Request::Probe(probe)),
             AckDue::FromTheCall(self.timeouts.probe),
             |response| match response {
                 Response::ProbeAck(ack) if ack.nonce == nonce => {
@@ -1413,9 +1413,9 @@ impl DirectClient {
             |request| seal_request(&self.keys, request).map_err(DirectError::UnsealableRequest);
         let called = self.register.monotonic.now();
         let connection_due = due.connection_due(called, self.timeouts.connect);
-        let ack_due = || due.ack_due(called, self.register.monotonic.now());
+        let ack_due_from_now = || due.ack_due(called, self.register.monotonic.now());
         match request {
-            Outgoing::Written(message @ Request::Message(_)) => {
+            Outgoing::Composed(message @ Request::Message(_)) => {
                 let sealed = seal(message)?;
                 let mut endpoint = self.endpoint.subscribe();
                 let connected = self
@@ -1424,13 +1424,13 @@ impl DirectClient {
                         Box::pin(self.connection_across_rebinds(to, &mut endpoint)),
                     )
                     .await?;
-                let ack_due = ack_due();
-                let receiver_end = self.register.end_of_process_at(&connected.connection);
+                let ack_due = ack_due_from_now();
+                let receiver_end = self.register.process_end_of(&connected.connection);
                 let first = self.carried(to, &sealed, connected, ack_due).await;
                 let receiver_is_gone = first.response.is_err() && receiver_end.is_told();
                 let was_held = first.source == ConnectionSource::Held;
                 if receiver_is_gone
-                    || (first.lost_its_connection() && (was_held || has_rebound(&endpoint)))
+                    || (first.lost_its_connection() && (was_held || has_a_rebind_begun(&endpoint)))
                 {
                     Ok(self
                         .carried_once_more(to, &sealed, ack_due, first, &mut endpoint)
@@ -1439,19 +1439,23 @@ impl DirectClient {
                     Ok(first)
                 }
             }
-            Outgoing::Written(request) => {
+            Outgoing::Composed(request) => {
                 let sealed = seal(request)?;
                 let connected = self
                     .in_hand_by(connection_due, self.connection_at_once(to))
                     .await?;
-                Ok(self.carried(to, &sealed, connected, ack_due()).await)
+                Ok(self
+                    .carried(to, &sealed, connected, ack_due_from_now())
+                    .await)
             }
             Outgoing::ComposedOnceConnected(compose) => {
                 let connected = self
                     .in_hand_by(connection_due, self.connection_at_once(to))
                     .await?;
                 let sealed = seal(Request::Introduce(compose()))?;
-                Ok(self.carried(to, &sealed, connected, ack_due()).await)
+                Ok(self
+                    .carried(to, &sealed, connected, ack_due_from_now())
+                    .await)
             }
         }
     }
@@ -1516,7 +1520,7 @@ impl DirectClient {
         }
     }
 
-    /// Writes the sealed request on a new stream and reads the response, all before the register's clock reads the ack's due instant and gives the request up when its connection is left without a path, as lost before it had left whole or before it was answered.
+    /// Writes the sealed request on a new stream and reads the response before the register's clock reads the ack's due instant, giving the request up once its connection is left without a path, as unreached while still being written and as an answer lost after that.
     async fn round_trip(
         &self,
         connection: &Connection,
@@ -1558,18 +1562,18 @@ impl DirectClient {
         }
     }
 
-    /// Ends once the connection has had no open path for as long as the first flight of its next one may go unanswered, as when its peer has forgotten it, and never for one that finds its next path, as a living peer's does in a round trip.
+    /// Ends once the connection has had no open path for as long as a path may go unanswered, as when its peer has forgotten it, and never for a connection that finds its next path within that time.
     async fn left_without_a_path(&self, connection: &Connection) {
         let mut changes = connection.paths_stream();
-        let mut open_paths = changes.next().await;
-        while let Some(open) = open_paths {
-            open_paths = if open.is_empty() {
+        let mut paths = changes.next().await;
+        while let Some(current) = paths {
+            paths = if current.is_empty() {
                 let next_path = self
                     .register
                     .ended_within(PATH_ANSWERED_WITHIN, changes.next())
                     .await;
-                let Some(open) = next_path else { return };
-                open
+                let Some(next) = next_path else { return };
+                next
             } else {
                 changes.next().await
             };
@@ -1613,7 +1617,7 @@ impl DirectClient {
                     AnsweredByAnother::GoesOn,
                 )
                 .await;
-            if connected.is_ok() || !has_rebound(endpoint) {
+            if connected.is_ok() || !has_a_rebind_begun(endpoint) {
                 return connected;
             }
         }
@@ -1694,7 +1698,7 @@ impl DirectClient {
         Ok(dialed)
     }
 
-    /// A new connection to the peer, giving up the path iroh holds to its card when that path leaves the dial's first flight unanswered, so the same dial goes on to every known address, and in a network without a host looking for the peer's session at the ports of its card from then on, or once the dial has failed, as it does where a stranger took the port the session left, past which a dial that goes on is made again where a host is named.
+    /// A new connection to the peer: a path iroh holds to its card that leaves the first flight unanswered is given up, so the dial goes on to every known address; in a network without a host the peer's session is looked for at the ports of its card, from then on or once the dial has failed; where a host is named, a dial told to go on is made again after each answer under another key.
     async fn dialed(
         &self,
         to: EndpointId,
@@ -1822,7 +1826,7 @@ impl From<ReadToEndError> for DirectError {
 }
 
 /// Whether a rebind has begun since the client's endpoint was last awaited.
-fn has_rebound(endpoint: &watch::Receiver<ClientEndpoint>) -> bool {
+fn has_a_rebind_begun(endpoint: &watch::Receiver<ClientEndpoint>) -> bool {
     endpoint.has_changed().unwrap_or(false)
 }
 
@@ -5905,7 +5909,7 @@ pub(crate) mod tests {
                 .client
                 .exchange_over_a_connection(
                     peer,
-                    Outgoing::Written(probe),
+                    Outgoing::Composed(probe),
                     AckDue::FromTheCall(SPEC_PROBE_TIMEOUT),
                 )
                 .await
@@ -6322,11 +6326,11 @@ pub(crate) mod tests {
     }
 
     /// How many streams a peer lets this side hold open at once on one connection, the default of iroh's QUIC.
-    const STREAMS_OPEN_AT_ONCE: usize = 100;
+    const CONCURRENT_STREAM_LIMIT: usize = 100;
 
     /// Asserts that a Message whose connection a rebind ends before it has left is answered by what the peer replies to it on the fresh endpoint.
     async fn assert_answered_by_the_fresh_endpoint_alone(reply: MessageAck) {
-        let mut script = vec![StreamScript::Silent; STREAMS_OPEN_AT_ONCE];
+        let mut script = vec![StreamScript::Silent; CONCURRENT_STREAM_LIMIT];
         script.push(StreamScript::Reply(
             seal_response(&keys(), Response::MessageAck(reply.clone())).unwrap(),
         ));
@@ -6334,11 +6338,11 @@ pub(crate) mod tests {
         let link = link_to(server.clone(), ClientTimeouts::SPEC).await;
         let peer = link.server_node.endpoint().id();
         let mut taking_every_stream = crate::stream_items::join_all(
-            (0..STREAMS_OPEN_AT_ONCE).map(|_| link.client.probe(peer, PROBE_NONCE)),
+            (0..CONCURRENT_STREAM_LIMIT).map(|_| link.client.probe(peer, PROBE_NONCE)),
         );
         tokio::select! {
             answers = &mut taking_every_stream => panic!("a silent server answered: {answers:?}"),
-            () = streams_taken_by(&server, STREAMS_OPEN_AT_ONCE) => {}
+            () = streams_taken_by(&server, CONCURRENT_STREAM_LIMIT) => {}
         }
         let mut sending = Box::pin(
             link.client
@@ -6353,7 +6357,7 @@ pub(crate) mod tests {
         });
 
         assert_eq!(answered, Ok(reply));
-        assert_eq!(server.streams_taken(), STREAMS_OPEN_AT_ONCE + 1);
+        assert_eq!(server.streams_taken(), CONCURRENT_STREAM_LIMIT + 1);
     }
 
     #[tokio::test]
@@ -6572,7 +6576,6 @@ pub(crate) mod tests {
         assert_eq!(server.connections(), 2);
     }
 
-    const CONCURRENT_STREAM_LIMIT: usize = 100;
     const STALLED_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
     const STALLED_PROBE_SLACK: Duration = Duration::from_millis(500);
 
