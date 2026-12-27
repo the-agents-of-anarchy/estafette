@@ -1,5 +1,8 @@
 //! The peer table of spec 3.8: one entry per card, changed by pure operations that return the network effects they call for.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use crate::card::is_card_public;
 use crate::handle::{AnnouncedHandle, LocalHandle};
 use crate::payload::PayloadDropRule;
@@ -15,6 +18,8 @@ const GONE_ENTRY_RETENTION_MS: u64 = 3_600_000;
 const PRESENCE_ASKS_PER_DEPARTURE: u8 = 3;
 /// How long after a node last heard a card an Introduce of that card may be the one a newcomer sends right after its Presence.
 const NEWCOMER_INTRODUCES_ITSELF_WITHIN_MS: u64 = 5_000;
+/// The most members away whose cards a node keeps.
+const MOST_MEMBERS_AWAY: usize = 200;
 const ONLINE_STATUS_WORD: &str = "online";
 const UNREACHABLE_STATUS_WORD: &str = "unreachable";
 const GONE_STATUS_WORD: &str = "gone";
@@ -128,6 +133,92 @@ pub struct MetMember {
     /// When it last gave a sign of life, by this node's clock.
     pub last_heard: u64,
     pub card: CardOfAMember,
+}
+
+/// Every member the node met since it started, by its card's key, those away no more than `MOST_MEMBERS_AWAY`, so a member that left shows its card past the hour its entry stays listed.
+#[derive(Debug)]
+struct MembersMet(BTreeMap<WirePublicKey, LastKnown>);
+
+/// A member as its entry last stood, with the public mapping it last sent.
+#[derive(Debug)]
+struct LastKnown {
+    name: LocalHandle,
+    status: Status,
+    last_heard: u64,
+    public: Option<Vec<u8>>,
+}
+
+impl LastKnown {
+    /// Whether the member is not here.
+    const fn is_away(&self) -> bool {
+        !matches!(self.status, Status::Online)
+    }
+
+    /// The member as a reader of its card is told of it.
+    fn told(&self) -> MetMember {
+        MetMember {
+            name: self.name.clone(),
+            status: self.status,
+            last_heard: self.last_heard,
+            card: self
+                .public
+                .as_deref()
+                .map(CardOfAMember::shown_by)
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl MembersMet {
+    /// No member met.
+    const fn none_yet() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// Notes the member as its entry stands now, keeping the public mapping it last sent where the entry holds none, and forgets the longest silent of those away where they are too many.
+    fn note(&mut self, peer: &Peer) {
+        let sent_before = self.0.remove(&peer.card).and_then(|known| known.public);
+        self.0.insert(
+            peer.card,
+            LastKnown {
+                name: peer.effective_handle.clone(),
+                status: peer.status,
+                last_heard: peer.last_seen,
+                public: peer.public.clone().or(sent_before),
+            },
+        );
+        self.forget_the_longest_silent_past_the_most();
+    }
+
+    /// Forgets the longest silent member away where more are away than are kept, one at a time since each note adds one at the most.
+    fn forget_the_longest_silent_past_the_most(&mut self) {
+        let away = || self.0.iter().filter(|(_, known)| known.is_away());
+        if away().count() <= MOST_MEMBERS_AWAY {
+            return;
+        }
+        let longest_silent = away()
+            .min_by_key(|(_, known)| known.last_heard)
+            .map(|(card, _)| *card);
+        if let Some(card) = longest_silent {
+            self.0.remove(&card);
+        }
+    }
+
+    /// The member last heard among those met under the name, since a name goes to another only once its holder is long gone.
+    fn last_heard_under(&self, name: &str) -> Option<MetMember> {
+        self.0
+            .values()
+            .filter(|known| known.name.as_str() == name)
+            .max_by_key(|known| known.last_heard)
+            .map(LastKnown::told)
+    }
+
+    /// Every member away, the last heard first.
+    fn away(&self) -> Vec<MetMember> {
+        let mut away: Vec<&LastKnown> = self.0.values().filter(|known| known.is_away()).collect();
+        away.sort_by_key(|known| Reverse(known.last_heard));
+        away.into_iter().map(LastKnown::told).collect()
+    }
 }
 
 /// A network action an operation calls for, performed by the node, never by the table.
@@ -303,6 +394,7 @@ pub struct PeerTable {
     own_handle: Option<LocalHandle>,
     peers: Kept<Peer>,
     tombstones: Kept<Tombstone>,
+    met: MembersMet,
 }
 
 impl PeerTable {
@@ -314,6 +406,7 @@ impl PeerTable {
             own_handle: None,
             peers: Kept::new(),
             tombstones: Kept::new(),
+            met: MembersMet::none_yet(),
         }
     }
 
@@ -539,6 +632,16 @@ impl PeerTable {
         })
     }
 
+    /// The member met under the name that was heard last, none for a name no member met had.
+    pub fn member_met(&self, name: &str) -> Option<MetMember> {
+        self.met.last_heard_under(name)
+    }
+
+    /// Every member met that is not online, the last heard first.
+    pub fn members_away(&self) -> Vec<MetMember> {
+        self.met.away()
+    }
+
     /// Every entry still kept at `now_ms`, in card order.
     pub fn peers(&self, now_ms: u64) -> impl Iterator<Item = &Peer> {
         self.peers.values(now_ms)
@@ -636,6 +739,7 @@ impl PeerTable {
                 cause: input.cause(),
             });
         }
+        self.met.note(peer);
         Some(outcome)
     }
 
@@ -721,6 +825,7 @@ impl PeerTable {
         let mut departed = Peer::first_seen(card, self.free_handle_for(handle, now_ms), now_ms);
         departed.take_departure(departure_seq, now_ms);
         changes.push(creation_of(&departed, handle, message));
+        self.met.note(&departed);
         self.peers.insert(card, departed, now_ms);
     }
 
@@ -2742,5 +2847,209 @@ mod tests {
                 cause: TableCause::Message,
             }]
         );
+    }
+
+    const CARD_OF_ANNA: &[u8] = "{\"card\":\"語 \\\"steel\\\"\\n\",\"description\":\"Anna\",\"written\":\"2026-12-27T00:39:49+02:00\"}".as_bytes();
+    const WELL_PAST_THE_RETENTION_MS: u64 = NOW_MS + 10 * SPEC_GONE_ENTRY_RETENTION_MS;
+    const SPEC_MOST_MEMBERS_AWAY: usize = 200;
+
+    fn annas_card() -> CardOfAMember {
+        CardOfAMember {
+            description: Some("Anna".to_owned()),
+            card: Some("語 \"steel\"\n".to_owned()),
+            written: Some("2026-12-27T00:39:49+02:00".to_owned()),
+        }
+    }
+
+    /// The Presence of a card under the handle showing the public mapping, whose seq is the time it is taken at.
+    fn showing(card: WirePublicKey, handle: &str, public: &[u8], now_ms: u64) -> Presence {
+        Presence {
+            public: public.to_vec(),
+            ..presence(card, handle, now_ms)
+        }
+    }
+
+    /// The names of the members the table met and does not hold online, in the order it tells them.
+    fn names_away(table: &PeerTable) -> Vec<String> {
+        table
+            .members_away()
+            .iter()
+            .map(|met| met.name.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_card_of_a_member_that_left_is_held_past_the_hour_its_entry_stays_listed() {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &showing(PEER_CARD, PEER_HANDLE, CARD_OF_ANNA, NOW_MS),
+            NOW_MS,
+        );
+        let here = table.member_met(PEER_HANDLE).unwrap();
+        assert_eq!(here.status, Status::Online);
+        assert_eq!(here.card, annas_card());
+        assert_eq!(names_away(&table), Vec::<String>::new());
+
+        table
+            .admit_departure(&departure(PEER_CARD, LATER_MS), LATER_MS)
+            .admitted();
+        drop(table.neighbor_down(PEER_CARD, WELL_PAST_THE_RETENTION_MS));
+
+        assert_eq!(snapshot(&table, WELL_PAST_THE_RETENTION_MS), vec![]);
+        let away = MetMember {
+            name: here.name,
+            status: Status::Gone { since_ms: LATER_MS },
+            last_heard: NOW_MS,
+            card: annas_card(),
+        };
+        assert_eq!(table.member_met(PEER_HANDLE), Some(away.clone()));
+        assert_eq!(table.members_away(), vec![away]);
+        assert_eq!(table.member_met(SECOND_HANDLE), None);
+    }
+
+    #[test]
+    fn of_more_than_200_members_away_the_longest_silent_is_forgotten_and_none_that_is_here() {
+        const LONGEST_SILENT: u8 = 100;
+        const FIRST: u8 = 2;
+        const LAST: u8 = 202;
+        let numbers = FIRST..=LAST;
+        assert_eq!(numbers.len(), SPEC_MOST_MEMBERS_AWAY + 1);
+        let mut table = PeerTable::new(OWN_CARD);
+        let member = |number: u8| {
+            (
+                WirePublicKey::from_bytes([number; 32]),
+                format!("m{number}"),
+            )
+        };
+        let heard = |number: u8| NOW_MS + u64::from(number.wrapping_sub(LONGEST_SILENT));
+        for number in numbers.clone() {
+            let (card, name) = member(number);
+            let now_ms = heard(number);
+            accept_presence(
+                &mut table,
+                &showing(card, &name, CARD_OF_ANNA, now_ms),
+                now_ms,
+            );
+        }
+        let the_one_here = WirePublicKey::from_bytes([255; 32]);
+        accept_presence(
+            &mut table,
+            &showing(the_one_here, SECOND_HANDLE, CARD_OF_ANNA, NOW_MS - 1),
+            NOW_MS - 1,
+        );
+
+        for number in numbers.clone() {
+            table
+                .admit_departure(&departure(member(number).0, LATER_MS), LATER_MS)
+                .admitted();
+        }
+
+        let mut still_held: Vec<u8> = numbers.filter(|number| *number != LONGEST_SILENT).collect();
+        still_held.sort_by_key(|number| std::cmp::Reverse(heard(*number)));
+        assert_eq!(still_held.len(), SPEC_MOST_MEMBERS_AWAY);
+        assert_eq!(
+            names_away(&table),
+            still_held
+                .iter()
+                .map(|number| member(*number).1)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(table.member_met(&member(LONGEST_SILENT).1), None);
+        assert_eq!(table.member_met(SECOND_HANDLE).unwrap().card, annas_card());
+    }
+
+    #[test]
+    fn a_member_that_cannot_be_reached_is_away_with_its_card_and_here_again_once_it_answers() {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &showing(PEER_CARD, PEER_HANDLE, CARD_OF_ANNA, NOW_MS),
+            NOW_MS,
+        );
+
+        drop(table.direct_contact_failed(PEER_CARD, LATER_MS, FailedContactKind::Send));
+        let away = table.members_away();
+        assert_eq!(away.len(), 1);
+        assert_eq!(away[0].status, Status::Unreachable);
+        assert_eq!(away[0].last_heard, NOW_MS);
+        assert_eq!(away[0].card, annas_card());
+
+        drop(table.direct_contact_succeeded(PEER_CARD, LATER_MS, ContactSucceeded::Probe));
+        assert_eq!(names_away(&table), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_member_back_by_a_message_alone_still_shows_the_card_it_showed_before_it_left() {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &showing(PEER_CARD, PEER_HANDLE, CARD_OF_ANNA, NOW_MS),
+            NOW_MS,
+        );
+        table
+            .admit_departure(&departure(PEER_CARD, LATER_MS), LATER_MS)
+            .admitted();
+        let message = Message {
+            sent_at: WELL_PAST_THE_RETENTION_MS,
+            ..message_from(PEER_HANDLE, true)
+        };
+
+        drop(table.receive_message(PEER_CARD, &message, WELL_PAST_THE_RETENTION_MS));
+
+        assert_eq!(only_peer(&table, WELL_PAST_THE_RETENTION_MS).public, None);
+        let met = table.member_met(PEER_HANDLE).unwrap();
+        assert_eq!(met.status, Status::Online);
+        assert_eq!(met.last_heard, WELL_PAST_THE_RETENTION_MS);
+        assert_eq!(met.card, annas_card());
+    }
+
+    #[test]
+    fn a_member_that_takes_its_card_back_shows_what_it_says_now() {
+        let mut table = PeerTable::new(OWN_CARD);
+        for (public, card, now_ms) in [
+            (CARD_OF_ANNA, annas_card(), NOW_MS),
+            (
+                br#"{"description":5,"role":"reviewer"}"#,
+                CardOfAMember::default(),
+                LATER_MS,
+            ),
+        ] {
+            accept_presence(
+                &mut table,
+                &showing(PEER_CARD, PEER_HANDLE, public, now_ms),
+                now_ms,
+            );
+            assert_eq!(table.member_met(PEER_HANDLE).unwrap().card, card);
+        }
+    }
+
+    #[test]
+    fn a_name_given_anew_reads_as_the_member_that_has_it_now() {
+        let mut table = PeerTable::new(OWN_CARD);
+        accept_presence(
+            &mut table,
+            &showing(PEER_CARD, PEER_HANDLE, CARD_OF_ANNA, NOW_MS),
+            NOW_MS,
+        );
+        table
+            .admit_departure(&departure(PEER_CARD, LATER_MS), LATER_MS)
+            .admitted();
+
+        accept_presence(
+            &mut table,
+            &showing(
+                FIRST_MEMBER_CARD,
+                PEER_HANDLE,
+                b"{}",
+                WELL_PAST_THE_RETENTION_MS,
+            ),
+            WELL_PAST_THE_RETENTION_MS,
+        );
+
+        let met = table.member_met(PEER_HANDLE).unwrap();
+        assert_eq!(met.status, Status::Online);
+        assert_eq!(met.card, CardOfAMember::default());
+        assert_eq!(names_away(&table), [PEER_HANDLE]);
     }
 }

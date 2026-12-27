@@ -54,7 +54,7 @@ use crate::payload::{
     DescribedPayload, OpenedPayload, PayloadDropRule, PayloadFacts, ZERO_MAC, ZERO_SIGNATURE,
 };
 use crate::peers::{
-    ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, SeqHeld,
+    ContactSucceeded, Effect, FailedContactKind, MetMember, Operated, Peer, PeerTable, SeqHeld,
     announced_sender_handle,
 };
 use crate::session_start::NetworkKeeping;
@@ -273,16 +273,16 @@ impl Node {
             .read(|table| table.peers(now_ms).cloned().collect())
     }
 
-    /// What the member of the name last said of itself, one that is here before one that is away, none for a name no member met has.
+    /// The member met since the start that was last heard under the name, with what it last said of itself, none for a name no member met had.
     #[must_use]
-    pub const fn member_met(&self, _name: &str) -> Option<MetMember> {
-        None
+    pub fn member_met(&self, name: &str) -> Option<MetMember> {
+        self.state.rows.read(|table| table.member_met(name))
     }
 
     /// Every member met since the start that is not here now, the last heard first.
     #[must_use]
-    pub const fn members_away(&self) -> Vec<MetMember> {
-        Vec::new()
+    pub fn members_away(&self) -> Vec<MetMember> {
+        self.state.rows.read(PeerTable::members_away)
     }
 
     /// Shows the others the linked card from now on.

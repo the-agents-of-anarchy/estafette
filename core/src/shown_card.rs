@@ -5,6 +5,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
+use serde_json::{Map, Value};
+
+use crate::card::DESCRIPTION_FIELD;
+
+/// The field of the public mapping that holds what follows the first line of a card.
+const CARD_FIELD: &str = "card";
+/// The field of the public mapping that holds when a card was last changed.
+const WRITTEN_FIELD: &str = "written";
 
 /// The zone this machine tells its time in now.
 pub type TimeZoneNow = Arc<dyn Fn() -> TimeZone + Send + Sync>;
@@ -95,4 +103,17 @@ pub struct CardOfAMember {
     pub description: Option<String>,
     pub card: Option<String>,
     pub written: Option<String>,
+}
+
+impl CardOfAMember {
+    /// What the public mapping a member sent shows of its card, a field that is no text left out.
+    pub(crate) fn shown_by(public: &[u8]) -> Self {
+        let public: Map<String, Value> = serde_json::from_slice(public).unwrap_or_default();
+        let text_under = |field: &str| public.get(field).and_then(Value::as_str).map(str::to_owned);
+        Self {
+            description: text_under(DESCRIPTION_FIELD),
+            card: text_under(CARD_FIELD),
+            written: text_under(WRITTEN_FIELD),
+        }
+    }
 }
