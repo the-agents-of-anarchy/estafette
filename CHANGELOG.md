@@ -14,7 +14,7 @@ What breaks, and how you mend it:
 
 - The tools are now `join`, `peers`, `send`, `broadcast`, and `inbox`. In lists of permissions and in instructions for your agents, write `join` for `init`, and `join` with `new: true` for `create_card`. Where `list_cards` served to ask who is here, write `peers`. With the plugin, a tool's full name starts with `mcp__plugin_estafette_estafette__`.
 - The text of a message is now `message`, not `body`, in what `send` and `broadcast` take and `inbox` gives, so change instructions and scripts that name `body`.
-- `inbox` no longer takes `since`, so drop it: each call gives what came since the last one, and `last: 20` gives the last twenty again.
+- `inbox` no longer takes `since`, so drop it: each call gives what came since the last one, and `last: 20` gives the last twenty again, none from before a restart.
 - An answer no longer comes wrapped in `ok`, `you`, and `result`, and its fields and codes changed, so change what reads them: `timeout` is now `unknown`, which is no failure; `not_claimed` is `not_joined`; `card_not_found` and `unknown_handle` are `name_unknown`; `card_held` is `name_in_use`; `ambiguous_handle` is `name_ambiguous`.
 - A card whose handle differed from its name is now known to others by its name, so tell those who send to the handle; a session that met it before knows it by the handle until that session is started again.
 - `estafette create-card <network> <name>` takes one name, so drop the second from your scripts.
