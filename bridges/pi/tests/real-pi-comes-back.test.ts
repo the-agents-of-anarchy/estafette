@@ -20,10 +20,7 @@ async function until<Answer>(description: string, ask: () => Promise<Answer | un
 
 /** Waits for the server that `/estafette` names, and gives its process id. */
 function serverOf(pi: RealPi): Promise<number> {
-  return until("/estafette names the server", async () => {
-    const [, pid] = /^server: runs as process (\d+)$/m.exec((await pi.askDoctor()).message) ?? [];
-    return pid === undefined ? undefined : Number(pid);
-  });
+  return until("/estafette names the server", async () => (await pi.askDoctor()).server);
 }
 
 /** Waits until a process that is no child of this one has ended. */
@@ -57,11 +54,12 @@ test("ben is known to the others under his name however pi starts his session ag
   const wantBenBack = async (body: string) => {
     const asked = model.requests.length;
     const after = pi.mark();
+    const shown = pi.markShown();
     await until("ben is here and has the message", async () => {
       if (!(await anna.here()).includes("ben")) return undefined;
       return anna.send("ben", body).then(() => true, () => undefined);
     });
-    await after("message_end", ({ message }) => String((message as { content: unknown }).content).split("\n")[1] === body);
+    await shown(body);
     await after("agent_settled");
     assert.equal(model.requests.length, asked + 1);
     assert.match(await pi.call("mcp__estafette__send", { to: "anna", body: `ben has ${body}` }), /^{"delivered":true[,}]/);
@@ -163,11 +161,12 @@ test("a second anna, whom the others know as anna-2, comes back after /reload wi
   await endOf(left);
 
   const after = pi.mark();
+  const shown = pi.markShown();
   await until("the second is here again and has a message", async () => {
     const [name] = await first.here();
     return name === undefined ? undefined : first.send(name, "welcome back").then(() => true, () => undefined);
   });
-  await after("message_end", ({ message }) => JSON.stringify(message).includes("welcome back"));
+  await shown("welcome back");
   await after("agent_settled");
   assert.equal(home.model.requests.length, asked + 1);
   assert.match(commandOf(await serverOf(pi)), / mcp --name anna$/);

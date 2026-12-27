@@ -58,7 +58,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     const asked = model.requests.length;
     await anna.send("ben", "two");
     await pi.askDoctor();
-    assert.equal((await pi.messagesOfPeers()).length, 1);
+    assert.equal((await pi.bodiesOfPeers()).length, 1);
     await writeIntoPipe(EVENT_WITHIN_MS, "the tool reads its pipe", `${home}/tool`, "tool over");
     await after("agent_settled");
 
@@ -77,7 +77,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await pi.command("abort");
     await after("agent_settled");
 
-    assert.match((await pi.messagesOfPeers()).at(-1)!, /\nthree\n/);
+    assert.equal((await pi.bodiesOfPeers()).at(-1), "three");
     assert.equal(model.requests.length, asked);
     await (await prompt("go on"))("agent_settled");
     const brought = model.requests[asked]!.messages.filter(({ text }) => /\nthree\n/.test(text));
@@ -94,19 +94,18 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await pi.command("abort");
     await after("agent_settled");
 
-    assert.match((await pi.messagesOfPeers()).at(-1)!, /\nfour\n/);
+    assert.equal((await pi.bodiesOfPeers()).at(-1), "four");
     assert.equal(model.requests.length, asked);
   });
 
-  const shownNever = async (body: string) =>
-    assert.ok((await pi.messagesOfPeers()).every((text) => text.split("\n")[1] !== body), body);
+  const shownNever = async (body: string) => assert.ok(!(await pi.bodiesOfPeers()).includes(body), body);
   const shownOnce = async (body: string) =>
-    assert.equal((await pi.messagesOfPeers()).filter((text) => text.split("\n")[1] === body).length, 1, body);
+    assert.equal((await pi.bodiesOfPeers()).filter((shown) => shown === body).length, 1, body);
   /** Has a member send a message and waits until pi shows it. */
   const sendShown = async (member: Member, body: string) => {
-    const after = pi.mark();
+    const shown = pi.markShown();
     await member.send("ben", body);
-    await after("message_end", ({ message }) => String((message as { content: unknown }).content).split("\n")[1] === body);
+    await shown(body);
   };
 
   await t.test("a message during an answer that ends in an error starts no turn, and the next one brings it to the model", async () => {
@@ -234,11 +233,10 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
   await t.test("/estafette says that all is well, and once the server is gone it says so and what to do", async () => {
     const well = await pi.askDoctor();
     assert.equal(well.notifyType, "info");
-    const [, version, server] = /^program: (estafette \S+), at .*\nserver: runs as process (\d+)\nmessages: shown as they arrive\n/.exec(well.message) ?? [];
-    assert.ok(version !== undefined && server !== undefined, well.message);
+    assert.match(well.message, /^program: estafette \S+, at .*\nserver: runs as process \d+\nmessages: shown as they arrive\n/);
 
     const told = pi.mark();
-    process.kill(Number(server));
+    process.kill(well.server!);
     const warning = await told("extension_ui_request", ({ method, notifyType }) => method === "notify" && notifyType === "warning");
     assert.match(String(warning["message"]), /the estafette server does not run\. `\/reload` starts a new server/);
     assert.match((await pi.askDoctor()).message, /^server: does not run$/m);
@@ -251,8 +249,7 @@ test("the real pi shows the messages of a real member: idle, during a tool, at E
     await anna.send("ben", "five");
     await after("agent_settled");
 
-    const kept = await pi.messagesOfPeers();
-    assert.deepEqual(kept.map((text) => text.split("\n")[1]), ["five"]);
+    assert.deepEqual(await pi.bodiesOfPeers(), ["five"]);
   });
 
   await t.test("a message during a compaction as pi ends is kept in its session", async () => {

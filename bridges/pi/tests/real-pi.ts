@@ -7,6 +7,7 @@ import { endByClosingInput } from "./bounded.ts";
 
 export const EVENT_WITHIN_MS = 30_000;
 const PI = `${import.meta.dirname}/../node_modules/.bin/pi`;
+const NAMED_SERVER = /^server: runs as process (\d+)$/m;
 
 type Environment = Record<string, string>;
 type JsonRecord = Record<string, unknown>;
@@ -42,6 +43,11 @@ class JsonLines {
   end(): Promise<void> {
     return endByClosingInput(this.process, EVENT_WITHIN_MS);
   }
+}
+
+/** The body in the text that pi shows of a message of another agent, which stands on its second line. */
+function bodyOf(content: unknown): string | undefined {
+  return String(content).split("\n")[1];
 }
 
 /** The real pi, driven over its RPC mode. */
@@ -83,6 +89,12 @@ export class RealPi {
       this.#pi.next(`pi's event ${type}`, from, (record) => record["type"] === type && holds(record));
   }
 
+  /** Marks this place in the order of pi's events and gives the wait for a later message of another agent with this body. */
+  markShown(): (body: string) => Promise<JsonRecord> {
+    const after = this.mark();
+    return (body) => after("message_end", ({ message }) => bodyOf((message as { content: unknown }).content) === body);
+  }
+
   /** Has the model answer a prompt, and waits until the run is over. */
   async prompt(message: string): Promise<void> {
     const after = this.mark();
@@ -104,20 +116,22 @@ export class RealPi {
     return data.sessionFile;
   }
 
-  /** Types `/estafette` and gives what it says. */
-  async askDoctor(): Promise<{ message: string; notifyType: string }> {
+  /** Types `/estafette` and gives what it says, with the process id of the server it names. */
+  async askDoctor(): Promise<{ message: string; notifyType: string; server: number | undefined }> {
     const after = this.mark();
     await this.command("prompt", { message: "/estafette" });
     const notice = await after("extension_ui_request", ({ method }) => method === "notify");
-    return { message: String(notice["message"]), notifyType: String(notice["notifyType"]) };
+    const message = String(notice["message"]);
+    const [, pid] = NAMED_SERVER.exec(message) ?? [];
+    return { message, notifyType: String(notice["notifyType"]), server: pid === undefined ? undefined : Number(pid) };
   }
 
-  /** The texts of the messages of other agents that the session keeps. */
-  async messagesOfPeers(): Promise<string[]> {
+  /** The bodies of the messages of other agents that the session keeps, in their order. */
+  async bodiesOfPeers(): Promise<(string | undefined)[]> {
     const { data } = (await this.command("get_messages")) as {
       data: { messages: { role: string; customType?: string; content: string }[] };
     };
-    return data.messages.filter(({ customType }) => customType === "estafette").map(({ content }) => content);
+    return data.messages.filter(({ customType }) => customType === "estafette").map(({ content }) => bodyOf(content));
   }
 
   end(): Promise<void> {
