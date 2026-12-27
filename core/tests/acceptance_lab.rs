@@ -1149,16 +1149,16 @@ mod spec_3_15_two_members_through_the_live_host {
         let mut amy = lab_member(&network, "t1-amy", &unique_handle("amy"), FIRST_SESSION);
         let mut bob = lab_member(&network, "t1-bob", &unique_handle("bob"), FIRST_SESSION);
         meet(&mut amy, &mut bob);
-        let mut inbox = InboxClient::connect(&bob.claim["result"]["inbox_path"], 0);
+        let mut inbox = InboxClient::connect(&bob.claim["inbox_path"], 0);
         amy.member.peer_within(&bob.handle, PRESENCE_WAIT, |bob| {
             bob["attached"] == json!(true)
         });
 
         let sent = send(&mut amy, &bob.handle.clone(), BODY);
 
-        let id = sent["result"]["id"].as_str().unwrap();
+        let id = sent["id"].as_str().unwrap();
         assert_eq!(
-            sent["result"],
+            sent,
             json!({ "id": id, "delivered": true, "attached": true })
         );
         let frame = inbox.next_frame(FRAME_WAIT);
@@ -1186,13 +1186,13 @@ mod spec_3_15_two_members_through_the_live_host {
         let sent = send(&mut amy, &bob.handle.clone(), BODY);
         let read = bob.member.call("inbox", &json!({}));
 
-        let id = sent["result"]["id"].as_str().unwrap();
+        let id = sent["id"].as_str().unwrap();
         assert_eq!(
-            sent["result"],
+            sent,
             json!({ "id": id, "delivered": true, "attached": false })
         );
-        assert_eq!(read["result"]["last_seq"], json!(1));
-        let messages = read["result"]["messages"].as_array().unwrap();
+        assert_eq!(read["last_seq"], json!(1));
+        let messages = read["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0]["id"], json!(id));
         assert_eq!(messages[0]["from"], json!(amy.handle));
@@ -1348,14 +1348,14 @@ mod spec_3_15_two_members_through_the_live_host {
             restarted.peer_within(&second_effective, PRESENCE_WAIT, online)
         });
 
-        assert_eq!(ann.claim["result"]["handle"], json!(second_effective));
+        assert_eq!(ann.claim["handle"], json!(second_effective));
         assert_eq!(at_amy["handle"], json!(second_effective));
         assert_eq!(at_bob["handle"], json!(second_effective));
-        assert_eq!(restarted_claim["result"]["handle"], json!(taken));
+        assert_eq!(restarted_claim["handle"], json!(taken));
         assert_eq!(restarted_at_ann["handle"], json!(taken));
         assert_eq!(restarted_at_bob["handle"], json!(taken));
         assert_eq!(ann_at_restarted["handle"], json!(second_effective));
-        assert_eq!(own_after_restart["you"]["handle"], json!(second_effective));
+        assert_eq!(own_after_restart["you"], json!(second_effective));
         assert_eq!(
             timed("bob still lists ann online as <h>-2", || bob
                 .member
@@ -1440,7 +1440,7 @@ mod spec_3_15_two_members_through_the_live_host {
         let bob_handle = bob.handle.clone();
         let body_of = |seq: u64| format!("message {seq}");
 
-        let mut first_client = InboxClient::connect(&bob.claim["result"]["inbox_path"], 0);
+        let mut first_client = InboxClient::connect(&bob.claim["inbox_path"], 0);
         for seq in 1..=MESSAGES_BEFORE_RECONNECT {
             send(&mut amy, &bob_handle, &body_of(seq));
             first_client.next_frame(FRAME_WAIT);
@@ -1449,10 +1449,8 @@ mod spec_3_15_two_members_through_the_live_host {
         for seq in MESSAGES_BEFORE_RECONNECT.checked_add(1).unwrap()..=MESSAGES_IN_ALL {
             send(&mut amy, &bob_handle, &body_of(seq));
         }
-        let mut reconnected = InboxClient::connect(
-            &bob.claim["result"]["inbox_path"],
-            MESSAGES_BEFORE_RECONNECT,
-        );
+        let mut reconnected =
+            InboxClient::connect(&bob.claim["inbox_path"], MESSAGES_BEFORE_RECONNECT);
         let replayed = [
             reconnected.next_frame(FRAME_WAIT),
             reconnected.next_frame(FRAME_WAIT),
@@ -1489,17 +1487,17 @@ mod spec_3_15_two_members_through_the_live_host {
         let at_bob = bob.member.call("inbox", &json!({}));
         let at_cid = cid.member.call("inbox", &json!({}));
 
-        let results = broadcast["result"]["results"].as_array().unwrap();
+        let results = broadcast["results"].as_array().unwrap();
         assert_eq!(results.len(), 3, "{broadcast}");
         assert_eq!(results[0]["to"], json!(bob.handle));
         assert_eq!(results[0]["delivered"], json!(true));
         assert_eq!(results[1]["to"], json!(unknown));
         assert_eq!(results[1]["delivered"], json!(false));
-        assert_eq!(results[1]["error"]["code"], json!("unknown_handle"));
+        assert_eq!(results[1]["code"], json!("unknown_handle"));
         assert_eq!(results[2]["to"], json!(cid.handle));
         assert_eq!(results[2]["delivered"], json!(true));
-        assert_eq!(at_bob["result"]["messages"][0]["id"], results[0]["id"]);
-        assert_eq!(at_cid["result"]["messages"][0]["id"], results[2]["id"]);
+        assert_eq!(at_bob["messages"][0]["id"], results[0]["id"]);
+        assert_eq!(at_cid["messages"][0]["id"], results[2]["id"]);
     }
 
     #[test]
@@ -1600,7 +1598,7 @@ mod spec_3_15_two_members_through_the_live_host {
                 &mut amy,
                 &bob_handle,
                 BODY
-            ))["result"]["delivered"],
+            ))["delivered"],
             json!(true)
         );
 
@@ -1618,7 +1616,7 @@ mod spec_3_15_two_members_through_the_live_host {
         });
 
         assert!(call_succeeded(&claim), "{claim}");
-        assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
         assert_acknowledged_promptly_after(amy.member.events(), &new_presence, &sent);
     }
 

@@ -213,7 +213,7 @@ impl LocalNetwork {
         let mut amy = self.start_member();
         amy.init_through(&amy_card, host);
         let mut bob = self.start_member();
-        let bob_inbox_path = bob.init_through(&bob_card, host)["result"]["inbox_path"].clone();
+        let bob_inbox_path = bob.init_through(&bob_card, host)["inbox_path"].clone();
         amy.server_mut().peer_within(BOB, PRESENCE_WAIT, online);
         bob.server_mut().peer_within(AMY, PRESENCE_WAIT, online);
         MetPair {

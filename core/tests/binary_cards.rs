@@ -972,11 +972,10 @@ fn binary_mcp_init_refuses_a_public_nested_too_deep_for_the_parser_as_card_inval
     };
 
     let answer = mcp_answer_to_init_of(&root, &short_runtime.path, "ana-card").unwrap();
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    let told: serde_json::Value = serde_json::from_str(text).unwrap();
 
-    assert_eq!(
-        answer["result"]["structuredContent"]["error"]["code"], CARD_INVALID_CODE,
-        "{answer}"
-    );
+    assert_eq!(told["code"], CARD_INVALID_CODE, "{answer}");
 }
 
 const OPERATOR_CARD_FILE_NAME: &str = "operator.yaml";

@@ -79,10 +79,10 @@ fn member_wishes_decision_7_init_on_a_port_another_process_holds_on_either_famil
             .server_mut()
             .call(INIT_TOOL, &init_arguments(&card.name));
 
-        assert_eq!(refused["ok"], json!(false), "{address}: {refused}");
-        assert_eq!(refused["error"]["code"], json!(UNREACHABLE_CODE));
+        assert!(!call_succeeded(&refused), "{address}: {refused}");
+        assert_eq!(refused["code"], json!(UNREACHABLE_CODE));
         assert_eq!(
-            refused["error"]["message"],
+            refused["message"],
             json!(format!(
                 "This session did not join the network {NETWORK}: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             )),

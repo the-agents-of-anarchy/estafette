@@ -23,7 +23,7 @@ use crate::lab_machine::{LabMachine, traces_directory_of_latest_member};
 use crate::lab_server::LabServer;
 use crate::live_host::live_host_to_itself;
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{INIT_TOOL, McpServer, RESULT_KEY, call_succeeded, init_arguments, online};
+use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments, online};
 use crate::member_transport_events::{
     acknowledged_message_rode_a_relay_path, message_rode_a_relay_path, no_member_rebound,
     relay_added_within,
@@ -144,7 +144,7 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
         bob.call(INIT_TOOL, &init_arguments(&bob_card.name))
     });
     assert!(call_succeeded(&claim), "{claim}");
-    let mut inbox = InboxClient::connect(&claim[RESULT_KEY][INBOX_PATH_KEY], 0);
+    let mut inbox = InboxClient::connect(&claim[INBOX_PATH_KEY], 0);
     timed("amy lists bob online and attached", || {
         amy.peer_within(&bob_handle, PRESENCE_WAIT, |bob| {
             online(bob) && bob[ATTACHED_KEY] == json!(true)
@@ -160,12 +160,12 @@ fn spec_3_15_test_3_two_machines_with_no_direct_path_deliver_through_a_relay_as_
         inbox.frame_already_emitted()
     });
 
-    let id = sent[RESULT_KEY][ID_KEY].as_str().unwrap();
+    let id = sent[ID_KEY].as_str().unwrap();
     let path_rode = timed("bob's events name the path the send rode", || {
         message_rode_a_relay_path(bob.events(), id)
     });
     assert_eq!(
-        sent[RESULT_KEY],
+        sent,
         json!({ (ID_KEY): id, (DELIVERED_KEY): true, (ATTACHED_KEY): true }),
         "{sent}"
     );
@@ -683,7 +683,7 @@ fn spec_3_15_test_23_with_their_home_host_killed_every_member_reaches_every_othe
         let ended = Instant::now();
         let delivered_whole = sweep
             .iter()
-            .all(|(_from, _to, sent)| sent[RESULT_KEY][DELIVERED_KEY] == json!(true));
+            .all(|(_from, _to, sent)| sent[DELIVERED_KEY] == json!(true));
         sweeps.push((ended.duration_since(kill.sent), sweep));
         if delivered_whole {
             break Some(ended);

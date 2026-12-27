@@ -335,7 +335,7 @@ fn starts_without_a_data_directory_and_has_create_card_name_the_cause_decision_3
     assert_eq!(listed, Vec::<String>::new());
     assert_eq!(session.standard_error(), "");
     assert_eq!(
-        refused["error"],
+        refused,
         json!({
             "code": "card_not_created",
             "message": format!(
@@ -378,12 +378,8 @@ fn answers_alike_wherever_its_way_to_the_cards_is_closed_until_the_directory_it_
             InTheWay::Closed(directory)
         };
         assert_eq!(listed, Vec::<String>::new(), "{state}");
-        assert_eq!(
-            refused["error"],
-            not_found_for(&cause, &in_the_way),
-            "{state}"
-        );
-        assert_eq!(claimed["ok"], json!(true), "{state}: {claimed}");
+        assert_eq!(refused, not_found_for(&cause, &in_the_way), "{state}");
+        assert!(call_succeeded(&claimed), "{state}: {claimed}");
         assert_eq!(
             session.standard_error(),
             format!("list_cards answered no card: {cause}\n"),
@@ -629,7 +625,7 @@ fn has_the_doctor_say_what_create_card_says_only_where_no_card_can_be_had_decisi
             let mut session = home.start_session("session", &[]);
             session.shake_hands();
             let refused = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
-            let why = refused["error"]["message"].as_str().unwrap();
+            let why = refused["message"].as_str().unwrap();
             let data = home.data_directory();
             let named = [data, state.cards_directory_of(home)]
                 .into_iter()
@@ -670,8 +666,8 @@ fn given_a_cards_directory_by_the_flag_is_told_of_the_flag_in_place_of_the_varia
     let diagnosed = home.run(&["doctor", NO_DEBUG, flag[0], flag[1]]);
 
     for told in [
-        refused_claim["error"]["message"].as_str().unwrap(),
-        refused_card["error"]["message"].as_str().unwrap(),
+        refused_claim["message"].as_str().unwrap(),
+        refused_card["message"].as_str().unwrap(),
         line_of_check(&diagnosed, "cards"),
     ] {
         assert!(told.ends_with(THE_CARDS_ELSEWHERE_BY_THE_FLAG), "{told}");
@@ -691,7 +687,7 @@ fn makes_the_card_once_the_unwritable_directory_that_create_card_names_lets_it_w
         session.shake_hands();
         let refused = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
         let named = home.root.join("apart");
-        let told = refused["error"]["message"].as_str().unwrap();
+        let told = refused["message"].as_str().unwrap();
         assert!(
             told.contains(&format!(
                 "; let the user of this session write in {};",
@@ -750,7 +746,7 @@ fn has_init_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
                     json!({"code": "card_not_found", "message": NO_CARD_OF_THAT_NAME})
                 }
                 UNWRITABLE_DIRECTORY_MODE => {
-                    json!({"code": "card_not_found", "message": unmade["error"]["message"]})
+                    json!({"code": "card_not_found", "message": unmade["message"]})
                 }
                 _ => {
                     let cards = state.cards_directory_of(&home);
@@ -764,8 +760,8 @@ fn has_init_name_the_directory_that_keeps_a_card_from_being_found_or_made_decisi
                 .into_iter()
                 .filter_map(|name| {
                     let refused = session.call("init", &json!({"card": name}));
-                    (refused["error"] != expected)
-                        .then(|| format!("{}, init {name}\n  {}", state.told(), refused["error"]))
+                    (refused != expected)
+                        .then(|| format!("{}, init {name}\n  {}", state.told(), refused))
                 })
                 .collect::<Vec<String>>()
         })
@@ -795,7 +791,7 @@ fn has_init_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
     let answered = session.call("init", &json!({"card": "zed"}));
 
     assert_eq!(
-        refused["error"],
+        refused,
         not_found_for(
             &format!(
                 "cannot create {}: Permission denied (os error 13)",
@@ -804,7 +800,7 @@ fn has_init_name_a_missing_directory_that_can_be_made_by_hand_decision_3() {
             &InTheWay::Unwritable(above)
         )
     );
-    assert_eq!(answered["error"]["message"], json!(NO_CARD_OF_THAT_NAME));
+    assert_eq!(answered["message"], json!(NO_CARD_OF_THAT_NAME));
 }
 
 #[test]
@@ -817,7 +813,7 @@ fn takes_the_card_that_stands_where_no_other_can_be_made_decision_3() {
         assert_eq!(session.listed_cards(), [LOCAL], "{mode:04o}");
         let claimed = session.call("init", &json!({"card": LOCAL}));
 
-        assert_eq!(claimed["ok"], json!(true), "{mode:04o}: {claimed}");
+        assert!(call_succeeded(&claimed), "{mode:04o}: {claimed}");
         assert_eq!(session.standard_error(), "", "{mode:04o}");
     }
 }
@@ -880,7 +876,7 @@ fn has_the_doctor_pass_the_cards_wherever_one_can_be_made_decision_7() {
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
         let made = session.call("create_card", &json!({"card": "zed", "handle": "zed"}));
-        assert_eq!(made["ok"], json!(true), "{}: {made}", state.told());
+        assert!(call_succeeded(&made), "{}: {made}", state.told());
     }
 }
 
@@ -932,7 +928,7 @@ fn answers_as_ever_and_touches_nothing_where_the_way_to_the_cards_holds_a_parent
         assert_eq!(home.paths(), stood[index], "{way}");
         assert_eq!(line_of_check(&reports[index], "cards"), expected, "{way}");
         assert_eq!(
-            refusals[index]["error"],
+            refusals[index],
             json!({"code": "card_not_found", "message": NO_CARD_OF_THAT_NAME}),
             "{way}"
         );
@@ -980,7 +976,7 @@ fn lists_the_card_it_makes_once_the_disk_can_be_written_and_leaves_its_directory
 
         let made = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
 
-        assert_eq!(made["ok"], json!(true), "{made}");
+        assert!(call_succeeded(&made), "{made}");
         assert_eq!(session.listed_cards(), ["ada"], "{tag}");
         assert_eq!(mode_of(&data), PRIVATE_DIRECTORY_MODE, "{tag}");
         let listed_later = home.run(&["list-cards", LOCAL]);
@@ -1003,12 +999,10 @@ fn makes_cards_in_a_cards_directory_that_can_be_written_with_no_data_directory_d
     session.shake_hands();
     let made = session.call("create_card", &json!({"card": LOCAL, "handle": LOCAL}));
 
-    assert_eq!(made["result"]["handle"], json!(LOCAL), "{made}");
+    assert_eq!(made["handle"], json!(LOCAL), "{made}");
     assert_eq!(session.listed_cards(), [LOCAL]);
-    assert_eq!(
-        session.call("init", &json!({"card": LOCAL}))["ok"],
-        json!(true)
-    );
+    let claimed = session.call("init", &json!({"card": LOCAL}));
+    assert!(call_succeeded(&claimed), "{claimed}");
     assert_eq!(session.standard_error(), told_of_no_trace_at(&data));
 }
 

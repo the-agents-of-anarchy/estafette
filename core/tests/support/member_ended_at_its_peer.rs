@@ -34,7 +34,7 @@ pub fn assert_stopped_member_is_gone_then_unreachable(
     assert!(gone_after <= SPEC_GONE_WITHIN, "{gone_after:?}");
     assert!(exit.success(), "{exit:?}");
     assert_eq!(
-        sent["error"],
+        sent,
         json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
         "{sent}"
     );

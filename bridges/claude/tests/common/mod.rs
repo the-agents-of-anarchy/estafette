@@ -234,13 +234,14 @@ impl Member {
         Ok(())
     }
 
-    /// The envelope the member answers the tool call with.
+    /// The JSON the member's answer to the tool call holds as its one text.
     pub fn call(&mut self, tool: &str, arguments: &Value) -> Outcome<Value> {
         let answer = self.request("tools/call", &json!({"name": tool, "arguments": arguments}))?;
-        Ok(answer
-            .pointer("/result/structuredContent")
-            .cloned()
-            .unwrap_or(answer))
+        let text = answer
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| answer.to_string())?;
+        Ok(serde_json::from_str(text)?)
     }
 
     /// The message the member answers the request with.

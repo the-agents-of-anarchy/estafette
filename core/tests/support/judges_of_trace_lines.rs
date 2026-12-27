@@ -364,7 +364,7 @@ fn delivery_held(label: &str, acknowledgements: &[String]) -> bool {
     let card = SecretKey::from_bytes(&[7; 32]);
     let (traces, events) =
         sender_events(label, &sender_lines_after_the_kill(&card, acknowledgements));
-    let sent = json!({ "result": { (MESSAGE_ID_KEY): SENT_ID } });
+    let sent = json!({ (MESSAGE_ID_KEY): SENT_ID });
 
     let held = catch_unwind(AssertUnwindSafe(|| {
         let accepted = new_presence_accepted(&events, card.public(), KILLED_AT);

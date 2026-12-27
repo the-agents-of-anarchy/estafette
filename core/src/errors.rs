@@ -1,54 +1,22 @@
 use crate::card::PUBLIC_MAX_BYTES;
 use crate::dirs::{Directories, FileTextReader, InTheWay};
-use crate::handle::{Handle, HandleError, LocalHandle};
+use crate::handle::{Handle, HandleError};
 use crate::net::placement::HeldPort;
 use crate::node::PORT_LET_GO_WITHIN;
 use crate::wire::MESSAGE_BODY_LIMIT_BYTES;
 use serde::Serialize;
-use serde::ser::{SerializeStruct, Serializer};
-use serde_json::Value;
+use serde::ser::Serializer;
 use std::borrow::Cow;
 use std::fmt;
 use std::io;
 use std::path::Path;
 
-/// The envelope's status of a caller that holds no card.
-const STATUS_UNCLAIMED: &str = "unclaimed";
-/// The envelope's status of a caller that holds a card.
-const STATUS_CLAIMED: &str = "claimed";
 /// The sentence that opens the message of an ambiguous handle.
 const AMBIGUOUS_HANDLE_MESSAGE: &str = "More than one member matches that handle. Retry shortly.";
 /// What a sender without an answer knows of its message, and what to do.
 const MAY_HAVE_THE_MESSAGE: &str = "It may or may not have the message, and nothing waits for it. Once `peers` shows it as `online`, ask whether it came, or send again and say that it may be a repeat.";
 /// The label that precedes the candidate handles in the message of an ambiguous handle.
 const CANDIDATES_LABEL: &str = "Candidates:";
-/// The name the envelope serializes under.
-const ENVELOPE_NAME: &str = "Envelope";
-/// The envelope key that says whether the call succeeded.
-const OK_KEY: &str = "ok";
-/// The envelope key that holds who the caller is.
-const YOU_KEY: &str = "you";
-/// The envelope key that holds a success's result.
-const RESULT_KEY: &str = "result";
-/// The envelope key that holds a failure's error.
-const ERROR_KEY: &str = "error";
-/// The number of keys an envelope serializes.
-const ENVELOPE_FIELD_COUNT: usize = 3;
-
-/// Who the caller is as the server knows it: nobody yet, or a claimed card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum You {
-    Unclaimed,
-    Claimed { card: Handle, handle: LocalHandle },
-}
-
-/// What every tool answers with, success or failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Envelope {
-    Success { you: You, result: Value },
-    Failure { you: You, error: ErrorCode },
-}
-
 /// Why no card can be read or made, naming the directory of the cards, and what a person does about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardsKeptAway {
@@ -167,15 +135,7 @@ impl fmt::Display for ErrorCode {
 
 impl std::error::Error for ErrorCode {}
 
-/// The envelope's rendering of who the caller is.
-#[derive(Serialize)]
-struct YouView<'a> {
-    card: Option<&'a str>,
-    handle: Option<&'a str>,
-    status: &'static str,
-}
-
-/// The envelope's rendering of a failure as its code and message.
+/// What an agent reads of a failure.
 #[derive(Serialize)]
 struct ErrorView {
     code: &'static str,
@@ -232,7 +192,7 @@ impl fmt::Display for NoHostAnswers {
 }
 
 impl ErrorCode {
-    /// The stable code that names this failure on the wire and in the envelope.
+    /// The stable code that names this failure on the wire and to an agent.
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -313,7 +273,7 @@ impl ErrorCode {
             )),
             Self::BadRequest => Cow::Borrowed("The input did not match the tool schema."),
             Self::AlreadyJoined => Cow::Borrowed(
-                "This session has already joined, as the handle in `you`. Go on with `peers`, `send` and `inbox`.",
+                "This session has already joined. Go on with `peers`, `send` and `inbox`.",
             ),
             Self::DescriptionTooLong => Cow::Owned(format!(
                 "The description is too long: with the card's other public fields, written as JSON, it may take {PUBLIC_MAX_BYTES} bytes."
@@ -332,24 +292,6 @@ impl ErrorCode {
     }
 }
 
-impl Serialize for You {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let view = match self {
-            Self::Unclaimed => YouView {
-                card: None,
-                handle: None,
-                status: STATUS_UNCLAIMED,
-            },
-            Self::Claimed { card, handle } => YouView {
-                card: Some(card.as_str()),
-                handle: Some(handle.as_str()),
-                status: STATUS_CLAIMED,
-            },
-        };
-        view.serialize(serializer)
-    }
-}
-
 impl Serialize for ErrorCode {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         ErrorView {
@@ -357,25 +299,6 @@ impl Serialize for ErrorCode {
             message: self.message(),
         }
         .serialize(serializer)
-    }
-}
-
-impl Serialize for Envelope {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut envelope = serializer.serialize_struct(ENVELOPE_NAME, ENVELOPE_FIELD_COUNT)?;
-        match self {
-            Self::Success { you, result } => {
-                envelope.serialize_field(OK_KEY, &true)?;
-                envelope.serialize_field(YOU_KEY, you)?;
-                envelope.serialize_field(RESULT_KEY, result)?;
-            }
-            Self::Failure { you, error } => {
-                envelope.serialize_field(OK_KEY, &false)?;
-                envelope.serialize_field(YOU_KEY, you)?;
-                envelope.serialize_field(ERROR_KEY, error)?;
-            }
-        }
-        envelope.end()
     }
 }
 
@@ -394,89 +317,11 @@ pub mod tests {
         }
     }
 
-    fn render(envelope: &Envelope) -> Value {
-        serde_json::to_value(envelope).unwrap()
-    }
-
-    /// Asserts the code and the message the envelope of a failed call gives the error.
-    fn assert_renders(error: ErrorCode, code: &str, message: &str) {
-        let envelope = Envelope::Failure {
-            you: You::Unclaimed,
-            error,
-        };
+    /// Asserts the code and the message an agent reads of the error.
+    fn assert_renders(error: &ErrorCode, code: &str, message: &str) {
         assert_eq!(
-            render(&envelope)["error"],
+            serde_json::to_value(error).unwrap(),
             json!({ "code": code, "message": message })
-        );
-    }
-
-    #[test]
-    fn success_envelope_matches_spec_3_10_example() {
-        let envelope = Envelope::Success {
-            you: You::Claimed {
-                card: "ana".parse().unwrap(),
-                handle: "ana-2".parse().unwrap(),
-            },
-            result: json!({ "handle": "ana-2", "inbox_path": "/x/inbox.sock" }),
-        };
-        assert_eq!(
-            render(&envelope),
-            json!({
-                "ok": true,
-                "you": { "card": "ana", "handle": "ana-2", "status": "claimed" },
-                "result": { "handle": "ana-2", "inbox_path": "/x/inbox.sock" }
-            })
-        );
-    }
-
-    #[test]
-    fn success_envelope_before_init_keeps_the_unclaimed_you_of_spec_3_10() {
-        let envelope = Envelope::Success {
-            you: You::Unclaimed,
-            result: json!({ "cards": [] }),
-        };
-        assert_eq!(
-            render(&envelope),
-            json!({
-                "ok": true,
-                "you": { "card": null, "handle": null, "status": "unclaimed" },
-                "result": { "cards": [] }
-            })
-        );
-    }
-
-    #[test]
-    fn failure_envelope_matches_spec_3_10_example() {
-        let envelope = Envelope::Failure {
-            you: You::Unclaimed,
-            error: ErrorCode::NotClaimed,
-        };
-        assert_eq!(
-            render(&envelope),
-            json!({
-                "ok": false,
-                "you": { "card": null, "handle": null, "status": "unclaimed" },
-                "error": { "code": "not_claimed", "message": "Claim a card with init first." }
-            })
-        );
-    }
-
-    #[test]
-    fn failure_envelope_keeps_a_claimed_you_for_an_unknown_tool_of_spec_3_10() {
-        let envelope = Envelope::Failure {
-            you: You::Claimed {
-                card: "ana".parse().unwrap(),
-                handle: "ana-2".parse().unwrap(),
-            },
-            error: ErrorCode::BadRequest,
-        };
-        assert_eq!(
-            render(&envelope),
-            json!({
-                "ok": false,
-                "you": { "card": "ana", "handle": "ana-2", "status": "claimed" },
-                "error": { "code": "bad_request", "message": "The input did not match the tool schema." }
-            })
         );
     }
 
@@ -653,7 +498,7 @@ pub mod tests {
             ),
         ];
         for (error, code, message) in expected {
-            assert_renders(error, code, message);
+            assert_renders(&error, code, message);
         }
     }
 
@@ -661,7 +506,7 @@ pub mod tests {
     fn told_at_a_refusal_decision_13_a_handle_unlisted_since_no_host_answers_keeps_its_code_and_is_told_of_the_host()
      {
         assert_renders(
-            ErrorCode::NoHostAnswers(NoHostAnswers {
+            &ErrorCode::NoHostAnswers(NoHostAnswers {
                 doctor: doctor_of_the_default_cards("acme"),
             }),
             ErrorCode::UnknownHandle.code(),
@@ -678,7 +523,7 @@ pub mod tests {
             ),
             (
                 ErrorCode::AlreadyJoined,
-                "This session has already joined, as the handle in `you`. Go on with `peers`, `send` and `inbox`.",
+                "This session has already joined. Go on with `peers`, `send` and `inbox`.",
             ),
             (
                 ErrorCode::DescriptionTooLong,
@@ -694,7 +539,7 @@ pub mod tests {
             ),
         ];
         for (error, message) in expected {
-            assert_renders(error, "bad_request", message);
+            assert_renders(&error, "bad_request", message);
         }
     }
 }

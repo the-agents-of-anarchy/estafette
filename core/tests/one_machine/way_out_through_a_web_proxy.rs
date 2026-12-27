@@ -1026,7 +1026,7 @@ fn session_from_what_it_is_handed_decisions_8_and_10_the_doctor_tries_a_relay_di
 /// What the doctor says of a network in which it met nobody.
 const NOBODY_ELSE_SEEN: &str = "peers\tfail\tnobody else was seen in the network: this passes once an agent has joined and can be reached";
 /// What the doctor says where a host answers and it met nobody, though a session here holds amy's card.
-const NOBODY_SEEN_BESIDE_A_HELD_CARD: &str = "peers\tfail\tnobody else was seen in the network, though running sessions here hold its cards: amy-card. One that was started before the network had its first host keeps to this machine until it is started again; any other joins by itself once it reaches a host, so run this again in half a minute";
+const NOBODY_SEEN_BESIDE_A_HELD_CARD: &str = "peers\tfail\tnobody else was seen in the network, though running sessions here hold its cards: amy. One that was started before the network had its first host keeps to this machine until it is started again; any other joins by itself once it reaches a host, so run this again in half a minute";
 
 #[test]
 fn told_at_a_refusal_decision_9_the_doctor_names_the_card_of_a_session_from_before_the_first_host_and_both_acts()
@@ -1169,10 +1169,7 @@ fn refusals_to(member: &mut Member, handle: &str) -> [Value; 2] {
     let server = member.server_mut();
     let sent = server.send(handle, BODY);
     let broadcast = server.call("broadcast", &json!({"to": [handle], "body": BODY}));
-    [
-        sent["error"].clone(),
-        broadcast["result"]["results"][0]["error"].clone(),
-    ]
+    [sent, broadcast["results"][0]["error"].clone()]
 }
 
 /// The error of a send to a handle that is not listed, in the words.
@@ -1211,7 +1208,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
 
     assert!(call_succeeded(&claimed_alone), "{claimed_alone}");
     let no_host_answers = told_that_no_host_answers(&network.network);
-    assert_eq!(claimed_alone["result"]["reach"], json!(no_host_answers));
+    assert_eq!(claimed_alone["reach"], json!(no_host_answers));
     let alone = unknown_handle(&format!("Nothing was sent: {no_host_answers}."));
     assert_eq!(refused_alone, [alone.clone(), alone]);
     let not_listed = unknown_handle(NO_PRESENT_MEMBER);
@@ -1219,8 +1216,7 @@ fn told_at_a_refusal_decision_13_a_session_that_met_nobody_says_that_no_host_ans
         refused_beside_its_host,
         [not_listed.clone(), not_listed.clone()]
     );
-    let fields_of_bobs_claim: Vec<&String> =
-        bob_claimed["result"].as_object().unwrap().keys().collect();
+    let fields_of_bobs_claim: Vec<&String> = bob_claimed.as_object().unwrap().keys().collect();
     assert_eq!(fields_of_bobs_claim, ["handle", "inbox_path"]);
     assert!(call_succeeded(&sent), "{sent}");
     assert_eq!(refused_once_met, [not_listed.clone(), not_listed]);
@@ -1255,7 +1251,7 @@ fn told_at_a_refusal_decision_13_a_session_with_no_neighbor_and_no_member_met_ke
     );
     assert_eq!(neighbors_gained, 0);
     assert!(call_succeeded(&claimed), "{claimed}");
-    assert_eq!(claimed["result"].get("reach"), None, "{claimed}");
+    assert_eq!(claimed.get("reach"), None, "{claimed}");
     let not_listed = unknown_handle(NO_PRESENT_MEMBER);
     assert_eq!(refused, [not_listed.clone(), not_listed]);
 }

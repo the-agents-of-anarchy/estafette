@@ -20,7 +20,7 @@ use estafette_private_entry::{OWNER_ONLY_FILE_MODE, create_unique_temporary_file
 use estafette_trace::{Program, TraceDirectory, VARIABLES, Variable, events_trace_file_name};
 use estafette_trace_reader::{WritingProcess, parse_trace_lines};
 use file_growth::{GrowthWatch, WaitEnded, first_found_as_files_grow};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[path = "../../../core/tests/common/bounded_command.rs"]
 mod bounded_command;
@@ -63,6 +63,11 @@ fn wait_until_the_bridge_has_started(fixture: &Fixture) -> Result<(), String> {
     }
 }
 
+/// Whether the member's answer is none of a failure, which alone holds a code.
+fn call_succeeded(answer: &Value) -> bool {
+    answer.get("code").is_none()
+}
+
 #[test]
 fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving_mcp() {
     let fixture = Fixture::new().unwrap();
@@ -74,8 +79,8 @@ fn spec_3_12_doctor_passes_every_check_for_a_bridge_beside_a_real_binary_serving
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
-    assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
-    assert_eq!(member.claimed["you"]["handle"], CARD, "{}", member.claimed);
+    assert!(call_succeeded(&member.claimed), "{}", member.claimed);
+    assert_eq!(member.claimed["handle"], CARD, "{}", member.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 
@@ -105,7 +110,7 @@ fn spec_3_12_the_bridge_connects_to_the_inbox_of_a_member_its_session_started() 
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
-    assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
+    assert!(call_succeeded(&member.claimed), "{}", member.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 
@@ -152,7 +157,7 @@ fn spec_3_12_doctor_passes_every_check_on_linux_where_no_program_can_be_found() 
         .unwrap();
     let _messaging_socket = UnixListener::bind(&fixture.messaging_socket).unwrap();
     let member = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
-    assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
+    assert!(call_succeeded(&member.claimed), "{}", member.claimed);
     let bridge_errors = fixture.root.join(common::BRIDGE_STDERR_FILE);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture
@@ -1841,9 +1846,9 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     .unwrap();
     let written = lines_written_to(UnixListener::bind(&fixture.messaging_socket).unwrap());
     let ana = fixture.spawn_claimed_member(NETWORK, CARD).unwrap();
-    assert_eq!(ana.claimed["ok"], true, "{}", ana.claimed);
+    assert!(call_succeeded(&ana.claimed), "{}", ana.claimed);
     let mut ben = fixture.spawn_claimed_member(NETWORK, OTHER_CARD).unwrap();
-    assert_eq!(ben.claimed["ok"], true, "{}", ben.claimed);
+    assert!(call_succeeded(&ben.claimed), "{}", ben.claimed);
     let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _bridge = fixture.spawn_bridge().unwrap();
 
@@ -1851,7 +1856,7 @@ fn session_from_what_it_is_handed_decision_3_a_session_whose_disk_cannot_be_writ
     while ben
         .call("send", &json!({"to": CARD, "body": "a first message"}))
         .unwrap()
-        .pointer("/result/delivered")
+        .pointer("/delivered")
         != Some(&json!(true))
     {
         assert!(
@@ -1979,7 +1984,7 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
     );
 
     let ben = fixture.spawn_claimed_member(NETWORK, OTHER_CARD).unwrap();
-    assert_eq!(ben.claimed["ok"], true, "{}", ben.claimed);
+    assert!(call_succeeded(&ben.claimed), "{}", ben.claimed);
     let started_sending = Instant::now();
     while ana
         .call(
@@ -1987,7 +1992,7 @@ fn spec_3_12_step_3_the_bridge_and_the_doctor_take_a_socket_another_process_list
             &json!({"to": OTHER_CARD, "body": "a message of this session"}),
         )
         .unwrap()
-        .pointer("/result/delivered")
+        .pointer("/delivered")
         != Some(&json!(true))
     {
         assert!(
@@ -2074,7 +2079,7 @@ fn session_from_what_it_is_handed_decision_3_an_invited_session_is_served_where_
         let member = fixture
             .spawn_claimed_member_with_data_home(NETWORK, CARD, &data_home_of_the_server)
             .unwrap();
-        assert_eq!(member.claimed["ok"], true, "{}", member.claimed);
+        assert!(call_succeeded(&member.claimed), "{}", member.claimed);
         let _turn = BRIDGE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let _bridge = fixture.spawn_bridge().unwrap();
 

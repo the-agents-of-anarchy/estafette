@@ -288,6 +288,11 @@ mod a_session_that_names_no_network {
         standard_error: PathBuf,
     }
 
+    /// Whether the tool's answer is none of a failure, which alone holds a code.
+    fn call_succeeded(answer: &Value) -> bool {
+        answer.get("code").is_none()
+    }
+
     impl Drop for Session {
         fn drop(&mut self) {
             drop(self.child.kill());
@@ -328,11 +333,10 @@ mod a_session_that_names_no_network {
             self.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         }
 
-        /// The envelope the tool answers with.
+        /// The JSON the tool's answer holds as its one text.
         fn call(&mut self, tool: &str, arguments: &Value) -> Value {
-            self.request("tools/call", &json!({"name": tool, "arguments": arguments}))
-                ["structuredContent"]
-                .clone()
+            let result = self.request("tools/call", &json!({"name": tool, "arguments": arguments}));
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
         }
 
         /// Completes the MCP handshake, makes a card of the handle and claims it.
@@ -344,9 +348,9 @@ mod a_session_that_names_no_network {
         /// Makes a card of the handle and claims it.
         fn take_a_new_card_as(&mut self, handle: &str) {
             let made = self.call("create_card", &json!({"card": handle, "handle": handle}));
-            assert_eq!(made["ok"], json!(true), "{made}");
+            assert!(call_succeeded(&made), "{made}");
             let claimed = self.call("init", &json!({"card": handle}));
-            assert_eq!(claimed["result"]["handle"], json!(handle), "{claimed}");
+            assert_eq!(claimed["handle"], json!(handle), "{claimed}");
         }
 
         /// Asks the tool until its answer meets the condition, failing with the last answer when the bound runs out.
@@ -354,7 +358,7 @@ mod a_session_that_names_no_network {
             let asked_first = Instant::now();
             loop {
                 let answer = self.call(tool, &json!({}));
-                if condition(&answer["result"]) {
+                if condition(&answer) {
                     return;
                 }
                 assert!(
@@ -379,7 +383,7 @@ mod a_session_that_names_no_network {
         fn delivers_to(&mut self, other: &mut Self, handle: &str) {
             let body = format!("a first message to {handle}");
             let sent = self.call("send", &json!({"to": handle, "body": body}));
-            assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
+            assert_eq!(sent["delivered"], json!(true), "{sent}");
             other.wait_until_received(&body);
         }
 
@@ -397,7 +401,7 @@ mod a_session_that_names_no_network {
         /// The names of the cards the session lists.
         fn listed_cards(&mut self) -> Vec<String> {
             let listed = self.call("list_cards", &json!({}));
-            listed["result"]["cards"]
+            listed["cards"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -419,7 +423,7 @@ mod a_session_that_names_no_network {
         session.shake_hands();
         let listed = session.call("list_cards", &json!({}));
 
-        assert_eq!(listed["result"], json!({"cards": []}), "{listed}");
+        assert_eq!(listed, json!({"cards": []}), "{listed}");
         assert_eq!(session.standard_error(), LOCAL_CREATED);
         assert_eq!(home.network_file_names(), ["local.owner.key", "local.toml"]);
         home.assert_owner_key_belongs_to(LOCAL);
@@ -812,18 +816,11 @@ mod a_session_that_names_no_network {
         let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
 
         let listed = String::from_utf8(home.run(&["list-cards", LOCAL]).stdout).unwrap();
-        let public_key = made["result"]["public_key"].as_str().unwrap_or_default();
-        assert_eq!(
-            made,
-            json!({
-                "ok": true,
-                "you": {"card": null, "handle": null, "status": "unclaimed"},
-                "result": {"handle": "ana", "public_key": public_key}
-            })
-        );
+        let public_key = made["public_key"].as_str().unwrap_or_default();
+        assert_eq!(made, json!({"handle": "ana", "public_key": public_key}));
         assert_eq!(listed, format!("ana\tana\t{public_key}\n"));
         assert_eq!(
-            session.call("list_cards", &json!({}))["result"],
+            session.call("list_cards", &json!({})),
             json!({"cards": [{"name": "ana", "handle": "ana", "held": false}]})
         );
     }
@@ -844,12 +841,12 @@ mod a_session_that_names_no_network {
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
         let first = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
-        assert_eq!(first["ok"], json!(true), "{first}");
+        assert!(call_succeeded(&first), "{first}");
 
         let again = session.call("create_card", &json!({"card": "ana", "handle": "bob"}));
 
         assert_eq!(
-            again["error"],
+            again,
             json!({
                 "code": "card_not_created",
                 "message": format!(
@@ -859,7 +856,7 @@ mod a_session_that_names_no_network {
             })
         );
         assert_eq!(
-            session.call("list_cards", &json!({}))["result"],
+            session.call("list_cards", &json!({})),
             json!({"cards": [{"name": "ana", "handle": "ana", "held": false}]})
         );
     }
@@ -883,10 +880,7 @@ mod a_session_that_names_no_network {
                 .replace("error: ", "")
                 .replace("<CARD>", "card")
                 .replace("<HANDLE>", "handle");
-            assert_eq!(
-                refused["error"],
-                json!({"code": "bad_request", "message": told})
-            );
+            assert_eq!(refused, json!({"code": "bad_request", "message": told}));
         }
         assert_eq!(session.listed_cards(), Vec::<String>::new());
     }
@@ -905,7 +899,7 @@ mod a_session_that_names_no_network {
         let told = first_line_told(&home.run(&["create-card", LOCAL, "ana", "ana"]));
         assert!(told.starts_with("cannot create "), "{told}");
         assert_eq!(
-            refused["error"],
+            refused,
             json!({
                 "code": "card_not_created",
                 "message": format!("{told}; make that directory if it is missing, and open it to the user of this session alone; or give the cards another directory through ESTAFETTE_CARDS_DIR")
@@ -918,15 +912,11 @@ mod a_session_that_names_no_network {
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
         let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
-        assert_eq!(made["ok"], json!(true), "{made}");
+        assert!(call_succeeded(&made), "{made}");
 
         let claimed = session.call("init", &json!({"card": "ana"}));
 
-        assert_eq!(claimed["result"]["handle"], json!("ana"), "{claimed}");
-        assert_eq!(
-            claimed["you"],
-            json!({"card": "ana", "handle": "ana", "status": "claimed"})
-        );
+        assert_eq!(claimed["handle"], json!("ana"), "{claimed}");
     }
 
     #[test]
@@ -941,16 +931,13 @@ mod a_session_that_names_no_network {
         let mut session = home.start_session("session", &[]);
         session.shake_hands();
         let sent_to_make_one = session.call("init", &json!({"card": "ana"}));
-        assert_eq!(sent_to_make_one["error"]["code"], json!("card_not_found"));
+        assert_eq!(sent_to_make_one["code"], json!("card_not_found"));
 
         let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
 
-        assert_eq!(made["ok"], json!(true), "{made}");
+        assert!(call_succeeded(&made), "{made}");
         let claimed = session.call("init", &json!({"card": "ana"}));
-        assert_eq!(
-            claimed["you"],
-            json!({"card": "ana", "handle": "ana", "status": "claimed"})
-        );
+        assert_eq!(claimed["handle"], json!("ana"), "{claimed}");
         assert!(fs::read(&key).unwrap() == left, "the key was replaced");
     }
 
@@ -1023,7 +1010,7 @@ mod a_session_that_names_no_network {
         let refused = session.call("init", &json!({"card": "garden"}));
 
         assert_eq!(
-            refused["error"]["message"],
+            refused["message"],
             json!(format!(
                 "This session did not join the network garden: another process holds UDP port {port}. If your own session on it just ended, call `init` again in 10 seconds. Else do not end that process yourself: tell your user, who can end it or start this server with another `--udp-port`."
             ))
@@ -1058,8 +1045,8 @@ mod a_session_that_names_no_network {
 
         let mut checks_named_by_the_refusal = |code: &str| {
             let refused = session.call("init", &json!({"card": "ben"}));
-            assert_eq!(refused["error"]["code"], json!(code), "{refused}");
-            let message = refused["error"]["message"].as_str().unwrap();
+            assert_eq!(refused["code"], json!(code), "{refused}");
+            let message = refused["message"].as_str().unwrap();
             let found = run_as_pasted(&home, message, "estafette doctor local --cards-dir ");
             String::from_utf8(found.stdout).unwrap()
         };
@@ -1146,18 +1133,14 @@ mod a_session_that_names_no_network {
                     "create_card",
                     &json!({"card": card_named(tried), "handle": "ben"}),
                 );
-                let key: PublicKey = made["result"]["public_key"]
-                    .as_str()
-                    .unwrap()
-                    .parse()
-                    .unwrap();
+                let key: PublicKey = made["public_key"].as_str().unwrap().parse().unwrap();
                 loopback_address_of(key)
                     .ip_addrs()
                     .all(|socket| UdpSocket::bind(socket).is_ok())
             })
             .unwrap_or_else(|| panic!("a port of each of {CARDS_TRIED} cards was held"));
         let claimed = session.call("init", &json!({"card": card_named(made)}));
-        assert_eq!(claimed["ok"], json!(true), "{claimed}");
+        assert!(call_succeeded(&claimed), "{claimed}");
         made
     }
 
@@ -1212,8 +1195,8 @@ mod a_session_that_names_no_network {
 
             let refused = session.call("init", &json!({"card": "ben"}));
 
-            assert_eq!(refused["error"]["code"], json!("unreachable"), "{refused}");
-            let message = refused["error"]["message"].as_str().unwrap();
+            assert_eq!(refused["code"], json!("unreachable"), "{refused}");
+            let message = refused["message"].as_str().unwrap();
             let found = run_as_pasted(&home, message, "estafette doctor ");
             let checks = String::from_utf8(found.stdout).unwrap();
             assert!(
@@ -1471,7 +1454,7 @@ mod a_session_that_names_no_network {
             let mut session = home.start_session("session", &[]);
             session.shake_hands();
             let made = session.call("create_card", &json!({"card": "ana", "handle": "ana"}));
-            made["result"]["public_key"].as_str().unwrap().to_owned()
+            made["public_key"].as_str().unwrap().to_owned()
         });
 
         let [first, second] = public_keys;

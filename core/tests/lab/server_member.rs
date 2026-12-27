@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::lab_machine::LabMachine;
 use crate::lab_server::LabServer;
 use crate::live_network::LiveNetwork;
-use crate::mcp_server::{HANDLE_KEY, PEERS_KEY, PEERS_TOOL, RESULT_KEY, SEND_TOOL, send_arguments};
+use crate::mcp_server::{HANDLE_KEY, PEERS_KEY, PEERS_TOOL, SEND_TOOL, send_arguments};
 use crate::member_events::MemberEvents;
 use crate::scratch_machine::recipe_run::recipe_failure;
 use crate::scratch_machine::server_member_end::{ServerMemberStep, TestSoFar, ended_server_member};
@@ -151,7 +151,7 @@ impl<'server> ServerMember<'server> {
         let until = within.saturating_add(RE_ASKS_ONCE_SPACED_BY);
         loop {
             let listed = self.call(PEERS_TOOL, &json!({}));
-            let entry = listed[RESULT_KEY][PEERS_KEY]
+            let entry = listed[PEERS_KEY]
                 .as_array()
                 .into_iter()
                 .flatten()

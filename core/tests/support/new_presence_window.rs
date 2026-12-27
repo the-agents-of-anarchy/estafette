@@ -9,7 +9,7 @@ use crate::events_lines::{
     PRESENCE_PAYLOAD_KIND, REQUEST_SENT_EVENT, SEQ_FIELD, is_accepted_payload_of,
     is_acknowledged_request_of_kind, short_id_of_node,
 };
-use crate::mcp_server::{PRESENCE_WAIT, RESULT_KEY};
+use crate::mcp_server::PRESENCE_WAIT;
 use crate::member_events::MemberEvents;
 use crate::spec_bounds::SPEC_DELIVERED_WITHIN_OF_NEW_PRESENCE;
 
@@ -54,7 +54,7 @@ fn acknowledged_after(
     new_presence: &NewPresenceAccepted,
     sent: &Value,
 ) -> Duration {
-    let message = &sent[RESULT_KEY][MESSAGE_ID_KEY];
+    let message = &sent[MESSAGE_ID_KEY];
     let acknowledged = sender.wait_until(
         &format!("{REQUEST_SENT_EVENT} of the {MESSAGE_KIND} {message} {ACKNOWLEDGED_OUTCOME}"),
         ANSWERED_REQUEST_LINE_WAIT,

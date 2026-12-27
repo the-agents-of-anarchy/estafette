@@ -29,7 +29,7 @@ pub fn assert_killed_member_is_unreachable_then_unsendable(
 
     assert!(unreachable_after <= within, "{unreachable_after:?}");
     assert_eq!(
-        sent["error"],
+        sent,
         json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
         "{sent}"
     );

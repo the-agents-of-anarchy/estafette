@@ -643,7 +643,7 @@ fn starts_in_the_home_of_another_user_which_its_own_may_not_enter_decision_3() {
     let refused = session.call("create_card", &json!({"card": "ada", "handle": "ada"}));
 
     assert_eq!(session.listed_cards(), Vec::<String>::new());
-    assert_eq!(refused["error"]["code"], json!("card_not_created"));
+    assert_eq!(refused["code"], json!("card_not_created"));
     let told = session.standard_error();
     let lines: Vec<&str> = told.lines().collect();
     let [trace, network, listed] = lines.as_slice() else {
@@ -1555,7 +1555,7 @@ fn assert_refused_and_not_repeated(
     let answer = session.call(tool, &arguments);
 
     assert!(
-        !answer["error"].is_null() || !answer["result"]["results"][0]["error"].is_null(),
+        !call_succeeded(&answer) || !answer["results"][0]["error"].is_null(),
         "{tool}"
     );
     let told = format!("{answer}{}", session.standard_error());
@@ -1633,7 +1633,7 @@ fn is_hidden_by_broadcast_which_shows_every_recipient_that_is_a_handle_decision_
 
     let answer = session.call("broadcast", &json!({"to": recipients, "body": "hello"}));
 
-    let shown: Vec<&str> = answer["result"]["results"]
+    let shown: Vec<&str> = answer["results"]
         .as_array()
         .unwrap()
         .iter()
@@ -1661,7 +1661,7 @@ fn given_to_create_card_as_a_name_is_refused_by_the_argument_and_the_rule_decisi
         let refused = session.call("create_card", &arguments);
 
         assert_eq!(
-            refused["error"],
+            refused,
             json!({
                 "code": "bad_request",
                 "message": format!("invalid value '<an argument which may hold a secret, not shown>' for '{argument}': a name starts with a lowercase letter and holds only lowercase letters, digits and hyphens, at most 32 characters")

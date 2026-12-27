@@ -7,7 +7,7 @@ use estafette_trace_reader::{TraceLine, WallMs};
 use iroh::{EndpointAddr, EndpointId, TransportAddr};
 use serde_json::{Value, json};
 
-use crate::mcp_server::{INIT_TOOL, McpServer, RESULT_KEY, call_succeeded, init_arguments};
+use crate::mcp_server::{INIT_TOOL, McpServer, call_succeeded, init_arguments};
 use crate::member_events::{COUNTERS_EVENT, MemberEvents};
 use crate::node_start::{NODE_START_MOMENT, is_counters_snapshot_of_moment};
 use crate::scratch_machine::Card;
@@ -228,7 +228,7 @@ pub fn wait_for_first_line_named(
 
 /// The bodies of the messages an inbox tool envelope returns, in its order.
 fn bodies_in(envelope: &Value) -> Vec<Value> {
-    envelope[RESULT_KEY][MESSAGES_KEY]
+    envelope[MESSAGES_KEY]
         .as_array()
         .unwrap()
         .iter()
@@ -420,7 +420,7 @@ mod stopping_a_claimed_member {
 
         for (tool, answer) in answers {
             assert_eq!(
-                answer["error"],
+                answer,
                 json!({ "code": REFUSED_CODE, "message": SESSION_ENDING_MESSAGE }),
                 "{tool}: {answer}"
             );

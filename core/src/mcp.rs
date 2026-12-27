@@ -1,4 +1,4 @@
-//! The MCP server of spec 3.10: seven static tools over standard input and output, each answered with the envelope that names the caller.
+//! The MCP server of spec 3.10: seven static tools over standard input and output, each answered once, as text that holds JSON.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use iroh::{PublicKey, RelayUrl, SecretKey};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, JsonObject,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{MaybeSendFuture, QuitReason, RequestContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler, serve_server};
@@ -30,7 +30,7 @@ use crate::clock::MonotonicClock;
 use crate::config::{NetworkConfig, host_relay_url};
 use crate::crypto::GateKey;
 use crate::dirs::{Directories, TrialFilesystem, is_out_of_reach, tells_of_a_closed_directory};
-use crate::errors::{CardsKeptAway, DoctorCommand, Envelope, ErrorCode, NoHostAnswers, You};
+use crate::errors::{CardsKeptAway, DoctorCommand, ErrorCode, NoHostAnswers};
 use crate::event::{
     AnsweredFailure, ClaimFailure, Event, InboxEvent, ListCardsFailure, ProcessEvent, RunRecord,
     StateEvent,
@@ -269,7 +269,7 @@ impl Server {
             ToolName::Peers => {
                 input_of::<NoInput>(arguments)?;
                 let node = self.session.node()?;
-                Ok(present_peers(&node.peers(), |card| {
+                Ok(present_peers(node.own_handle(), &node.peers(), |card| {
                     node.held_path_kind(card)
                 }))
             }
@@ -590,31 +590,6 @@ impl Server {
             }
         }
     }
-
-    /// The caller as this session knows it now.
-    fn you(&self) -> You {
-        self.session
-            .claimed_card()
-            .map_or(You::Unclaimed, |claimed| You::Claimed {
-                card: claimed.card,
-                handle: claimed.handle,
-            })
-    }
-
-    /// The envelope that carries the outcome and names the caller.
-    fn envelope_of(
-        &self,
-        outcome: Result<ToolResult, ErrorCode>,
-    ) -> Result<Envelope, serde_json::Error> {
-        let you = self.you();
-        Ok(match outcome {
-            Ok(result) => Envelope::Success {
-                you,
-                result: serde_json::to_value(result)?,
-            },
-            Err(error) => Envelope::Failure { you, error },
-        })
-    }
 }
 
 impl ServerHandler for Server {
@@ -645,10 +620,9 @@ impl ServerHandler for Server {
             .answer(tool, request.arguments.unwrap_or_default())
             .await;
         (self.effects.node.report)(InboxEvent::tool_answered(tool, &outcome).into());
-        let envelope = self
-            .envelope_of(outcome)
-            .map_err(|error| unserializable(&error))?;
-        tool_result(&envelope).map(CallToolResponse::from)
+        tool_result(&outcome)
+            .map(CallToolResponse::from)
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))
     }
 }
 
@@ -671,18 +645,19 @@ fn instructions() -> String {
     )
 }
 
-/// The tool result of spec 3.10: the envelope as text and as structured content, an error exactly when the envelope is not ok.
-fn tool_result(envelope: &Envelope) -> Result<CallToolResult, ErrorData> {
-    let structured = serde_json::to_value(envelope).map_err(|error| unserializable(&error))?;
-    Ok(match envelope {
-        Envelope::Success { .. } => CallToolResult::structured(structured),
-        Envelope::Failure { .. } => CallToolResult::structured_error(structured),
+/// The outcome as text that holds JSON, told to be a failure by the protocol's own mark.
+fn tool_result(
+    outcome: &Result<ToolResult, ErrorCode>,
+) -> Result<CallToolResult, serde_json::Error> {
+    Ok(match outcome {
+        Ok(result) => CallToolResult::success(json_text(result)?),
+        Err(error) => CallToolResult::error(json_text(error)?),
     })
 }
 
-/// The library's internal error for a result that cannot be rendered as JSON.
-fn unserializable(error: &serde_json::Error) -> ErrorData {
-    ErrorData::internal_error(error.to_string(), None)
+/// The answer as the one block of text a tool result holds.
+fn json_text(answer: &impl Serialize) -> Result<Vec<ContentBlock>, serde_json::Error> {
+    Ok(vec![ContentBlock::text(serde_json::to_string(answer)?)])
 }
 
 /// Every card of the registry in name order, held without a try for the card this session claimed and by the probe otherwise.
@@ -876,7 +851,7 @@ struct InboxInput {
     since: u64,
 }
 
-/// What a tool returns inside a successful envelope.
+/// What a tool answers when it did what it was asked.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum ToolResult {
@@ -890,6 +865,7 @@ enum ToolResult {
         reach: Option<String>,
     },
     Peers {
+        you: String,
         peers: Vec<PresentPeer>,
     },
     Sent(SentMessage),
@@ -1048,12 +1024,14 @@ const fn listed_path(kind: LocationKind) -> Option<&'static str> {
     }
 }
 
-/// The peers result listing every other member this node knows, with the path to each as read now.
+/// The peers result naming this member and listing every other one this node knows, with the path to each as read now.
 fn present_peers(
+    you: &LocalHandle,
     peers: &[Peer],
     path_kind_of: impl Fn(&WirePublicKey) -> Option<LocationKind>,
 ) -> ToolResult {
     ToolResult::Peers {
+        you: you.as_str().to_owned(),
         peers: peers
             .iter()
             .map(|peer| PresentPeer::of(peer, path_kind_of(&peer.card)))
@@ -1688,14 +1666,14 @@ mod tests {
         amy.initialize().await;
         bob.initialize().await;
         let (amy_claim, bob_claim) = tokio::join!(
-            amy.envelope("init", json!({ "card": "amy" })),
-            bob.envelope(
+            amy.answer("init", json!({ "card": "amy" })),
+            bob.answer(
                 "init",
                 json!({ "card": "bob", "description": BOB_DESCRIPTION })
             ),
         );
-        assert_eq!(amy_claim["ok"], json!(true), "{amy_claim}");
-        assert_eq!(bob_claim["ok"], json!(true), "{bob_claim}");
+        assert!(call_succeeded(&amy_claim), "{amy_claim}");
+        assert!(call_succeeded(&bob_claim), "{bob_claim}");
         amy.peer_listed_within("bob", PEER_LISTED_WITHIN).await;
         bob.peer_listed_within("amy", PEER_LISTED_WITHIN).await;
         (amy, bob)
@@ -1804,7 +1782,7 @@ mod tests {
             }
         }
 
-        async fn envelopes_of_calls_at_once(&mut self, calls: &[(&str, Value)]) -> Vec<Value> {
+        async fn answers_of_calls_at_once(&mut self, calls: &[(&str, Value)]) -> Vec<Value> {
             let first_id = self.next_id;
             for (tool, arguments) in calls {
                 let id = self.next_id;
@@ -1829,10 +1807,7 @@ mod tests {
                 .or_fail_the_test()
                 .unwrap();
                 let message: Value = serde_json::from_str(&line).unwrap();
-                answered.insert(
-                    message["id"].as_u64().unwrap(),
-                    message["result"]["structuredContent"].clone(),
-                );
+                answered.insert(message["id"].as_u64().unwrap(), json_of(&message["result"]));
             }
             assert_eq!(answered.keys().next(), Some(&first_id));
             answered.into_values().collect()
@@ -1863,16 +1838,17 @@ mod tests {
                 .clone()
         }
 
-        async fn envelope(&mut self, tool: &str, arguments: Value) -> Value {
-            self.call(tool, arguments).await["structuredContent"].clone()
+        /// The JSON the text of the tool's answer holds.
+        async fn answer(&mut self, tool: &str, arguments: Value) -> Value {
+            json_of(&self.call(tool, arguments).await)
         }
 
         async fn peer_listed_within(&mut self, handle: &str, within: Duration) -> Value {
             let mut listed = Value::Null;
             let awaited = format!("{handle} listed as a peer");
             let found = found_within(within, &awaited, async || {
-                listed = self.envelope("peers", json!({})).await;
-                listed["result"]["peers"]
+                listed = self.answer("peers", json!({})).await;
+                listed["peers"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -1889,11 +1865,11 @@ mod tests {
             let awaited = format!("a path to {handle} listed after a send");
             let found = found_within(PATH_LISTED_WITHIN, &awaited, async || {
                 let sent = self
-                    .envelope("send", json!({ "to": handle, "body": MESSAGE_BODY }))
+                    .answer("send", json!({ "to": handle, "body": MESSAGE_BODY }))
                     .await;
-                assert_eq!(sent["ok"], json!(true), "{sent}");
-                listed = self.envelope("peers", json!({})).await;
-                listed["result"]["peers"][0]["path"]
+                assert!(call_succeeded(&sent), "{sent}");
+                listed = self.answer("peers", json!({})).await;
+                listed["peers"][0]["path"]
                     .is_string()
                     .then(|| listed.clone())
             })
@@ -1902,8 +1878,14 @@ mod tests {
         }
     }
 
-    fn unclaimed() -> Value {
-        json!({ "card": null, "handle": null, "status": "unclaimed" })
+    /// The JSON the one text of a tool's result holds.
+    fn json_of(result: &Value) -> Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// Whether an answer is none of a failure, which alone holds a code.
+    fn call_succeeded(answer: &Value) -> bool {
+        answer.get("code").is_none()
     }
 
     /// A run record handing the name and fields of each event of the name to the receiver, and that receiver.
@@ -1940,10 +1922,10 @@ mod tests {
         );
         client.initialize().await;
 
-        client.envelope("list_cards", json!({})).await;
-        client.envelope("peers", json!({})).await;
-        client.envelope("inbox", json!({ "since": -1 })).await;
-        client.envelope("rename_card", json!({})).await;
+        client.answer("list_cards", json!({})).await;
+        client.answer("peers", json!({})).await;
+        client.answer("inbox", json!({ "since": -1 })).await;
+        client.answer("rename_card", json!({})).await;
 
         assert_eq!(
             recorded_so_far(&mut recorded),
@@ -2118,8 +2100,8 @@ mod tests {
             },
         );
         client.initialize().await;
-        let claim = client.envelope("init", json!({ "card": "amy" })).await;
-        assert_eq!(claim["ok"], json!(true), "{claim}");
+        let claim = client.answer("init", json!({ "card": "amy" })).await;
+        assert!(call_succeeded(&claim), "{claim}");
 
         let is_node_interval = |fields: &crate::event::EventFields| {
             fields.len() > 1 && was_taken_at(fields, INTERVAL_MOMENT)
@@ -2186,22 +2168,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_10_a_tool_result_carries_the_envelope_as_text_and_as_structured_content() {
+    async fn five_tools_decisions_3_and_4_an_answer_goes_out_once_as_text_that_holds_json_and_a_failure_by_its_mark()
+     {
         let machine = Machine::new("result-form");
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let result = client.call("peers", json!({})).await;
+        let failed = client.call("peers", json!({})).await;
+        let done = client.call("list_cards", json!({})).await;
 
-        let expected = json!({
-            "ok": false,
-            "you": unclaimed(),
-            "error": { "code": "not_claimed", "message": "Claim a card with init first." }
-        });
-        assert_eq!(result["structuredContent"], expected);
-        let text = result["content"][0]["text"].as_str().unwrap();
-        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
-        assert_eq!(result["isError"], json!(true));
+        assert_eq!(
+            failed["content"],
+            json!([{ "type": "text", "text": r#"{"code":"not_claimed","message":"Claim a card with init first."}"# }])
+        );
+        assert_eq!(failed["isError"], json!(true));
+        assert_eq!(
+            done["content"],
+            json!([{ "type": "text", "text": r#"{"cards":[]}"# }])
+        );
+        assert_eq!(done["isError"], json!(false));
+        for answer in [failed, done] {
+            assert_eq!(answer.get("structuredContent"), None, "{answer}");
+        }
     }
 
     #[tokio::test]
@@ -2226,13 +2214,11 @@ mod tests {
         ];
 
         for (tool, valid, invalid) in cases {
-            let refused = client.envelope(tool, invalid).await;
-            let unclaimed_answer = client.envelope(tool, valid).await;
+            let refused = client.answer(tool, invalid).await;
+            let unclaimed_answer = client.answer(tool, valid).await;
 
-            assert_eq!(refused["error"]["code"], "bad_request", "{tool}");
-            assert_eq!(refused["you"], unclaimed(), "{tool}");
-            assert_eq!(unclaimed_answer["error"]["code"], "not_claimed", "{tool}");
-            assert_eq!(unclaimed_answer["you"], unclaimed(), "{tool}");
+            assert_eq!(refused["code"], "bad_request", "{tool}");
+            assert_eq!(unclaimed_answer["code"], "not_claimed", "{tool}");
         }
     }
 
@@ -2242,10 +2228,10 @@ mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let refused = client.envelope("inbox", json!({ "since": -1 })).await;
+        let refused = client.answer("inbox", json!({ "since": -1 })).await;
 
-        assert_eq!(refused["ok"], json!(false));
-        assert_eq!(refused["error"]["code"], "bad_request");
+        assert!(!call_succeeded(&refused), "{refused}");
+        assert_eq!(refused["code"], "bad_request");
     }
 
     #[tokio::test]
@@ -2257,12 +2243,8 @@ mod tests {
         let result = client.call("delete_everything", json!({})).await;
 
         assert_eq!(
-            result["structuredContent"],
-            json!({
-                "ok": false,
-                "you": unclaimed(),
-                "error": { "code": "bad_request", "message": "The input did not match the tool schema." }
-            })
+            json_of(&result),
+            json!({ "code": "bad_request", "message": "The input did not match the tool schema." })
         );
         assert_eq!(result["isError"], json!(true));
     }
@@ -2276,28 +2258,28 @@ mod tests {
         let too_long = format!("{longest}2");
 
         let sent_too_long = client
-            .envelope("send", json!({ "to": too_long, "body": "hi" }))
+            .answer("send", json!({ "to": too_long, "body": "hi" }))
             .await;
         let broadcast_too_long = client
-            .envelope(
+            .answer(
                 "broadcast",
                 json!({ "to": ["bob", too_long], "body": "hi" }),
             )
             .await;
         let sent_longest = client
-            .envelope("send", json!({ "to": longest, "body": "hi" }))
+            .answer("send", json!({ "to": longest, "body": "hi" }))
             .await;
         let two_byte_characters_within_the_limit =
             "é".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS / "é".len() + 1);
         let two_byte_characters_past_the_limit = "é".repeat(SPEC_LOCAL_HANDLE_MAX_CHARACTERS + 1);
         let sent_within_by_characters = client
-            .envelope(
+            .answer(
                 "send",
                 json!({ "to": two_byte_characters_within_the_limit, "body": "hi" }),
             )
             .await;
         let sent_past_by_characters = client
-            .envelope(
+            .answer(
                 "send",
                 json!({ "to": two_byte_characters_past_the_limit, "body": "hi" }),
             )
@@ -2305,11 +2287,11 @@ mod tests {
 
         assert_eq!(longest.len(), SPEC_LOCAL_HANDLE_MAX_CHARACTERS);
         assert!(two_byte_characters_within_the_limit.len() > SPEC_LOCAL_HANDLE_MAX_CHARACTERS);
-        assert_eq!(sent_too_long["error"]["code"], "bad_request");
-        assert_eq!(broadcast_too_long["error"]["code"], "bad_request");
-        assert_eq!(sent_longest["error"]["code"], "not_claimed");
-        assert_eq!(sent_within_by_characters["error"]["code"], "not_claimed");
-        assert_eq!(sent_past_by_characters["error"]["code"], "bad_request");
+        assert_eq!(sent_too_long["code"], "bad_request");
+        assert_eq!(broadcast_too_long["code"], "bad_request");
+        assert_eq!(sent_longest["code"], "not_claimed");
+        assert_eq!(sent_within_by_characters["code"], "not_claimed");
+        assert_eq!(sent_past_by_characters["code"], "bad_request");
     }
 
     #[tokio::test]
@@ -2339,19 +2321,15 @@ mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let listed = client.envelope("list_cards", json!({})).await;
+        let listed = client.answer("list_cards", json!({})).await;
 
         assert_eq!(
             listed,
-            json!({
-                "ok": true,
-                "you": unclaimed(),
-                "result": { "cards": [
+            json!({ "cards": [
                     { "name": "amy", "handle": "amy", "held": false },
                     { "name": "bob", "handle": "bob", "held": true },
                     { "name": "zed", "handle": "zed", "held": false }
-                ] }
-            })
+                ] })
         );
     }
 
@@ -2387,23 +2365,19 @@ mod tests {
                 .unwrap();
                 let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
                 client.initialize().await;
-                client.envelope("list_cards", json!({})).await
+                client.answer("list_cards", json!({})).await
             },
         );
 
         assert_eq!(
             listed,
-            json!({
-                "ok": true,
-                "you": unclaimed(),
-                "result": { "cards": [
+            json!({ "cards": [
                     { "name": "amy", "handle": "amy", "held": false },
                     { "name": "bob", "handle": "bob", "held": true },
                     { "name": "cal", "handle": "cal", "held": false },
                     { "name": "dee", "handle": "dee", "held": false },
                     { "name": "zed", "handle": "zed", "held": false }
-                ] }
-            })
+                ] })
         );
     }
 
@@ -2419,10 +2393,10 @@ mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let listed = client.envelope("list_cards", json!({})).await;
+        let listed = client.answer("list_cards", json!({})).await;
 
         assert_eq!(
-            listed["result"]["cards"],
+            listed["cards"],
             json!([{ "name": "amy", "handle": "amy", "held": false }])
         );
     }
@@ -2447,10 +2421,10 @@ mod tests {
         );
         client.initialize().await;
 
-        let listed = client.envelope("list_cards", json!({})).await;
+        let listed = client.answer("list_cards", json!({})).await;
 
-        assert_eq!(listed["ok"], json!(false), "{listed}");
-        assert_eq!(listed["error"]["code"], "card_invalid");
+        assert!(!call_succeeded(&listed), "{listed}");
+        assert_eq!(listed["code"], "card_invalid");
         let records = records.lock().unwrap().clone();
         assert_eq!(records.len(), 1, "{records:?}");
         assert!(
@@ -2466,10 +2440,10 @@ mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let listed = client.envelope("list_cards", json!({})).await;
+        let listed = client.answer("list_cards", json!({})).await;
 
-        assert_eq!(listed["ok"], json!(true), "{listed}");
-        assert_eq!(listed["result"], json!({ "cards": [] }));
+        assert!(call_succeeded(&listed), "{listed}");
+        assert_eq!(listed, json!({ "cards": [] }));
     }
 
     #[tokio::test]
@@ -2498,10 +2472,10 @@ mod tests {
         );
         client.initialize().await;
 
-        let listed = client.envelope("list_cards", json!({})).await;
+        let listed = client.answer("list_cards", json!({})).await;
 
-        assert_eq!(listed["ok"], json!(false), "{listed}");
-        assert_eq!(listed["error"]["code"], "card_invalid");
+        assert!(!call_succeeded(&listed), "{listed}");
+        assert_eq!(listed["code"], "card_invalid");
         let records = records.lock().unwrap().clone();
         assert_eq!(records.len(), 1, "{records:?}");
         assert!(
@@ -2528,14 +2502,13 @@ mod tests {
                 std::os::unix::fs::symlink(&fifo_path, &sidecar).unwrap();
                 let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
                 client.initialize().await;
-                let refused = client.envelope("init", json!({ "card": "amy" })).await;
+                let refused = client.answer("init", json!({ "card": "amy" })).await;
                 let listed = client.request("tools/list", json!({})).await;
                 (refused, listed)
             },
         );
 
-        assert_eq!(refused["error"]["code"], "sidecar_invalid", "{refused}");
-        assert_eq!(refused["you"], unclaimed());
+        assert_eq!(refused["code"], "sidecar_invalid", "{refused}");
         assert!(listed["result"]["tools"].is_array(), "{listed}");
     }
 
@@ -2551,17 +2524,13 @@ mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let refused = client.envelope("init", json!({ "card": "amy" })).await;
+        let refused = client.answer("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             refused,
             json!({
-                "ok": false,
-                "you": unclaimed(),
-                "error": {
-                    "code": "sidecar_invalid",
-                    "message": "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault."
-                }
+                "code": "sidecar_invalid",
+                "message": "This card's key file is missing or cannot be used. `estafette doctor acme` in a shell names the file and the fault."
             })
         );
     }
@@ -2575,17 +2544,16 @@ mod tests {
         client.initialize().await;
 
         for name in ["nobody", "../acme/amy", "Amy"] {
-            let refused = client.envelope("init", json!({ "card": name })).await;
+            let refused = client.answer("init", json!({ "card": name })).await;
 
             assert_eq!(
-                refused["error"],
+                refused,
                 json!({
                     "code": "card_not_found",
                     "message": "No card with that name here. `list_cards` shows the cards there are; to make one, call `create_card`."
                 }),
                 "{name}"
             );
-            assert_eq!(refused["you"], unclaimed(), "{name}");
         }
     }
 
@@ -2598,10 +2566,10 @@ mod tests {
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
 
-        let refused = client.envelope("init", json!({ "card": "amy" })).await;
+        let refused = client.answer("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
-            refused["error"],
+            refused,
             json!({
                 "code": "card_held",
                 "message": "Another running session holds that card. Do not end it yourself: tell your user, and ask for another name. A session that died has already freed its card."
@@ -2630,17 +2598,16 @@ mod tests {
         client.initialize().await;
 
         for (name, _) in cases {
-            let refused = client.envelope("init", json!({ "card": name })).await;
+            let refused = client.answer("init", json!({ "card": name })).await;
 
             assert_eq!(
-                refused["error"],
+                refused,
                 json!({
                     "code": "card_invalid",
                     "message": "A card's file here cannot be read, is damaged, or is for another network. `estafette doctor acme` in a shell names it."
                 }),
                 "{name}"
             );
-            assert_eq!(refused["you"], unclaimed(), "{name}");
         }
     }
 
@@ -2655,17 +2622,16 @@ mod tests {
         let description = "d".repeat(SPEC_PUBLIC_CAP_BYTES);
 
         let refused = client
-            .envelope("init", json!({ "card": "amy", "description": description }))
+            .answer("init", json!({ "card": "amy", "description": description }))
             .await;
 
         assert_eq!(
-            refused["error"],
+            refused,
             json!({
                 "code": "bad_request",
                 "message": "The description is too long: with the card's other public fields, written as JSON, it may take 3072 bytes."
             })
         );
-        assert_eq!(refused["you"], unclaimed());
     }
 
     #[tokio::test]
@@ -2683,9 +2649,9 @@ mod tests {
             let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
             client.initialize().await;
 
-            let claimed = client.envelope("init", json!({ "card": "amy" })).await;
+            let claimed = client.answer("init", json!({ "card": "amy" })).await;
 
-            assert_eq!(claimed["result"]["handle"], json!("amy"), "{handle_line}");
+            assert_eq!(claimed["handle"], json!("amy"), "{handle_line}");
         }
     }
 
@@ -2696,19 +2662,15 @@ mod tests {
         machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        client.envelope("init", json!({ "card": "amy" })).await;
+        client.answer("init", json!({ "card": "amy" })).await;
 
-        let again = client.envelope("init", json!({ "card": "amy" })).await;
+        let again = client.answer("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
             again,
             json!({
-                "ok": false,
-                "you": { "card": "amy", "handle": "amy", "status": "claimed" },
-                "error": {
-                    "code": "bad_request",
-                    "message": "This session has already joined, as the handle in `you`. Go on with `peers`, `send` and `inbox`."
-                }
+                "code": "bad_request",
+                "message": "This session has already joined. Go on with `peers`, `send` and `inbox`."
             })
         );
     }
@@ -2724,7 +2686,7 @@ mod tests {
         let started = Instant::now();
 
         let claimed = client
-            .envelope("init", json!({ "card": "amy", "description": "tester" }))
+            .answer("init", json!({ "card": "amy", "description": "tester" }))
             .await;
 
         assert!(
@@ -2734,13 +2696,9 @@ mod tests {
         assert_eq!(
             claimed,
             json!({
-                "ok": true,
-                "you": { "card": "amy", "handle": "amy", "status": "claimed" },
-                "result": {
-                    "handle": "amy",
-                    "inbox_path": inbox_path,
-                    "reach": "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again"
-                }
+                "handle": "amy",
+                "inbox_path": inbox_path,
+                "reach": "this network names no host: only sessions that use the same cards directory here can meet you. To meet others, a person joins their network by its invitation, or gives this one a host; once a host is added, every session that runs here must be started again"
             })
         );
     }
@@ -2760,10 +2718,10 @@ mod tests {
         );
         client.initialize().await;
 
-        let claimed = client.envelope("init", json!({ "card": "amy" })).await;
+        let claimed = client.answer("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
-            claimed["result"],
+            claimed,
             json!({
                 "handle": "amy",
                 "inbox_path": machine.directories().inbox_socket_file(FIRST_PROCESS_ID),
@@ -2779,13 +2737,13 @@ mod tests {
         machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        client.envelope("init", json!({ "card": "amy" })).await;
+        client.answer("init", json!({ "card": "amy" })).await;
         fs::remove_file(machine.sidecar_path("amy")).unwrap();
 
-        let listed = client.envelope("list_cards", json!({})).await;
+        let listed = client.answer("list_cards", json!({})).await;
 
         assert_eq!(
-            listed["result"],
+            listed,
             json!({ "cards": [{ "name": "amy", "handle": "amy", "held": true }] })
         );
     }
@@ -2811,7 +2769,7 @@ mod tests {
         );
         client.initialize().await;
 
-        client.envelope("init", json!({ "card": "amy" })).await;
+        client.answer("init", json!({ "card": "amy" })).await;
 
         let expected: Vec<RelayUrl> = vec![
             FIRST_HOST_RELAY.parse().unwrap(),
@@ -2838,7 +2796,7 @@ mod tests {
         client.initialize().await;
 
         let answers = client
-            .envelopes_of_calls_at_once(&[
+            .answers_of_calls_at_once(&[
                 ("init", json!({ "card": "amy" })),
                 ("init", json!({ "card": "bob" })),
             ])
@@ -2847,9 +2805,9 @@ mod tests {
         let mut outcomes: Vec<&str> = answers
             .iter()
             .map(|answer| {
-                answer["result"]["handle"]
+                answer["handle"]
                     .as_str()
-                    .or_else(|| answer["error"]["code"].as_str())
+                    .or_else(|| answer["code"].as_str())
                     .unwrap()
             })
             .collect();
@@ -2859,13 +2817,6 @@ mod tests {
             "{outcomes:?}"
         );
         assert_eq!(binds.load(Ordering::SeqCst), 1);
-        let claimed = answers
-            .iter()
-            .find(|answer| answer["ok"] == json!(true))
-            .unwrap();
-        for answer in &answers {
-            assert_eq!(answer["you"], claimed["you"]);
-        }
     }
 
     #[tokio::test]
@@ -2892,16 +2843,15 @@ mod tests {
         );
         client.initialize().await;
 
-        let refused = client.envelope("init", json!({ "card": "amy" })).await;
+        let refused = client.answer("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
-            refused["error"],
+            refused,
             json!({
                 "code": "unreachable",
                 "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
             })
         );
-        assert_eq!(refused["you"], unclaimed());
         let records = records.lock().unwrap().clone();
         assert_eq!(records.len(), 1, "{records:?}");
         assert!(
@@ -2941,8 +2891,8 @@ mod tests {
                 tokio::select! {
                     answers = async {
                         tokio::join!(
-                            first.envelope("init", json!({ "card": "amy" })),
-                            second.envelope("init", json!({ "card": "amy" })),
+                            first.answer("init", json!({ "card": "amy" })),
+                            second.answer("init", json!({ "card": "amy" })),
                         )
                     } => answers,
                     never = clock.moved_through_the_waits_of_the_two_inits() => match never {},
@@ -2953,21 +2903,15 @@ mod tests {
 
         let mut outcomes = [&first_answer, &second_answer]
             .map(|answer| {
-                answer["result"]["handle"]
+                answer["handle"]
                     .as_str()
-                    .or_else(|| answer["error"]["code"].as_str())
+                    .or_else(|| answer["code"].as_str())
                     .unwrap()
                     .to_owned()
             })
             .to_vec();
         outcomes.sort();
         assert_eq!(outcomes, ["amy", "card_held"]);
-        let loser = if first_answer["ok"] == json!(true) {
-            &second_answer
-        } else {
-            &first_answer
-        };
-        assert_eq!(loser["you"], unclaimed());
     }
 
     #[tokio::test]
@@ -2978,25 +2922,25 @@ mod tests {
         let (mut amy, mut bob) = claimed_pair(&machine).await;
 
         let sent = amy
-            .envelope("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
             .await;
-        let read = bob.envelope("inbox", json!({})).await;
+        let read = bob.answer("inbox", json!({})).await;
 
-        let id = sent["result"]["id"].as_str().unwrap();
+        let id = sent["id"].as_str().unwrap();
         assert_eq!(
-            sent["result"],
+            sent,
             json!({ "id": id, "delivered": true, "attached": false })
         );
-        let message = &read["result"]["messages"][0];
-        assert_eq!(read["result"]["last_seq"], json!(1));
-        assert_eq!(read["result"]["messages"].as_array().unwrap().len(), 1);
+        let message = &read["messages"][0];
+        assert_eq!(read["last_seq"], json!(1));
+        assert_eq!(read["messages"].as_array().unwrap().len(), 1);
         assert_eq!(message["seq"], json!(1));
         assert_eq!(message["id"], json!(id));
         assert_eq!(message["from"], json!("amy"));
         assert_eq!(message["body"], json!(MESSAGE_BODY));
         assert!(message["sent_at"].as_u64().unwrap() <= message["received_at"].as_u64().unwrap());
         assert_eq!(
-            bob.envelope("inbox", json!({ "since": 1 })).await["result"],
+            bob.answer("inbox", json!({ "since": 1 })).await,
             json!({ "messages": [], "last_seq": 1 })
         );
     }
@@ -3008,29 +2952,20 @@ mod tests {
         let (mut amy, mut bob) = claimed_pair(&machine).await;
         for body in ["first-body", "second-body"] {
             let sent = amy
-                .envelope("send", json!({ "to": "bob", "body": body }))
+                .answer("send", json!({ "to": "bob", "body": body }))
                 .await;
-            assert_eq!(sent["ok"], json!(true), "{sent}");
+            assert!(call_succeeded(&sent), "{sent}");
         }
 
-        let first_read = bob.envelope("inbox", json!({ "since": 1 })).await;
-        let second_read = bob.envelope("inbox", json!({ "since": 1 })).await;
-        let whole_inbox = bob.envelope("inbox", json!({})).await;
+        let first_read = bob.answer("inbox", json!({ "since": 1 })).await;
+        let second_read = bob.answer("inbox", json!({ "since": 1 })).await;
+        let whole_inbox = bob.answer("inbox", json!({})).await;
 
-        assert_eq!(first_read["result"]["last_seq"], json!(2));
-        assert_eq!(
-            first_read["result"]["messages"].as_array().unwrap().len(),
-            1
-        );
-        assert_eq!(
-            first_read["result"]["messages"][0]["body"],
-            json!("second-body")
-        );
-        assert_eq!(second_read["result"], first_read["result"]);
-        assert_eq!(
-            whole_inbox["result"]["messages"].as_array().unwrap().len(),
-            2
-        );
+        assert_eq!(first_read["last_seq"], json!(2));
+        assert_eq!(first_read["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(first_read["messages"][0]["body"], json!("second-body"));
+        assert_eq!(second_read, first_read);
+        assert_eq!(whole_inbox["messages"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -3047,18 +2982,18 @@ mod tests {
             .collect();
         calls.push(("init", json!({ "card": "amy" })));
 
-        let answers = client.envelopes_of_calls_at_once(&calls).await;
+        let answers = client.answers_of_calls_at_once(&calls).await;
 
         let (init, listings) = answers.split_last().unwrap();
-        assert_eq!(init["result"]["handle"], json!("amy"), "{init}");
+        assert_eq!(init["handle"], json!("amy"), "{init}");
         for listing in listings {
-            assert_eq!(listing["ok"], json!(true), "{listing}");
-            let cards = listing["result"]["cards"].as_array().unwrap();
+            assert!(call_succeeded(listing), "{listing}");
+            let cards = listing["cards"].as_array().unwrap();
             assert_eq!(cards.len(), 1, "{listing}");
             assert_eq!(cards[0]["name"], json!("amy"));
         }
-        let after = client.envelope("list_cards", json!({})).await;
-        assert_eq!(after["result"]["cards"][0]["held"], json!(true));
+        let after = client.answer("list_cards", json!({})).await;
+        assert_eq!(after["cards"][0]["held"], json!(true));
     }
 
     #[tokio::test]
@@ -3071,7 +3006,7 @@ mod tests {
 
         let listed = amy.peers_listed_with_a_path_after_a_send("bob").await;
 
-        let peers = listed["result"]["peers"].as_array().unwrap();
+        let peers = listed["peers"].as_array().unwrap();
         assert_eq!(peers.len(), 1, "{listed}");
         let last_seen = peers[0]["last_seen"].as_u64().unwrap();
         assert!((started_ms..=wall_clock_ms()).contains(&last_seen));
@@ -3167,8 +3102,8 @@ mod tests {
             },
         );
         amy.initialize().await;
-        let claim = amy.envelope("init", json!({ "card": "amy" })).await;
-        assert_eq!(claim["ok"], json!(true), "{claim}");
+        let claim = amy.answer("init", json!({ "card": "amy" })).await;
+        assert!(call_succeeded(&claim), "{claim}");
         let address = addresses.recv().await.unwrap();
         (amy, address)
     }
@@ -3235,8 +3170,8 @@ mod tests {
             let mut listed = Value::Null;
             let awaited = format!("a peer listed with path {expected}");
             let found = found_within(PATH_LISTED_WITHIN, &awaited, async || {
-                listed = self.envelope("peers", json!({})).await;
-                (listed["result"]["peers"][0].get("path") == Some(&expected)).then_some(())
+                listed = self.answer("peers", json!({})).await;
+                (listed["peers"][0].get("path") == Some(&expected)).then_some(())
             })
             .await;
             found.unwrap_or_else(|missed| panic!("{missed}; last listed: {listed}"));
@@ -3253,10 +3188,10 @@ mod tests {
         let zed = PlayedMember::introduced_to(endpoint, amy_address).await;
         let pending_dial = zed.dialed_by_amy().await;
 
-        let while_dialing = amy.envelope("peers", json!({})).await;
+        let while_dialing = amy.answer("peers", json!({})).await;
 
         assert_eq!(
-            while_dialing["result"]["peers"][0].get("path"),
+            while_dialing["peers"][0].get("path"),
             Some(&Value::Null),
             "{while_dialing}"
         );
@@ -3338,16 +3273,16 @@ mod tests {
         let (mut amy, mut bob) = claimed_pair(&machine).await;
 
         let broadcast = amy
-            .envelope(
+            .answer(
                 "broadcast",
                 json!({ "to": ["nobody", "bob"], "body": MESSAGE_BODY }),
             )
             .await;
-        let read = bob.envelope("inbox", json!({})).await;
+        let read = bob.answer("inbox", json!({})).await;
 
-        let id = broadcast["result"]["results"][1]["id"].as_str().unwrap();
+        let id = broadcast["results"][1]["id"].as_str().unwrap();
         assert_eq!(
-            broadcast["result"],
+            broadcast,
             json!({ "results": [
                 {
                     "to": "nobody",
@@ -3357,7 +3292,7 @@ mod tests {
                 { "to": "bob", "id": id, "delivered": true, "attached": false }
             ] })
         );
-        assert_eq!(read["result"]["messages"][0]["id"], json!(id));
+        assert_eq!(read["messages"][0]["id"], json!(id));
     }
 
     #[tokio::test]
@@ -3370,19 +3305,19 @@ mod tests {
         let (mut amy, _bob) = claimed_pair_with_amy_recording_to(&machine, record).await;
 
         let sent = amy
-            .envelope("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
             .await;
-        amy.envelope("send", json!({ "to": NOT_A_HANDLE, "body": MESSAGE_BODY }))
+        amy.answer("send", json!({ "to": NOT_A_HANDLE, "body": MESSAGE_BODY }))
             .await;
         let broadcast = amy
-            .envelope(
+            .answer(
                 "broadcast",
                 json!({ "to": ["nobody", "bob"], "body": MESSAGE_BODY }),
             )
             .await;
 
-        let sent_id = sent["result"]["id"].as_str().unwrap();
-        let broadcast_id = broadcast["result"]["results"][1]["id"].as_str().unwrap();
+        let sent_id = sent["id"].as_str().unwrap();
+        let broadcast_id = broadcast["results"][1]["id"].as_str().unwrap();
         assert_ne!(sent_id, broadcast_id);
         assert_eq!(
             recorded_so_far(&mut recorded),
@@ -3454,10 +3389,10 @@ mod tests {
         );
         client.initialize().await;
 
-        let answer = client.envelope("init", json!({ "card": "amy" })).await;
+        let answer = client.answer("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
-            answer["error"],
+            answer,
             json!({
                 "code": "unreachable",
                 "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
@@ -3499,10 +3434,10 @@ mod tests {
         );
         client.initialize().await;
 
-        let answer = client.envelope("init", json!({ "card": "amy" })).await;
+        let answer = client.answer("init", json!({ "card": "amy" })).await;
 
         assert_eq!(
-            answer["error"],
+            answer,
             json!({
                 "code": "unreachable",
                 "message": "This session could not join the network acme. `estafette doctor acme` in a shell tells why (the installer puts it at `~/.local/bin/estafette`)."
@@ -3545,8 +3480,8 @@ mod tests {
             },
         );
         client.initialize().await;
-        let claimed = client.envelope("init", json!({ "card": "amy" })).await;
-        assert_eq!(claimed["ok"], json!(true), "{claimed}");
+        let claimed = client.answer("init", json!({ "card": "amy" })).await;
+        assert!(call_succeeded(&claimed), "{claimed}");
         let _holder_of_the_port = held.recv().await.unwrap();
         recorded_until(&mut recorded, PORT_AWAITED, |_fields| true, RESPONSE_WAIT)
             .await
@@ -3607,7 +3542,7 @@ mod tests {
         recorded_so_far(&mut received);
 
         let failed = amy
-            .envelope("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
             .await;
 
         let recorded = recorded_so_far(&mut received);
@@ -3622,7 +3557,7 @@ mod tests {
             .iter()
             .filter(|(name, _fields)| *name == SEND_ANSWERED)
             .collect();
-        assert_eq!(failed["ok"], json!(false), "{failed}");
+        assert!(!call_succeeded(&failed), "{failed}");
         assert_eq!(carried.len(), 1, "{recorded:?}");
         assert_eq!(
             answered,
@@ -3631,7 +3566,7 @@ mod tests {
                 vec![
                     ("to", json!("bob")),
                     ("outcome", json!("error")),
-                    ("code", failed["error"]["code"].clone()),
+                    ("code", failed["code"].clone()),
                     ("message", json!(carried[0])),
                 ]
             )]
@@ -3651,15 +3586,15 @@ mod tests {
         .await;
 
         let first = amy
-            .envelope("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
             .await;
         let second = amy
-            .envelope("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
+            .answer("send", json!({ "to": "bob", "body": MESSAGE_BODY }))
             .await;
 
-        assert_eq!(first["ok"], json!(true), "{first}");
-        assert_eq!(second["ok"], json!(true), "{second}");
-        assert_ne!(first["result"]["id"], second["result"]["id"]);
+        assert!(call_succeeded(&first), "{first}");
+        assert!(call_succeeded(&second), "{second}");
+        assert_ne!(first["id"], second["id"]);
     }
 
     #[tokio::test]
@@ -3671,10 +3606,10 @@ mod tests {
         client.initialize().await;
         let before = client.request("tools/list", json!({})).await["result"].clone();
 
-        let claimed = client.envelope("init", json!({ "card": "amy" })).await;
+        let claimed = client.answer("init", json!({ "card": "amy" })).await;
         let after = client.request("tools/list", json!({})).await["result"].clone();
 
-        assert_eq!(claimed["ok"], json!(true));
+        assert!(call_succeeded(&claimed), "{claimed}");
         assert_eq!(before["tools"].as_array().unwrap().len(), SPEC_TOOL_COUNT);
         assert_eq!(after, before);
     }
@@ -3693,47 +3628,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spec_3_15_test_13_every_tool_response_carries_you_with_the_current_status() {
+    async fn a_session_that_has_joined_and_met_nobody_is_answered_by_every_tool() {
         let _slot = node_slot().await;
-        let machine = Machine::new("test-13");
+        let machine = Machine::new("every-tool");
         machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        let mut before = Vec::new();
         for (tool, arguments) in every_tool_call() {
-            before.push((tool, client.envelope(tool, arguments).await));
+            client.answer(tool, arguments).await;
         }
 
-        let mut after = Vec::new();
+        let mut answers = Vec::new();
         for (tool, arguments) in every_tool_call() {
-            after.push((tool, client.envelope(tool, arguments).await));
+            let answer = client.answer(tool, arguments).await;
+            answers.push((tool, answer.get("code").cloned().unwrap_or(answer)));
         }
 
-        let claimed = json!({ "card": "amy", "handle": "amy", "status": "claimed" });
-        for (tool, envelope) in &before {
-            let expected = if *tool == "init" {
-                &claimed
-            } else {
-                &unclaimed()
-            };
-            assert_eq!(&envelope["you"], expected, "before init, {tool}");
-        }
-        for (tool, envelope) in &after {
-            assert_eq!(envelope["you"], claimed, "after init, {tool}");
-        }
-        let answers: Vec<(&str, Value)> = after
-            .into_iter()
-            .map(|(tool, envelope)| {
-                (
-                    tool,
-                    envelope
-                        .get("result")
-                        .or_else(|| envelope["error"].get("code"))
-                        .cloned()
-                        .unwrap(),
-                )
-            })
-            .collect();
         assert_eq!(
             answers,
             vec![
@@ -3744,7 +3654,7 @@ mod tests {
                         { "name": "bob", "handle": "bob", "held": false }
                     ] })
                 ),
-                ("peers", json!({ "peers": [] })),
+                ("peers", json!({ "you": "amy", "peers": [] })),
                 ("send", json!("unknown_handle")),
                 (
                     "broadcast",
@@ -3770,28 +3680,20 @@ mod tests {
         machine.create_card("amy", AMY_SEED);
         let mut client = start_server(&machine, ServerPlan::alone(FIRST_PROCESS_ID));
         client.initialize().await;
-        let claim = client.envelope("init", json!({ "card": "amy" })).await;
+        client.answer("init", json!({ "card": "amy" })).await;
 
         let made = client
-            .envelope("create_card", json!({ "card": "bob", "handle": "bob" }))
+            .answer("create_card", json!({ "card": "bob", "handle": "bob" }))
             .await;
 
         assert_eq!(
             made,
             json!({
-                "ok": true,
-                "you": claim["you"],
-                "result": {
-                    "handle": "bob",
-                    "public_key": render_public_key(
-                        &SecretKey::from_bytes(&[MADE_CARD_SEED; KEY_BYTES]).public()
-                    )
-                }
+                "handle": "bob",
+                "public_key": render_public_key(
+                    &SecretKey::from_bytes(&[MADE_CARD_SEED; KEY_BYTES]).public()
+                )
             })
-        );
-        assert_eq!(
-            claim["you"],
-            json!({ "card": "amy", "handle": "amy", "status": "claimed" })
         );
     }
 
@@ -3808,16 +3710,16 @@ mod tests {
             json!({ "handle": "amy" }),
             json!({ "card": "amy", "handle": "amy", "network": "acme" }),
         ] {
-            let refused = client.envelope("create_card", arguments.clone()).await;
+            let refused = client.answer("create_card", arguments.clone()).await;
 
             assert_eq!(
-                refused["error"],
+                refused,
                 json!({ "code": "bad_request", "message": "The input did not match the tool schema." }),
                 "{arguments}"
             );
         }
-        let listed = client.envelope("list_cards", json!({})).await;
-        assert_eq!(listed["result"], json!({ "cards": [] }));
+        let listed = client.answer("list_cards", json!({})).await;
+        assert_eq!(listed, json!({ "cards": [] }));
     }
 
     #[tokio::test]

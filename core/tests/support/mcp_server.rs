@@ -24,8 +24,8 @@ const RESPONSE_WAIT: Duration = Duration::from_secs(60);
 pub const INIT_TOOL: &str = "init";
 /// The init tool's argument naming the card to claim (spec 3.10).
 const CARD_ARGUMENT: &str = "card";
-/// The key of a tool's envelope saying whether the call succeeded (spec 3.10).
-const OK_KEY: &str = "ok";
+/// The key that a failure alone holds, its code (spec/five-tools.md decision 3).
+const CODE_KEY: &str = "code";
 /// The tool a member sends a message with (spec 3.10).
 pub const SEND_TOOL: &str = "send";
 /// The send tool's argument naming the handle the message goes to (spec 3.10).
@@ -34,8 +34,6 @@ const TO_ARGUMENT: &str = "to";
 const BODY_ARGUMENT: &str = "body";
 /// The tool a member lists its peers with (spec 3.10).
 pub const PEERS_TOOL: &str = "peers";
-/// The key of a tool's envelope holding its result (spec 3.10).
-pub const RESULT_KEY: &str = "result";
 /// The key of the peers tool's result listing the peers (spec 3.10).
 pub const PEERS_KEY: &str = "peers";
 /// The key of a peers entry holding the peer's handle (spec 3.10).
@@ -111,14 +109,14 @@ impl McpServer {
         self.response_to(request_id)["result"].clone()
     }
 
-    /// Calls the tool and returns the envelope its result carries.
+    /// Calls the tool and returns the JSON its answer holds.
     #[track_caller]
     pub fn call(&mut self, tool: &str, arguments: &Value) -> Value {
         let call = self.start_call(tool, arguments);
         self.answer(&call)
     }
 
-    /// Sends the body to the handle through the send tool and returns the envelope.
+    /// Sends the body to the handle through the send tool and returns the answer.
     #[track_caller]
     pub fn send(&mut self, to: &str, body: &str) -> Value {
         self.call(SEND_TOOL, &send_arguments(to, body))
@@ -155,7 +153,7 @@ impl McpServer {
     #[track_caller]
     pub fn listed_peer(&mut self, handle: &str) -> Option<Value> {
         let listed = self.call(PEERS_TOOL, &json!({}));
-        listed[RESULT_KEY][PEERS_KEY]
+        listed[PEERS_KEY]
             .as_array()
             .into_iter()
             .flatten()
@@ -173,10 +171,10 @@ impl McpServer {
         }
     }
 
-    /// The envelope the answer to the pending call carries.
+    /// The JSON the answer to the pending call holds as its one text.
     #[track_caller]
     pub fn answer(&self, call: &PendingCall) -> Value {
-        self.response_to(call.request_id)["result"]["structuredContent"].clone()
+        answer_in(&self.response_to(call.request_id)["result"])
     }
 
     /// Closes the server's standard input, the end of input that stops its session.
@@ -254,9 +252,15 @@ pub fn init_arguments(card: &str) -> Value {
     json!({ (CARD_ARGUMENT): card })
 }
 
-/// Whether the tool's envelope says its call succeeded (spec 3.10).
-pub fn call_succeeded(envelope: &Value) -> bool {
-    envelope[OK_KEY] == json!(true)
+/// The JSON that the one text of a tool's result holds.
+#[track_caller]
+pub fn answer_in(result: &Value) -> Value {
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// Whether the tool's answer is none of a failure, which alone holds a code.
+pub fn call_succeeded(answer: &Value) -> bool {
+    answer.get(CODE_KEY).is_none()
 }
 
 /// The send tool's arguments for the body to the handle (spec 3.10).
@@ -291,7 +295,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        GONE, HANDLE_KEY, McpServer, OK_KEY, ONLINE, RESULT_KEY, STATUS_KEY, UNREACHABLE_STATUS,
+        CODE_KEY, GONE, HANDLE_KEY, McpServer, ONLINE, STATUS_KEY, UNREACHABLE_STATUS,
         call_succeeded, gone, names_the_peer, online, unreachable,
     };
     use crate::member_events::MemberEvents;
@@ -361,11 +365,9 @@ mod tests {
     }
 
     #[test]
-    fn spec_3_10_a_tool_call_succeeded_only_when_its_envelope_says_ok_true() {
-        assert!(call_succeeded(&json!({ (OK_KEY): true })));
-        assert!(!call_succeeded(&json!({ (OK_KEY): false })));
-        assert!(!call_succeeded(&json!({ (OK_KEY): "true" })));
-        assert!(!call_succeeded(&json!({ (RESULT_KEY): true })));
+    fn five_tools_decision_3_a_tool_call_succeeded_unless_its_answer_holds_a_code() {
+        assert!(call_succeeded(&json!({ (HANDLE_KEY): "amy" })));
+        assert!(!call_succeeded(&json!({ (CODE_KEY): "timeout" })));
     }
 
     #[test]

@@ -615,12 +615,8 @@ mod spec_3_15_restart_and_departure_on_one_machine {
         sent: &Value,
         new_presence: &NewPresenceAccepted,
     ) {
-        assert_eq!(
-            first_send["result"]["delivered"],
-            json!(true),
-            "{first_send}"
-        );
-        assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
+        assert_eq!(first_send["delivered"], json!(true), "{first_send}");
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
         assert_acknowledged_promptly_after(amy.server().events(), new_presence, sent);
     }
 
@@ -803,11 +799,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             BOB,
             input_closed,
         );
-        assert_eq!(
-            first_send["result"]["delivered"],
-            json!(true),
-            "{first_send}"
-        );
+        assert_eq!(first_send["delivered"], json!(true), "{first_send}");
     }
 
     /// How each connection to or from the peer that the lines record was closed, none while one of them is still open.
@@ -981,7 +973,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
             .peer_within(BOB, PRESENCE_WAIT, unreachable);
         let sent = amy.server_mut().send(BOB, BODY);
         assert_eq!(
-            sent["error"],
+            sent,
             json!({ "code": UNREACHABLE_CODE, "message": UNREACHABLE_MESSAGE }),
             "{sent}"
         );
@@ -1308,7 +1300,7 @@ mod spec_3_15_restart_and_departure_on_one_machine {
                 json!(SENT_AFTER_THE_NEW_PRESENCE)
             ]
         );
-        assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
     }
 
     #[test]
@@ -1410,9 +1402,9 @@ mod spec_3_15_test_1_on_one_machine {
 
         let sent = send(&mut amy, BOB);
 
-        let id = sent["result"]["id"].as_str().unwrap();
+        let id = sent["id"].as_str().unwrap();
         assert_eq!(
-            sent["result"],
+            sent,
             json!({ "id": id, "delivered": true, "attached": true })
         );
         let frame = inbox.next_frame(FRAME_WAIT);
@@ -1590,9 +1582,9 @@ mod spec_3_15_joining_through_a_host_without_a_card_on_one_machine {
             },
         );
 
-        assert_eq!(ann_claim["result"]["handle"], json!(second_effective));
-        assert_eq!(restarted_claim["result"]["handle"], json!(TAKEN));
-        assert_eq!(own_after_restart["you"]["handle"], json!(second_effective));
+        assert_eq!(ann_claim["handle"], json!(second_effective));
+        assert_eq!(restarted_claim["handle"], json!(TAKEN));
+        assert_eq!(own_after_restart["you"], json!(second_effective));
     }
 
     /// Restarts bob's card through a second host that links amy alone, bob's first process gone since `gone_ms`, and requires the restarted bob to list amy online within the observer wait of its init returning (spec 3.15 test 26).
@@ -1710,7 +1702,6 @@ mod spec_3_15_with_one_member {
     use crate::mcp_server::{INIT_TOOL, PRESENCE_WAIT, call_succeeded, init_arguments};
     use crate::member::{Member, loopback_address};
     use crate::member_events::COUNTERS_EVENT;
-    use crate::message_body::BODY;
     use crate::node_start::MOMENT_FIELD;
     use crate::payload_placeholders::{UNSET_MAC, wall_clock_ms};
     use crate::payloads::{presence_signed_by, presence_signed_by_at};
@@ -1762,31 +1753,10 @@ mod spec_3_15_with_one_member {
     /// Every byte of the secret of a network other than the test's, whose keys a member refuses.
     const OUTSIDER_SECRET_BYTE: u8 = 77;
 
-    /// The `you` of spec 3.10 for a session that has claimed no card.
-    fn unclaimed() -> Value {
-        json!({ "card": null, "handle": null, "status": "unclaimed" })
-    }
-
-    /// One call of each of the seven tools, with arguments that name the card for init.
-    fn every_tool_call(card: &str) -> [(&'static str, Value); 7] {
-        [
-            ("list_cards", json!({})),
-            ("init", json!({ "card": card })),
-            ("peers", json!({})),
-            ("send", json!({ "to": "nobody", "body": BODY })),
-            ("broadcast", json!({ "to": ["nobody"], "body": BODY })),
-            ("inbox", json!({})),
-            (
-                "create_card",
-                json!({ "card": "made-card", "handle": "made" }),
-            ),
-        ]
-    }
-
     /// The handles the member's peers tool lists, in its order.
     #[track_caller]
     fn listed_handles(member: &mut Member) -> Vec<Value> {
-        member.server_mut().call("peers", &json!({}))["result"]["peers"]
+        member.server_mut().call("peers", &json!({}))["peers"]
             .as_array()
             .unwrap()
             .iter()
@@ -1974,18 +1944,16 @@ mod spec_3_15_with_one_member {
         assert!(between_inits < SPEC_SIMULTANEOUS_INIT_WINDOW);
         let claimed: Vec<&Value> = answers
             .iter()
-            .filter(|answer| answer["ok"] == json!(true))
+            .filter(|answer| call_succeeded(answer))
             .collect();
         let refused: Vec<&Value> = answers
             .iter()
-            .filter(|answer| answer["ok"] == json!(false))
+            .filter(|answer| !call_succeeded(answer))
             .collect();
         assert_eq!(claimed.len(), 1, "{answers:?}");
-        assert_eq!(claimed[0]["result"]["handle"], json!(AMY));
-        assert_eq!(claimed[0]["you"]["status"], json!("claimed"));
+        assert_eq!(claimed[0]["handle"], json!(AMY));
         assert_eq!(refused.len(), 1, "{answers:?}");
-        assert_eq!(refused[0]["error"]["code"], json!("card_held"));
-        assert_eq!(refused[0]["you"], unclaimed());
+        assert_eq!(refused[0]["code"], json!("card_held"));
     }
 
     #[test]
@@ -2078,7 +2046,7 @@ mod spec_3_15_with_one_member {
         let claim = amy.server_mut().call("init", &json!({ "card": card.name }));
         let after = amy.server_mut().request("tools/list", &json!({}));
 
-        assert_eq!(claim["ok"], json!(true), "{claim}");
+        assert!(call_succeeded(&claim), "{claim}");
         assert_eq!(before, after);
         let names: Vec<&str> = before["tools"]
             .as_array()
@@ -2087,33 +2055,6 @@ mod spec_3_15_with_one_member {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, SPEC_TOOL_NAMES);
-    }
-
-    #[test]
-    fn spec_3_15_test_13_every_tool_response_contains_you_with_the_current_status_before_and_after_init()
-     {
-        let network = LocalNetwork::create("t13", &KeptFilesPolicy::from_environment());
-        let card = network.create_card(AMY);
-        let mut amy = network.start_member();
-        let claimed = json!({ "card": card.name, "handle": AMY, "status": "claimed" });
-
-        let before: Vec<Value> = every_tool_call("no-such-card")
-            .into_iter()
-            .map(|(tool, arguments)| amy.server_mut().call(tool, &arguments))
-            .collect();
-        let claim = amy.server_mut().call("init", &json!({ "card": card.name }));
-        let after: Vec<Value> = every_tool_call(&card.name)
-            .into_iter()
-            .map(|(tool, arguments)| amy.server_mut().call(tool, &arguments))
-            .collect();
-
-        for envelope in &before {
-            assert_eq!(envelope["you"], unclaimed(), "{envelope}");
-        }
-        assert_eq!(claim["you"], claimed);
-        for envelope in &after {
-            assert_eq!(envelope["you"], claimed, "{envelope}");
-        }
     }
 
     #[test]
@@ -2126,9 +2067,8 @@ mod spec_3_15_with_one_member {
 
         let refused = amy.server_mut().call("init", &json!({ "card": card.name }));
 
-        assert_eq!(refused["ok"], json!(false), "{refused}");
-        assert_eq!(refused["error"]["code"], json!("sidecar_invalid"));
-        assert_eq!(refused["you"], unclaimed());
+        assert!(!call_succeeded(&refused), "{refused}");
+        assert_eq!(refused["code"], json!("sidecar_invalid"));
     }
 
     #[test]
@@ -2144,10 +2084,6 @@ mod spec_3_15_with_one_member {
             .call(INIT_TOOL, &init_arguments(&card.name));
 
         assert!(call_succeeded(&claim), "{claim}");
-        assert_eq!(
-            claim["you"],
-            json!({ "card": card.name, "handle": AMY, "status": "claimed" })
-        );
     }
 
     #[test]
@@ -2214,7 +2150,7 @@ mod spec_3_16_absences_on_one_machine {
     use serde_json::{Value, json};
 
     use crate::local_network::{AMY, BOB, CAROL, LocalNetwork, MetPair};
-    use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, gone, online};
+    use crate::mcp_server::{PRESENCE_WAIT, UNREACHABLE_CODE, call_succeeded, gone, online};
     use crate::member::{loopback_address, loopback_address_of};
     use crate::message_body::BODY;
     use crate::payload_placeholders::{wall_clock_ms, wall_clock_reading};
@@ -2300,7 +2236,7 @@ mod spec_3_16_absences_on_one_machine {
 
         let claim = amy.init_through(&card, &host);
 
-        let socket = PathBuf::from(claim["result"]["inbox_path"].as_str().unwrap());
+        let socket = PathBuf::from(claim["inbox_path"].as_str().unwrap());
         let socket_name = socket.file_name().unwrap().to_string_lossy().into_owned();
         let listed_names: Vec<String> = network
             .base_directory_files()
@@ -2333,7 +2269,7 @@ mod spec_3_16_absences_on_one_machine {
         let mut restarted = network.start_member();
         restarted.init_through(&bob_card, &host);
 
-        assert_eq!(delivered["result"]["delivered"], json!(true), "{delivered}");
+        assert_eq!(delivered["delivered"], json!(true), "{delivered}");
         assert_eq!(before_exit, [json!(BODY)]);
         assert_eq!(restarted.inbox_bodies(), Vec::<Value>::new());
         assert_eq!(
@@ -2368,11 +2304,7 @@ mod spec_3_16_absences_on_one_machine {
         });
         restarted.wait_for_time_to_pass(wall_clock_reading(), REDELIVERY_WATCH);
 
-        assert_eq!(
-            refused["error"]["code"],
-            json!(UNREACHABLE_CODE),
-            "{refused}"
-        );
+        assert_eq!(refused["code"], json!(UNREACHABLE_CODE), "{refused}");
         assert_eq!(restarted.inbox_bodies(), Vec::<Value>::new());
         assert_eq!(
             base_directory_files_holding(&network, BODY),
@@ -2403,11 +2335,7 @@ mod spec_3_16_absences_on_one_machine {
         let addressed_by_fingerprint = send(&mut amy, &fingerprint);
 
         for refused in [&addressed_by_key, &addressed_by_fingerprint] {
-            assert_eq!(
-                refused["error"]["code"],
-                json!("unknown_handle"),
-                "{refused}"
-            );
+            assert_eq!(refused["code"], json!("unknown_handle"), "{refused}");
         }
         assert_eq!(bob.inbox_bodies(), Vec::<Value>::new());
     }
@@ -2466,7 +2394,7 @@ mod spec_3_16_absences_on_one_machine {
         amy.wait_for_time_to_pass(wall_clock_reading(), RETRY_WATCH);
 
         assert_eq!(messages_read.load(Ordering::SeqCst), 1);
-        assert_eq!(sent["ok"], json!(false), "{sent}");
+        assert!(!call_succeeded(&sent), "{sent}");
         assert!(
             answered_after <= SPEC_DIRECT_TIMEOUT_WITH_SLACK,
             "{answered_after:?}"
@@ -2491,7 +2419,7 @@ mod spec_3_16_absences_on_one_machine {
         amy.server_mut().peer_within(CAROL, PRESENCE_WAIT, online);
 
         let outcomes: Vec<Value> = (0..SENDS_IN_A_ROW)
-            .map(|_| send(&mut amy, CAROL)["result"]["delivered"].clone())
+            .map(|_| send(&mut amy, CAROL)["delivered"].clone())
             .collect();
 
         assert_eq!(outcomes, vec![json!(true); SENDS_IN_A_ROW]);
@@ -2623,7 +2551,7 @@ mod kept_run_records {
             .collect();
         let kept = kept_contents(machine, &kept_in);
 
-        assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
         assert_eq!(received.len(), 1, "{received:?}");
         assert!(exits.iter().all(ExitStatus::success), "{exits:?}");
         assert_eq!(written.len(), MEMBERS_STARTED);
@@ -3440,12 +3368,12 @@ mod observability_decision_6_on_one_machine {
                 .map(|port| SocketAddr::new(LOOPBACK, port)),
         ));
         for claim in [&amy_claim, &bob_claim] {
-            markers.insert(claim["result"]["inbox_path"].as_str().unwrap().to_owned());
+            markers.insert(claim["inbox_path"].as_str().unwrap().to_owned());
         }
         markers.insert(MARKER_BODY.to_owned());
 
         let sent = amy.server_mut().send(BOB, MARKER_BODY);
-        assert_eq!(sent["result"]["delivered"], json!(true), "{sent}");
+        assert_eq!(sent["delivered"], json!(true), "{sent}");
         assert!(
             bob.inbox_bodies().contains(&json!(MARKER_BODY)),
             "the body reached bob"
@@ -3618,14 +3546,14 @@ mod observability_decision_9_on_one_machine {
         let number = network.machine().members_started();
         let mut member = network.start_member();
         let claim = member.init_through(card, host);
-        let socket = PathBuf::from(claim["result"]["inbox_path"].as_str().unwrap());
+        let socket = PathBuf::from(claim["inbox_path"].as_str().unwrap());
         (member, number, socket)
     }
 
     /// The message id the send envelope names.
     fn sent_id(envelope: &Value) -> String {
         assert!(call_succeeded(envelope), "{envelope}");
-        envelope["result"]["id"].as_str().unwrap().to_owned()
+        envelope["id"].as_str().unwrap().to_owned()
     }
 
     /// What one real exchange between amy and bob left: each member's events, the ids its sends were delivered under, what bob's inbox client read, the two refused calls and each exit code.
@@ -3676,10 +3604,7 @@ mod observability_decision_9_on_one_machine {
             "broadcast",
             &json!({ "to": [NO_MEMBER, BOB], "body": BROADCAST_BODY }),
         );
-        let broadcast_id = broadcast["result"]["results"][1]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let broadcast_id = broadcast["results"][1]["id"].as_str().unwrap().to_owned();
         let second_claim = amy
             .server_mut()
             .call(INIT_TOOL, &init_arguments(&amy_card.name));
@@ -3814,13 +3739,13 @@ mod observability_decision_9_on_one_machine {
             ..
         } = exchange;
         assert_eq!(
-            exchange.second_claim["error"]["code"],
+            exchange.second_claim["code"],
             json!("bad_request"),
             "{}",
             exchange.second_claim
         );
         assert_eq!(
-            exchange.bad_inbox["error"]["code"],
+            exchange.bad_inbox["code"],
             json!("bad_request"),
             "{}",
             exchange.bad_inbox
