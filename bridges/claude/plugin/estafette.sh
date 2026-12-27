@@ -218,8 +218,7 @@ what_a_session_is_told() {
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;
   'join no-socket-joined') print_as_one_line "$how_a_message_inbox_gives_is_answered" ;;
   'compaction no-socket-joined') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" ;;
-  'join own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$4")" ;;
-  'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered" ;;
+  'join own' | 'clear own') print_as_one_line "$how_a_shown_message_comes_and_is_answered$(tell_a_session_once_that_its_card_is_not_shown "$4")" ;;
   'compaction own') print_as_one_line "$what_a_compaction_may_have_lost" "$how_a_message_inbox_gives_is_answered" "$how_a_shown_message_comes_and_is_answered" ;;
   *' another') tell_a_session_under_whose_name_it_speaks "$3" ;;
   *' nameless') tell_a_named_session_to_join_as "$2" ;;
@@ -242,11 +241,11 @@ text_of_a_json_string_then_a_full_stop() {
       if (escape == "f") return "\f"
       if (escape !~ /^u/) return escape
       for (place = 2; place <= length(escape); place++)
-        code = code * length(hexadecimal_digits) + index(hexadecimal_digits, tolower(substr(escape, place, 1))) - 1
+        code = code * length(hexadecimal_digits) + index(hexadecimal_digits, substr(escape, place, 1)) - 1
       return sprintf("%c", code)
     }
     {
-      while (match($0, /\\(u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|.)/)) {
+      while (match($0, /\\(u....|.)/)) {
         printf "%s%s", substr($0, 1, RSTART - 1), unescaped(substr($0, RSTART + 1, RLENGTH - 1))
         $0 = substr($0, RSTART + RLENGTH)
       }
