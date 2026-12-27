@@ -68,9 +68,9 @@ async function sightOf(machine: MachineOfServers, known: Iterable<number>, patie
 }
 
 /** Tells from what the system says of an id whether a server of the pi with that id has it, or nothing where that cannot be told. */
-function stateOfServer(answer: Process | "ended" | undefined, pi: number): "running" | "ended" | undefined {
+function stateOfServer(answer: Process | "ended" | undefined, piPid: number): "running" | "ended" | undefined {
   if (answer === undefined || answer === "ended") return answer;
-  if (answer.parent !== pi) return "ended";
+  if (answer.parent !== piPid) return "ended";
   if (COMMAND_PS_COULD_NOT_READ.test(answer.command)) return undefined;
   return SERVER_COMMAND.test(answer.command) ? "running" : "ended";
 }
@@ -108,8 +108,8 @@ async function readTree(tree: string, pids: readonly number[]): Promise<Answers>
 }
 
 /** Asks `ps` for processes and for this one too, without which its list is no answer, as with a line that cannot be read. */
-async function askPs({ pid: pi, environment }: MachineOfServers, pids: readonly number[], patience: AbortSignal): Promise<Answers> {
-  const parameters = ["-o", "pid=,ppid=,args=", "-p", [pi, ...pids].join(",")];
+async function askPs({ pid: piPid, environment }: MachineOfServers, pids: readonly number[], patience: AbortSignal): Promise<Answers> {
+  const parameters = ["-o", "pid=,ppid=,args=", "-p", [piPid, ...pids].join(",")];
   const { stdout } = await promisify(execFile)("ps", parameters, { env: environment, signal: patience, killSignal: "SIGKILL" }).catch(
     (failure: Error & { stderr?: string }) => {
       throw new Error(failure.stderr?.trim() || failure.message.trim());
@@ -117,7 +117,7 @@ async function askPs({ pid: pi, environment }: MachineOfServers, pids: readonly 
   );
   const lines = stdout.split("\n").filter((line) => line !== "");
   const listed = new Map<number | undefined, Process>(lines.map(processOf));
-  if (listed.has(undefined) || !listed.has(pi)) throw new Error("`ps` gave no list that can be read");
+  if (listed.has(undefined) || !listed.has(piPid)) throw new Error("`ps` gave no list that can be read");
   return new Map(pids.map((pid) => [pid, listed.get(pid) ?? "ended"]));
 }
 

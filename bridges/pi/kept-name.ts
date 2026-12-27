@@ -14,7 +14,7 @@ interface NameEntry extends CustomEntry {
   readonly data: { readonly name: string; readonly session: string };
 }
 
-type Session = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
+type SessionRecord = Pick<SessionManager, "getEntries" | "getSessionId" | "getSessionFile">;
 
 /** The names left by sessions that a running pi replaces, each under the file of the session that takes its place, or under none where pi keeps no files. */
 export type LeftNames = Map<string | undefined, string>;
@@ -30,7 +30,7 @@ export class KeptName {
   }
 
   /** Gives the name a session starts with: the one left to it, which is its own from then on, or else its own. */
-  take(session: Session): string | undefined {
+  take(session: SessionRecord): string | undefined {
     const left = this.#left.get(session.getSessionFile());
     this.#left.delete(session.getSessionFile());
     if (left === undefined) return nameOf(session);
@@ -39,23 +39,23 @@ export class KeptName {
   }
 
   /** Leaves the name of a session that ends to the new one or the fork that takes its place, since pi saves no session without a message and loads the extension anew for the next. */
-  leave({ reason, targetSessionFile }: Pick<SessionShutdownEvent, "reason" | "targetSessionFile">, session: Session): void {
+  leave({ reason, targetSessionFile }: Pick<SessionShutdownEvent, "reason" | "targetSessionFile">, session: SessionRecord): void {
     const name = nameOf(session);
     if (name !== undefined && (reason === "new" || reason === "fork")) this.#left.set(targetSessionFile, name);
   }
 
   /** Keeps the name that a call of `join` asked for, if the answer says that it joined: the card's name, where the others may know the session by another. */
-  keep({ input, content }: Pick<ToolResultEvent, "input" | "content">, session: Session): void {
+  keep({ input, content }: Pick<ToolResultEvent, "input" | "content">, session: SessionRecord): void {
     if (saysJoined(content)) this.#append(input["name"] as string, session);
   }
 
-  #append(name: string, session: Session): void {
+  #append(name: string, session: SessionRecord): void {
     this.#pi.appendEntry(NAME_TYPE, { name, session: session.getSessionId() } satisfies NameEntry["data"]);
   }
 }
 
 /** Reads the last name the session itself has joined under, not one of a session it was forked from. */
-function nameOf(session: Session): string | undefined {
+function nameOf(session: SessionRecord): string | undefined {
   const id = session.getSessionId();
   return session.getEntries().filter(isName).findLast(({ data }) => data.session === id)?.data.name;
 }

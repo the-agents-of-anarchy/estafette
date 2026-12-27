@@ -16,14 +16,14 @@ const WAKE = {
 export class Delivery {
   readonly #pi: Pick<ExtensionAPI, "sendMessage">;
   readonly #session: Pick<ExtensionContext, "isIdle">;
-  readonly #manager: Pick<ExtensionContext["sessionManager"], "getBranch">;
+  readonly #sessionManager: Pick<ExtensionContext["sessionManager"], "getBranch">;
   readonly #waiting: PeerMessage[] = [];
   #isLeft = false;
 
   constructor(pi: Pick<ExtensionAPI, "sendMessage">, session: Pick<ExtensionContext, "isIdle" | "sessionManager">) {
     this.#pi = pi;
     this.#session = session;
-    this.#manager = session.sessionManager;
+    this.#sessionManager = session.sessionManager;
   }
 
   /** Whether the model gave no answer since the last message on the branch, a failed or stopped one included. */
@@ -33,7 +33,7 @@ export class Delivery {
 
   /** Whether the model's last answer on the branch is a failed one. */
   get isAnswerFailed(): boolean {
-    return this.#manager.getBranch().findLast(isAnswer)?.message.stopReason === "error";
+    return this.#sessionManager.getBranch().findLast(isAnswer)?.message.stopReason === "error";
   }
 
   /** Takes a message, to be shown at once in an idle session. */
@@ -80,7 +80,7 @@ export class Delivery {
 
   /** Finds the last such entry on the branch, unless the model answered after it. */
   #findUnanswered(isSought: (entry: SessionEntry) => boolean): SessionEntry | undefined {
-    const last = this.#manager.getBranch().findLast((entry) => isAnswer(entry) || isSought(entry));
+    const last = this.#sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isSought(entry));
     return last === undefined || isAnswer(last) ? undefined : last;
   }
 }
