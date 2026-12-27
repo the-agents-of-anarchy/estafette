@@ -150,11 +150,18 @@ impl Session {
         }
     }
 
-    /// The claimed node, for every tool but `join`.
+    /// The claimed node for the call of a tool, once it has looked at the file linked as its card.
     ///
     /// # Errors
     /// `ErrorCode::NotJoined` until a join succeeds, `ErrorCode::SessionEnding` once the session is stopping.
     pub fn node(&self) -> Result<Arc<Node>, ErrorCode> {
+        let node = self.claimed_node()?;
+        node.look_at_card();
+        Ok(node)
+    }
+
+    /// The claimed node, or why there is none.
+    fn claimed_node(&self) -> Result<Arc<Node>, ErrorCode> {
         match &*self.phase() {
             Phase::Unclaimed => Err(ErrorCode::NotJoined),
             Phase::Claimed(claimed) => Ok(Arc::clone(&claimed.node)),

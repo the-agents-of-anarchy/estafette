@@ -1,16 +1,132 @@
-//! When this node announces and under which seq: a seq above the last whatever the wall clock does, a changed address announced no sooner than the re-announce interval, and which presence requests and rumors call for a Presence.
+//! What this node announces of itself, when and under which seq: its linked card, a new state of it held back until it may go out, a seq above the last whatever the wall clock does, a changed address announced no sooner than the re-announce interval, and which presence requests and rumors call for a Presence.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::card::{DescriptionOverCap, PublicMapping};
 use crate::clock::later_by;
 use crate::payload::PayloadDropRule;
 use crate::peers::{is_within_announcement_max_age, is_within_announcement_max_age_ahead};
+use crate::shown_card::{CardRefused, CardText, LinkedCard};
 use crate::wire::{self, Addr, PresenceRequest};
 
 const REANNOUNCE_INTERVAL: Duration = Duration::from_millis(2000);
+/// The longest a node goes without a look at its linked card, and the shortest time between two states of it going out.
+const CARD_INTERVAL: Duration = Duration::from_secs(10);
+
+/// What this node says of itself: the card that went out last, before the first the linked card's last good text, and without either the mapping of its card file.
+pub(super) struct OwnPublic {
+    of_card_file: PublicMapping,
+    linked: Option<LinkedCard>,
+    out: Option<CardText>,
+}
+
+impl OwnPublic {
+    /// The mapping of a node that links no card.
+    pub(super) const fn of_card_file(of_card_file: PublicMapping) -> Self {
+        Self {
+            of_card_file,
+            linked: None,
+            out: None,
+        }
+    }
+
+    /// The bytes that Presence and Introduce carry now.
+    pub(super) fn json(&self) -> Vec<u8> {
+        self.out
+            .as_ref()
+            .or_else(|| self.last_good())
+            .map_or_else(|| self.of_card_file.json(), |card| card.json().to_vec())
+    }
+
+    /// Puts the description into the mapping of the card file, or tells the size that keeps it out.
+    pub(super) fn describe(&mut self, description: &str) -> Result<(), DescriptionOverCap> {
+        self.of_card_file = self.of_card_file.clone().with_description(description)?;
+        Ok(())
+    }
+
+    /// Links the card in place of any linked before.
+    pub(super) fn link(&mut self, card: LinkedCard) {
+        self.linked = Some(card);
+    }
+
+    /// Whether a card is linked.
+    pub(super) const fn links_a_card(&self) -> bool {
+        self.linked.is_some()
+    }
+
+    /// Looks at the linked card's file, if any.
+    pub(super) fn look_at_card(&mut self) {
+        if let Some(linked) = &mut self.linked {
+            linked.look();
+        }
+    }
+
+    /// Whether the last good text of the linked card is not the one that went out last.
+    pub(super) fn holds_a_new_card(&self) -> bool {
+        self.last_good()
+            .is_some_and(|card| self.out.as_ref() != Some(card))
+    }
+
+    /// Lets the last good text of the linked card out, telling whether it is a new one.
+    pub(super) fn let_a_new_card_out(&mut self) -> bool {
+        let is_new = self.holds_a_new_card();
+        if is_new {
+            self.out = self.last_good().cloned();
+        }
+        is_new
+    }
+
+    /// Why the linked file as last looked at is no card, none while it is one or none is linked.
+    pub(super) fn card_refusal(&self) -> Option<CardRefused> {
+        self.linked.as_ref().and_then(LinkedCard::refusal).cloned()
+    }
+
+    /// The last good text of the linked card, if any.
+    fn last_good(&self) -> Option<&CardText> {
+        self.linked.as_ref().and_then(LinkedCard::last_good)
+    }
+}
+
+/// When the linked card is looked at next, and when its last new state went out.
+pub(super) struct CardPace {
+    look_due: Instant,
+    last_out: Option<Instant>,
+}
+
+impl CardPace {
+    /// The pace of a node that starts now, with no card out.
+    pub(super) fn starting_at(now: Instant) -> Self {
+        Self {
+            look_due: later_by(now, CARD_INTERVAL),
+            last_out: None,
+        }
+    }
+
+    /// When the linked card is to be looked at next.
+    pub(super) const fn look_due(&self) -> Instant {
+        self.look_due
+    }
+
+    /// Whether a new state of the card may go out now.
+    pub(super) fn lets_a_new_card_out(&self, now: Instant) -> bool {
+        self.last_out
+            .is_none_or(|last| now >= later_by(last, CARD_INTERVAL))
+    }
+
+    /// Notes a look at the card now.
+    pub(super) fn looked(&mut self, now: Instant) {
+        self.look_due = later_by(now, CARD_INTERVAL);
+    }
+
+    /// Notes that a new state of the card goes out now, the next look falling due as soon as another may.
+    pub(super) fn went_out(&mut self, now: Instant) {
+        self.last_out = Some(now);
+        self.looked(now);
+    }
+}
 
 /// The seq a payload this node signs carries after the last of its kind: `max(now_ms, last + 1)`, rising whatever the wall clock does.
 fn next_seq_after(last: Option<u64>, now_ms: u64) -> u64 {

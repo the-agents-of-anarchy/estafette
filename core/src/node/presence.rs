@@ -4,19 +4,20 @@ use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RelayStatus};
 use iroh::{EndpointAddr, EndpointId, SecretKey, Watcher};
 use iroh_gossip::{ALPN as GOSSIP_ALPN, Gossip};
-use tokio::sync::{SetOnce, mpsc, oneshot};
+use tokio::sync::{Notify, SetOnce, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::addresses::{endpoint_id, lookup_replaced_event, replace_lookup_entry};
 use super::announcements::{
-    Announcer, HeardPresenceRequests, ReannounceStep, RequestSeqs, rumor_admission,
+    Announcer, CardPace, HeardPresenceRequests, OwnPublic, ReannounceStep, RequestSeqs,
+    rumor_admission,
 };
 use super::direct_requests::{DirectAnswer, DirectRequest, DirectRequester, send_in_background};
 use super::init::{Init, InitAction, InitEvent, PendingHandle};
@@ -222,7 +223,9 @@ impl Node {
             state,
             from_hosts,
         } = direct_parts_of(&endpoint, &identity, &network.keys, &effects);
-        state.link_card(card);
+        if let Some(card) = card {
+            state.own_public().link(card);
+        }
         let fill_random_bytes = Arc::clone(&effects.fill_probe_nonce);
         let report = Arc::clone(&effects.report);
         let keeps_to_this_machine = endpoint.is_on_loopback_alone();
@@ -287,13 +290,21 @@ impl Node {
 
     /// Shows the others the linked card from now on.
     pub fn show_card(&self, card: LinkedCard) {
-        self.state.link_card(Some(card));
+        self.state.own_public().link(card);
+        self.state.new_card.notify_one();
+    }
+
+    /// Looks at the file linked as this node's card, so that a new state of it goes out as soon as it may.
+    pub(super) fn look_at_card(&self) {
+        if self.state.finds_a_new_card() {
+            self.state.new_card.notify_one();
+        }
     }
 
     /// Why the file linked as this node's card is no card as it stands, none while it is one or none is linked.
     #[must_use]
     pub fn card_refusal(&self) -> Option<CardRefused> {
-        self.state.card_refusal()
+        self.state.own_public().card_refusal()
     }
 
     /// Whether this node has met no member since its start and no host answers it now, by the relays it is connected to and its gossip neighbors.
@@ -438,8 +449,8 @@ fn home_relay_changes(endpoint: &BoundEndpoint) -> Changes<Vec<RelayStatus>> {
 /// What the direct server and the presence loop share: the public half of the identity, the peer table, this node's address and the inbox.
 pub(super) struct NodeState {
     own_card: wire::WirePublicKey,
-    public: Mutex<PublicMapping>,
-    linked_card: Mutex<Option<LinkedCard>>,
+    own_public: Mutex<OwnPublic>,
+    new_card: Notify,
     own_handle: OnceLock<LocalHandle>,
     client: Arc<DirectClient>,
     inbox: Arc<InboxSocket>,
@@ -478,8 +489,8 @@ impl NodeState {
         let own_card = wire::WirePublicKey::from(identity.card_key.public());
         Self {
             own_card,
-            public: Mutex::new(identity.public.clone()),
-            linked_card: Mutex::new(None),
+            own_public: Mutex::new(OwnPublic::of_card_file(identity.public.clone())),
+            new_card: Notify::new(),
             own_handle: OnceLock::new(),
             client,
             inbox: Arc::clone(&effects.inbox),
@@ -628,35 +639,26 @@ impl DirectHost for Arc<NodeState> {
 impl NodeState {
     /// The public mapping this node announces now, as the bytes Presence carries.
     fn public(&self) -> Vec<u8> {
-        self.public
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .json()
+        self.own_public().json()
     }
 
-    /// Links the card, or none.
-    fn link_card(&self, card: Option<LinkedCard>) {
-        *self
-            .linked_card
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = card;
-    }
-
-    /// Why the linked file is no card as it stands, if it is none.
-    fn card_refusal(&self) -> Option<CardRefused> {
-        self.linked_card
+    /// What this node says of itself, locked for one operation.
+    fn own_public(&self) -> MutexGuard<'_, OwnPublic> {
+        self.own_public
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .and_then(LinkedCard::refusal)
-            .cloned()
+    }
+
+    /// Looks at the linked card's file and tells whether a state of it waits to go out.
+    fn finds_a_new_card(&self) -> bool {
+        let mut own_public = self.own_public();
+        own_public.look_at_card();
+        own_public.holds_a_new_card()
     }
 
     /// Announces the description from now on, to every member at once, or tells the size that keeps it out.
     fn show_description(&self, description: &str) -> Result<(), DescriptionOverCap> {
-        let mut public = self.public.lock().unwrap_or_else(PoisonError::into_inner);
-        *public = public.clone().with_description(description)?;
-        drop(public);
+        self.own_public().describe(description)?;
         self.hand_to_loop(LoopEvent::Effects {
             effects: vec![Effect::AnnounceSelf],
         });
@@ -742,6 +744,8 @@ enum Wake {
     LookEnded(EndedLook),
     MemberJoinDue,
     SnapshotDue,
+    CardLookDue,
+    NewCard,
     RegistryRoundDue,
     CardAnswered(Connection),
 }
@@ -765,6 +769,7 @@ struct PresenceLoop {
     requested_handle: AnnouncedHandle,
     init: Init,
     announcer: Announcer,
+    card_pace: CardPace,
     heard_requests: HeardPresenceRequests,
     request_seqs: RequestSeqs,
     relay_loss: RelayLossWatch,
@@ -836,6 +841,7 @@ impl PresenceLoop {
             requested_handle: identity.requested_handle,
             init: Init::AwaitingJoin(PendingHandle::new(assigned)),
             announcer: Announcer::default(),
+            card_pace: CardPace::starting_at(subscribed),
             heard_requests: HeardPresenceRequests::default(),
             request_seqs: RequestSeqs::default(),
             relay_loss: RelayLossWatch::default(),
@@ -884,6 +890,11 @@ impl PresenceLoop {
         let next_rebind = self.next_rebind();
         let member_join_due = self.rebinding.next_ask();
         let registry_round_due = self.registry_round_due();
+        let card_look_due = self
+            .state
+            .own_public()
+            .links_a_card()
+            .then(|| self.card_pace.look_due());
         tokio::select! {
             event = next_recorded_gossip_event(
                 &mut self.topic,
@@ -904,6 +915,8 @@ impl PresenceLoop {
             look = self.rebinding.look_ended() => Wake::LookEnded(look),
             () = deadline_reached(&*self.monotonic, member_join_due) => Wake::MemberJoinDue,
             () = self.monotonic.reached(self.snapshot_due) => Wake::SnapshotDue,
+            () = deadline_reached(&*self.monotonic, card_look_due) => Wake::CardLookDue,
+            () = self.state.new_card.notified() => Wake::NewCard,
             () = deadline_reached(&*self.monotonic, registry_round_due) => Wake::RegistryRoundDue,
             answered = card_answered(self.registry_meeting.as_mut().map(|meeting| &mut meeting.rounds)) => Wake::CardAnswered(answered),
         }
@@ -947,6 +960,8 @@ impl PresenceLoop {
             Wake::LookEnded(look) => return self.take_look(look).await,
             Wake::MemberJoinDue => self.ask_members_to_join().await,
             Wake::SnapshotDue => self.record_state(SnapshotMoment::Interval),
+            Wake::CardLookDue => self.look_at_card().await,
+            Wake::NewCard => self.announce_a_new_card().await,
             Wake::RegistryRoundDue => self.dial_registry_cards(),
             Wake::CardAnswered(connection) => self.take_answered_card(connection).await,
         }
@@ -1273,14 +1288,39 @@ impl PresenceLoop {
         );
     }
 
+    /// Looks at the linked card's file and announces a new state of it.
+    async fn look_at_card(&mut self) {
+        self.card_pace.looked(self.monotonic.now());
+        self.state.own_public().look_at_card();
+        self.announce_a_new_card().await;
+    }
+
+    /// Announces the state of the linked card that has not gone out yet, if any, once it may go out, and leaves it to the next look until then.
+    async fn announce_a_new_card(&mut self) {
+        if self.card_pace.lets_a_new_card_out(self.monotonic.now())
+            && self.state.own_public().holds_a_new_card()
+        {
+            self.announce_presence().await;
+        }
+    }
+
+    /// Lets a new state of the linked card into what this node says of itself, once it may go out.
+    fn let_a_new_card_out(&mut self) {
+        let now = self.monotonic.now();
+        if self.card_pace.lets_a_new_card_out(now) && self.state.own_public().let_a_new_card_out() {
+            self.card_pace.went_out(now);
+        }
+    }
+
     /// Broadcasts this node's Presence with the next seq, once its handle is assigned and before any Departure.
     async fn announce_presence(&mut self) {
-        let Some(own_handle) = self.state.own_handle.get() else {
+        let Some(own_handle) = self.state.own_handle.get().cloned() else {
             return;
         };
         if self.state.is_stopping() {
             return;
         }
+        self.let_a_new_card_out();
         let addr = self.state.own_addr();
         let seq = self.announcer.next_seq(self.state.now_ms());
         let presence = Payload::Presence(Presence {
@@ -1453,6 +1493,8 @@ pub(super) mod tests {
     use crate::node::peer_rows::ANY_DIRECT_ANSWER_WITHIN;
     use crate::peers::Status;
     use crate::seeded_draws::Draws;
+    use crate::shown_card::CardFault;
+    use crate::shown_card::tests::{CardDirectory, test_zone, write_changed_at};
     use crate::test_clocks::{ShiftedClock, StandingClock};
     use crate::test_relays::every_relay_answers;
     use crate::test_vanished::Vanished;
@@ -1816,6 +1858,7 @@ pub(super) mod tests {
         register: HeldConnections,
         placement: EndpointPlacement,
         way_out: WayOut,
+        linked_card: Option<LinkedCard>,
     }
 
     impl MemberPlan {
@@ -1840,6 +1883,15 @@ pub(super) mod tests {
                 ),
                 placement: EndpointPlacement::default(),
                 way_out: WayOut::default(),
+                linked_card: None,
+            }
+        }
+
+        /// The plan whose member links the card at its start.
+        fn linking(self, card: LinkedCard) -> Self {
+            Self {
+                linked_card: Some(card),
+                ..self
             }
         }
 
@@ -2003,7 +2055,7 @@ pub(super) mod tests {
         config_path: PathBuf,
     ) -> Result<Member, NodeError> {
         let endpoint = node_endpoint.endpoint().clone();
-        let node = Node::start(
+        let node = Node::start_showing(
             node_endpoint,
             Identity {
                 card_key: plan.card,
@@ -2037,6 +2089,7 @@ pub(super) mod tests {
                 read_registry_keys: plan.read_registry_keys,
                 doctor: crate::errors::tests::doctor_of_the_default_cards("network"),
             },
+            plan.linked_card,
         )
         .await?;
         Ok(Member {
@@ -6537,6 +6590,318 @@ pub(super) mod tests {
             String::from_utf8(member.node.state.public()).unwrap(),
             r#"{"description":"retired","role":"first"}"#
         );
+        drop(scratch);
+    }
+
+    /// How often a member looks at its card's file, and the shortest time between two states of the card going out.
+    const SPEC_CARD_INTERVAL: Duration = Duration::from_secs(10);
+    /// When a test's card was first written, as a time since the Unix epoch.
+    const CARD_WRITTEN: Duration = Duration::from_secs(1_798_324_789);
+
+    /// The compact JSON a card of the first line alone travels as, written the seconds after the first.
+    fn public_of_a_card(first_line: &str, seconds_later: u64) -> String {
+        format!(
+            r#"{{"description":"{first_line}","written":"2026-12-27T00:39:{}+02:00"}}"#,
+            49_u64.saturating_add(seconds_later)
+        )
+    }
+
+    /// A member that links a card at its start, on a clock the test moves, and a witness that heard the Presence of its join.
+    struct ShowingACard {
+        member: Member,
+        clock: StandingClock,
+        witness: Witness,
+        events: UnboundedReceiver<RecordedEvent>,
+        shown_at_the_join: String,
+    }
+
+    impl ShowingACard {
+        /// Starts the member and returns once its first Presence reached the witness.
+        async fn started(scratch: &Scratch, card: Option<LinkedCard>) -> Self {
+            let clock = StandingClock::standing_an_hour_ahead();
+            let (record, events) = recorded_events();
+            let plan = MemberPlan::new(FIRST_SEED, FIRST_HANDLE, FIRST_PUBLIC)
+                .with_monotonic(clock.monotonic())
+                .with_report(record);
+            let plan = match card {
+                Some(card) => plan.linking(card),
+                None => plan,
+            };
+            let (endpoint, starting) = spawn_member(scratch, plan).await;
+            let mut witness = Witness::joined_through(WITNESS_SEED, None, &endpoint).await;
+            clock
+                .moved_by_the_span_a_waiter_waits("the observer wait", SPEC_OBSERVER_WAIT)
+                .await;
+            let shown_at_the_join = shown_next(&mut witness).await;
+            Self {
+                member: starting.await.unwrap(),
+                clock,
+                witness,
+                events,
+                shown_at_the_join,
+            }
+        }
+    }
+
+    /// What the next Presence of the first member that reaches the witness shows of it.
+    async fn shown_next(witness: &mut Witness) -> String {
+        match witness
+            .payload_where(PAYLOAD_WAIT, presence_from(FIRST_SEED))
+            .await
+            .or_fail_the_test()
+        {
+            Payload::Presence(presence) => String::from_utf8(presence.public).unwrap(),
+            other => panic!("the witness picked {other:?} for a Presence"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linked_card_goes_out_in_the_presence_of_the_join() {
+        let scratch = Scratch::new("card-at-join").await;
+        let directory = CardDirectory::new("at-join");
+        let path = directory.file("anna.card.md", "Anna", CARD_WRITTEN);
+        let card = LinkedCard::good_at(path, test_zone()).unwrap();
+
+        let showing = ShowingACard::started(&scratch, Some(card)).await;
+
+        assert_eq!(showing.shown_at_the_join, public_of_a_card("Anna", 0));
+        assert_eq!(showing.member.node.card_refusal(), None);
+        drop(scratch);
+    }
+
+    /// The waiter a test expects to ask the clock to wake it for the next look at the card.
+    const CARD_LOOK_WAITER: &str = "the next look at the card's file";
+
+    /// The file of a card, and the text and time each change of it writes there.
+    struct ChangingCard {
+        path: PathBuf,
+        _directory: CardDirectory,
+    }
+
+    impl ChangingCard {
+        /// The card of the first line, in a directory of the test.
+        fn written(tag: &str, first_line: &str) -> Self {
+            let directory = CardDirectory::new(tag);
+            Self {
+                path: directory.file("anna.card.md", first_line, CARD_WRITTEN),
+                _directory: directory,
+            }
+        }
+
+        /// The card as a member links it, good now.
+        fn linked(&self) -> LinkedCard {
+            LinkedCard::good_at(self.path.clone(), test_zone()).unwrap()
+        }
+
+        /// Writes the bytes to the file, changed the seconds after the first time.
+        fn changes_to(&self, text: impl AsRef<[u8]>, seconds_later: u64) {
+            write_changed_at(
+                &self.path,
+                text,
+                CARD_WRITTEN.saturating_add(Duration::from_secs(seconds_later)),
+            );
+        }
+    }
+
+    impl ShowingACard {
+        /// Moves the clock to the next look at the card, once the member has asked to be woken for it.
+        async fn next_look_comes(&self) {
+            self.clock
+                .moved_by_the_span_a_waiter_waits(CARD_LOOK_WAITER, SPEC_CARD_INTERVAL)
+                .await;
+        }
+
+        /// Waits until the member has acted on the look that just came and asked to be woken for the one after it.
+        async fn look_is_over(&self) {
+            self.clock
+                .asked_to_wake(
+                    CARD_LOOK_WAITER,
+                    later_by(self.clock.now(), SPEC_CARD_INTERVAL),
+                )
+                .await;
+        }
+
+        /// How many Presences the member has broadcast since this was last asked.
+        fn presences_sent(&mut self) -> usize {
+            let recorded: Vec<RecordedEvent> =
+                std::iter::from_fn(|| self.events.try_recv().ok()).collect();
+            broadcasts_of(&recorded, PRESENCE_KIND).len()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_changed_card_goes_out_once_at_the_next_look_though_no_tool_is_called() {
+        let scratch = Scratch::new("card-changes").await;
+        let card = ChangingCard::written("changes", "Anna");
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        showing.look_is_over().await;
+        assert_eq!(showing.presences_sent(), 1, "the Presence of the join");
+
+        card.changes_to("Anna, moved", 1);
+        marker_reaches(&showing.member, &showing.witness, MARKER_SEED).await;
+        showing.next_look_comes().await;
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna, moved", 1)
+        );
+        showing.look_is_over().await;
+        assert_eq!(showing.presences_sent(), 1, "the changed card");
+
+        marker_reaches(&showing.member, &showing.witness, SECOND_MARKER_SEED).await;
+        showing.next_look_comes().await;
+        showing.look_is_over().await;
+        assert_eq!(showing.presences_sent(), 0, "the card unchanged since");
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn two_changes_of_a_card_within_10_seconds_go_out_as_one_and_a_presence_between_them_shows_the_card_that_is_out()
+     {
+        const A_WHILE: Duration = Duration::from_secs(3);
+        let scratch = Scratch::new("card-pace").await;
+        let card = ChangingCard::written("pace", "Anna");
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        let next_look = later_by(showing.clock.now(), SPEC_CARD_INTERVAL);
+        showing
+            .clock
+            .asked_to_wake(CARD_LOOK_WAITER, next_look)
+            .await;
+
+        showing.clock.move_forward(A_WHILE);
+        card.changes_to("Anna, first", 1);
+        showing.member.node.look_at_card();
+        let _client = attached_client(&showing.member).await;
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna", 0)
+        );
+
+        showing.clock.move_forward(A_WHILE);
+        card.changes_to("Anna, second", 2);
+        showing.member.node.look_at_card();
+        showing
+            .clock
+            .move_forward(next_look.duration_since(showing.clock.now()));
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna, second", 2)
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_changed_card_goes_out_at_the_call_of_a_tool_once_10_seconds_have_passed_since_the_last()
+     {
+        const SOON_AFTER_A_LOOK: Duration = Duration::from_secs(1);
+        let scratch = Scratch::new("card-at-call").await;
+        let card = ChangingCard::written("at-call", "Anna");
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        showing.next_look_comes().await;
+        showing.look_is_over().await;
+        showing.clock.move_forward(SOON_AFTER_A_LOOK);
+
+        card.changes_to("Anna, moved", 1);
+        showing.member.node.look_at_card();
+
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna, moved", 1)
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn the_last_good_card_stays_out_while_the_file_is_none_and_a_good_one_ends_the_refusal() {
+        let scratch = Scratch::new("card-goes-bad").await;
+        let card = ChangingCard::written("goes-bad", "Anna");
+        let mut showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+
+        card.changes_to("\n", 1);
+        showing.member.node.look_at_card();
+        assert_eq!(
+            showing.member.node.card_refusal(),
+            Some(CardRefused {
+                path: card.path.clone(),
+                fault: CardFault::Blank
+            })
+        );
+        let _client = attached_client(&showing.member).await;
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna", 0)
+        );
+
+        card.changes_to("Anna, back", 2);
+        showing.next_look_comes().await;
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna, back", 2)
+        );
+        assert_eq!(showing.member.node.card_refusal(), None);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_member_whose_card_is_refused_at_its_start_joins_without_it_and_shows_it_once_it_is_good()
+     {
+        let scratch = Scratch::new("card-refused").await;
+        let card = ChangingCard::written("refused", " ");
+        let linked = LinkedCard::whatever_stands_at(card.path.clone(), test_zone());
+        let mut showing = ShowingACard::started(&scratch, Some(linked)).await;
+        assert_eq!(
+            showing.shown_at_the_join.as_bytes(),
+            FIRST_PUBLIC,
+            "what the member says without a card"
+        );
+        assert_eq!(
+            showing.member.node.card_refusal().unwrap().fault,
+            CardFault::Blank
+        );
+
+        card.changes_to("Anna", 1);
+        showing.member.node.look_at_card();
+
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna", 1)
+        );
+        assert_eq!(showing.member.node.card_refusal(), None);
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn a_card_linked_to_a_member_that_is_here_goes_out_at_once() {
+        let scratch = Scratch::new("card-linked-later").await;
+        let card = ChangingCard::written("linked-later", "Anna");
+        let mut showing = ShowingACard::started(&scratch, None).await;
+        assert_eq!(showing.shown_at_the_join.as_bytes(), FIRST_PUBLIC);
+
+        showing.member.node.show_card(card.linked());
+
+        assert_eq!(
+            shown_next(&mut showing.witness).await,
+            public_of_a_card("Anna", 0)
+        );
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn the_call_of_a_tool_looks_at_the_card() {
+        let scratch = Scratch::new("card-by-session").await;
+        let card = ChangingCard::written("by-session", "Anna");
+        let showing = ShowingACard::started(&scratch, Some(card.linked())).await;
+        let (_sidecar, lock) = scratch.locked_card(FIRST_SEED).await;
+        let session =
+            crate::node::Session::new(record_dropping_every_event(), showing.clock.monotonic());
+        let node = session
+            .claim(FIRST_HANDLE.parse().unwrap(), showing.member.node, lock)
+            .unwrap();
+        card.changes_to("", 1);
+        assert_eq!(node.card_refusal(), None);
+
+        drop(session.node().unwrap());
+
+        assert_eq!(node.card_refusal().unwrap().fault, CardFault::Blank);
         drop(scratch);
     }
 
