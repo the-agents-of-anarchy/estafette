@@ -97,6 +97,8 @@ const NO_PATH_YET: &str = "none yet";
 /// What follows for a sender from a name under `not_attached`.
 const NOTE_ON_THE_UNATTACHED: &str =
     "a member under `not_attached` reads its messages only when it next looks";
+/// The field of an answer that tells what is unusual about it.
+const NOTE_FIELD: &str = "note";
 /// What stands between two notes of one answer.
 const NOTES_SEPARATOR: &str = "; ";
 
@@ -447,6 +449,7 @@ impl Server {
         match self.session.node() {
             Ok(node) => {
                 self.refuse_a_second_name(&name)?;
+                self.join_at_start.settle();
                 if let Some(description) = &input.description {
                     node.show_description(description)
                         .map_err(|_over_cap| ErrorCode::DescriptionTooLong)?;
@@ -472,7 +475,8 @@ impl Server {
                 self.join_at_start.refused(name.clone(), code);
                 (self.effects.node.report)(refusal.of_a_join_at_start(name));
             }
-            Ok(_) | Err(_) => self.join_at_start.settle(),
+            Ok(_joined) => self.join_at_start.joined(),
+            Err(_overruled) => self.join_at_start.settle(),
         }
     }
 
@@ -589,6 +593,16 @@ impl Server {
         });
         let notes: Vec<String> = renamed.into_iter().chain(self.reach_of(node)).collect();
         (!notes.is_empty()).then(|| notes.join(NOTES_SEPARATOR))
+    }
+
+    /// What the join at the start notes now, for the first answer that can tell the agent.
+    fn note_of_the_join_at_start(&self) -> Option<String> {
+        let joined = self.session.claimed_card()?;
+        let node = self.session.node().ok()?;
+        self.join_at_start
+            .is_to_tell_its_notes()
+            .then(|| self.note_of_a_join(&joined.card, &node))
+            .flatten()
     }
 
     /// The registry's card of that name, `name_unknown` when it has none or none can be reached and `card_invalid` when its file is unreadable or no card.
@@ -783,7 +797,12 @@ impl ServerHandler for Server {
             Err(failure) => Some(failure),
         };
         (self.effects.node.report)(InboxEvent::tool_answered(tool, failure.cloned()).into());
-        tool_result(&outcome, failure.is_some())
+        let note = if failure.is_none() {
+            self.note_of_the_join_at_start()
+        } else {
+            None
+        };
+        tool_result(&outcome, failure.is_some(), note)
             .map(CallToolResponse::from)
             .map_err(|error| ErrorData::internal_error(error.to_string(), None))
     }
@@ -796,13 +815,17 @@ const INSTRUCTIONS: &str = concat!(
     "Unless messages appear to you by themselves, read `inbox` whenever you pause."
 );
 
-/// The outcome as text that holds JSON, told to be a failure or none by the protocol's own mark.
+/// The outcome, with the note beside its own where one is given, as text that holds JSON, told to be a failure or none by the protocol's own mark.
 fn tool_result(
     outcome: &Result<ToolResult, ErrorCode>,
     is_failure: bool,
+    note: Option<String>,
 ) -> Result<CallToolResult, serde_json::Error> {
     let text = match outcome {
-        Ok(result) => json_text(result),
+        Ok(result) => match note {
+            Some(note) => json_text(&with_note(result, &note)?),
+            None => json_text(result),
+        },
         Err(error) => json_text(error),
     }?;
     Ok(if is_failure {
@@ -810,6 +833,18 @@ fn tool_result(
     } else {
         CallToolResult::success(text)
     })
+}
+
+/// The answer with the note after what it notes itself.
+fn with_note(answer: &ToolResult, note: &str) -> Result<Value, serde_json::Error> {
+    let mut told = serde_json::to_value(answer)?;
+    if let Some(fields) = told.as_object_mut() {
+        let own = fields.get(NOTE_FIELD).and_then(Value::as_str);
+        let notes: Vec<&str> = own.into_iter().chain([note]).collect();
+        let notes = notes.join(NOTES_SEPARATOR);
+        fields.insert(NOTE_FIELD.to_owned(), Value::from(notes));
+    }
+    Ok(told)
 }
 
 /// The answer as the one block of text a tool result holds.
@@ -1637,6 +1672,7 @@ mod tests {
     use crate::dirs::scratch::scratch_environment;
     use crate::dirs::{CardsDirectoryOverride, DirectoryFilesystem, OperatingSystemFilesystem};
     use crate::event::Event;
+    use crate::event::test_fixtures::ENTRY_CREATED;
     use crate::inbox::socket::{InboxSocket, ProcessTable};
     use crate::keys::render_public_key;
     use crate::net::direct::tests::{
@@ -3616,17 +3652,71 @@ mod tests {
         );
         client.initialize().await;
 
-        let answers = client
-            .answers_of_calls_at_once(&[("peers", json!({})), ("inbox", json!({}))])
-            .await;
+        let first = client.answer("peers", json!({})).await;
+        let second = client.answer("peers", json!({})).await;
 
         assert_eq!(
-            answers,
+            [first, second],
             [
+                json!({ "you": "amy", "here": [], "note": NOTE_WITHOUT_A_HOST }),
                 json!({ "you": "amy", "here": [] }),
-                json!({ "messages": [] })
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_14_a_server_that_joined_at_its_start_under_another_name_tells_it_once_in_its_next_answer_that_is_no_failure()
+     {
+        const OBSERVER_WAIT: Duration = Duration::from_millis(3000);
+        let _slot = node_slot().await;
+        let [first_machine, second_machine] = ["name-taken", "name-renamed"].map(Machine::new);
+        first_machine.create_card("amy", AMY_SEED);
+        second_machine.create_card("amy", ZED_SEED);
+        let meeting = Meeting::of(2);
+        let clock = StandingClockTellingAsks::standing_now();
+        let (record, mut recorded) = recorded_events();
+        let mut renamed = start_server(
+            &second_machine,
+            ServerPlan {
+                name: Some("amy"),
+                monotonic: clock.monotonic(),
+                report: record,
+                ..ServerPlan::meeting(SECOND_PROCESS_ID, AMY_SEED, &meeting)
+            },
+        );
+        let mut first = start_server(
+            &first_machine,
+            ServerPlan::meeting(FIRST_PROCESS_ID, ZED_SEED, &meeting),
+        );
+        renamed.initialize().await;
+        first.initialize().await;
+        let joined = first.answer("join", json!({ "name": "amy" })).await;
+        recorded_until(&mut recorded, ENTRY_CREATED, |_fields| true, RESPONSE_WAIT)
+            .await
+            .or_fail_the_test();
+        clock
+            .moved_to_the_wake_asked_a_span_past_a_reading("the observer wait", OBSERVER_WAIT)
+            .await;
+
+        let refused = renamed
+            .answer("send", json!({ "to": "zed", "body": "hi" }))
+            .await;
+        let told = renamed.answer("peers", json!({})).await;
+        let told_again = renamed.answer("peers", json!({})).await;
+
+        assert_eq!(joined["joined"], json!("amy"), "{joined}");
+        assert_eq!(refused["code"], json!("name_unknown"), "{refused}");
+        let of_a_listing = json!({
+            "you": "amy-2",
+            "here": [{ "name": "amy" }],
+            "not_attached": ["amy"],
+            "note": NOTE_ON_THE_UNATTACHED
+        });
+        let mut of_the_first_listing = of_a_listing.clone();
+        of_the_first_listing["note"] = json!(format!(
+            "{NOTE_ON_THE_UNATTACHED}; another amy is here, so the others know you as amy-2; join again as amy"
+        ));
+        assert_eq!([told, told_again], [of_the_first_listing, of_a_listing]);
     }
 
     #[tokio::test]

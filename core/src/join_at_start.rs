@@ -29,6 +29,8 @@ enum Standing {
         refusal: ErrorCode,
         is_told: bool,
     },
+    /// The join succeeded, and the agent does not know yet what a join notes.
+    Joined,
     /// The agent called for another name while the join went on, which ends for it.
     Overruled,
     /// Nothing is left to tell of it.
@@ -40,7 +42,7 @@ impl Standing {
     fn overrule(&mut self) {
         *self = match self {
             Self::UnderWay { .. } | Self::Overruled => Self::Overruled,
-            Self::Refused { .. } | Self::Settled => Self::Settled,
+            Self::Refused { .. } | Self::Joined | Self::Settled => Self::Settled,
         };
     }
 }
@@ -65,6 +67,22 @@ impl JoinAtStart {
                 *was_in_use = true;
             }
         });
+    }
+
+    /// Keeps that the join succeeded until the agent is told what a join notes.
+    pub fn joined(&self) {
+        self.standing.send_replace(Standing::Joined);
+    }
+
+    /// Whether the join succeeded and the agent is still to be told what a join notes, which it is then.
+    pub fn is_to_tell_its_notes(&self) -> bool {
+        self.standing.send_if_modified(|standing| {
+            let is_untold = matches!(standing, Standing::Joined);
+            if is_untold {
+                *standing = Standing::Settled;
+            }
+            is_untold
+        })
     }
 
     /// Leaves nothing to tell of the join at the start.
@@ -111,7 +129,10 @@ impl JoinAtStart {
                 *is_told = true;
                 true
             }
-            Standing::Refused { .. } | Standing::Overruled | Standing::Settled => false,
+            Standing::Refused { .. }
+            | Standing::Joined
+            | Standing::Overruled
+            | Standing::Settled => false,
         });
         told
     }
