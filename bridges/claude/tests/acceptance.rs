@@ -2247,12 +2247,12 @@ fn one_plugin_a_harness_18_a_cleared_session_keeps_the_name_under_its_new_id() {
     }
 }
 
-/// What a cleared session is told before the first message can reach it.
-const TOLD_HOW_TO_ANSWER: &str = "Answer a message from another agent with estafette's tool `mcp__plugin_estafette_estafette__send`, to the name it is from.\n";
+/// The line that says how a message is answered.
+const TOLD_HOW_TO_ANSWER: &str = "Answer a message the way it came: `from` absent, `mcp__plugin_estafette_estafette__send` to `from-name`; `from` present, `SendMessage`.\n";
 
 #[test]
-fn one_plugin_a_harness_18_a_cleared_session_beside_its_own_server_is_told_with_which_tool_it_answers()
- {
+fn one_plugin_a_harness_18_a_cleared_session_beside_its_own_server_is_told_how_to_answer_a_message()
+{
     let machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
 

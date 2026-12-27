@@ -7,7 +7,7 @@ servers_directory=${CLAUDE_PLUGIN_DATA:-}/servers
 sessions_left_directory=${CLAUDE_PLUGIN_DATA:-}/sessions-left
 days_before_what_is_kept_is_looked_at=30
 option_that_names_a_session=--name
-how_a_message_is_answered="Answer a message from another agent with estafette's tool \`mcp__plugin_estafette_estafette__send\`, to the name it is from."
+how_a_message_is_answered="Answer a message the way it came: \`from\` absent, \`mcp__plugin_estafette_estafette__send\` to \`from-name\`; \`from\` present, \`SendMessage\`."
 
 give_claude_as_session_start_context() {
   printf '%s; the line that installs it is `%s`, to be run only on the user'\''s word, and this session must be restarted afterwards.\n' \
