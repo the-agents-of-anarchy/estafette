@@ -816,7 +816,8 @@ pub(super) mod tests {
     };
     use crate::udp_port_for_one_test::udp_port_for_one_test;
     use crate::wire::{
-        Addr, Introduce, IntroduceAck, Message, Payload, Presence, PresenceRequest, Version,
+        Addr, Departure, Introduce, IntroduceAck, Message, Payload, Presence, PresenceRequest,
+        Version,
     };
 
     const SPEC_REBIND_INTERVAL: Duration = Duration::from_secs(20);
@@ -3879,6 +3880,51 @@ pub(super) mod tests {
 
         assert!(holds_a_rebind_held(&first.events_recorded()));
         drop(scratch);
+    }
+
+    /// How far into a silence a payload is heard, short of the deaf timeout.
+    const HEARD_INTO_THE_SILENCE: Duration = Duration::from_millis(2300);
+
+    /// Has a member hear the peer's payload in a silence, and returns once the member counts the whole deaf timeout from that payload on.
+    async fn silence_begins_again_at(tag: &str, payload: Payload) {
+        let scratch = Scratch::new(tag).await;
+        let (mut first, _second) =
+            two_members_whose_only_host_has_gone(&scratch, &no_relay_answers()).await;
+        let witness = Witness::joined_through(WITNESS_SEED, None, &first.member.endpoint).await;
+        recorded_until_about(&mut first.events, NEIGHBOR_UP, WITNESS_SEED).await;
+
+        first.clock.move_forward(HEARD_INTO_THE_SILENCE);
+        witness.broadcast_as(PEER_SEED, payload).await;
+        recorded_until_about(&mut first.events, PAYLOAD_ACCEPTED, PEER_SEED).await;
+
+        first
+            .waits_for("the deaf timeout after the payload", SPEC_DEAF_TIMEOUT)
+            .await;
+        drop(scratch);
+    }
+
+    #[tokio::test]
+    async fn d46_a_presence_heard_ends_the_silence_and_the_deaf_timeout_begins_again() {
+        silence_begins_again_at(
+            "presence-heard",
+            presence_of_the_peer_at(Addr::from_endpoint_report([], [])),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn d46_a_departure_heard_ends_the_silence_and_the_deaf_timeout_begins_again() {
+        silence_begins_again_at(
+            "departure-heard",
+            Payload::Departure(Departure {
+                v: Version::CURRENT,
+                card: card(PEER_SEED),
+                seq: wall_clock_ms(),
+                mac: ZERO_MAC,
+                sig: ZERO_SIGNATURE,
+            }),
+        )
+        .await;
     }
 
     #[tokio::test]
