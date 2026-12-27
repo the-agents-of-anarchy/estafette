@@ -368,20 +368,20 @@ test("a prompt typed while a run's end is handled and stopped by Escape: no turn
   await wantShown(m, ["one"], 2);
 });
 
-test("a prompt typed while a run's end is handled and stopped by Escape after a further message: the wake put off before the prompt starts a turn for it", async (t) => {
+test("a prompt typed while a run's end is handled and stopped by Escape after a further message: no turn follows it, and the next message wakes the session", async (t) => {
   const m = await meeting(t);
   const { finish, finished } = await arriveBehindAPrompt(m);
   finish();
   await requested(m, 2);
 
   await arrive(m, "two");
-  const escaped = m.scene.pi.escape();
-  await requested(m, 3);
-  await m.scene.pi.finishAnswer();
-  await escaped;
+  await m.scene.pi.escape();
   await finished;
+  await wantShown(m, ["one", "two"], 2);
 
-  await wantShown(m, ["one", "two"], 3);
+  await arrive(m, "three");
+  await m.scene.pi.finishAnswer();
+  await wantShown(m, ["one", "two", "three"], 3);
 });
 
 test("a wake that pi drops behind a prompt it refuses: the message is shown, and /estafette says that no answer began and what to do", async (t) => {

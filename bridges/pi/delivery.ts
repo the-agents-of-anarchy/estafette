@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import { MESSAGE_TYPE, type PeerMessage } from "./message.ts";
 
@@ -23,12 +23,7 @@ export class Delivery {
 
   /** Whether the model gave no answer since the last message on the branch, a failed or stopped one included. */
   get isUnanswered(): boolean {
-    const last = this.#session.sessionManager
-      .getBranch()
-      .findLast((entry) =>
-        entry.type === "message" ? entry.message.role === "assistant" : entry.type === "custom_message" && entry.customType === MESSAGE_TYPE,
-      );
-    return last?.type === "custom_message";
+    return this.#findUnanswered(isPeerMessage) !== undefined;
   }
 
   /** Takes a message, to be shown at once in an idle session. */
@@ -49,10 +44,11 @@ export class Delivery {
     for (const message of this.#waiting.splice(0)) this.#pi.sendMessage(message, { triggerTurn: false });
   }
 
-  /** Starts a turn for an unanswered message, unless it was answered by the time pi takes up a wake it put off. */
+  /** Starts a turn for the last message if it is unanswered, and still is when pi takes up a wake it put off, whatever came after it. */
   wake(): void {
-    if (!this.isUnanswered) return;
-    const isWanted = () => this.isUnanswered;
+    const message = this.#findUnanswered(isPeerMessage);
+    if (message === undefined) return;
+    const isWanted = () => this.#findUnanswered(({ id }) => id === message.id) !== undefined;
     this.#pi.sendMessage(WAKE, {
       get triggerTurn() {
         return isWanted();
@@ -66,4 +62,18 @@ export class Delivery {
     this.show();
     return isShowing || this.isUnanswered;
   }
+
+  /** Finds the last such entry on the branch, unless the model answered after it. */
+  #findUnanswered(isSought: (entry: SessionEntry) => boolean): SessionEntry | undefined {
+    const last = this.#session.sessionManager.getBranch().findLast((entry) => isAnswer(entry) || isSought(entry));
+    return last === undefined || isAnswer(last) ? undefined : last;
+  }
+}
+
+function isAnswer(entry: SessionEntry): boolean {
+  return entry.type === "message" && entry.message.role === "assistant";
+}
+
+function isPeerMessage(entry: SessionEntry): boolean {
+  return entry.type === "custom_message" && entry.customType === MESSAGE_TYPE;
 }
