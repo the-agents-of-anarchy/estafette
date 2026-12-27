@@ -285,6 +285,13 @@ impl InboxSocket {
         Attached::watching(self.shared.clients.subscribe())
     }
 
+    /// The oldest buffered frames with seq greater than `since`, that many at most, oldest first, and the seq of the newest frame published, 0 before the first, removing nothing.
+    #[must_use]
+    pub fn next_frames(&self, since: u64, most: usize) -> (Vec<InboxFrame>, u64) {
+        let buffer = locked(&self.shared.buffer);
+        (buffer.next_frames(since, most), buffer.newest_seq())
+    }
+
     /// That many of the newest buffered frames, oldest first, and the seq of the newest frame published, 0 before the first, removing nothing.
     #[must_use]
     pub fn newest_frames(&self, count: NonZeroU64) -> (Vec<InboxFrame>, u64) {

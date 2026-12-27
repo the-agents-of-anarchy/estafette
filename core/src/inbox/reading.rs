@@ -4,27 +4,29 @@ use std::sync::{Mutex, PoisonError};
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
-use crate::inbox::buffer::InboxFrame;
+use crate::inbox::buffer::{INBOX_BUFFER_CAPACITY, InboxFrame};
 use crate::inbox::socket::InboxSocket;
 use crate::local_time::local_time_text;
 
-/// How many of the messages that came since the last reading one answers at most.
-const MOST_NEW_MESSAGES: NonZeroU64 = NonZeroU64::MIN.saturating_add(19);
-/// How many characters an answer holds at most, unless its newest message alone holds more.
+/// How many of the messages not told yet one reading tells at most.
+const MOST_NEW_MESSAGES: usize = 20;
+/// How many characters an answer holds at most, unless one message alone holds more.
 const MOST_ANSWER_CHARACTERS: usize = 40_000;
-/// The longest text an answer is around its messages.
-const LONGEST_AROUND_MESSAGES: &str = r#"{"messages":[],"earlier":18446744073709551615}"#;
+/// How many of those are kept free for what an answer holds around its messages, its note among it: chosen, above the longest there is.
+const CHARACTERS_AROUND_MESSAGES: usize = 200;
 
-/// The number of the newest message the readings of one session have told of.
+/// The number of the newest message that the readings of one session have told, its looks back apart.
 #[derive(Default)]
 pub struct ReadingPlace(Mutex<u64>);
 
-/// What one reading of the inbox answers, oldest first, with how many messages it left out, silent where it left out none.
+/// What one reading of the inbox answers, oldest first, with how many messages still wait and what the reader could not know, each silent where there is nothing to tell.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct InboxReading {
     messages: Vec<MessageRead>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    earlier: Option<NonZeroU64>,
+    more: Option<NonZeroU64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 /// One message as a reading tells it, with the time it arrived here.
@@ -53,49 +55,76 @@ impl MessageRead {
 }
 
 impl ReadingPlace {
-    /// Reads what came since the last reading, or with a number that many of the newest messages, told before or not, and moves the place past all that came.
+    /// Reads the oldest messages not told yet, or with a number looks back at that many of the newest, told before or not.
     pub fn read(
         &self,
         inbox: &InboxSocket,
         last: Option<NonZeroU64>,
         zone: &TimeZone,
     ) -> InboxReading {
+        last.map_or_else(
+            || self.next(inbox, zone),
+            |last| look_back(inbox, last, zone),
+        )
+    }
+
+    /// Reads the oldest messages not told yet, as many as one answer holds, and moves the place past them.
+    fn next(&self, inbox: &InboxSocket, zone: &TimeZone) -> InboxReading {
         let mut place = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (frames, newest) = inbox.newest_frames(last.unwrap_or(MOST_NEW_MESSAGES));
-        let after = last.map_or(*place, |last| {
-            (*place).min(newest.saturating_sub(last.get()))
-        });
-        *place = newest;
-        drop(place);
-        let messages = newest_that_fit(
-            frames
-                .into_iter()
-                .filter(|frame| frame.seq() > after)
-                .map(|frame| MessageRead::of(frame, zone))
-                .collect(),
-        );
-        let told = u64::try_from(messages.len()).unwrap_or(u64::MAX);
+        let (frames, newest) = inbox.next_frames(*place, MOST_NEW_MESSAGES);
+        let before_the_first = frames
+            .first()
+            .map_or(*place, |first| first.seq().saturating_sub(1));
+        let went_unread = NonZeroU64::new(before_the_first.saturating_sub(*place));
+        let messages = as_many_as_fit(frames, zone);
+        *place = before_the_first.saturating_add(count_of(&messages));
         InboxReading {
+            more: NonZeroU64::new(newest.saturating_sub(*place)),
+            note: went_unread.map(|count| {
+                format!(
+                    "messages that went before you read them: {count}; only the last {INBOX_BUFFER_CAPACITY} are kept"
+                )
+            }),
             messages,
-            earlier: NonZeroU64::new(newest.saturating_sub(after).saturating_sub(told)),
         }
     }
 }
 
-/// The newest of the messages that one answer holds, the newest one whatever its length.
-fn newest_that_fit(mut messages: Vec<MessageRead>) -> Vec<MessageRead> {
-    let mut room = MOST_ANSWER_CHARACTERS.saturating_sub(LONGEST_AROUND_MESSAGES.len());
-    let fitting = messages
-        .iter()
-        .rev()
-        .take_while(|message| {
+/// Reads that many of the newest messages, or the newest of them that one answer holds and the inbox keeps, with a note where those are fewer than all.
+fn look_back(inbox: &InboxSocket, last: NonZeroU64, zone: &TimeZone) -> InboxReading {
+    let (mut frames, newest) = inbox.newest_frames(last);
+    frames.reverse();
+    let mut messages = as_many_as_fit(frames, zone);
+    messages.reverse();
+    let told = count_of(&messages);
+    InboxReading {
+        messages,
+        more: None,
+        note: (told < newest.min(last.get())).then(|| {
+            format!("not all of the last {last} could be given: these are the newest {told}")
+        }),
+    }
+}
+
+/// The messages of the frames, from the first on, that one answer holds, the first whatever its length.
+fn as_many_as_fit(frames: Vec<InboxFrame>, zone: &TimeZone) -> Vec<MessageRead> {
+    let mut room = MOST_ANSWER_CHARACTERS.saturating_sub(CHARACTERS_AROUND_MESSAGES);
+    frames
+        .into_iter()
+        .map(|frame| MessageRead::of(frame, zone))
+        .enumerate()
+        .take_while(|(nth, message)| {
             let left = room.checked_sub(message.characters());
             room = left.unwrap_or_default();
-            left.is_some()
+            left.is_some() || *nth == 0
         })
-        .count()
-        .max(1);
-    messages.split_off(messages.len().saturating_sub(fitting))
+        .map(|(_nth, message)| message)
+        .collect()
+}
+
+/// How many messages there are, as the inbox counts them.
+fn count_of(messages: &[MessageRead]) -> u64 {
+    u64::try_from(messages.len()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -106,8 +135,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use jiff::tz::{Offset, TimeZone};
+    use serde_json::{Value, json};
 
-    use super::{InboxReading, MOST_ANSWER_CHARACTERS, ReadingPlace};
+    use super::ReadingPlace;
     use crate::inbox::buffer::ReceivedMessage;
     use crate::inbox::socket::InboxSocket;
     use crate::inbox::socket::tests::{scratch_directories, started};
@@ -118,18 +148,15 @@ mod tests {
     const MOST_ARRIVING_AT_ONCE: usize = 30;
     const LONGEST_DRAWN_BODY: usize = 4_000;
     const MOST_ASKED_FOR: u64 = 70;
-    const SPEC_MOST_NEW: usize = 20;
-    /// What an answer may leave unused though one more message were just too long: the longest text around the messages.
-    const SPARE_CHARACTERS: usize = 46;
-    const MESSAGES_OF_THE_RACE: u64 = 20_000;
+    const SPEC_MOST_AT_ONCE: usize = 20;
+    const SPEC_MOST_CHARACTERS: usize = 40_000;
+    const SPEC_MESSAGES_KEPT: usize = 1000;
+    /// How many characters an answer may leave unused though one more message were just too long: chosen, above the longest text around the messages.
+    const SPARE_CHARACTERS: usize = 200;
     const READERS_OF_THE_RACE: usize = 3;
 
     /// 2026-12-26T22:39:49.999 in the zone of the Unix epoch.
     const ARRIVED_AT: u64 = 1_798_324_789_999;
-
-    fn zone() -> TimeZone {
-        TimeZone::fixed(Offset::from_seconds(7_200).unwrap())
-    }
 
     fn receive(inbox: &InboxSocket, body: String) {
         let _attached = inbox.publish(ReceivedMessage {
@@ -141,31 +168,47 @@ mod tests {
         });
     }
 
-    fn bodies(reading: &InboxReading) -> Vec<&str> {
-        reading
-            .messages
+    /// What the reading answers, as text, which must be what an agent gets.
+    fn read(place: &ReadingPlace, inbox: &InboxSocket, last: Option<u64>) -> String {
+        let zone = TimeZone::fixed(Offset::from_seconds(7_200).unwrap());
+        serde_json::to_string(&place.read(inbox, last.and_then(NonZeroU64::new), &zone)).unwrap()
+    }
+
+    fn json_of(reading: &str) -> Value {
+        serde_json::from_str(reading).unwrap()
+    }
+
+    fn bodies(reading: &Value) -> Vec<String> {
+        reading["messages"]
+            .as_array()
+            .unwrap()
             .iter()
-            .map(|message| message.body.as_str())
+            .map(|message| message["body"].as_str().unwrap().to_owned())
             .collect()
     }
 
-    fn left_out(reading: &InboxReading) -> usize {
-        reading
-            .earlier
-            .map_or(0, |earlier| usize::try_from(earlier.get()).unwrap())
-    }
-
-    fn characters(reading: &InboxReading) -> usize {
-        serde_json::to_string(reading).unwrap().chars().count()
-    }
-
     fn characters_of_a_message(body: &str) -> usize {
-        let message = serde_json::json!({
-            "from": "ben",
-            "at": "2026-12-27T00:39:49+02:00",
-            "body": body
-        });
-        message.to_string().chars().count().saturating_add(1)
+        json!({ "from": "ben", "at": "2026-12-27T00:39:49+02:00", "body": body })
+            .to_string()
+            .chars()
+            .count()
+            .saturating_add(1)
+    }
+
+    /// Requires that the answer keeps the limit, or holds one message alone, and that the next message, where it left one out, would have passed the limit.
+    fn assert_holds_as_much_as_fits(case: u64, reading: &str, told: usize, next: Option<&String>) {
+        let characters = reading.chars().count();
+        assert!(
+            characters <= SPEC_MOST_CHARACTERS || told == 1,
+            "case {case}: {characters} characters"
+        );
+        if let Some(next) = next {
+            let with_the_next = characters.saturating_add(characters_of_a_message(next));
+            assert!(
+                told > 0 && with_the_next.saturating_add(SPARE_CHARACTERS) > SPEC_MOST_CHARACTERS,
+                "case {case}: {told} told where one more would fit"
+            );
+        }
     }
 
     #[tokio::test]
@@ -174,33 +217,42 @@ mod tests {
         let inbox = started(&scratch_directories("reading-shape"));
         receive(&inbox, "hello".to_owned());
 
-        let reading = ReadingPlace::default().read(&inbox, None, &zone());
-
         assert_eq!(
-            serde_json::to_string(&reading).unwrap(),
+            read(&ReadingPlace::default(), &inbox, None),
             r#"{"messages":[{"from":"ben","at":"2026-12-27T00:39:49+02:00","body":"hello"}]}"#
         );
     }
 
     #[tokio::test]
-    async fn five_tools_decision_12_a_message_longer_than_a_whole_answer_is_told_alone_when_it_is_the_newest()
-     {
+    async fn five_tools_decision_12_a_message_longer_than_a_whole_answer_is_told_alone_in_its_turn()
+    {
         let inbox = started(&scratch_directories("reading-longest"));
         let place = ReadingPlace::default();
-        let longest = "é".repeat(MOST_ANSWER_CHARACTERS);
-        receive(&inbox, "before".to_owned());
-        receive(&inbox, longest.clone());
+        let longest = "é".repeat(SPEC_MOST_CHARACTERS);
+        for body in ["before", &longest, "after"] {
+            receive(&inbox, body.to_owned());
+        }
 
-        let reading = place.read(&inbox, None, &zone());
+        let readings = [(); 4].map(|()| json_of(&read(&place, &inbox, None)));
 
-        assert_eq!(bodies(&reading), [longest.as_str()]);
-        assert_eq!(left_out(&reading), 1);
-        assert_eq!(bodies(&place.read(&inbox, None, &zone())), [""; 0]);
+        assert_eq!(
+            readings.each_ref().map(bodies),
+            [
+                vec!["before".to_owned()],
+                vec![longest],
+                vec!["after".to_owned()],
+                Vec::new()
+            ]
+        );
+        assert_eq!(
+            readings.map(|reading| reading["more"].clone()),
+            [json!(2), json!(1), Value::Null, Value::Null]
+        );
     }
 
     #[tokio::test]
-    async fn five_tools_decision_12_each_reading_tells_the_newest_that_it_may_and_counts_the_rest()
-    {
+    async fn five_tools_decision_12_each_message_is_told_once_the_oldest_first_and_a_look_back_moves_nothing()
+     {
         for case in 0..SEEDED_CASES {
             let inbox = started(&scratch_directories(&format!("reading-{case}")));
             let place = ReadingPlace::default();
@@ -215,55 +267,87 @@ mod tests {
                     receive(&inbox, body.clone());
                     arrived.push(body);
                 }
-                let last = (draws.pick(&[true, false]))
+                let last = draws
+                    .pick(&[true, false])
                     .then(|| 1 + draws.below(NonZeroU64::new(MOST_ASKED_FOR).unwrap()));
 
-                let reading = place.read(&inbox, last.and_then(NonZeroU64::new), &zone());
+                let reading = read(&place, &inbox, last);
 
-                let most = last.map_or(SPEC_MOST_NEW, |last| usize::try_from(last).unwrap());
-                let due_from = last.map_or(told_through, |_asked| {
-                    told_through.min(arrived.len().saturating_sub(most))
-                });
-                let told = reading.messages.len();
-                let first_told = arrived.len() - told;
-                assert_eq!(bodies(&reading), &arrived[first_told..], "case {case}");
-                assert_eq!(
-                    told + left_out(&reading),
-                    arrived.len() - due_from,
-                    "case {case}"
-                );
-                assert!(told <= most, "case {case}: {told} of at most {most}");
-                assert!(
-                    characters(&reading) <= MOST_ANSWER_CHARACTERS || told == 1,
-                    "case {case}: {} characters",
-                    characters(&reading)
-                );
-                if told < most && first_told > due_from {
-                    let with_one_more =
-                        characters(&reading) + characters_of_a_message(&arrived[first_told - 1]);
-                    assert!(
-                        told > 0 && with_one_more + SPARE_CHARACTERS > MOST_ANSWER_CHARACTERS,
-                        "case {case}: {told} told where one more would fit"
+                let answer = json_of(&reading);
+                let told = bodies(&answer).len();
+                if let Some(last) = last {
+                    let asked = usize::try_from(last).unwrap().min(arrived.len());
+                    let first_told = arrived.len() - told;
+                    assert_eq!(bodies(&answer), &arrived[first_told..], "case {case}");
+                    let next = (told < asked).then(|| &arrived[first_told - 1]);
+                    assert_holds_as_much_as_fits(case, &reading, told, next);
+                    assert_eq!(
+                        answer["note"],
+                        next.map_or(Value::Null, |_left_out| json!(format!(
+                            "not all of the last {last} could be given: these are the newest {told}"
+                        ))),
+                        "case {case}"
                     );
+                    assert_eq!(answer["more"], Value::Null, "case {case}");
+                } else {
+                    let waiting = &arrived[told_through..];
+                    assert_eq!(bodies(&answer), &waiting[..told], "case {case}");
+                    let next = (told < SPEC_MOST_AT_ONCE)
+                        .then(|| waiting.get(told))
+                        .flatten();
+                    assert!(told <= SPEC_MOST_AT_ONCE, "case {case}: {told}");
+                    assert_holds_as_much_as_fits(case, &reading, told, next);
+                    let more = waiting.len() - told;
+                    assert_eq!(
+                        answer["more"],
+                        if more == 0 { Value::Null } else { json!(more) },
+                        "case {case}"
+                    );
+                    assert_eq!(answer["note"], Value::Null, "case {case}");
+                    told_through += told;
                 }
-                told_through = arrived.len();
             }
         }
     }
 
     #[tokio::test]
-    async fn five_tools_decision_12_a_message_that_arrives_while_the_inbox_is_read_is_told_or_counted_once()
+    async fn five_tools_decision_12_messages_that_went_before_anyone_read_them_are_counted_once_in_a_note()
      {
+        const WENT_UNREAD: usize = 5;
+        let inbox = started(&scratch_directories("reading-overrun"));
+        let place = ReadingPlace::default();
+        receive(&inbox, "read in time".to_owned());
+        read(&place, &inbox, None);
+        for number in 0..WENT_UNREAD + SPEC_MESSAGES_KEPT {
+            receive(&inbox, number.to_string());
+        }
+
+        let looked_back = json_of(&read(&place, &inbox, Some(1)));
+        let first = json_of(&read(&place, &inbox, None));
+        let second = json_of(&read(&place, &inbox, None));
+
+        assert_eq!(looked_back["note"], Value::Null);
+        assert_eq!(bodies(&first)[0], WENT_UNREAD.to_string());
+        assert_eq!(first["more"], json!(SPEC_MESSAGES_KEPT - SPEC_MOST_AT_ONCE));
+        assert_eq!(
+            first["note"],
+            json!("messages that went before you read them: 5; only the last 1000 are kept")
+        );
+        assert_eq!(second["note"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn five_tools_decision_12_a_message_that_arrives_while_the_inbox_is_read_is_told_once() {
         let inbox = started(&scratch_directories("reading-race"));
         let place = ReadingPlace::default();
         let has_all_arrived = AtomicBool::new(false);
-        let readings = Mutex::new(Vec::new());
-        let read_until_all_arrived = || {
+        let told = Mutex::new(Vec::new());
+        let read_until_all_is_told = || {
             loop {
-                let is_the_last = has_all_arrived.load(Ordering::Acquire);
-                let reading = place.read(&inbox, None, &zone());
-                readings.lock().unwrap().push(reading);
-                if is_the_last {
+                let may_be_the_last = has_all_arrived.load(Ordering::Acquire);
+                let reading = json_of(&read(&place, &inbox, None));
+                told.lock().unwrap().extend(bodies(&reading));
+                if may_be_the_last && reading["more"].is_null() {
                     return;
                 }
             }
@@ -271,22 +355,19 @@ mod tests {
 
         std::thread::scope(|threads| {
             for _reader in 0..READERS_OF_THE_RACE {
-                threads.spawn(read_until_all_arrived);
+                threads.spawn(read_until_all_is_told);
             }
-            for number in 0..MESSAGES_OF_THE_RACE {
+            for number in 0..SPEC_MESSAGES_KEPT {
                 receive(&inbox, number.to_string());
             }
             has_all_arrived.store(true, Ordering::Release);
         });
 
-        let readings = readings.into_inner().unwrap();
-        let told: Vec<&str> = readings.iter().flat_map(bodies).collect();
-        let distinct: BTreeSet<&str> = told.iter().copied().collect();
-        let counted: usize = readings.iter().map(left_out).sum();
-        assert_eq!(distinct.len(), told.len(), "a message was told twice");
+        let told = told.into_inner().unwrap();
+        assert_eq!(told.len(), SPEC_MESSAGES_KEPT);
         assert_eq!(
-            told.len() + counted,
-            usize::try_from(MESSAGES_OF_THE_RACE).unwrap()
+            told.iter().collect::<BTreeSet<_>>().len(),
+            SPEC_MESSAGES_KEPT
         );
     }
 }

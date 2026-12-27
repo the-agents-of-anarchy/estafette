@@ -4,7 +4,7 @@ use serde::{Serialize, Serializer};
 
 use crate::wire::{MessageId, message_id_text};
 
-const INBOX_BUFFER_CAPACITY: usize = 1000;
+pub(super) const INBOX_BUFFER_CAPACITY: usize = 1000;
 const FIRST_SEQ: u64 = 1;
 
 /// The five fields of a received message, spec D31.
@@ -86,8 +86,18 @@ impl InboxBuffer {
     /// Every buffered frame with seq greater than `since`, oldest first, leaving the buffer untouched.
     #[must_use]
     pub(super) fn frames_since(&self, since: u64) -> Vec<InboxFrame> {
+        self.next_frames(since, INBOX_BUFFER_CAPACITY)
+    }
+
+    /// The oldest buffered frames with seq greater than `since`, that many at most, oldest first, leaving the buffer untouched.
+    #[must_use]
+    pub(super) fn next_frames(&self, since: u64, most: usize) -> Vec<InboxFrame> {
         let first_newer = self.frames.partition_point(|frame| frame.seq <= since);
-        self.frames.range(first_newer..).cloned().collect()
+        self.frames
+            .range(first_newer..)
+            .take(most)
+            .cloned()
+            .collect()
     }
 
     /// The seq of the newest frame pushed, 0 before the first.

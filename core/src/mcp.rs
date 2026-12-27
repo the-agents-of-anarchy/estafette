@@ -1226,7 +1226,7 @@ impl ToolName {
             }
             Self::Broadcast => "Send one text to several members.",
             Self::Inbox => {
-                "The messages that came since you last called it. If you lost your memory of them, `last: 20` gives the last twenty again."
+                "The messages that came since you last called it, the oldest first; where `more` stands, call it again. If you lost your memory of them, `last: 20` gives the last twenty again."
             }
         }
     }
@@ -4129,7 +4129,7 @@ mod tests {
                 },
                 {
                     "name": "inbox",
-                    "description": "The messages that came since you last called it. If you lost your memory of them, `last: 20` gives the last twenty again.",
+                    "description": "The messages that came since you last called it, the oldest first; where `more` stands, call it again. If you lost your memory of them, `last: 20` gives the last twenty again.",
                     "inputSchema": {
                         "type": "object",
                         "properties": { "last": { "type": "integer", "minimum": 1 } },
