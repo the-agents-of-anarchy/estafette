@@ -3845,15 +3845,15 @@ fn a_member_shows_a_card_1_a_path_that_this_call_did_not_give_is_not_kept() {
 #[test]
 fn a_member_shows_a_card_1_a_kept_path_whose_file_is_gone_is_given_all_the_same() {
     let machine = PluginMachine::with_a_program_that_takes_a_card().unwrap();
-    let card = machine.fixture.root.join("anna.card.md");
-    let card_path = card.to_str().unwrap();
-    fs::write(&card, "anna").unwrap();
+    let card_file = machine.fixture.root.join("anna.card.md");
+    let card_path = card_file.to_str().unwrap();
+    fs::write(&card_file, "anna").unwrap();
     machine
         .joined_with_card(SESSION, "anna", card_path)
         .unwrap();
     let while_it_stands = machine.words_of_the_server_of(SESSION).unwrap();
 
-    fs::remove_file(&card).unwrap();
+    fs::remove_file(&card_file).unwrap();
 
     assert_eq!(
         [

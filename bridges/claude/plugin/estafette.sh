@@ -73,8 +73,8 @@ card_path_in_json_given_to_a_join() {
 }
 
 kept_card_path_in_json_the_program_takes() {
-  kept=$(kept_card_path_in_json_of "$1")
-  if [ -n "$kept" ] && estafette_takes_a_card; then printf '%s' "$kept"; fi
+  kept_path_in_json=$(kept_card_path_in_json_of "$1")
+  if [ -n "$kept_path_in_json" ] && estafette_takes_a_card; then printf '%s' "$kept_path_in_json"; fi
 }
 
 keep_card_path_in_json_of() {
@@ -148,9 +148,9 @@ keep_member_and_card_path_in_json_of_the_server_of_claude_code() {
 }
 
 card_path_in_json_the_server_lacks() {
-  kept=$(kept_card_path_in_json_the_program_takes "$2")
-  given_to_the_server=$(cat "$(member_and_card_path_file_of_claude_code "$1")" 2>/dev/null)
-  [ "$given_to_the_server" = "$(member_and_card_path_in_json "$2" "$kept")" ] || printf '%s' "$kept"
+  kept_path_in_json=$(kept_card_path_in_json_the_program_takes "$2")
+  member_and_path_in_json_of_the_server=$(cat "$(member_and_card_path_file_of_claude_code "$1")" 2>/dev/null)
+  [ "$member_and_path_in_json_of_the_server" = "$(member_and_card_path_in_json "$2" "$kept_path_in_json")" ] || printf '%s' "$kept_path_in_json"
 }
 
 session_starts_after_a_clear() {
