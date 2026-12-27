@@ -1944,6 +1944,7 @@ pub(crate) mod tests {
     use crate::net::loopback::loopback_ports_of;
     use crate::net::placement::tests::card_with_ports_of_its_own;
     use crate::net::placement::{ChosenPlacement, EndpointPlacement};
+    use crate::port_for_one_test::port_for_one_test;
     use crate::seeded_draws::Draws;
     use crate::stream_items::join_all;
     use crate::test_clocks::{LeapingClock, ShiftedClock, StandingClock, WAKE_ASKED_WAIT};
@@ -2724,7 +2725,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// Dials the server under the client's card from a process of its own, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at.
+    /// Dials the server under the client's card from a process of its own on a port no other test is given, answers one Message there, and ends that process without closing its connection, returning the address that process was reachable at.
     async fn connection_from_a_process_that_vanished(
         server: iroh::EndpointAddr,
     ) -> iroh::EndpointAddr {
@@ -2746,8 +2747,11 @@ pub(crate) mod tests {
                 .build()
                 .unwrap();
             let vanished = runtime.block_on(async {
-                let node =
-                    bind_placed(card, Arc::new(RuntimeClock), EndpointPlacement::default()).await;
+                let on_a_port_of_this_test = EndpointPlacement::OnEveryAddress(ChosenPlacement {
+                    udp_port: Some(port_for_one_test()),
+                    ..ChosenPlacement::default()
+                });
+                let node = bind_placed(card, Arc::new(RuntimeClock), on_a_port_of_this_test).await;
                 let server_id = server.id;
                 node.replace_address(server);
                 let connection = node
