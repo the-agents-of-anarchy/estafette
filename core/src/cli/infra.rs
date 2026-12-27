@@ -2568,6 +2568,31 @@ mod tests {
         .or_fail_the_test();
     }
 
+    /// Moves the host's clock by a record interval at a time, the peer hearing each record, until the host, having read what its connections heard, would keep a connection of the card.
+    async fn moved_until_the_host_reads_the_card_as_heard(
+        clock: &StandingClock,
+        register: &HeldConnections,
+        seed: u8,
+        peer: &mut Peer,
+    ) {
+        let card = wire::WirePublicKey::from(secret_key(seed).public());
+        found_within(
+            HOST_LEARNED_WAIT,
+            "the card of the restarted peer read as heard by the host",
+            async || {
+                clock_moved_to_the_next_record_due(clock).await;
+                hearing_read_at_the_clocks_reading(clock).await;
+                record_broadcast_at_the_clocks_reading(clock).await;
+                peer.next_host_record(HOST_LEARNED_WAIT)
+                    .await
+                    .or_fail_the_test();
+                (!every_connection_reads_as_gone(register, card)).then_some(())
+            },
+        )
+        .await
+        .or_fail_the_test();
+    }
+
     /// Waits until the host has read what its connections heard at the reading its clock stands at, then asked to read them again.
     async fn hearing_read_at_the_clocks_reading(clock: &StandingClock) {
         clock
@@ -2611,6 +2636,13 @@ mod tests {
                 moved_until_the_host_reads_the_card_as_gone(&clock, &register, PEER_SEED).await;
                 record_broadcast_at_the_clocks_reading(&clock).await;
                 let mut restarted = Peer::joined_through(PEER_SEED, &host).await;
+                moved_until_the_host_reads_the_card_as_heard(
+                    &clock,
+                    &register,
+                    PEER_SEED,
+                    &mut restarted,
+                )
+                .await;
 
                 let introduced = DirectClient::new(
                     restarted.endpoint.endpoint().clone(),
