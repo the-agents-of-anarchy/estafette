@@ -8,7 +8,7 @@ Members of this version, of 0.2.1, 0.2.0, and 0.1.0 talk to each other, and your
 
 ### Fixed
 
-- After a host had gone and come back, `peers` could go on missing some members for a minute or more. Sessions now ask each other anew, also after one of them had been paused.
+- After a host had gone and come back, `peers` could go on missing some members for a minute or more. Sessions now ask each other anew, also after one of them had been paused. It can still happen while two sessions keep sending to a member they cannot reach.
 - A session that was stopped while it was sending to a member that did not answer took up to 10 seconds to end; it now takes about 5, and the waiting `send` answers at once.
 - When a member did not answer, a later `send` to it could make an earlier one wait longer; each now answers within its own time.
 - After a session had been paused for some seconds, the first message to or from it could fail as one that may or may not have arrived, because the other side had forgotten the connection. It now goes once more over a new one, and usually arrives.
