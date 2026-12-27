@@ -1653,6 +1653,44 @@ fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_is_told_of_a_mis
     );
 }
 
+const INSIDE_CLAUDE_CODE: &str = "CLAUDECODE";
+
+/// What the built doctor says of a messaging socket that is not named, where the variable that Claude Code sets in what it starts is absent, or holds the text given.
+fn told_by_the_doctor_of_the_unnamed_socket(
+    fixture: &Fixture,
+    inside: Option<&str>,
+) -> io::Result<String> {
+    let report = fixture
+        .bridge()
+        .env_remove(MESSAGING_SOCKET)
+        .envs(inside.map(|text| (INSIDE_CLAUDE_CODE, text)))
+        .arg("doctor")
+        .output_within(COMMAND_ENDS_WITHIN)?;
+    String::from_utf8_lossy(&report.stdout)
+        .lines()
+        .find(|line| line.contains(MESSAGING_SOCKET))
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("no socket line in: {report:?}")))
+}
+
+#[test]
+fn one_plugin_a_harness_16_the_doctor_knows_by_claude_codes_variable_whether_it_runs_inside_a_session()
+ {
+    let fixture = Fixture::new().unwrap();
+
+    assert_eq!(
+        told_by_the_doctor_of_the_unnamed_socket(&fixture, Some("1")).unwrap(),
+        "FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: this session has no messaging socket"
+    );
+    for outside in [None, Some("")] {
+        assert_eq!(
+            told_by_the_doctor_of_the_unnamed_socket(&fixture, outside).unwrap(),
+            "FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set; run the doctor inside the session",
+            "{outside:?}"
+        );
+    }
+}
+
 #[test]
 fn one_plugin_a_harness_16_a_session_without_a_messaging_socket_still_gets_its_server() {
     let fixture = Fixture::new().unwrap();

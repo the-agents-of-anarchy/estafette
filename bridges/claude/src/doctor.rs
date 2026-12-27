@@ -174,6 +174,7 @@ pub struct DoctorInputs {
     pub own_pid: Pid,
     pub messaging_socket: MessagingSocket,
     pub messaging_token_given: bool,
+    pub inside_claude_code: bool,
     pub settings_files: Vec<SettingsFile>,
     pub managed_settings: Vec<SettingsFile>,
     pub unreadable_settings: Vec<PathBuf>,
@@ -182,6 +183,16 @@ pub struct DoctorInputs {
     pub runtime_inputs: RuntimeDirectoryInputs,
     /// The words with which a bridge started now would refuse one of its directories.
     pub bridge_refusal: Option<String>,
+}
+
+impl DoctorInputs {
+    /// Tells whether the doctor runs in a session that Claude Code gives no messaging socket, or no token for it.
+    const fn session_lacks_a_usable_socket(&self) -> bool {
+        match (&self.messaging_socket, self.messaging_token_given) {
+            (MessagingSocket::Unset, _) | (_, false) => self.inside_claude_code,
+            (MessagingSocket::Missing(_) | MessagingSocket::Present(_), true) => false,
+        }
+    }
 }
 
 /// Names a state file of the bridge of one harness process, by its suffix, inside the temporary directory.
@@ -228,13 +239,15 @@ pub fn run_doctor(
         bridge_running: match &listing {
             Ok(_) => judge_bridge_running(
                 harness_pid,
-                &inputs.messaging_socket,
-                inputs.messaging_token_given,
+                inputs.session_lacks_a_usable_socket(),
                 inputs.bridge_refusal.as_deref(),
             ),
             Err(cause) => Verdict::Failed(cause.clone()),
         },
-        socket_path_exists: judge_socket_path_exists(&inputs.messaging_socket),
+        socket_path_exists: judge_socket_path_exists(
+            &inputs.messaging_socket,
+            inputs.inside_claude_code,
+        ),
         no_refuse_applies: judge_no_refuse_applies(
             inputs
                 .settings_files
@@ -288,16 +301,19 @@ fn invalid_settings_note(file: &SettingsFile) -> String {
     format!("{} is not valid settings JSON", file.path.display())
 }
 
-/// Judges whether the session messaging socket exists.
-fn judge_socket_path_exists(socket: &MessagingSocket) -> Verdict {
+/// Judges whether the session messaging socket exists, sending a doctor that runs outside Claude Code into the session.
+fn judge_socket_path_exists(socket: &MessagingSocket, inside_claude_code: bool) -> Verdict {
     match socket {
         MessagingSocket::Present(_) => Verdict::Passed,
         MessagingSocket::Missing(path) => Verdict::Failed(format!(
             "{MESSAGING_SOCKET_VARIABLE} names {}, which does not exist",
             path.display()
         )),
+        MessagingSocket::Unset if inside_claude_code => Verdict::Failed(format!(
+            "{MESSAGING_SOCKET_VARIABLE} is not set: this session has no messaging socket"
+        )),
         MessagingSocket::Unset => Verdict::Failed(format!(
-            "{MESSAGING_SOCKET_VARIABLE} is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it"
+            "{MESSAGING_SOCKET_VARIABLE} is not set; run the doctor inside the session"
         )),
     }
 }
@@ -514,18 +530,16 @@ fn judge_inbox_listeners(
 /// Judges whether a bridge runs for an ancestor of the doctor, saying where none does that the session has no messaging socket one can use, or else with what words a new one would refuse to start.
 fn judge_bridge_running(
     harness_pid: Option<Pid>,
-    messaging_socket: &MessagingSocket,
-    messaging_token_given: bool,
+    session_lacks_a_usable_socket: bool,
     bridge_refusal: Option<&str>,
 ) -> Verdict {
     if harness_pid.is_some() {
         return Verdict::Passed;
     }
-    let cause = match (messaging_socket, messaging_token_given) {
-        (MessagingSocket::Unset, _) | (_, false) => UPDATE_CLAUDE_CODE_ADVICE,
-        (MessagingSocket::Missing(_) | MessagingSocket::Present(_), true) => {
-            bridge_refusal.unwrap_or(OPEN_A_NEW_SESSION_ADVICE)
-        }
+    let cause = if session_lacks_a_usable_socket {
+        UPDATE_CLAUDE_CODE_ADVICE
+    } else {
+        bridge_refusal.unwrap_or(OPEN_A_NEW_SESSION_ADVICE)
     };
     Verdict::Failed(format!("no bridge runs for this session: {cause}"))
 }
@@ -1031,6 +1045,7 @@ mod tests {
             own_pid: Pid(500),
             messaging_socket: MessagingSocket::Unset,
             messaging_token_given: false,
+            inside_claude_code: false,
             settings_files: Vec::new(),
             managed_settings: Vec::new(),
             unreadable_settings: Vec::new(),
@@ -1194,6 +1209,7 @@ mod tests {
         let inputs = DoctorInputs {
             messaging_socket: MessagingSocket::Present(PathBuf::from("/tmp/cc-socks-1000/s.sock")),
             messaging_token_given: true,
+            inside_claude_code: true,
             settings_files: vec![
                 settings_file("/home/ana/.claude/settings.json", SHIPPED_HOOK_SNIPPET),
                 settings_file("/work/.claude/settings.json", ACCEPTING_SETTINGS),
@@ -1475,7 +1491,7 @@ mod tests {
         assert_eq!(
             report.verdict(Check::SocketPathExists),
             &Verdict::Failed(
-                "CLAUDE_CODE_MESSAGING_SOCKET is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it"
+                "CLAUDE_CODE_MESSAGING_SOCKET is not set: this session has no messaging socket"
                     .to_owned()
             )
         );
@@ -1622,7 +1638,7 @@ mod tests {
             report.to_string(),
             "ok    hook installed\n\
              ok    bridge process runs for this session\n\
-             FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it\n\
+             FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: this session has no messaging socket\n\
              ok    settings let messages in\n\
              ok    binary process found\n\
              attested permission class: bypass\n\

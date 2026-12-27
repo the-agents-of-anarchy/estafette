@@ -40,12 +40,12 @@ use estafette_private_entry::{
 };
 use estafette_trace::{
     BaseDirectoryUnresolvable, BoundsInHelpUnits, CLAUDE_CONFIG_DIRECTORY_VARIABLE,
-    CONFIG_HOME_VARIABLE, DEBUG_FLAG_SUMMARY, HOME_VARIABLE, MESSAGING_SOCKET_VARIABLE,
-    MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine, PRODUCT_NAME, Program, ROLLED_OVER_TRACE_SUFFIX,
-    RUN_ID_BYTES, RUNTIME_DIRECTORY_VARIABLE, TEMPORARY_DIRECTORY_VARIABLE, TraceBounds,
-    TraceClocks, TraceDirectory, TraceEffects, TraceRefused, Tracing, Variable,
-    events_trace_file_name, non_empty_variable, process_variable, require_no_misplaced_secret_line,
-    run_name_pattern, xdg_base_directory,
+    CONFIG_HOME_VARIABLE, DEBUG_FLAG_SUMMARY, HOME_VARIABLE, INSIDE_CLAUDE_CODE_VARIABLE,
+    MESSAGING_SOCKET_VARIABLE, MESSAGING_TOKEN_VARIABLE, MisplacedSecretLine, PRODUCT_NAME,
+    Program, ROLLED_OVER_TRACE_SUFFIX, RUN_ID_BYTES, RUNTIME_DIRECTORY_VARIABLE,
+    TEMPORARY_DIRECTORY_VARIABLE, TraceBounds, TraceClocks, TraceDirectory, TraceEffects,
+    TraceRefused, Tracing, Variable, events_trace_file_name, non_empty_variable, process_variable,
+    require_no_misplaced_secret_line, run_name_pattern, xdg_base_directory,
 };
 
 use crate::debug_trace::{DebugTrace, TraceInputs, judge_trace_directories};
@@ -176,6 +176,7 @@ fn tracing_of_flags(flags: &[String]) -> Option<Tracing> {
 struct Environment {
     messaging_socket: Option<PathBuf>,
     messaging_token: Option<String>,
+    inside_claude_code: bool,
     home: Option<PathBuf>,
     xdg_config_home: Option<PathBuf>,
     claude_config_dir: Option<PathBuf>,
@@ -213,6 +214,8 @@ fn read_environment() -> Environment {
         messaging_socket: non_empty_variable(&process_variable, MESSAGING_SOCKET_VARIABLE),
         messaging_token: non_empty_variable(&process_variable, MESSAGING_TOKEN_VARIABLE)
             .and_then(|token| token.into_os_string().into_string().ok()),
+        inside_claude_code: non_empty_variable(&process_variable, INSIDE_CLAUDE_CODE_VARIABLE)
+            .is_some(),
         home: non_empty_variable(&process_variable, HOME_VARIABLE),
         xdg_config_home: non_empty_variable(&process_variable, CONFIG_HOME_VARIABLE),
         claude_config_dir: non_empty_variable(&process_variable, CLAUDE_CONFIG_DIRECTORY_VARIABLE),
@@ -1167,6 +1170,7 @@ fn run_doctor_command(
             |socket| files.exists(socket),
         ),
         messaging_token_given: environment.messaging_token.is_some(),
+        inside_claude_code: environment.inside_claude_code,
         settings_files: own.files,
         managed_settings: managed.files,
         unreadable_settings: [own.unreadable, managed.unreadable].concat(),
@@ -1511,6 +1515,7 @@ mod tests {
         Environment {
             messaging_socket: None,
             messaging_token: None,
+            inside_claude_code: false,
             home: None,
             xdg_config_home: None,
             claude_config_dir: None,
@@ -3337,6 +3342,7 @@ mod tests {
             home: Some(PathBuf::from("/home/ana")),
             messaging_socket: Some(PathBuf::from("/tmp/session.sock")),
             messaging_token: Some("token".to_owned()),
+            inside_claude_code: true,
             ..bare_environment()
         }
     }
@@ -3451,6 +3457,7 @@ mod tests {
             Environment {
                 messaging_socket: Some(self.root.join("session.sock")),
                 messaging_token: Some("token".to_owned()),
+                inside_claude_code: true,
                 home: self.home.clone(),
                 xdg_config_home: Some(self.root.join("config")),
                 xdg_runtime_dir: Some(self.root.join("run")),
@@ -3521,9 +3528,14 @@ mod tests {
         }
 
         fn doctor_report(&self) -> String {
+            self.doctor_report_in(&self.environment())
+        }
+
+        /// The report of the doctor in an environment, over this session's directories.
+        fn doctor_report_in(&self, environment: &Environment) -> String {
             let mut report = Vec::new();
             run_doctor_command(
-                &self.environment(),
+                environment,
                 &|variable| self.variable(variable),
                 &self.root,
                 &self.files,
@@ -3803,7 +3815,29 @@ mod tests {
             bridge_and_socket,
             [
                 NO_USABLE_MESSAGING_SOCKET,
-                "FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: either this session has no messaging socket, or the doctor runs outside the session and must run inside it",
+                "FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set: this session has no messaging socket",
+            ]
+        );
+    }
+
+    #[test]
+    fn one_plugin_a_harness_16_outside_a_session_the_doctor_blames_no_socket_and_says_to_run_it_inside()
+     {
+        let session = ScratchSession::new();
+
+        let report = session.doctor_report_in(&Environment {
+            messaging_socket: None,
+            messaging_token: None,
+            inside_claude_code: false,
+            ..session.environment()
+        });
+
+        let bridge_and_socket: Vec<_> = report.lines().skip(1).take(2).collect();
+        assert_eq!(
+            bridge_and_socket,
+            [
+                "FAIL  bridge process runs for this session: no bridge runs for this session: a bridge starts only with a session, so open a new one",
+                "FAIL  socket path exists: CLAUDE_CODE_MESSAGING_SOCKET is not set; run the doctor inside the session",
             ]
         );
     }
