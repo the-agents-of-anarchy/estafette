@@ -522,7 +522,7 @@ impl Server {
         )
         .await
         .map_err(|refusal| {
-            if self.session.node().is_ok() {
+            if self.session.claimed_card().is_some() {
                 ErrorCode::CardNotReplaced(refusal)
             } else {
                 ErrorCode::CardRefused(refusal)
