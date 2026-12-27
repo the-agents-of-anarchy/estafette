@@ -1114,7 +1114,7 @@ impl KnownMember {
             description: description_in(&public),
             ..CardOfAMember::default()
         }));
-        public.retain(|field, _shown| !said_of_itself.contains_key(field));
+        public.retain(|field, _shown| !is_told_in(&said_of_itself, field));
         Self {
             name: peer.effective_handle.as_str().to_owned(),
             status: word_of(peer.status),
@@ -1151,16 +1151,23 @@ const fn word_of(status: Status) -> &'static str {
     }
 }
 
-/// The fields of an answer that hold what a member says of itself, each left out where it says none.
+/// The fields of an answer that hold what a member says of itself: its whole card and when that was written, or the description alone of one that shows no card, each left out where it says none.
 fn said_by(member: CardOfAMember) -> JsonObject {
-    [
-        (CARD_FIELD, whole_card_of(&member)),
-        (DESCRIPTION_FIELD, member.description),
-        (WRITTEN_FIELD, member.written),
-    ]
-    .into_iter()
-    .filter_map(|(field, said)| Some((field.to_owned(), Value::from(said?))))
-    .collect()
+    let told = match whole_card_of(&member) {
+        Some(card) => [(CARD_FIELD, Some(card)), (WRITTEN_FIELD, member.written)],
+        None => [
+            (DESCRIPTION_FIELD, member.description),
+            (WRITTEN_FIELD, None),
+        ],
+    };
+    told.into_iter()
+        .filter_map(|(field, said)| Some((field.to_owned(), Value::from(said?))))
+        .collect()
+}
+
+/// Whether the fields hold what a public mapping shows under the field, a whole card holding the description as its first line.
+fn is_told_in(said: &JsonObject, field: &str) -> bool {
+    said.contains_key(field) || (field == DESCRIPTION_FIELD && said.contains_key(CARD_FIELD))
 }
 
 /// The whole text of the card a member shows, its first line and all that follows it, none where the member shows a description alone.
@@ -4912,7 +4919,7 @@ mod tests {
     }
 
     #[test]
-    fn peers_shows_cards_a_member_with_a_card_is_told_of_with_its_whole_text_and_its_time_each_once()
+    fn peers_shows_cards_a_member_with_a_card_is_told_of_with_its_whole_text_and_its_time_and_no_line_twice()
      {
         let ben = ben_listed_showing(&json!({
             "description": FIRST_LINE_OF_BENS_CARD,
@@ -4932,7 +4939,6 @@ mod tests {
                 "path": "none yet",
                 "last_heard": "2023-11-15T03:43:20+05:30",
                 "attached": true,
-                "description": "ben, reviews the parser",
                 "card": "ben, reviews the parser\n\nAsk me about: grammars\n",
                 "written": BENS_CARD_WRITTEN,
                 "public": { "role": "reviewer" }
@@ -4953,6 +4959,7 @@ mod tests {
 
         let told = read_by_an_agent(ToolResult::Member(told));
         assert_eq!(told["card"], json!(FIRST_LINE_OF_BENS_CARD), "{told}");
+        assert_eq!(told.get("description"), None, "{told}");
         assert_eq!(told["written"], json!(BENS_CARD_WRITTEN), "{told}");
     }
 
@@ -4972,7 +4979,6 @@ mod tests {
                 "name": "ben",
                 "status": "gone",
                 "last_heard": "2023-11-15T03:43:20+05:30",
-                "description": "ben, reviews the parser",
                 "card": "ben, reviews the parser\n\nAsk me about: grammars\n",
                 "written": BENS_CARD_WRITTEN
             })
