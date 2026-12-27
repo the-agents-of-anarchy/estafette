@@ -15,9 +15,9 @@ use crate::scratch_machine::owned_process::OwnedProcess;
 
 /// The column separator of the lines `tail` and `show-peers` print (spec 3.13).
 pub const COLUMN_SEPARATOR: char = '\t';
-/// The key of a peers entry and of a send result saying whether the peer's inbox socket has a client (spec 3.10).
+/// The key of what is told of a peer saying whether its inbox socket has a client (spec/five-tools.md decision 9).
 pub const ATTACHED_KEY: &str = "attached";
-/// The key of a peers entry holding the peer's public mapping (spec 3.10).
+/// The key of what is told of a peer holding its public mapping (spec/five-tools.md decision 9).
 const PUBLIC_KEY: &str = "public";
 /// The kind word that opens a presence line of `tail` (spec 3.13).
 pub const PRESENCE_LINE_KIND: &str = "presence";
