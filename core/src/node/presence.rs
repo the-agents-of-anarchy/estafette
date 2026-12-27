@@ -533,10 +533,7 @@ impl DirectHost for Arc<NodeState> {
         let Some(from) = self.take_message(sender, &message, now_ms) else {
             return self.is_attached();
         };
-        if !self
-            .taken_messages
-            .is_taken_first(sender, message.id, now_ms)
-        {
+        if !self.taken_messages.note_if_new(sender, message.id, now_ms) {
             return self.is_attached();
         }
         self.inbox.publish(ReceivedMessage {

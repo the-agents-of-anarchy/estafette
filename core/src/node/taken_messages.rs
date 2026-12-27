@@ -25,8 +25,8 @@ struct Spans {
 }
 
 impl TakenMessages {
-    /// Notes the sender's message as taken and tells whether it had not been, beginning a new span once the last one is over.
-    pub(super) fn is_taken_first(
+    /// Records the sender's message and returns whether it was not already held, beginning a new span once the last one is over.
+    pub(super) fn note_if_new(
         &self,
         sender: WirePublicKey,
         message: MessageId,
