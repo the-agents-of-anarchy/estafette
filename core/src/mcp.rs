@@ -268,7 +268,7 @@ impl Server {
                 node.members_away().len(),
                 node.card_refusal(),
             )),
-            PeersAsked::WhoIsAway => Ok(members_away(node.own_handle(), node.members_away())),
+            PeersAsked::WhoIsAway => Ok(members_away(node.members_away())),
             PeersAsked::OneMember(MemberName(name)) => {
                 self.known_member(&node, &name).map(ToolResult::Member)
             }
@@ -986,7 +986,6 @@ enum ToolResult {
         unattached: Unattached,
     },
     Away {
-        you: String,
         away: Vec<MemberInBrief>,
     },
     Member(KnownMember),
@@ -1381,10 +1380,9 @@ fn members_here(
     }
 }
 
-/// This member's name and every member it met that is not here, in the order given.
-fn members_away(you: &LocalHandle, away: Vec<MetMember>) -> ToolResult {
+/// Every member met that is not here, in the order given.
+fn members_away(away: Vec<MetMember>) -> ToolResult {
     ToolResult::Away {
-        you: you.as_str().to_owned(),
         away: away.into_iter().map(MemberInBrief::away).collect(),
     }
 }
@@ -4199,7 +4197,7 @@ mod tests {
         );
         assert_eq!(
             named,
-            json!({ "you": "amy", "away": [{ "name": "bob", "description": "bob, tests" }] })
+            json!({ "away": [{ "name": "bob", "description": "bob, tests" }] })
         );
         for told in [&here, &away] {
             assert_eq!(told.get("description"), None, "{told}");
@@ -5197,7 +5195,7 @@ mod tests {
                 "message": "`name` and `away` do not go together; give the name of one member, or `away: true` for all who are away."
             })
         );
-        assert_eq!(away, json!({ "you": "amy", "away": [] }));
+        assert_eq!(away, json!({ "away": [] }));
         assert_eq!(here, json!({ "you": "amy", "here": [] }));
     }
 
@@ -5222,7 +5220,7 @@ mod tests {
 
         let here = members_here(&you, &[], away.len(), None);
         let nobody_away = members_here(&you, &[], 0, None);
-        let named = members_away(&you, away);
+        let named = members_away(away);
 
         assert_eq!(
             read_by_an_agent(here),
@@ -5235,7 +5233,6 @@ mod tests {
         assert_eq!(
             read_by_an_agent(named),
             json!({
-                "you": "amy",
                 "away": [
                     { "name": "ben", "description": FIRST_LINE_OF_BENS_CARD },
                     { "name": "anna" }
