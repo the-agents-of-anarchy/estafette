@@ -4,6 +4,8 @@ Delivers estafette inbox messages into a running Claude Code session as notices.
 
 ## Install
 
+It needs Claude Code 2.1.224 or newer, or 2.1.248 or newer on a third-party provider or where feature flags are not fetched, because an older one gives a session no messaging socket; the plugin also needs `git`, with which Claude Code fetches it.
+
 1. Build with `cargo build --release -p estafette-bridge-claude` and copy `target/release/estafette-bridge-claude` to a directory on `PATH`.
 2. Merge `bridges/claude/hooks/session-start.json` into `~/.claude/settings.json`, or into `.claude/settings.json` of a project. The hook starts `estafette-bridge-claude run "$PPID"` detached at session start and resume. `$PPID` is the Claude Code process, the one the bridge serves and exits with.
 3. Leave `crossSessionInbound` unset. `refuse` drops every frame the bridge injects, `hold` shows a notice for each and delivers none until the setting becomes `accept`, and `accept` would also admit the native messages of every other local session.

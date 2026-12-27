@@ -1477,6 +1477,21 @@ mod tests {
     }
 
     #[test]
+    fn one_plugin_a_harness_16_every_text_names_the_claude_code_versions_that_give_a_messaging_socket()
+     {
+        for version in ["2.1.224 or newer", "2.1.248 or newer"] {
+            for (place, text) in [
+                ("the doctor", UPDATE_CLAUDE_CODE_ADVICE),
+                ("the plugin", include_str!("../plugin/estafette.sh")),
+                ("the bridge's page", include_str!("../README.md")),
+                ("the front page", include_str!("../../../README.md")),
+            ] {
+                assert!(text.contains(version), "{place} does not name {version}");
+            }
+        }
+    }
+
+    #[test]
     fn spec_3_12_doctor_judges_the_hook_check_apart_from_the_socket_check() {
         let report = report_of_healthy_session_after(|inputs, _| {
             inputs.messaging_socket = MessagingSocket::Unset;
