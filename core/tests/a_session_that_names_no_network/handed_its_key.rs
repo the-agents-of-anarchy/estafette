@@ -4,7 +4,9 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 
-use super::handed_an_invitation::{assert_no_text_holds_the_secret, invitation, line_of};
+use super::handed_an_invitation::{
+    FIRST_RELAY, assert_no_text_holds_the_secret, invitation, line_of,
+};
 use super::*;
 use estafette::keys::render_secret_key;
 
@@ -362,6 +364,27 @@ fn is_told_by_the_doctor_with_the_words_of_join_that_it_meets_nobody_where_no_ho
         Some(format!("relays\tfail\t{said_by_join}").as_str())
     );
     assert_eq!(code, Some(FAILED_CHECK_CODE), "{report}");
+}
+
+#[test]
+fn is_told_by_the_doctor_which_relay_does_not_answer_where_an_invitation_names_a_host() {
+    let home = Home::empty("key-hosted")
+        .handed(&line_of(&invitation()))
+        .with_the_key_variable_at(&handed_text_of(&SecretKey::generate()));
+
+    let (_, report) = home.diagnosed(&[]);
+
+    assert_eq!(
+        checks_of(&report),
+        ["config", "key", "relays", "peers"],
+        "{report}"
+    );
+    assert!(
+        line_on(&report, "relays")
+            .unwrap()
+            .starts_with(&format!("relays\tfail\t{FIRST_RELAY} ")),
+        "{report}"
+    );
 }
 
 #[test]

@@ -23,7 +23,7 @@ const OWNER_SEED: u8 = 3;
 const FIRST_HOST_SEED: u8 = 7;
 const SECOND_HOST_SEED: u8 = 8;
 /// Relays of names that no server has.
-const FIRST_RELAY: &str = "https://relay-one.invalid/";
+pub const FIRST_RELAY: &str = "https://relay-one.invalid/";
 const SECOND_RELAY: &str = "https://relay-two.invalid/";
 const THIRD_RELAY: &str = "https://relay-three.invalid/";
 pub const PERMISSION_BITS: u32 = 0o777;
