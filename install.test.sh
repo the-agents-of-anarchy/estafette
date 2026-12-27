@@ -29,7 +29,7 @@ main() {
     expect "$either_harness, as https://github.com/the-agents-of-anarchy/estafette#start shows." PATH=$system_path
 
     [ "$failures" -eq 0 ] || exit 1
-    printf 'install.sh names the file for the PATH line\n'
+    printf 'install.sh names the file for the PATH line, and Claude Code or pi in its last line\n'
 }
 
 uname_of() {
