@@ -111,7 +111,7 @@ member card:
     rm -f {{ lab_root }}/{{ card }}.control
     env {{ lab_config_and_runtime }} XDG_DATA_HOME={{ lab_members_data }}/{{ card }} ESTAFETTE_CARDS_DIR={{ lab_cards_directory }} python3 -I just/remote/member.py serve {{ mac_binary }} {{ lab_network }} {{ card }} {{ lab_root }}/{{ card }}.control
 
-[doc("Call one tool of the lab member serving the card on this machine, e.g. just remote::call mac send '{\"to\":\"srv\",\"body\":\"hi\"}'")]
+[doc("Call one tool of the lab member serving the card on this machine, e.g. just remote::call mac send '{\"to\":\"srv\",\"message\":\"hi\"}'")]
 [group('lab')]
 call card tool arguments="{}":
     python3 -I just/remote/member.py call {{ lab_root }}/{{ card }}.control {{ tool }} '{{ arguments }}'
