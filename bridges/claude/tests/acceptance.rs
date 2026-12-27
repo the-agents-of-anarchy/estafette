@@ -2366,14 +2366,7 @@ fn claude_code_plugin_5_a_session_with_no_program_installed_hears_at_a_resume_an
  {
     let machine = PluginMachine::new().unwrap();
     machine.joined_as(SESSION, "anna").unwrap();
-    for program in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
-        fs::remove_file(
-            installed_programs_of(&machine.fixture)
-                .unwrap()
-                .join(program),
-        )
-        .unwrap();
-    }
+    machine.fall_short(Shortfall::BothMissing).unwrap();
     let what_a_new_session_hears = machine
         .told_at_the_start_of(OTHER_SESSION, NEW_SESSION)
         .unwrap();
@@ -2914,65 +2907,103 @@ fn one_plugin_a_harness_21_a_session_is_told_at_each_moment_what_the_list_says_a
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-#[test]
-fn claude_code_plugin_5_a_cleared_session_with_no_program_installed_is_told_no_tool_to_answer_with()
-{
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    for program in [ESTAFETTE_PROGRAM, BRIDGE_PROGRAM] {
-        fs::remove_file(
-            installed_programs_of(&machine.fixture)
-                .unwrap()
-                .join(program),
-        )
-        .unwrap();
+/// How what is installed falls short of this plugin.
+#[derive(Clone, Copy, Debug)]
+enum Shortfall {
+    BridgeMissing,
+    BothMissing,
+    ProgramOlder,
+}
+
+impl PluginMachine {
+    /// Leaves what is installed short of this plugin so.
+    fn fall_short(&self, shortfall: Shortfall) -> io::Result<()> {
+        let installed = installed_programs_of(&self.fixture)?;
+        match shortfall {
+            Shortfall::BridgeMissing => fs::remove_file(installed.join(BRIDGE_PROGRAM)),
+            Shortfall::BothMissing => {
+                fs::remove_file(installed.join(ESTAFETTE_PROGRAM))?;
+                fs::remove_file(installed.join(BRIDGE_PROGRAM))
+            }
+            Shortfall::ProgramOlder => {
+                install_program(&self.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2)
+            }
+        }
     }
-
-    let told = machine
-        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
-        .unwrap();
-
-    assert_eq!(told, "");
 }
 
+/// What a session is told at a moment where what is installed falls short.
+const WHAT_IS_TOLD_WHERE_A_PROGRAM_FALLS_SHORT: [(Shortfall, Moment, Session, Beside, &str); 17] = {
+    use Beside::{AServerWithoutAName, AnothersServer, ItsOwnServer, NoSocket};
+    use Moment::{Cleared, Compacted, JoinAnswered, Resumed, StartsNew};
+    use Session::{HasJoined, NeverJoined};
+    use Shortfall::{BothMissing, BridgeMissing, ProgramOlder};
+    [
+        (
+            BridgeMissing,
+            JoinAnswered,
+            NeverJoined,
+            AServerWithoutAName,
+            "",
+        ),
+        (BridgeMissing, JoinAnswered, HasJoined, AnothersServer, ""),
+        (BridgeMissing, JoinAnswered, NeverJoined, NoSocket, ""),
+        (BridgeMissing, Cleared, HasJoined, ItsOwnServer, ""),
+        (BridgeMissing, Cleared, HasJoined, NoSocket, ""),
+        (BridgeMissing, Cleared, HasJoined, AServerWithoutAName, ""),
+        (BridgeMissing, Compacted, HasJoined, ItsOwnServer, ""),
+        (BridgeMissing, Compacted, HasJoined, AnothersServer, ""),
+        (
+            BridgeMissing,
+            StartsNew,
+            NeverJoined,
+            AnothersServer,
+            A_MISSING_BRIDGE_IS_TOLD_OF,
+        ),
+        (
+            BridgeMissing,
+            Resumed,
+            HasJoined,
+            AnothersServer,
+            A_MISSING_BRIDGE_IS_TOLD_OF,
+        ),
+        (BothMissing, Cleared, HasJoined, ItsOwnServer, ""),
+        (BothMissing, Compacted, HasJoined, ItsOwnServer, ""),
+        (
+            ProgramOlder,
+            JoinAnswered,
+            NeverJoined,
+            AServerWithoutAName,
+            "",
+        ),
+        (ProgramOlder, Cleared, HasJoined, ItsOwnServer, ""),
+        (ProgramOlder, Compacted, HasJoined, ItsOwnServer, ""),
+        (ProgramOlder, Compacted, HasJoined, AnothersServer, ""),
+        (
+            ProgramOlder,
+            Resumed,
+            HasJoined,
+            AServerWithoutAName,
+            AN_OLDER_PROGRAM_IS_TOLD_OF,
+        ),
+    ]
+};
+
 #[test]
-fn claude_code_plugin_5_a_cleared_session_with_an_older_program_is_told_no_tool_to_answer_with() {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
+fn one_plugin_a_harness_21_where_a_program_is_missing_or_older_a_session_is_told_of_that_alone() {
+    let wrong: Vec<String> = WHAT_IS_TOLD_WHERE_A_PROGRAM_FALLS_SHORT
+        .into_iter()
+        .filter_map(|(shortfall, moment, session, beside, expected)| {
+            let machine = PluginMachine::in_the_situation(session, beside).unwrap();
+            machine.fall_short(shortfall).unwrap();
+            let told = machine.told_on_reaching(moment, beside).unwrap();
+            (told != expected).then(|| {
+                format!("{shortfall:?}, {moment:?}, {session:?}, {beside:?}: told {told:?}")
+            })
+        })
+        .collect();
 
-    let told = machine
-        .switched((SESSION, "clear"), (CLEARED_SESSION, "clear"))
-        .unwrap();
-
-    assert_eq!(told, "");
-}
-
-#[test]
-fn claude_code_plugin_5_a_compacted_session_with_an_older_program_beside_anothers_server_is_told_nothing()
- {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(OTHER_SESSION, "ben").unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
-
-    let told = machine
-        .told_at_the_start_of(OTHER_SESSION, "compact")
-        .unwrap();
-
-    assert_eq!(told, "");
-}
-
-#[test]
-fn claude_code_plugin_5_a_compacted_session_with_an_older_program_is_told_of_no_option_of_inbox() {
-    let machine = PluginMachine::new().unwrap();
-    machine.joined_as(SESSION, "anna").unwrap();
-    install_program(&machine.fixture, ESTAFETTE_PROGRAM, ESTAFETTE_0_2_2).unwrap();
-
-    assert_eq!(
-        machine.told_at_the_start_of(SESSION, "compact").unwrap(),
-        ""
-    );
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// What a session is told whose server speaks under another session's name.

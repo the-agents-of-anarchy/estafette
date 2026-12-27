@@ -145,7 +145,8 @@ state_beside_the_session() {
 }
 
 what_a_session_is_told() {
-  [ "$1" = start ] || [ "$1" = join ] || ! estafette_is_older_than_this_plugin || return 0
+  [ -z "$(missing_programs)" ] || return 0
+  [ "$1" = start ] || ! estafette_is_older_than_this_plugin || return 0
   case "$1 $(state_beside_the_session "$2" "$3")" in
   'start no-socket'* | 'clear no-socket') print_as_one_line "$why_no_message_appears_by_itself" ;;
   'clear no-socket-joined') print_as_one_line "$why_no_message_appears_by_itself" "$how_a_message_inbox_gives_is_answered" ;;

@@ -53,7 +53,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" keep-the-name-of-a-join \"$PPID\""
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/estafette.sh\" keep-the-name-of-a-join \"$PPID\"",
+            "timeout": 10
           }
         ]
       }
