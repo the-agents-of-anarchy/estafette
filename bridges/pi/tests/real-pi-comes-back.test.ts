@@ -6,8 +6,6 @@ import { test } from "node:test";
 import { RealHome } from "./real-home.ts";
 import type { RealPi } from "./real-pi.ts";
 
-const JOIN = "call mcp__estafette__join";
-const ASK_WHO_IS_HERE = "call mcp__estafette__peers {}";
 const HAPPENS_WITHIN_MS = 30_000;
 
 /** Asks again and again until there is an answer, and fails naming what was asked for. */
@@ -50,11 +48,11 @@ test("ben is known to the others under his name however pi starts his session ag
   const namelessFile = await nameless.sessionFile();
   await nameless.end();
   let pi = home.startPi();
-  await pi.prompt(`${JOIN} {"name":"ben","new":true}`);
+  await pi.call("mcp__estafette__join", { name: "ben", new: true });
   const file = await pi.sessionFile();
   const anna = await home.member("anna");
 
-  /** Wants ben here, and a message of anna's in his session, which his agent had no turn before. */
+  /** Wants ben here, a message of anna's in his session, which his agent had no turn before, and his answer on its way without a join. */
   const wantBenBack = async (body: string) => {
     const asked = model.requests.length;
     const after = pi.mark();
@@ -65,6 +63,7 @@ test("ben is known to the others under his name however pi starts his session ag
     await after("message_end", ({ message }) => String((message as { content: unknown }).content).split("\n")[1] === body);
     await after("agent_settled");
     assert.equal(model.requests.length, asked + 1);
+    assert.match(await pi.call("mcp__estafette__send", { to: "anna", body: `ben has ${body}` }), /^{"delivered":true[,}]/);
   };
   const wantBenGone = () => until("ben is gone", async () => ((await anna.here()).includes("ben") ? undefined : true));
 
@@ -105,10 +104,7 @@ test("ben is known to the others under his name however pi starts his session ag
 
   await t.test("beside a session forked from his by `pi --fork`, which has no name", async () => {
     const beside = home.startPi("--fork", await pi.sessionFile());
-    const after = beside.mark();
-    await beside.prompt(ASK_WHO_IS_HERE);
-    const { message } = await after("message_end", (event) => (event["message"] as { role: string }).role === "toolResult");
-    assert.match(JSON.stringify(message), /not_joined.*Join first, with the name you were given\./);
+    assert.match(await beside.call("mcp__estafette__peers", {}), /not_joined.*Join first, with the name you were given\./);
     await wantBenBack("beside the fork");
     await beside.end();
   });

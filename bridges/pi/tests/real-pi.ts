@@ -89,6 +89,14 @@ export class RealPi {
     await after("agent_settled");
   }
 
+  /** Has the model call a tool, and gives what the tool answered. */
+  async call(tool: string, parameters: JsonRecord): Promise<string> {
+    const after = this.mark();
+    await this.prompt(`call ${tool} ${JSON.stringify(parameters)}`);
+    const { message } = await after("message_end", (event) => (event["message"] as { role: string }).role === "toolResult");
+    return (message as { content: [{ text: string }] }).content[0].text;
+  }
+
   /** The file pi keeps the session in. */
   async sessionFile(): Promise<string> {
     const { data } = (await this.command("get_state")) as { data: { sessionFile: string } };
